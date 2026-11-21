@@ -16,6 +16,7 @@ import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MA
 import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
+import { CAR_GLASS, CAR_JITTER, CAR_PAINTS, CAR_PART, CAR_PRESENT, CAR_SHAPES, CARGO_PAINTS, HEAD_LIGHT, TAIL_LIGHT, WAY_TEX_WIDTH } from '../world/traffic';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -2553,6 +2554,157 @@ void main() {
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
+}
+`;
+
+const carUints = (list: readonly (readonly [number, number, number])[]) =>
+  `uint[${list.length}](${list.map(([r, g, b]) => `${(r << 16) | (g << 8) | b}u`).join(', ')})`;
+const carBoxes = (key: 'body' | 'top') =>
+  `vec4[${CAR_SHAPES.length}](${CAR_SHAPES.map((s) => `vec4(${s[key].slice(0, 4).map((v) => v.toFixed(2)).join(', ')})`).join(', ')})`;
+const carWidths = (key: 'body' | 'top') => `float[${CAR_SHAPES.length}](${CAR_SHAPES.map((s) => s[key][4].toFixed(2)).join(', ')})`;
+const rgbUint = ([r, g, b]: readonly [number, number, number]) => `${(r << 16) | (g << 8) | b}u`;
+
+/**
+ * Cars on the roads (traffic.ts): each instance is a slot of a lane's lattice of cars, which slides
+ * along the way with uCarTime; the way's pieces on the terrain are in uWays. Lit like the trees.
+ */
+export const CAR_VS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+// the unit box of a part (traffic.ts CAR_GEOMETRY), its normal, the part (CAR_PART)
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in float aPart;
+// first piece of the way in uWays, piece count, the way's length (m), lane offset right of travel (m)
+layout(location=3) in vec4 aWay;
+// lattice spacing (m), speed (m/s), seed, slot index
+layout(location=4) in vec4 aFlow;
+// travel along the way (1) or against it (-1), night glow level of the road
+layout(location=5) in vec2 aLane;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec4 uOffset;
+${PLACE_VS}${ORTHO_VS}
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uFogStart;
+uniform float uFogEnd;
+${FOG_GLSL}uniform sampler2D uWays;
+// seconds, wrapped at TRAFFIC_TIME_WRAP_S
+uniform float uCarTime;
+// size of the light points (the points pass)
+uniform float uCarPoint;
+flat out vec3 vColor;
+out float vLogW;
+flat out float vWater;
+out vec3 vRay;
+out vec2 vWinUV;
+flat out vec3 vWinEdge;
+flat out highp uint vGroundMaterial;
+flat out float vSelfLit;
+flat out float vElevated;
+flat out vec3 vStreetNormal;
+flat out float vCloudSun;
+out float vDirectSun;
+out float vIceThaw;
+out vec3 vBary;
+${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}
+const vec4 BODY_BOX[${CAR_SHAPES.length}] = ${carBoxes('body')};
+const vec4 TOP_BOX[${CAR_SHAPES.length}] = ${carBoxes('top')};
+const float BODY_W[${CAR_SHAPES.length}] = ${carWidths('body')};
+const float TOP_W[${CAR_SHAPES.length}] = ${carWidths('top')};
+const uint PAINT[${CAR_PAINTS.length}] = ${carUints(CAR_PAINTS)};
+const uint CARGO[${CARGO_PAINTS.length}] = ${carUints(CARGO_PAINTS)};
+uint carHash(uint h) {
+  h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u; h *= 0x846ca68bu; h ^= h >> 16u;
+  return h;
+}
+vec4 wayTexel(int i) { return texelFetch(uWays, ivec2(i % ${WAY_TEX_WIDTH}, i / ${WAY_TEX_WIDTH}), 0); }
+void main() {
+  vWinUV = vec2(0.0);
+  vWinEdge = vec3(0.0);
+  vGroundMaterial = 0u;
+  vElevated = 0.0;
+  vCloudSun = 0.0;
+  vIceThaw = 0.0;
+  vWater = 0.0;
+  int corner = gl_VertexID % 3;
+  vBary = vec3(corner == 0, corner == 1, corner == 2);
+  // the lane's lattice of cars: point n is at n·S + u along the lane, this slot holds the one in (j·S, (j + 1)·S]
+  float S = aFlow.x;
+  uint seed = uint(aFlow.z);
+  float u = uCarTime * aFlow.y + float(carHash(seed * 0x9e3779b1u) & 0xffffu) / 65536.0 * S;
+  float cell = floor(-u / S);
+  float n = cell + 1.0 + aFlow.w;
+  uint h = carHash(uint(int(n)) * 0x85ebca6bu ^ seed * 0xc2b2ae35u);
+  float hPresent = float(h & 0xffu) / 256.0;
+  float hType = float((h >> 8u) & 0xffu) / 256.0;
+  float hJitter = float((h >> 16u) & 0xffu) / 256.0;
+  uint hPaint = h >> 24u;
+  float s = (1.0 + aFlow.w - (-u / S - cell) + hJitter * ${CAR_JITTER.toFixed(2)}) * S;
+  float d = aLane.x > 0.0 ? s : aWay.z - s;
+  // the piece under it: the last one that starts at or before d
+  int first = int(aWay.x) * 2, lo = 0, hi = int(aWay.y) - 1;
+  for (int i = 0; i < 14; i++) {
+    if (lo >= hi) break;
+    int mid = (lo + hi + 1) / 2;
+    if (wayTexel(first + mid * 2).w <= d) lo = mid; else hi = mid - 1;
+  }
+  vec4 a = wayTexel(first + lo * 2), b = wayTexel(first + lo * 2 + 1);
+  // no car at this lattice point, or it is on a part of the way outside this tile
+  bool gone = hPresent >= ${CAR_PRESENT.toFixed(2)} || d < a.w || d > b.w;
+  int type = hType < ${CAR_SHAPES[2].share.toFixed(2)} ? 2 : hType < ${(CAR_SHAPES[2].share + CAR_SHAPES[1].share).toFixed(2)} ? 1 : 0;
+  int part = int(aPart + 0.5);
+  bool light = part >= ${CAR_PART.HEAD};
+  bool head = part == ${CAR_PART.HEAD} || part == ${CAR_PART.HEAD_POINT};
+  bool top = part == ${CAR_PART.TOP} || (head && type != 0);
+  vec4 box = top ? TOP_BOX[type] : BODY_BOX[type];
+  float width = top ? TOP_W[type] : BODY_W[type];
+  // x forward, y up, z to the right
+  vec3 lp = light
+    ? vec3(box.x + aPos.x * (box.z + 0.06), box.y - 0.5 * box.w + 0.42 + aPos.y * 0.22, aPos.z * width)
+    : vec3(box.x + aPos.x * box.z, box.y + aPos.y * box.w, aPos.z * width);
+  vec3 along = b.xyz - a.xyz;
+  vec3 fwd = normalize(dot(along, along) > 1e-8 ? along : vec3(1.0, 0.0, 0.0)) * aLane.x;
+  vec3 right = normalize(vec3(-fwd.z, 0.0, fwd.x));
+  vec3 up = cross(right, fwd);
+  vec3 at = mix(a.xyz, b.xyz, clamp((d - a.w) / max(b.w - a.w, 1e-3), 0.0, 1.0)) + right * aWay.w;
+  vec3 wp = toWorld(at + fwd * lp.x + up * lp.y + right * lp.z);
+  vec3 rel = wp - uCamPos;
+  float dist = length(rel.xz);
+  float drop = (dist * dist) / (2.0 * 6371000.0);
+  vDirectSun = directSunAt(wp.y);
+  wp.y -= drop;
+  vRay = wp - uCamPos;
+  vec3 nrm = normalize(toWorldDir(fwd * aNormal.x + up * aNormal.y + right * aNormal.z));
+  vStreetNormal = nrm;
+  vec4 lit = sceneLight(nrm, wp.y + drop);
+  float fog = fogAt(rel, uCamPos.y);
+  uint packed;
+  if (light) {
+    packed = ${SELF_LIT_FLAG}u | (head ? ${rgbUint(HEAD_LIGHT)} : ${rgbUint(TAIL_LIGHT)});
+  } else {
+    uint paint = type == 0 ? PAINT[hPaint % ${CAR_PAINTS.length}u] : CARGO[hPaint % ${CARGO_PAINTS.length}u];
+    if (part == ${CAR_PART.TOP}) paint = type == 0 ? ${rgbUint(CAR_GLASS)} : type == 2 ? PAINT[(hPaint >> 3u) % ${CAR_PAINTS.length}u] : paint;
+    packed = paint | (uint(aLane.y) << ${GLOW_SHIFT}u);
+  }
+  float tempC = climateTemp(vec3(wp.x, wp.y + drop, wp.z));
+  vColor = shadeColour(packed, lit.a * 11.0, fog, lit.rgb, hazeAt(rel), tempC);
+  vSelfLit = light && uGlow == 1 ? 1.0 : 0.0;
+  if (light) {
+    vShade = vColor;
+  } else {
+    vColor = min(vColor + rimLight(nrm, wp, fog), 1.0);
+    vec4 shade = sceneShade(nrm, vDirectSun);
+    vShade = uShadowOn > 0.5 && lit.a > shade.a ? shadeColour(packed, shade.a * 11.0, fog, shade.rgb, hazeAt(rel), tempC) : vColor;
+  }
+  shadowCoord(wp, nrm);
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+  gl_PointSize = uCarPoint;
+  if (gone) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 `;
 

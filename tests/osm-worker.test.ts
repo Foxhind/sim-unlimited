@@ -343,4 +343,23 @@ describe('the OSM worker with the covers', () => {
     expect(warm.tin).toBeUndefined();
     expect(new Float32Array(warm.res.rAttrs)).toEqual(new Float32Array(rebuilt.res.rAttrs));
   });
+
+  it('rebuilds a pre-traffic mesh and restores traffic buffers from the new cache', async () => {
+    await osmReply();
+    const cached = cachedOf('osmmesh')!;
+    const oldKey = cached.key.replace('/' + OSM_MESH_SCHEMA + '/t', '/195/t');
+    expect(oldKey).not.toBe(cached.key);
+    store.delete(cached.key);
+    store.set(oldKey, { ...cached, key: oldKey, trafficWays: undefined, trafficCars: undefined });
+
+    const rebuilt = await osmReply();
+    expect(rebuilt.tin).toBeDefined();
+    expect(rebuilt.res.trafficWays.byteLength).toBeGreaterThan(0);
+    expect(rebuilt.res.trafficCars.byteLength).toBeGreaterThan(0);
+
+    const warm = await osmReply();
+    expect(warm.tin).toBeUndefined();
+    expect(new Float32Array(warm.res.trafficWays)).toEqual(new Float32Array(rebuilt.res.trafficWays));
+    expect(new Float32Array(warm.res.trafficCars)).toEqual(new Float32Array(rebuilt.res.trafficCars));
+  });
 });

@@ -1,6 +1,6 @@
 import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
-import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -11,6 +11,7 @@ import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals'
 import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
 export { PITCH_LIT_MIN_M2 } from './pitch-markings';
+import { TrafficBuilder, trafficFlow, trafficLanes, waySeed } from './traffic';
 export { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
 import type { LonLat, OsmArea, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import type { HeightSampler } from './terrain-source';
@@ -34,7 +35,7 @@ import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
+  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
   PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
   SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
@@ -208,6 +209,8 @@ export interface OsmMeshData extends TerrainMeshData {
   depthLevels: Float32Array;
   roadDepthLevels: Float32Array;
   waterDepthLevels: Float32Array;
+  /** cars on the roads (traffic.ts): the ways' pieces on the terrain (WAY_PIECE_FLOATS) and the car slots (CAR_STRIDE) */
+  traffic: { ways: Float32Array; cars: Float32Array };
 }
 
 /** part [t0, t1] of segment p→q inside triangle `c` (lattice coordinates), or undefined */
@@ -2408,12 +2411,72 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
   };
   placeSigns();
+
+  /**
+   * The cars of a road (traffic.ts): the whole way cut by the terrain faces under it, like its
+   * ribbon, so every tile it crosses gives the same distances along it and the same lattice of cars.
+   */
+  const traffic = new TrafficBuilder();
+  const buildTraffic = (line: OsmLine): void => {
+    if (!tin || opts.detail !== 'full') return;
+    const flow = trafficFlow(line.tags);
+    const look = flow && lineLook(line);
+    if (!flow || !look || !look.road || look.iceRoad) return;
+    const pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(ll[0], ll[1]) }))
+      .filter((p, i, a) => i === 0 || p.c[0] !== a[i - 1].c[0] || p.c[1] !== a[i - 1].c[1]);
+    if (pts.length < 2) return;
+    const g = tin.grid;
+    // with the cover a road is the terrain's own faces; without it a ribbon `bias` over them
+    const bias = cover ? 0 : look.bias;
+    const lifted = !!levels && levels.maxLift(line) >= LIFT_EPS_M, level = lifted && levelDeck(line);
+    const pieces: number[] = [];
+    let d = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const p = pts[i].c, q = pts[i + 1].c;
+      const len = Math.hypot(pts[i + 1].e[0] - pts[i].e[0], pts[i + 1].e[1] - pts[i].e[1]);
+      const x0 = Math.min(p[0], q[0]), x1 = Math.max(p[0], q[0]), y0 = Math.min(p[1], q[1]), y1 = Math.max(p[1], q[1]);
+      if (len > 1e-6 && x1 >= 0 && x0 <= g && y1 >= 0 && y0 <= g) {
+        const d0 = d;
+        /** the road's surface under the way's point t of this segment, on face f: the face, or the deck lifted over it */
+        const at = (f: (typeof faces)[number], t: number): { x: number; y: number; z: number; d: number } => {
+          const v = onFace(f, p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, bias);
+          const dAt = d0 + t * len;
+          const up = lifted ? levels!.liftAt(line, dAt) : 0;
+          const lift = level ? up + groundAlong(line, dAt) - groundUnder(v) : up;
+          const clearance = cover && lift >= JUNCTION_LIFT_M ? DECK_OVER_PATH_M : 0;
+          return { x: v.x, y: v.y + lift + clearance, z: v.z, d: dAt };
+        };
+        const cuts: { t0: number; t1: number; f: (typeof faces)[number] }[] = [];
+        for (const f of facesNear(x0 - 1e-6, y0 - 1e-6, x1 + 1e-6, y1 + 1e-6)) {
+          const t = segmentInTriangle(p, q, f.c);
+          if (t && (t[1] - t[0]) * len > 0.01) cuts.push({ t0: t[0], t1: t[1], f });
+        }
+        cuts.sort((a, b) => a.t0 - b.t0);
+        for (const { t0, t1, f } of cuts) {
+          // on a lifted way (a bridge, its approaches) the lift bends between the vertices: short pieces there
+          const n = lifted ? Math.max(1, Math.ceil(((t1 - t0) * len) / LIFT_STEP_M)) : 1;
+          let a = at(f, t0);
+          for (let k = 1; k <= n; k++) {
+            const b = at(f, t0 + ((t1 - t0) * k) / n);
+            pieces.push(a.x, a.y, a.z, a.d, b.x, b.y, b.z, b.d);
+            a = b;
+          }
+        }
+      }
+      d += len;
+    }
+    const oneway = isOnewayRoad(line.tags);
+    const lanes = trafficLanes((look.marks & ROAD_MARK.LANES) || (oneway ? 1 : 2), oneway, line.tags.oneway === '-1', look.half * 2);
+    traffic.addWay(pieces, d, flow, lanes, waySeed(line.points[0][0], line.points[0][1]), look.lit ? LIT_ROAD_GLOW : UNLIT_ROAD_GLOW);
+  };
+
   for (const area of data.areas) buildArea(area);
   if (!tin) for (const line of data.lines) buildLine(line);
   if (tin) for (const area of opts.data.areas) if (area.tags.leisure === 'pitch') buildPitch(area);
   if (tin) for (const line of opts.data.lines) buildRibbon(line);
   buildLooseShapes();
   flushLoose();
+  for (const line of opts.data.lines) buildTraffic(line);
   for (const p of data.points) buildPoint(p);
   buildPortals();
   const { deckHeight, beacons, ...bridges } = buildBridges();
@@ -2474,5 +2537,6 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     depthLevels: ground.levels,
     roadDepthLevels: ribbons.levels,
     waterDepthLevels: lakes.levels,
+    traffic: traffic.result(),
   };
 }

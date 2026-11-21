@@ -20,6 +20,7 @@ import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, li
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { CAR_GEOMETRY, CAR_LIGHT_POINTS, CAR_MESH, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, wayTexture } from './traffic';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
 import { TURBINE_TOWER } from './wind-turbine';
@@ -112,6 +113,8 @@ interface OsmChunk {
   lampData?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
+  /** cars on the roads (traffic.ts): their slots as instances of CAR_GEOMETRY, and the ways they drive in a texture */
+  cars?: { vao: WebGLVertexArrayObject; count: number; ways: WebGLTexture };
   /** buildings, and their far silhouettes */
   bmesh?: Mesh;
   /** the same buildings without their small parts (the same VAO, its first vertices): the far LOD */
@@ -219,6 +222,8 @@ interface MeshPayload {
   roadLines: ArrayBuffer;
   pitchLines: ArrayBuffer;
   lamps: ArrayBuffer;
+  trafficWays: ArrayBuffer;
+  trafficCars: ArrayBuffer;
   runways: number;
   coast: boolean;
   roads: boolean;
@@ -335,11 +340,15 @@ export class OsmManager {
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
+  private carGeometry: WebGLBuffer;
 
   /** by the cores with our own tiles; 2 against a public API (Overpass, the OSM API: their rate limits) */
   constructor(private gl: WebGL2RenderingContext, origin: LatLon, workerCount = osmSourceMode() === 'pmtiles' ? tileWorkerCount() : 2) {
     this.origin = origin;
     this.queue = new RequestQueue(workerCount);
+    this.carGeometry = must(gl.createBuffer(), 'car geometry');
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.carGeometry);
+    gl.bufferData(gl.ARRAY_BUFFER, CAR_GEOMETRY, gl.STATIC_DRAW);
     this.treeGeometry = must(gl.createBuffer(), 'tree geometry');
     gl.bindBuffer(gl.ARRAY_BUFFER, this.treeGeometry);
     gl.bufferData(gl.ARRAY_BUFFER, TREE_GEOMETRY, gl.STATIC_DRAW);
@@ -468,7 +477,8 @@ export class OsmManager {
       rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
       railGround: buf(msg.railGround),
       wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
-      lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
+      lamps: buf(msg.lamps), trafficWays: buf(msg.trafficWays), trafficCars: buf(msg.trafficCars),
+      runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
     };
   }
 
@@ -809,6 +819,7 @@ export class OsmManager {
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
       if (chunk.lampLenses) chunk.lampLenses.lampLens = true;
     }
+    chunk.cars = this.cars(chunk, data.trafficWays, data.trafficCars);
     if (data.trees.byteLength > 0) {
       // instances come sorted by type: one VAO per type, its instance attributes starting at the type's run
       const total = inst.length / TREE_STRIDE;
@@ -863,6 +874,44 @@ export class OsmManager {
     }
   }
 
+  /** the cars of a tile: the ways in a float texture, the slots as instances (traffic.ts, CAR_VS) */
+  private cars(chunk: OsmChunk, ways: ArrayBuffer, slots: ArrayBuffer): OsmChunk['cars'] {
+    if (!ways.byteLength || !slots.byteLength) return undefined;
+    const gl = this.gl;
+    const tex = must(gl.createTexture(), 'traffic ways');
+    const t = wayTexture(new Float32Array(ways));
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, t.width, t.height, 0, gl.RGBA, gl.FLOAT, t.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    const ib = must(gl.createBuffer(), 'car slots');
+    gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(slots), gl.STATIC_DRAW);
+    chunk.buffers.push(ib);
+    const vao = must(gl.createVertexArray(), 'car VAO');
+    gl.bindVertexArray(vao);
+    const vStride = CAR_VERTEX_FLOATS * 4, iStride = CAR_STRIDE * 4;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.carGeometry);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, vStride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, vStride, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, vStride, 24);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+    for (const [loc, size, at] of [[3, 4, 0], [4, 4, 4], [5, 2, 8]]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, iStride, at * 4);
+      gl.vertexAttribDivisor(loc, 1);
+    }
+    gl.bindVertexArray(null);
+    chunk.vaos.push(vao);
+    return { vao, count: slots.byteLength / iStride, ways: tex };
+  }
+
   private dispose(chunk: OsmChunk): void {
     this.turbineTiles.delete(chunk.key);
     const gl = this.gl;
@@ -883,6 +932,8 @@ export class OsmManager {
     chunk.lampData = undefined;
     chunk.bounds = undefined;
     chunk.mediumSurfaces = undefined;
+    if (chunk.cars) gl.deleteTexture(chunk.cars.ways);
+    chunk.cars = undefined;
   }
 
   /** a structure kind is drawn */
@@ -1102,6 +1153,13 @@ export class OsmManager {
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
           renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, thinRun(t));
+        }
+      }
+      if (c.cars && slant - c.radius * 0.71 < TRAFFIC_DETAIL_M) {
+        renderer.drawCars(c.cars.vao, c.cars.count, CAR_MESH.first, CAR_MESH.count, c.cars.ways, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+        // night: the head and tail lights again as points, or a car is a pixel of dark paint
+        if (lights) {
+          renderer.drawCars(c.cars.vao, c.cars.count, CAR_LIGHT_POINTS.first, CAR_LIGHT_POINTS.count, c.cars.ways, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, lampSize(pointSize));
         }
       }
       if (c.lights && lights) {
