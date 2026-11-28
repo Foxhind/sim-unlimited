@@ -254,6 +254,35 @@ const PORTAL = {
   /** sides of the arch */
   SIDES: 10,
 };
+/**
+ * a pedestrian underpass's way in: not a tube into a hill but a box over the stairs down, metres
+ * (CANOPY_WALL / CANOPY_ROOF its colours)
+ */
+const CANOPY = {
+  /** the footways that go under a street this way */
+  KINDS: new Set(['footway', 'steps', 'pedestrian', 'path']),
+  /** between the path's edge and the side wall */
+  CLEARANCE: 0.4,
+  /** the box's inside walls at least this far apart */
+  MIN_WIDTH: 2.6,
+  /** over the stairs: this long along the way, at most (and at most the way) */
+  LENGTH: 7,
+  /** the walls' height over the ground at the mouth */
+  HEIGHT: 2.6,
+  /** the roof slab's thickness, and how far it reaches past the walls */
+  ROOF: 0.3,
+  EAVE: 0.35,
+  /** the opening's top this far under the walls' top */
+  LINTEL: 0.5,
+  /** the dark of the stairs this far in from the front */
+  RECESS: 0.4,
+  /** walls reach this far below the ground's lowest point under the box, so no gap opens on a slope */
+  FOOT: 0.6,
+};
+/** a canopy's walls: glazed panels in a pale metal frame */
+const CANOPY_WALL = colour(176, 186, 190);
+/** a canopy's roof: painted sheet metal */
+const CANOPY_ROOF = colour(84, 104, 122);
 /** the tube's inside and its far cap: the dark of a tunnel seen from outside */
 const TUNNEL_DARK = colour(16, 16, 18);
 /** the tube's outside when there is no imagery under it */
@@ -1288,6 +1317,81 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return t > 0 && t < 1 && u >= 0 && u <= 1 ? t : undefined;
   };
 
+  /** a triangle of the tunnel mouths and underpass canopies, drawn with the roads */
+  const tri = (a: number[], b: number[], c: number[], n: number[], ramp: number): void => {
+    for (const q of [a, b, c]) {
+      roads.verts.push(q[0], q[1], q[2], n[0], n[1], n[2]);
+      roads.ramps.push(ramp);
+      roads.attrs!.push(0, 0, 0, 0, 0);
+    }
+  };
+  const quad = (a: number[], b: number[], c: number[], d: number[], n: number[], ramp: number): void => {
+    tri(a, b, c, n, ramp);
+    tri(a, c, d, n, ramp);
+  };
+
+  /**
+   * A pedestrian underpass's way in: a box over the stairs down, standing on the ground at the
+   * mouth and running CANOPY.LENGTH along the way, its front a dark opening, a roof slab with eaves
+   * on top. `points` start at the mouth and run into the tunnel. False (nothing built) where the
+   * ground rises over the box within its length: a path into a hill or an embankment, which takes a
+   * portal.
+   */
+  const buildCanopy = (points: LonLat[], half: number): boolean => {
+    const pe = points.map(([lon, lat]) => enu(lon, lat));
+    let total = 0;
+    for (let i = 1; i < pe.length; i++) total += Math.hypot(pe[i][0] - pe[i - 1][0], pe[i][1] - pe[i - 1][1]);
+    if (total < 1) return false;
+    // the box's axis: from the mouth toward the point CANOPY.LENGTH along the way (straight)
+    const len = Math.min(CANOPY.LENGTH, total);
+    let [ex, ez] = pe[1], walked = 0;
+    for (let i = 1; i < pe.length; i++) {
+      const d = Math.hypot(pe[i][0] - pe[i - 1][0], pe[i][1] - pe[i - 1][1]);
+      if (walked + d >= len) { const t = d > 0 ? (len - walked) / d : 0; ex = pe[i - 1][0] + (pe[i][0] - pe[i - 1][0]) * t; ez = pe[i - 1][1] + (pe[i][1] - pe[i - 1][1]) * t; break; }
+      walked += d;
+    }
+    const [x0, z0] = pe[0];
+    const tl = Math.hypot(ex - x0, ez - z0);
+    if (tl < 1) return false;
+    const tx = (ex - x0) / tl, tz = (ez - z0) / tl, lx = -tz, lz = tx;
+    const wi = Math.max(half + CANOPY.CLEARANCE, CANOPY.MIN_WIDTH / 2), wo = wi + 0.15;
+    const heightAt = (x: number, z: number): number => {
+      const ll = enuToLatLon(center, x, -z, 0);
+      return sampleHeight(ll.lon, ll.lat);
+    };
+    const corners = [[0, -wo], [0, wo], [tl, -wo], [tl, wo]].map(([s, u]) => heightAt(x0 + tx * s + lx * u, z0 + tz * s + lz * u));
+    const ground0 = Math.max(heightAt(x0, z0), 0);
+    // a hill or an embankment over the way: a tunnel proper
+    if (Math.max(...corners) > ground0 + CANOPY.HEIGHT) return false;
+    const floor = Math.max(ground0, ...corners) + LINE_BIAS * biasScale;
+    const foot = floor - Math.min(...corners) + CANOPY.FOOT;
+    /** a point `s` along the box, `u` to its left, `y` over the floor */
+    const p = (s: number, u: number, y: number): number[] => [x0 + tx * s + lx * u, floor + y, z0 + tz * s + lz * u];
+    const T = [tx, 0, tz], L = [lx, 0, lz], UP = [0, 1, 0];
+    const neg = (v: number[]) => v.map((c) => -c);
+    /** an axis-aligned box in the canopy's frame, all six faces */
+    const box = (s0: number, s1: number, u0: number, u1: number, y0: number, y1: number, ramp: number, under = true): void => {
+      quad(p(s0, u0, y1), p(s1, u0, y1), p(s1, u1, y1), p(s0, u1, y1), UP, ramp);
+      if (under) quad(p(s0, u0, y0), p(s1, u0, y0), p(s1, u1, y0), p(s0, u1, y0), neg(UP), ramp);
+      quad(p(s0, u0, y0), p(s1, u0, y0), p(s1, u0, y1), p(s0, u0, y1), neg(L), ramp);
+      quad(p(s0, u1, y0), p(s1, u1, y0), p(s1, u1, y1), p(s0, u1, y1), L, ramp);
+      quad(p(s0, u0, y0), p(s0, u1, y0), p(s0, u1, y1), p(s0, u0, y1), neg(T), ramp);
+      quad(p(s1, u0, y0), p(s1, u1, y0), p(s1, u1, y1), p(s1, u0, y1), T, ramp);
+    };
+    const H = CANOPY.HEIGHT, top = H - CANOPY.LINTEL, r = CANOPY.RECESS;
+    // the side walls, the back wall and the lintel over the opening
+    box(0, tl, -wo, -wi, -foot, H, CANOPY_WALL, false);
+    box(0, tl, wi, wo, -foot, H, CANOPY_WALL, false);
+    box(tl - 0.15, tl, -wi, wi, -foot, H, CANOPY_WALL, false);
+    box(0, r, -wi, wi, top, H, CANOPY_WALL);
+    // the opening: the dark of the stairs going down, a little way in
+    quad(p(r, -wi, -foot), p(r, wi, -foot), p(r, wi, top), p(r, -wi, top), neg(T), TUNNEL_DARK);
+    // the roof slab, its eaves past the walls
+    const e = CANOPY.EAVE;
+    box(-e, tl + e, -wo - e, wo + e, H, H + CANOPY.ROOF, CANOPY_ROOF);
+    return true;
+  };
+
   /**
    * A tunnel's mouth: a dark arched opening at the road, framed by a tube of the ground's colour
    * that runs on along the tunnel's line, level with the road at the mouth, until the hill buries
@@ -1358,17 +1462,6 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     };
     const inner = profile(wi, risei), outer = profile(wo, riseo);
     const at = (f: Frame, [u, y]: P2): number[] => [f.x + f.lx * u, floor + y, f.z + f.lz * u];
-    const tri = (a: number[], b: number[], c: number[], n: number[], ramp: number): void => {
-      for (const q of [a, b, c]) {
-        roads.verts.push(q[0], q[1], q[2], n[0], n[1], n[2]);
-        roads.ramps.push(ramp);
-        roads.attrs!.push(0, 0, 0, 0, 0);
-      }
-    };
-    const quad = (a: number[], b: number[], c: number[], d: number[], n: number[], ramp: number): void => {
-      tri(a, b, c, n, ramp);
-      tri(a, c, d, n, ramp);
-    };
     /** a surface swept along the profile from ring a to ring b; `out` 1 faces away from the axis */
     const sweep = (prof: P2[], a: Frame, b: Frame, out: 1 | -1, ramp: number): void => {
       for (let j = 0; j + 1 < prof.length; j++) {
@@ -1425,8 +1518,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const pts = r.points.map(([lon, lat]) => enu(lon, lat));
         return pts.slice(1).map((b, i) => ({ a: pts[i], b, half: rs.width / 2 }));
       });
-      if (atFirst) buildPortal(l.points, style.width / 2, over);
-      if (atLast) buildPortal([...l.points].reverse(), style.width / 2, over);
+      // a footway's underpass: a canopy over the stairs, unless a hill or an embankment covers it
+      const canopy = CANOPY.KINDS.has(l.tags.highway ?? '');
+      if (atFirst && !(canopy && buildCanopy(l.points, style.width / 2))) buildPortal(l.points, style.width / 2, over);
+      const back = [...l.points].reverse();
+      if (atLast && !(canopy && buildCanopy(back, style.width / 2))) buildPortal(back, style.width / 2, over);
     }
   };
 

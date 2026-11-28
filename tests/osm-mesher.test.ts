@@ -487,6 +487,36 @@ describe('tunnels', () => {
     expect(darkOf(both)).toBe(darkOf(alone) / 2);
   });
 
+  describe('a footway underpass is entered by a canopy over its stairs', () => {
+    const CANOPY_ROOF = colour(84, 104, 122);
+    const underpass = (hw: string): OsmTileData['lines'] => [{ points: [[lonA, lat], [lonA + 0.0004, lat]], tags: { highway: hw, tunnel: 'yes', layer: '-1' } }];
+
+    it('a low box at each mouth, no arch tube, its opening dark and facing out', () => {
+      for (const hw of ['steps', 'footway']) {
+        const m = mesh(data(underpass(hw)), flat);
+        const xa = xOf(lonA);
+        let roof = 0, facing = 0;
+        for (let i = 0; i < m.roads.vertexCount; i++) {
+          const x = m.roads.vertices[i * 6], y = m.roads.vertices[i * 6 + 1];
+          // no higher than a canopy on the roads' 1.4 m line (an arch would crown at 101.4 + 2.5 + 3.4 + 1.2)
+          expect(y).toBeLessThan(101.4 + 2.6 + 0.3 + 0.01);
+          if (m.roads.ramps[i] === CANOPY_ROOF) roof++;
+          if (m.roads.ramps[i] === DARK && Math.abs(x - xa) < 10 && Math.abs(m.roads.vertices[i * 6 + 3]) > 0.5) { expect(m.roads.vertices[i * 6 + 3]).toBeLessThan(0); facing++; }
+        }
+        expect(roof).toBeGreaterThan(0);
+        expect(facing).toBeGreaterThan(0);
+      }
+    });
+
+    it('a footway into a hill keeps its portal', () => {
+      // a 30 m hill over the middle of the way, rising steeply a metre past the western mouth
+      const hill = (lon: number) => (lon > lonA + 0.00002 && lon < lonA + 0.00038 ? 130 : 100);
+      const m = mesh(data(underpass('footway')), hill);
+      expect(Array.from(m.roads.ramps).some((r) => r === CANOPY_ROOF)).toBe(false);
+      expect(Array.from(m.roads.ramps).some((r) => r === DARK)).toBe(true);
+    });
+  });
+
   it('a building passage is still drawn as a road', () => {
     const m = mesh(data([{ points: [[lonA, lat], [lonB, lat]], tags: { highway: 'service', tunnel: 'building_passage' } }]), flat);
     expect(m.roadLines.length).toBeGreaterThan(0);

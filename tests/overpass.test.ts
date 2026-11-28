@@ -231,6 +231,20 @@ describe('parseOverpass buildings', () => {
     expect(d.buildings.map((b) => b.tags.height ?? b.tags.building).sort()).toEqual(['15', '30', 'yes']);
   });
 
+  it('keeps an outline none of whose parts reaches the ground: the body a dome and a tower stand on', () => {
+    const d = parseOverpass({
+      elements: [
+        ...square,
+        { type: 'node', id: 5, lat: 0, lon: 0.5 },
+        { type: 'node', id: 6, lat: 1, lon: 0.5 },
+        { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'yes', height: '15' } },
+        { type: 'way', id: 11, nodes: [1, 5, 6, 4, 1], tags: { 'building:part': 'yes', height: '20', min_height: '15', 'roof:shape': 'dome' } },
+        { type: 'way', id: 12, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'yes', height: '45', 'building:min_level': '4' } },
+      ],
+    });
+    expect(d.buildings.map((b) => b.tags.height).sort()).toEqual(['15', '20', '45']);
+  });
+
   describe('the parts of one building share its style', () => {
     const parts = (outline: Record<string, string>, a: Record<string, string>, b: Record<string, string>) => parseOverpass({
       elements: [

@@ -3,6 +3,7 @@ import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
 import { STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
+import { computeHeights } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
@@ -280,7 +281,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       if (!buildingVisible(tags)) continue;
       const { rings, partWays, partRelations, outlineTags } = memberRings(rel);
       groupStyle.set(rel.id, { ...tags, ...(outlineTags ?? {}) });
-      // S3DB: when parts exist, the outline itself is not drawn (part relations are drawn as multipolygons)
+      // S3DB: when parts exist, the outline itself is not drawn (part relations are drawn as multipolygons),
+      // unless no part reaches the ground: then the outline is the base they stand on
       for (const p of partWays) {
         const geom = wayGeom(p);
         if (geom.length > 3 && buildingVisible(p.tags ?? {})) {
@@ -289,7 +291,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
           buildings.push(part);
         }
       }
-      if (!partWays.length && !partRelations) {
+      if (!partRelations && !partWays.some((p) => standsOnGround(p.tags ?? {}))) {
         // the heights and colours live on the outline way; the relation adds what the way lacks
         const outline = { ...tags, ...(outlineTags ?? {}) };
         delete outline.type;
@@ -483,15 +485,25 @@ export function shareStyleInParts(
   return buildings.map((b) => shared.get(b) ?? b);
 }
 
+/** a part whose base is the ground: no min_height and no building:min_level above it */
+function standsOnGround(tags: Record<string, string>): boolean {
+  return computeHeights(tags).min < GROUND_BASE_M;
+}
+/** a part based lower than this stands on the ground */
+const GROUND_BASE_M = 0.5;
+
 /**
  * S3DB: a building outline with building:part areas inside is drawn by its parts only. Parts of a
  * type=building relation are handled with the relation; this catches the far more common untied case,
  * where every part lying in the outline belongs to it. A part is in an outline when a point inside the
- * part (its vertex mean, or a vertex nudged toward it) lies in the outline.
+ * part (its vertex mean, or a vertex nudged toward it) lies in the outline. An outline none of whose
+ * parts reaches the ground (all mapped from a min_height or building:min_level up: a dome and a tower
+ * over a body mapped only as the outline) stays: it is the body the parts stand on, else they float.
  */
 export function hideOutlinesWithParts(buildings: OsmBuilding[]): OsmBuilding[] {
-  const owning = new Set([...partOwners(buildings).values()].flat());
-  return owning.size ? buildings.filter((b) => !owning.has(b)) : buildings;
+  const grounded = new Set<OsmBuilding>();
+  for (const [part, outlines] of partOwners(buildings)) if (standsOnGround(part.tags)) for (const o of outlines) grounded.add(o);
+  return grounded.size ? buildings.filter((b) => !grounded.has(b)) : buildings;
 }
 
 function pointInRing(p: LonLat, ring: LonLat[]): boolean {
