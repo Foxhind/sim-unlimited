@@ -274,6 +274,8 @@ const CANOPY = {
   EAVE: 0.35,
   /** the opening's top this far under the walls' top */
   LINTEL: 0.5,
+  /** a mouth this close to a mapped building's wall is that building's way in */
+  AT_BUILDING_M: 1.5,
   /** the dark of the stairs this far in from the front */
   RECESS: 0.4,
   /** walls reach this far below the ground's lowest point under the box, so no gap opens on a slope */
@@ -1306,7 +1308,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   };
 
   /** a segment of a drawn road or railway, ENU metres, with its half width */
-  interface Over { a: [number, number]; b: [number, number]; half: number }
+  interface Over { a: [number, number]; b: [number, number]; half: number; path: boolean }
+  /** distance from point p to segment ab, metres */
+  const segDist = (p: [number, number], a: [number, number], b: [number, number]): number => {
+    const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2)) : 0;
+    return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t);
+  };
+  /** whether p lies inside the ENU ring */
+  const inRing = (p: [number, number], ring: [number, number][]): boolean => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, zi] = ring[i], [xj, zj] = ring[j];
+      if (zi > p[1] !== zj > p[1] && p[0] < ((xj - xi) * (p[1] - zi)) / (zj - zi) + xi) inside = !inside;
+    }
+    return inside;
+  };
   /** where segment pq crosses segment ab, as a fraction of pq; undefined when they do not cross */
   const crossAt = (p: [number, number], q: [number, number], a: [number, number], b: [number, number]): number | undefined => {
     const rx = q[0] - p[0], rz = q[1] - p[1], sx = b[0] - a[0], sz = b[1] - a[1];
@@ -1333,15 +1350,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   /**
    * A pedestrian underpass's way in: a box over the stairs down, standing on the ground at the
    * mouth and running CANOPY.LENGTH along the way, its front a dark opening, a roof slab with eaves
-   * on top. `points` start at the mouth and run into the tunnel. False (nothing built) where the
-   * ground rises over the box within its length: a path into a hill or an embankment, which takes a
-   * portal.
+   * on top. `points` start at the mouth and run into the tunnel. 'portal' (nothing built) where the
+   * ground rises over the box within its length: a path into a hill or an embankment. 'none'
+   * (nothing at all) where the box would stand on a carriageway or a railway of `over` (a mouth on
+   * the road: the way just goes under it), or the mouth is in or at a mapped building of `sites`, or
+   * the box runs into one (the entrance pavilion OSM has, or a building the underpass opens into).
    */
-  const buildCanopy = (points: LonLat[], half: number): boolean => {
+  const buildCanopy = (points: LonLat[], half: number, over: Over[], sites: () => Site[]): 'built' | 'portal' | 'none' => {
     const pe = points.map(([lon, lat]) => enu(lon, lat));
     let total = 0;
     for (let i = 1; i < pe.length; i++) total += Math.hypot(pe[i][0] - pe[i - 1][0], pe[i][1] - pe[i - 1][1]);
-    if (total < 1) return false;
+    if (total < 1) return 'portal';
     // the box's axis: from the mouth toward the point CANOPY.LENGTH along the way (straight)
     const len = Math.min(CANOPY.LENGTH, total);
     let [ex, ez] = pe[1], walked = 0;
@@ -1352,9 +1371,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     const [x0, z0] = pe[0];
     const tl = Math.hypot(ex - x0, ez - z0);
-    if (tl < 1) return false;
+    if (tl < 1) return 'portal';
     const tx = (ex - x0) / tl, tz = (ez - z0) / tl, lx = -tz, lz = tx;
     const wi = Math.max(half + CANOPY.CLEARANCE, CANOPY.MIN_WIDTH / 2), wo = wi + 0.15;
+    // the roof's footprint, a point a metre or so (and its edges, its middle line)
+    const ue = wo + CANOPY.EAVE, foot: [number, number][] = [];
+    for (let k = 0, n = Math.ceil(tl + 2 * CANOPY.EAVE); k <= n; k++) {
+      const sk = -CANOPY.EAVE + ((tl + 2 * CANOPY.EAVE) * k) / n;
+      for (const u of [-ue, 0, ue]) foot.push([x0 + tx * sk + lx * u, z0 + tz * sk + lz * u]);
+    }
+    if (over.some((r) => !r.path && foot.some((q) => segDist(q, r.a, r.b) < r.half))) return 'none';
+    const mouth: [number, number] = [x0, z0];
+    for (const site of sites()) {
+      if (Math.abs(site.cx - x0) > site.reach + CANOPY.LENGTH + ue || Math.abs(site.cz - z0) > site.reach + CANOPY.LENGTH + ue) continue;
+      if (inRing(mouth, site.ring) || site.ring.some((a, i) => segDist(mouth, a, site.ring[(i + 1) % site.ring.length]) < CANOPY.AT_BUILDING_M)) return 'none';
+      if (foot.some((q) => inRing(q, site.ring))) return 'none';
+    }
     const heightAt = (x: number, z: number): number => {
       const ll = enuToLatLon(center, x, -z, 0);
       return sampleHeight(ll.lon, ll.lat);
@@ -1362,9 +1394,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const corners = [[0, -wo], [0, wo], [tl, -wo], [tl, wo]].map(([s, u]) => heightAt(x0 + tx * s + lx * u, z0 + tz * s + lz * u));
     const ground0 = Math.max(heightAt(x0, z0), 0);
     // a hill or an embankment over the way: a tunnel proper
-    if (Math.max(...corners) > ground0 + CANOPY.HEIGHT) return false;
+    if (Math.max(...corners) > ground0 + CANOPY.HEIGHT) return 'portal';
     const floor = Math.max(ground0, ...corners) + LINE_BIAS * biasScale;
-    const foot = floor - Math.min(...corners) + CANOPY.FOOT;
+    const below = floor - Math.min(...corners) + CANOPY.FOOT;
     /** a point `s` along the box, `u` to its left, `y` over the floor */
     const p = (s: number, u: number, y: number): number[] => [x0 + tx * s + lx * u, floor + y, z0 + tz * s + lz * u];
     const T = [tx, 0, tz], L = [lx, 0, lz], UP = [0, 1, 0];
@@ -1380,17 +1412,19 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     };
     const H = CANOPY.HEIGHT, top = H - CANOPY.LINTEL, r = CANOPY.RECESS;
     // the side walls, the back wall and the lintel over the opening
-    box(0, tl, -wo, -wi, -foot, H, CANOPY_WALL, false);
-    box(0, tl, wi, wo, -foot, H, CANOPY_WALL, false);
-    box(tl - 0.15, tl, -wi, wi, -foot, H, CANOPY_WALL, false);
+    box(0, tl, -wo, -wi, -below, H, CANOPY_WALL, false);
+    box(0, tl, wi, wo, -below, H, CANOPY_WALL, false);
+    box(tl - 0.15, tl, -wi, wi, -below, H, CANOPY_WALL, false);
     box(0, r, -wi, wi, top, H, CANOPY_WALL);
     // the opening: the dark of the stairs going down, a little way in
-    quad(p(r, -wi, -foot), p(r, wi, -foot), p(r, wi, top), p(r, -wi, top), neg(T), TUNNEL_DARK);
+    quad(p(r, -wi, -below), p(r, wi, -below), p(r, wi, top), p(r, -wi, top), neg(T), TUNNEL_DARK);
     // the roof slab, its eaves past the walls
     const e = CANOPY.EAVE;
     box(-e, tl + e, -wo - e, wo + e, H, H + CANOPY.ROOF, CANOPY_ROOF);
-    return true;
+    return 'built';
   };
+  /** a building's outer ring in ENU metres, its centre and the radius about it, for buildCanopy */
+  interface Site { ring: [number, number][]; cx: number; cz: number; reach: number }
 
   /**
    * A tunnel's mouth: a dark arched opening at the road, framed by a tube of the ground's colour
@@ -1505,6 +1539,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const b = tileBounds(tile);
     const inTile = ([lon, lat]: LonLat): boolean => lon >= b.west && lon < b.east && lat >= b.south && lat < b.north;
     let over: Over[] | undefined;
+    let sites: Site[] | undefined;
+    const siteList = (): Site[] => (sites ??= opts.data.buildings.flatMap((bd) => {
+      const ring = bd.rings[0]?.map(([lon, lat]) => enu(lon, lat));
+      if (!ring || ring.length < 3) return [];
+      let cx = 0, cz = 0;
+      for (const [x, z] of ring) { cx += x; cz += z; }
+      cx /= ring.length; cz /= ring.length;
+      return [{ ring, cx, cz, reach: Math.max(...ring.map(([x, z]) => Math.hypot(x - cx, z - cz))) }];
+    }));
     for (const l of tunnels) {
       const style = classifyLine(l.tags);
       if (!style) continue;
@@ -1516,13 +1559,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const rs = classifyLine(r.tags);
         if (!rs) return [];
         const pts = r.points.map(([lon, lat]) => enu(lon, lat));
-        return pts.slice(1).map((b, i) => ({ a: pts[i], b, half: rs.width / 2 }));
+        return pts.slice(1).map((b, i) => ({ a: pts[i], b, half: rs.width / 2, path: !!rs.path }));
       });
       // a footway's underpass: a canopy over the stairs, unless a hill or an embankment covers it
+      // (a portal), or the mouth is on a road or at a mapped building (nothing)
       const canopy = CANOPY.KINDS.has(l.tags.highway ?? '');
-      if (atFirst && !(canopy && buildCanopy(l.points, style.width / 2))) buildPortal(l.points, style.width / 2, over);
-      const back = [...l.points].reverse();
-      if (atLast && !(canopy && buildCanopy(back, style.width / 2))) buildPortal(back, style.width / 2, over);
+      const mouth = (pts: LonLat[]): void => {
+        const c = canopy ? buildCanopy(pts, style.width / 2, over!, siteList) : 'portal';
+        if (c === 'portal') buildPortal(pts, style.width / 2, over!);
+      };
+      if (atFirst) mouth(l.points);
+      if (atLast) mouth([...l.points].reverse());
     }
   };
 

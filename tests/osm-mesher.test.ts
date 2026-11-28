@@ -508,6 +508,33 @@ describe('tunnels', () => {
       }
     });
 
+    it('none on the carriageway: a mouth on a road just goes under it', () => {
+      const dLat = (b.north - b.south) * 0.1;
+      // a 4-lane road along the western mouth
+      const road = { points: [[lonA, lat - dLat], [lonA, lat + dLat]] as [number, number][], tags: { highway: 'secondary', lanes: '4', lit: 'no' } };
+      const m = mesh(data([...underpass('footway'), road]), flat);
+      const xa = xOf(lonA);
+      let near = 0, far = 0;
+      for (let i = 0; i < m.roads.vertexCount; i++) {
+        if (m.roads.ramps[i] !== CANOPY_ROOF) continue;
+        if (Math.abs(m.roads.vertices[i * 6] - xa) < 12) near++; else far++;
+      }
+      expect(near).toBe(0);
+      expect(far).toBeGreaterThan(0);
+      expect(Array.from(m.roads.ramps).filter((r) => r === DARK).length).toBeGreaterThan(0);
+    });
+
+    it('none at a mapped pavilion: the building is the way in', () => {
+      const d = 4 / 111_320;
+      const pavilion: OsmTileData['buildings'] = [{ rings: [[[lonA - 2 * d, lat - d], [lonA, lat - d], [lonA, lat + d], [lonA - 2 * d, lat + d], [lonA - 2 * d, lat - d]]], tags: { building: 'yes' } }];
+      const m = mesh({ ...data(underpass('steps')), buildings: pavilion }, flat);
+      const xa = xOf(lonA);
+      for (let i = 0; i < m.roads.vertexCount; i++) {
+        if (m.roads.ramps[i] === CANOPY_ROOF || m.roads.ramps[i] === DARK) expect(Math.abs(m.roads.vertices[i * 6] - xa)).toBeGreaterThan(12);
+      }
+      expect(Array.from(m.roads.ramps).some((r) => r === CANOPY_ROOF)).toBe(true);
+    });
+
     it('a footway into a hill keeps its portal', () => {
       // a 30 m hill over the middle of the way, rising steeply a metre past the western mouth
       const hill = (lon: number) => (lon > lonA + 0.00002 && lon < lonA + 0.00038 ? 130 : 100);
