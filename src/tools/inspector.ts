@@ -1,12 +1,12 @@
 /**
  * Dev tool (inspector.html): one terrain tile from the source DEM to the rendered TIN.
- * Uses the game's own pipeline — fetchTerrariumPng → loadTileDem(gridForZoom) →
+ * Uses the game's own pipeline — demTileElev → loadTileDem(gridForZoom) →
  * buildTerrainTin(borders) — so what you see here is what the sim meshes.
  */
 import { gridForZoom, MAX_Z, MIN_Z } from '../world/chunks';
-import { decodeTerrarium, gridLatLon, tileCenter, tileForLatLon, tileSizeMeters, type Tile } from '../world/geodesy';
+import { gridLatLon, tileCenter, tileForLatLon, tileSizeMeters, type Tile } from '../world/geodesy';
 import { PRESETS, SOURCE } from './presets';
-import { loadTileDem, fetchTerrariumPng, type TileBorders } from '../world/terrain-source';
+import { loadTileDem, demTileElev, type TileBorders } from '../world/terrain-source';
 import { beltStepForZoom, buildTerrainTin, EPS_START, isSeaFace, type TerrainTin, type TinDebug } from '../world/terrain-tin';
 import { parseMapLink } from '../ui/map-links';
 import { isMaterial, LAND_PALETTE, nearestLand, rgbOf } from '../engine/palette';
@@ -72,21 +72,14 @@ const pinUV = (): [number, number] | null => {
   return u >= 0 && v >= 0 && u <= grid && v <= grid ? [u, v] : null;
 };
 
-async function decodeDem(png: ArrayBuffer): Promise<Dem> {
-  const bmp = await createImageBitmap(new Blob([png], { type: 'image/png' }));
-  const c = new OffscreenCanvas(bmp.width, bmp.height);
-  const ctx = c.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(bmp, 0, 0);
-  const { data, width, height } = ctx.getImageData(0, 0, bmp.width, bmp.height);
-  bmp.close();
-  const elev = new Float32Array(width * height);
+function demOf(elev: Float32Array): Dem {
+  const size = Math.round(Math.sqrt(elev.length));
   let min = Infinity, max = -Infinity;
-  for (let k = 0; k < elev.length; k++) {
-    elev[k] = decodeTerrarium(data[k * 4], data[k * 4 + 1], data[k * 4 + 2]);
-    min = Math.min(min, elev[k]);
-    max = Math.max(max, elev[k]);
+  for (const e of elev) {
+    min = Math.min(min, e);
+    max = Math.max(max, e);
   }
-  return { w: width, h: height, elev, min, max };
+  return { w: size, h: size, elev, min, max };
 }
 
 /** DEM bilinear at lattice coords (same pixel mapping as sampleDem, clamped to the tile) */
@@ -736,11 +729,11 @@ async function loadTile(t: Tile): Promise<void> {
   $<HTMLInputElement>('z').value = String(t.z);
   $('tileInfo').textContent = `тайл ${t.z}/${t.x}/${t.y} · ${(tileSizeMeters(t) / 1000).toFixed(2)} км · загрузка…`;
   try {
-    const png = await fetchTerrariumPng(t);
+    const elev = await demTileElev(t);
     if (tile !== t) return;
     applyGameDefaults(false);
     grid = num('grid') ?? gridForZoom(t.z);
-    dem = await decodeDem(png);
+    dem = demOf(elev);
     const lt = await loadTileDem(t, grid);
     lattice = lt.heights;
     borders = lt.borders;

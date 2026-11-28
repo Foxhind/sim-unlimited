@@ -2,7 +2,7 @@ import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE } from '../engine/font';
 import { VectorRenderer } from '../engine/vector';
 import { RAMP, rampIndex } from '../engine/palette';
 import { tileForLatLon, type LatLon, type Tile } from '../world/geodesy';
-import { decodePngToSampler, fetchTerrariumPng, type HeightSampler } from '../world/terrain-source';
+import { demSampler, type HeightSampler } from '../world/terrain-source';
 import {
   featureName, KIND_PRIORITY, mapLevelForSpan, MapFeatureSource, type MapBox, type MapFeature, type MapLevel,
 } from '../world/map-features';
@@ -133,8 +133,7 @@ export class Minimap {
     if (this.samplers.has(key) || this.pending.has(key)) return;
     this.pending.add(key);
     try {
-      const png = await fetchTerrariumPng(t);
-      const sampler = await decodePngToSampler(png, t);
+      const sampler = await demSampler(t);
       this.samplers.set(key, sampler);
       this.dataVersion++;
       if (this.samplers.size > MAX_SAMPLERS) {

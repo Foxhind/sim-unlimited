@@ -1,11 +1,11 @@
 import { tileForLatLon, type Tile } from './geodesy';
-import { decodePngToSampler, fetchTerrariumPng, type HeightSampler } from './terrain-source';
+import { demSampler, type HeightSampler } from './terrain-source';
 
 const MAX_TILES = 48;
 const RETRY_MS = 10000;
 
 /**
- * Coarse terrain height anywhere, from Terrarium tiles loaded on demand (z12: ~25 m cells).
+ * Coarse terrain height anywhere, from DEM tiles loaded on demand (z11 at 512 px: ~38 m cells at the equator).
  * The ground probe only knows the few kilometres around the aircraft; the autopilot needs the
  * runway threshold and the terrain ahead from much further out. Undefined until a tile arrives.
  */
@@ -15,8 +15,8 @@ export class FarElevation {
   private readonly failedAt = new Map<string, number>();
 
   constructor(
-    private readonly zoom = 12,
-    private readonly load: (t: Tile) => Promise<HeightSampler> = async (t) => decodePngToSampler(await fetchTerrariumPng(t), t),
+    private readonly zoom = 11,
+    private readonly load: (t: Tile) => Promise<HeightSampler> = demSampler,
     private readonly clock: () => number = () => Date.now(),
   ) {}
 

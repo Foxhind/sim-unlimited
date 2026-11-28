@@ -1,7 +1,7 @@
 import { RetryableError } from '../engine/queue';
 import { buildFarOsm, FAR_OSM_SCHEMA, openFreeMapTemplate } from '../world/far-osm';
 import { tileKey, type Tile } from '../world/geodesy';
-import { decodePngToSampler, fetchTerrariumPng } from '../world/terrain-source';
+import { demSampler } from '../world/terrain-source';
 import { getCachedMesh, putCachedMesh } from '../world/tile-cache';
 
 /**
@@ -61,8 +61,7 @@ ctx.onmessage = async (e: MessageEvent<FarOsmRequest>) => {
     }
     const k = 2 ** (tile.z - DEM_Z);
     const demTile = { z: DEM_Z, x: Math.floor(tile.x / k), y: Math.floor(tile.y / k) };
-    const [mvt, png] = await Promise.all([fetchMvt(tile), fetchTerrariumPng(demTile)]);
-    const sample = await decodePngToSampler(png, demTile);
+    const [mvt, sample] = await Promise.all([fetchMvt(tile), demSampler(demTile)]);
     const data = buildFarOsm(mvt, tile, sample);
     const out = { dots: data.dots.slice().buffer, nightDots: data.nightDots.slice().buffer, roadLines: data.roadLines.slice().buffer };
     const empty = new ArrayBuffer(0);

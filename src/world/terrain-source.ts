@@ -1,24 +1,75 @@
 import { RetryableError } from '../engine/queue';
 import { decodeTerrarium, type Tile } from './geodesy';
 
-const PNG_CACHE = 'terrarium-v1';
+/**
+ * Elevation comes from Mapterhorn's planet layer (https://mapterhorn.com/data-access/): Terrarium
+ * in lossless WebP, 512 px, z0–z12 worldwide. Only the planet zooms are read; a tile above
+ * DEM_MAX_Z takes its part of the z12 ancestor (the higher-zoom regional archives are not used).
+ * AWS Terrain Tiles (Terrarium PNG, 256 px) stand in when a Mapterhorn tile cannot be had for
+ * good (missing or unreachable); a temporary refusal (429, 5xx) stays retryable.
+ */
+export const DEM_MAX_Z = 12;
+export const MAPTERHORN_URL = (t: Tile) => `https://tiles.mapterhorn.com/${t.z}/${t.x}/${t.y}.webp`;
 export const TERRARIUM_URL = (t: Tile) =>
   `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${t.z}/${t.x}/${t.y}.png`;
 
-/** PNG tiles live in the Cache API; raw responses are immutable DEM data. */
-export async function fetchTerrariumPng(t: Tile): Promise<ArrayBuffer> {
-  const url = TERRARIUM_URL(t);
-  const cache = await caches.open(PNG_CACHE);
+const MAPTERHORN_CACHE = 'mapterhorn-planet-v1';
+const PNG_CACHE = 'terrarium-v1';
+
+/** raw tiles live in the Cache API; responses are immutable DEM data */
+async function fetchCached(url: string, cacheName: string, type: string, what: string): Promise<ArrayBuffer> {
+  const cache = await caches.open(cacheName);
   const hit = await cache.match(url);
   if (hit) return hit.arrayBuffer();
   const res = await fetch(url);
-  if (res.status === 429 || res.status === 504 || res.status === 503) {
-    throw new RetryableError(0, `terrarium ${res.status}`);
+  if (res.status === 429 || res.status === 504 || res.status === 503 || res.status === 502) {
+    throw new RetryableError(0, `${what} ${res.status}`);
   }
-  if (!res.ok) throw new Error(`terrarium fetch failed: ${res.status}`);
+  if (!res.ok) throw new Error(`${what} fetch failed: ${res.status}`);
   const buf = await res.arrayBuffer();
-  await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': 'image/png' } }));
+  await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': type } }));
   return buf;
+}
+
+/** one encoded DEM tile, z ≤ DEM_MAX_Z: Mapterhorn, else AWS Terrarium */
+async function fetchDemImage(t: Tile): Promise<Blob> {
+  if (t.z > DEM_MAX_Z) throw new Error(`DEM tile above z${DEM_MAX_Z}: ${t.z}`);
+  try {
+    return new Blob([await fetchCached(MAPTERHORN_URL(t), MAPTERHORN_CACHE, 'image/webp', 'mapterhorn')], { type: 'image/webp' });
+  } catch (err) {
+    if (err instanceof RetryableError) throw err;
+    return new Blob([await fetchCached(TERRARIUM_URL(t), PNG_CACHE, 'image/png', 'terrarium')], { type: 'image/png' });
+  }
+}
+
+async function decodeElev(img: Blob): Promise<Float32Array> {
+  const bitmap = await createImageBitmap(img, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('2d context unavailable');
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  if (width !== height) throw new Error('DEM tile is not square');
+  const elev = new Float32Array(width * height);
+  for (let k = 0; k < elev.length; k++) elev[k] = decodeTerrarium(data[k * 4], data[k * 4 + 1], data[k * 4 + 2]);
+  return elev;
+}
+
+/**
+ * The part of an ancestor's square raster that covers `t`, `t` being `dz` zooms below it: the
+ * pixels themselves, not resampled (a 512 px z12 tile gives a z14 tile 128 px). Neighbouring
+ * descendants get adjacent pixel blocks of the same raster, so their seams match.
+ */
+export function cropDem(elev: Float32Array, t: Tile, dz: number): Float32Array {
+  const size = Math.round(Math.sqrt(elev.length));
+  const k = 2 ** dz;
+  const side = size / k;
+  if (!Number.isInteger(side) || side < 1) throw new Error(`DEM tile of ${size} px cannot be split ${k} ways`);
+  const x0 = (t.x % k) * side, y0 = (t.y % k) * side;
+  const out = new Float32Array(side * side);
+  for (let y = 0; y < side; y++) out.set(elev.subarray((y0 + y) * size + x0, (y0 + y) * size + x0 + side), y * side);
+  return out;
 }
 
 /**
@@ -123,30 +174,23 @@ export function sampleDem(dem: PaddedDem, grid: number): { heights: Float32Array
   return { heights, borders };
 }
 
-async function decodePngElev(png: ArrayBuffer): Promise<Float32Array> {
-  const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('2d context unavailable in worker');
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  if (width !== height) throw new Error('DEM tile is not square');
-  const elev = new Float32Array(width * height);
-  for (let k = 0; k < elev.length; k++) elev[k] = decodeTerrarium(data[k * 4], data[k * 4 + 1], data[k * 4 + 2]);
-  return elev;
-}
-
 /** decoded DEM tiles, most recent last: a tile is read again as the neighbour of up to eight others */
 const ELEV_CACHE_MAX = 48;
 const elevCache = new Map<string, Promise<Float32Array>>();
 
-function tileElev(t: Tile): Promise<Float32Array> {
+/**
+ * Decoded heights of a tile (square, row-major from the north-west), any zoom: above DEM_MAX_Z,
+ * the tile's part of its DEM_MAX_Z ancestor.
+ */
+export function demTileElev(t: Tile): Promise<Float32Array> {
   const key = `${t.z}/${t.x}/${t.y}`;
   let hit = elevCache.get(key);
   if (hit) elevCache.delete(key);
   else {
-    hit = fetchTerrariumPng(t).then(decodePngElev);
+    const dz = t.z - DEM_MAX_Z;
+    hit = dz > 0
+      ? demTileElev({ z: DEM_MAX_Z, x: t.x >> dz, y: t.y >> dz }).then((elev) => cropDem(elev, t, dz))
+      : fetchDemImage(t).then(decodeElev);
     hit.catch(() => elevCache.delete(key));
   }
   elevCache.set(key, hit);
@@ -186,9 +230,9 @@ async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32A
   const around = await Promise.all(
     Array.from({ length: 9 }, (_, k) => {
       const t = { z: tile.z, x: (tile.x + (k % 3) - 1 + n) % n, y: tile.y + Math.floor(k / 3) - 1 };
-      if (k === 4) return tileElev(t);
+      if (k === 4) return demTileElev(t);
       if (t.y < 0 || t.y >= n) return null;
-      return tileElev(t).catch((err) => {
+      return demTileElev(t).catch((err) => {
         if (err instanceof RetryableError) throw err;
         return null;
       });
@@ -199,7 +243,7 @@ async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32A
 }
 
 /**
- * DEM heights at lon/lat points, bilinear over the Terrarium tiles of zoom `z` (pixel centres).
+ * DEM heights at lon/lat points, bilinear over the DEM tiles of zoom `z` (pixel centres).
  * A point depends only on itself and `z`, never on which tile asks: every tile that fits the same
  * aerodrome pad gets the same numbers. NaN where a tile does not exist; a temporarily unavailable
  * one fails as retryable.
@@ -220,7 +264,7 @@ export async function demHeights(points: ReadonlyArray<readonly [number, number]
     g.idx.push(k);
   });
   for (const { t, idx } of byTile.values()) {
-    const elev = await tileElev(t).catch((err) => {
+    const elev = await demTileElev(t).catch((err) => {
       if (err instanceof RetryableError) throw err;
       return null;
     });
@@ -239,27 +283,18 @@ export async function demHeights(points: ReadonlyArray<readonly [number, number]
 export type HeightSampler = (lon: number, lat: number) => number;
 
 /** Bilinear DEM sampler over a tile's Mercator extent, for draping OSM geometry. */
-export async function decodePngToSampler(png: ArrayBuffer, tile: Tile): Promise<HeightSampler> {
-  const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('2d context unavailable in worker');
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+export async function demSampler(tile: Tile): Promise<HeightSampler> {
+  const data = await demTileElev(tile);
+  const size = Math.round(Math.sqrt(data.length));
   const n = 2 ** tile.z;
-  const elev = (x: number, y: number): number => {
-    const cx = Math.max(0, Math.min(width - 1, x));
-    const cy = Math.max(0, Math.min(height - 1, y));
-    const o = (cy * width + cx) * 4;
-    return decodeTerrarium(data[o], data[o + 1], data[o + 2]);
-  };
+  const elev = (x: number, y: number): number =>
+    data[Math.max(0, Math.min(size - 1, y)) * size + Math.max(0, Math.min(size - 1, x))];
   return (lon, lat) => {
     const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
     const sinLat = Math.sin((clamped * Math.PI) / 180);
     const merc = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI);
-    const fx = (((lon + 180) / 360) * n - tile.x) * (width - 1);
-    const fy = (merc * n - tile.y) * (height - 1);
+    const fx = (((lon + 180) / 360) * n - tile.x) * (size - 1);
+    const fy = (merc * n - tile.y) * (size - 1);
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);
     const tx = fx - x0;
