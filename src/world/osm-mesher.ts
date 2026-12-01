@@ -1853,7 +1853,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         return Math.hypot(x - o.a[0] - dx * t, z - o.a[1] - dz * t) < o.reach;
       });
       let cur: Raw[] = [];
-      const flush = (): void => {
+      /** whether the run under way starts where the tile's edge cuts the way */
+      let cutFrom = false;
+      const flush = (cutTo = false): void => {
         if (cur.length >= 2) {
           const raw = cur;
           const stations = raw.map((p, i): DeckStation => {
@@ -1871,7 +1873,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           });
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);
           runs.push({
-            stations, bridge, blocked, level: levelDeck(w.line), groundAt,
+            stations, bridge, blocked, level: levelDeck(w.line), groundAt, layer: roadLayer(w.line.tags), cut: [cutFrom, cutTo],
             earth: groundColourAt(ll.lon, ll.lat),
             // a path's ramp or steps to a footbridge: built like it, on walls
             ...(path ? { solid: !isBridge(w.line.tags), cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
@@ -1901,10 +1903,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const from = at(t0);
         // more than two stretches meet at this vertex: each a run of its own, ended at the node
         if (t0 > 0 || (from.edges?.legs ?? 0) > 2) flush();
-        if (!cur.length) cur.push(from);
+        if (!cur.length) { cur.push(from); cutFrom = t0 > 0; }
         const to = at(t1);
         cur.push(to);
-        if (t1 < 1 || (to.edges?.legs ?? 0) > 2) flush();
+        if (t1 < 1 || (to.edges?.legs ?? 0) > 2) flush(t1 < 1);
       }
       flush();
     }

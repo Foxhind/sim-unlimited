@@ -7,7 +7,7 @@
  */
 import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
-import { EARTH_R, tileCenter, tileSizeMeters, type Tile } from './geodesy';
+import { EARTH_R, tileBounds, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { COVER_RANK, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
@@ -557,7 +557,8 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const levels = buildRoadLevels(data.lines, data.areas, ([lon, lat]) => [(lon - c.lon) * kx, -(lat - c.lat) * ky], { height: heightAt });
   const lift = Float64Array.from(net.samples, (s) => levels.liftAt(net.ways[s.way].line, s.d));
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
-  straightBridges(net, z, lift);
+  const b = tileBounds(tile);
+  straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north);
   return { net, z, dem, over: bridgeCrossings(net, data.lines), lift };
 }
 
@@ -566,11 +567,27 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
  * start to the last's end): the upper hull of its heights along it, never lower than they were, at
  * its ends where they were (its approaches meet it). Its height followed the relief under it, a
  * river's banks smoothed into its water: Westminster Bridge sagged 3 m from the west bank to its
- * middle, under the Thames as drawn. `lift` takes what the deck rises by.
+ * middle, under the Thames as drawn. Bridges side by side (BRIDGE_SIDE_M) are one deck, the hull
+ * of all their heights along the longest of them: Waterloo Bridge's pavements stood 5 m over its
+ * carriageways, each straightened on its own. Where one crosses the tile's edge (`inTile`) it is
+ * straight up to a band round the crossing whose heights the neighbour tile finds alike
+ * (BRIDGE_REACH_M): the two tiles' decks meet there. `lift` takes what the deck rises by.
  */
 /** a bridge's deck sagging less than this under the straight line between what holds it highest is left as it is, m */
 export const BRIDGE_SAG_M = 0.5;
-export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array): void {
+/**
+ * bridges of one kind and layer side by side, most of one within this of the other, are one deck
+ * with one profile (a bridge's carriageways, cycleways and pavements, each mapped as its own way:
+ * Waterloo Bridge), m
+ */
+export const BRIDGE_SIDE_M = 10;
+/**
+ * where a bridge crosses its tile's edge its height is the upper hull of its heights within this
+ * along it: what the neighbour tile sees of it too (OSM reaches ROAD_WINDOW_M and more past a
+ * tile's edge), so the two decks meet there, m
+ */
+export const BRIDGE_REACH_M = 80;
+export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean): void {
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
   const kind = (w: RoadNet['ways'][number]) => `${w.line.tags.railway ? 'r' : 'h'}|${w.line.tags.layer ?? ''}`;
   const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2;
@@ -590,6 +607,14 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const o = here[0] === k ? here[1] : here[0];
     return o !== k && kind(net.ways[o]) === kind(net.ways[k]) ? o : undefined;
   };
+  if (!net.samples.length) return;
+  // metres in a plane round the first sample
+  const lat0 = net.samples[0].lat, lon0 = net.samples[0].lon;
+  const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((lat0 * Math.PI) / 180);
+  const xy = (i: number): [number, number] => [(net.samples[i].lon - lon0) * kx, (net.samples[i].lat - lat0) * ky];
+  /** a bridge mapped as ways end to end: its samples in order along it (a joint's once), its ways */
+  interface Chain { idx: number[]; ways: number[]; kind: string; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
+  const chains: Chain[] = [];
   const done = new Set<number>();
   net.ways.forEach((w0, k0) => {
     if (!deck(w0) || done.has(k0)) return;
@@ -604,63 +629,165 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
       from = key(pts[0]) === key(from) ? pts[pts.length - 1] : pts[0];
       start = o;
     }
-    // its samples in order along it, metres from its start
-    const idx: number[] = [], at: number[] = [];
-    let cur: number | undefined = start, node = from, off = 0;
+    const idx: number[] = [], ways: number[] = [];
+    let cur: number | undefined = start, node = from;
     while (cur !== undefined && !done.has(cur)) {
       done.add(cur);
+      ways.push(cur);
       const w = net.ways[cur], rev = key(w.line.points[0]) !== key(node);
-      const len = net.samples[w.first + w.count - 1].d;
       for (let n = 0; n < w.count; n++) {
-        const i = rev ? w.first + w.count - 1 - n : w.first + n;
         if (idx.length && n === 0) continue; // the joint: the way before has it
-        idx.push(i);
-        at.push(off + (rev ? len - net.samples[i].d : net.samples[i].d));
+        idx.push(rev ? w.first + w.count - 1 - n : w.first + n);
       }
-      off += len;
       node = rev ? w.line.points[0] : w.line.points[w.line.points.length - 1];
       cur = onFrom(cur, node);
     }
-    if (idx.length < 3) return;
-    // the upper hull of its heights
-    const hd: number[] = [], hh: number[] = [];
-    for (let n = 0; n < idx.length; n++) {
-      const d = at[n], hz = z[idx[n]];
-      if (hd.length && d - hd[hd.length - 1] < 1e-6) { hh[hh.length - 1] = Math.max(hh[hh.length - 1], hz); continue; }
-      while (hd.length >= 2 && (hh[hh.length - 1] - hh[hh.length - 2]) * (d - hd[hd.length - 2]) <= (hz - hh[hh.length - 2]) * (hd[hd.length - 1] - hd[hd.length - 2])) {
-        hd.pop();
-        hh.pop();
-      }
-      hd.push(d);
-      hh.push(hz);
+    const pts = idx.map(xy), cum = [0];
+    for (let n = 1; n < pts.length; n++) cum.push(cum[n - 1] + Math.hypot(pts[n][0] - pts[n - 1][0], pts[n][1] - pts[n - 1][1]));
+    const box: Chain['box'] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of pts) box.splice(0, 4, Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y));
+    chains.push({ idx, ways, kind: kind(w0), pts, cum, box });
+  });
+  /** where point p lies along chain c: metres along it (past its ends along its end stretches) and off it */
+  const project = (c: Chain, p: [number, number]): { s: number; e: number } => {
+    let best = { s: 0, e: Infinity };
+    const last = c.pts.length - 2;
+    for (let n = 0; n <= last; n++) {
+      const a = c.pts[n], b = c.pts[n + 1], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+      if (l2 < 1e-12) continue;
+      let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+      t = Math.min(n === last ? Infinity : 1, Math.max(n === 0 ? -Infinity : 0, t));
+      const e = Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dy * t);
+      if (e < best.e) best = { s: c.cum[n] + t * Math.sqrt(l2), e };
     }
-    const hullAt = (d: number): number => {
-      let j = 0;
-      while (j + 2 < hd.length && hd[j + 1] < d) j++;
-      const t = hd[j + 1] > hd[j] ? Math.max(0, Math.min(1, (d - hd[j]) / (hd[j + 1] - hd[j]))) : 0;
-      return hh[j] + (hh[j + 1] - hh[j]) * t;
+    return best;
+  };
+  // the chains of one bridge side by side (its carriageways, cycleways and pavements, each mapped as
+  // ways of its own; a carriageway's forks): one deck, one profile
+  const parent = chains.map((_, n) => n);
+  const root = (n: number): number => (parent[n] === n ? n : (parent[n] = root(parent[n])));
+  /** whether most of chain b lies beside chain a */
+  const beside = (a: Chain, b: Chain): boolean => {
+    let near = 0;
+    for (const p of b.pts) {
+      const { s, e } = project(a, p);
+      if (e <= BRIDGE_SIDE_M && s >= -BRIDGE_SIDE_M && s <= a.cum[a.cum.length - 1] + BRIDGE_SIDE_M) near++;
+    }
+    return near >= b.pts.length / 2;
+  };
+  for (let m = 0; m < chains.length; m++) {
+    for (let n = m + 1; n < chains.length; n++) {
+      const a = chains[m], b = chains[n];
+      if (a.kind !== b.kind || root(m) === root(n)) continue;
+      if (a.box[0] > b.box[2] + BRIDGE_SIDE_M || b.box[0] > a.box[2] + BRIDGE_SIDE_M || a.box[1] > b.box[3] + BRIDGE_SIDE_M || b.box[1] > a.box[3] + BRIDGE_SIDE_M) continue;
+      if (beside(a, b) || beside(b, a)) parent[root(n)] = root(m);
+    }
+  }
+  const groups = new Map<number, Chain[]>();
+  chains.forEach((c, n) => {
+    const g = groups.get(root(n));
+    if (g) g.push(c);
+    else groups.set(root(n), [c]);
+  });
+  for (const group of groups.values()) {
+    // along its longest chain
+    const main = group.reduce((a, b) => (b.cum[b.cum.length - 1] > a.cum[a.cum.length - 1] ? b : a));
+    if (main.pts.length < 2) continue;
+    const samples: number[] = [];
+    for (const c of group) for (const k of c.ways) for (let i = net.ways[k].first; i < net.ways[k].first + net.ways[k].count; i++) samples.push(i);
+    if (samples.length < 3) continue;
+    const along = new Map<number, number>();
+    for (const i of samples) along.set(i, project(main, xy(i)).s);
+    // its heights in order along it
+    const order = [...samples].sort((a, b) => along.get(a)! - along.get(b)!);
+    const sd = order.map((i) => along.get(i)!), sz = order.map((i) => z[i]);
+    /** the upper hull of points (d, h) in order of d, evaluated along d */
+    const hullOf = (pd: number[], ph: number[]): ((d: number) => number) => {
+      const hd: number[] = [], hh: number[] = [];
+      for (let n = 0; n < pd.length; n++) {
+        const d = pd[n];
+        let hz = ph[n];
+        // at the place of the last: the higher of the two, the hull checked again under it
+        if (hd.length && d - hd[hd.length - 1] < 1e-6) {
+          hz = Math.max(hz, hh.pop()!);
+          hd.pop();
+        }
+        while (hd.length >= 2 && (hh[hh.length - 1] - hh[hh.length - 2]) * (d - hd[hd.length - 2]) <= (hz - hh[hh.length - 2]) * (hd[hd.length - 1] - hd[hd.length - 2])) {
+          hd.pop();
+          hh.pop();
+        }
+        hd.push(d);
+        hh.push(hz);
+      }
+      return (d) => {
+        if (hd.length < 2) return hh[0] ?? -Infinity;
+        let j = 0;
+        while (j + 2 < hd.length && hd[j + 1] < d) j++;
+        const t = hd[j + 1] > hd[j] ? Math.max(0, Math.min(1, (d - hd[j]) / (hd[j + 1] - hd[j]))) : 0;
+        return hh[j] + (hh[j + 1] - hh[j]) * t;
+      };
     };
-    // one that sags less than BRIDGE_SAG_M is straight enough as it is (where its cover meets its deck stays put)
-    if (!idx.some((i, n) => hullAt(at[n]) - z[i] > BRIDGE_SAG_M)) return;
+    // where it crosses the tile's edge: the neighbour tile builds it too, from OSM reaching only so
+    // far past that edge. There (a band round the crossings) its height is the upper hull of what
+    // lies within BRIDGE_REACH_M, which both tiles see alike; between the bands and its ends the
+    // upper hull of its heights there and the bands' ends
+    const crossed: number[] = [];
+    if (inTile) {
+      for (const c of group) {
+        for (const k of c.ways) {
+          const w = net.ways[k];
+          for (let i = w.first; i + 1 < w.first + w.count; i++) {
+            const a = net.samples[i], b = net.samples[i + 1];
+            if (inTile(a.lon, a.lat) !== inTile(b.lon, b.lat)) crossed.push((along.get(i)! + along.get(i + 1)!) / 2);
+          }
+        }
+      }
+    }
+    crossed.sort((a, b) => a - b);
+    const first = sd[0], last = sd[sd.length - 1];
+    const bands: [number, number][] = [];
+    for (const x of crossed) {
+      const lo = Math.max(first, x - BRIDGE_SIDE_M), hi = Math.min(last, x + BRIDGE_SIDE_M), b = bands[bands.length - 1];
+      if (b && lo <= b[1]) b[1] = Math.max(b[1], hi);
+      else bands.push([lo, hi]);
+    }
+    /** the upper hull of the heights within BRIDGE_REACH_M of d, at d */
+    const local = (d: number): number => {
+      let best = -Infinity, lo = 0;
+      while (lo < sd.length && sd[lo] < d - BRIDGE_REACH_M) lo++;
+      for (let i = lo; i < sd.length && sd[i] <= d; i++) {
+        if (d - sd[i] < 1e-6) best = Math.max(best, sz[i]);
+        for (let j = i + 1; j < sd.length && sd[j] <= d + BRIDGE_REACH_M; j++) {
+          if (sd[j] < d) continue;
+          if (sd[j] - sd[i] < 1e-6) best = Math.max(best, sz[i], sz[j]);
+          else best = Math.max(best, sz[i] + ((sz[j] - sz[i]) * (d - sd[i])) / (sd[j] - sd[i]));
+        }
+      }
+      return best;
+    };
+    const bandOf = (d: number) => bands.findIndex(([lo, hi]) => d >= lo - 1e-6 && d <= hi + 1e-6);
+    // the stretches between the bands and its ends, each its own hull from band to band
+    const edges = [first, ...bands.flat(), last];
+    const stretches: Array<{ lo: number; hi: number; at: (d: number) => number }> = [];
+    for (let n = 0; n + 1 < edges.length; n += 2) {
+      const lo = edges[n], hi = edges[n + 1];
+      const pd: number[] = [], ph: number[] = [];
+      if (n > 0) { pd.push(lo); ph.push(local(lo)); }
+      for (let m = 0; m < sd.length; m++) if (sd[m] > lo + (n > 0 ? 1e-6 : -1e-6) && sd[m] < hi - (n + 2 < edges.length ? 1e-6 : -1e-6)) { pd.push(sd[m]); ph.push(sz[m]); }
+      if (n + 2 < edges.length) { pd.push(hi); ph.push(local(hi)); }
+      stretches.push({ lo, hi, at: hullOf(pd, ph) });
+    }
+    const target = (d: number): number => (bandOf(d) >= 0 ? local(d) : (stretches.find((st) => d >= st.lo - 1e-6 && d <= st.hi + 1e-6) ?? stretches[0]).at(d));
+    // one that sags less than BRIDGE_SAG_M is straight enough as it is (where its cover meets its
+    // deck stays put); one that crosses the tile's edge is always straightened, as the neighbour does
+    if (!bands.length && !samples.some((i) => target(along.get(i)!) - z[i] > BRIDGE_SAG_M)) continue;
     // every sample of it (a joint's in both ways) up to the hull
-    const raise = (i: number, d: number) => {
-      const up = hullAt(d) - z[i];
+    for (const i of samples) {
+      const up = target(along.get(i)!) - z[i];
       if (up > 0) {
         z[i] += up;
         lift[i] += up;
       }
-    };
-    off = 0;
-    cur = start;
-    node = from;
-    const again = new Set<number>();
-    while (cur !== undefined && !again.has(cur)) {
-      again.add(cur);
-      const w = net.ways[cur], rev = key(w.line.points[0]) !== key(node), len = net.samples[w.first + w.count - 1].d;
-      for (let i = w.first; i < w.first + w.count; i++) raise(i, off + (rev ? len - net.samples[i].d : net.samples[i].d));
-      off += len;
-      node = rev ? w.line.points[0] : w.line.points[w.line.points.length - 1];
-      cur = onFrom(cur, node);
     }
-  });
+  }
 }

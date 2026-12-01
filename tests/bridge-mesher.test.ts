@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RAMP } from '../src/engine/palette';
-import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
+import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SHARED_DECK, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
 
 const GROUND = 100;
 const EARTH = 12345;
@@ -72,6 +72,27 @@ describe('bridge bodies and embankments', () => {
     const over = points(buildDecks([run(106, true), { ...shift(run(106, true), 4), stations: shift(run(106, true), 4).stations.map((s) => ({ ...s, y: 116 })) }]));
     expect(over.filter((v) => near(v.y, 116 + PARAPET_M)).length).toBeGreaterThan(0);
     expect(over.filter((v) => near(v.y, 106 + PARAPET_M)).length).toBeGreaterThan(0);
+  });
+
+  it('the gap to a deck of its layer beside it decked over, under the ribbons; none to one of another layer', () => {
+    const shift = (r: DeckRun, dz: number): DeckRun => ({ ...r, stations: r.stations.map((s) => ({ ...s, z: s.z + dz })) });
+    // a carriageway and a pavement 3 m apart (5 m half widths: z -5..5 and 8..18)
+    const gap = (m: { vertices: Float32Array; ramps: Uint32Array }) => points(m).filter((v) => v.z > 5 - 1e-3 && v.z < 8 + 1e-3 && near(v.y, 106 - 0.03));
+    const filled = gap(buildDecks([{ ...run(106, true), layer: 2 }, { ...shift(run(106, true), 13), layer: 2 }]));
+    // edge to edge all along: its corners on both edges, from one end to the other
+    expect(filled.length).toBeGreaterThan(0);
+    expect(new Set(filled.map((v) => Math.round(v.z * 100) / 100))).toEqual(new Set([5, 8]));
+    expect(Math.min(...filled.map((v) => v.x))).toBeCloseTo(0, 3);
+    expect(Math.max(...filled.map((v) => v.x))).toBeCloseTo(90, 3);
+    // a deck of another layer beside it: no deck over the gap, a parapet on each edge of it
+    const apart = buildDecks([{ ...run(106, true), layer: 1 }, { ...shift(run(106, true), 13), layer: 2 }]);
+    expect(gap(apart).length).toBe(0);
+    // the decked gap's underside at the slab's: more of the gap's edges down there than the slabs' own
+    const under = (m: { vertices: Float32Array; ramps: Uint32Array }) => points(m).filter((v) => v.z > 5 - 1e-3 && v.z < 8 + 1e-3 && near(v.y, 106 - SLAB_THICK_M)).length;
+    expect(under(buildDecks([{ ...run(106, true), layer: 2 }, { ...shift(run(106, true), 13), layer: 2 }]))).toBeGreaterThan(under(apart));
+    expect(points(apart).filter((v) => near(v.y, 106 + PARAPET_M) && (near(v.z, 5) || near(v.z, 8))).length).toBeGreaterThan(0);
+    // one further out than SHARED_DECK.GAP_M: none either
+    expect(gap(buildDecks([{ ...run(106, true), layer: 2 }, { ...shift(run(106, true), 10 + SHARED_DECK.GAP_M + 1), layer: 2 }])).length).toBe(0);
   });
 
   it('a top of its own just under the deck (cap), edge to edge', () => {

@@ -20,10 +20,11 @@ const PIER_WIDTH = 0.6;
 /** piers and slopes reach this far into the ground */
 const FOOT_M = 1;
 /**
- * a parapet stands only on an open edge: none where another bridge's deck lies within this far out
- * of it, about as high (the tracks and crossovers of a viaduct, each mapped as its own bridge)
+ * a parapet stands only on an open edge: none where another bridge's deck of its layer lies within
+ * GAP_M out of it, about as high (the tracks of a viaduct, a bridge's carriageways, cycleways and
+ * pavements, each mapped as its own way); the gap between the two decked over, one surface
  */
-export const SHARED_DECK = { REACH_M: [0.5, 1.5], RISE_M: 1.5, PIECE_M: 4 } as const;
+export const SHARED_DECK = { GAP_M: 4, STEP_M: 0.5, RISE_M: 1.5, PIECE_M: 4 } as const;
 /** a deck's edge at a bend or a joint lies at most this many half widths from the node (a mitre, cut short at a sharp turn) */
 export const MITRE_LIMIT = 2.5;
 /** where an embankment's stretches meet: the slope swept round in steps of at most this, radians */
@@ -82,6 +83,13 @@ export interface DeckRun {
   groundAt?: (x: number, z: number) => number;
   /** no pier stands here (the road under the bridge) */
   blocked?: (x: number, z: number) => boolean;
+  /** the way's layer: a deck beside it shares its surface only in the same one */
+  layer?: number;
+  /**
+   * whether its first and its last station is where the tile's edge cuts the way (the neighbour
+   * tile builds the rest): a deck beside it is decked over to it a little past there too
+   */
+  cut?: [boolean, boolean];
   /**
    * a deck level across (a way with a height of its own, a straight bridge: osm-mesher levelDeck):
    * its ribbon is at the centre line's height edge to edge, and so are the slab and the parapets
@@ -177,7 +185,7 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
     tri(a, c, d, out, ramp);
   };
 
-  const covered = sharedDeckTest(runs);
+  const beside = besideDeck(runs);
   for (const [ri, run] of runs.entries()) {
     const st = run.stations;
     if (st.length < 2) continue;
@@ -218,8 +226,33 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
           const lerp = (p: V3, q: V3, f: number, y: number): V3 => [p[0] + (q[0] - p[0]) * f, y, p[2] + (q[2] - p[2]) * f];
           const flags = Array.from({ length: pieces }, (_, k) => {
             const fm = (k + 0.5) / pieces, mid = lerp(ea, eb, fm, 0);
-            return covered(ri, mid[0], mid[2], n, ya + (yb - ya) * fm);
+            return !!beside(ri, mid[0], mid[2], n, ya + (yb - ya) * fm);
           });
+          // the gap to the deck beside it decked over (from the one of the two first in `runs`), a
+          // hair under the ribbons, with its underside; where only one end of a piece reaches it, a
+          // triangle
+          const hits = Array.from({ length: pieces + 1 }, (_, k) => {
+            const f = k / pieces, p = lerp(ea, eb, f, 0), h = beside(ri, p[0], p[2], n, ya + (yb - ya) * f);
+            return h && h.run > ri ? { ...h, p, y: ya + (yb - ya) * f } : undefined;
+          });
+          for (let k = 0; k < pieces; k++) {
+            const h0 = hits[k], h1 = hits[k + 1];
+            if (!h0 && !h1) continue;
+            const ring: Array<[V3, number]> = [];
+            const own = (h: NonNullable<typeof h0>): [V3, number] => [h.p, h.y];
+            const far = (h: NonNullable<typeof h0>): [V3, number] => [[h.p[0] + n[0] * h.d, 0, h.p[2] + n[2] * h.d], h.top];
+            if (h0) ring.push(own(h0)); else ring.push([lerp(ea, eb, k / pieces, 0), ya + (yb - ya) * (k / pieces)]);
+            if (h1) ring.push(own(h1), far(h1)); else ring.push([lerp(ea, eb, (k + 1) / pieces, 0), ya + (yb - ya) * ((k + 1) / pieces)]);
+            if (h0) ring.push(far(h0));
+            const top = ring.map(([p, y]): V3 => [p[0], y - CAP_M, p[2]]), bottom = ring.map(([p, y]): V3 => [p[0], y - SLAB_THICK_M, p[2]]);
+            if (top.length === 4) {
+              quad(top[0], top[1], top[2], top[3], [0, 1, 0], c);
+              quad(bottom[0], bottom[1], bottom[2], bottom[3], [0, -1, 0], c);
+            } else {
+              tri(top[0], top[1], top[2], [0, 1, 0], c);
+              tri(bottom[0], bottom[1], bottom[2], [0, -1, 0], c);
+            }
+          }
           // the pieces alike in spans
           for (let k0 = 0; k0 < pieces;) {
             let k1 = k0 + 1;
@@ -265,7 +298,7 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
           const e = edge(s, side, 0), ins = along(s, o);
           // a little way in from the end, out from the edge
           const n: V3 = side === 1 ? [s.nx, 0, s.nz] : [-s.nx, 0, -s.nz];
-          if (covered(ri, e[0] + ins[0] * 0.5, e[2] + ins[2] * 0.5, n, y)) continue;
+          if (beside(ri, e[0] + ins[0] * 0.5, e[2] + ins[2] * 0.5, n, y)) continue;
           quad(edge(s, side, y), edge(s, side, y, true), edge(s, side, y + PARAPET_M, true), edge(s, side, y + PARAPET_M), out, c);
         }
       }
@@ -368,19 +401,25 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
 }
 
 /**
- * Whether another bridge's deck than run `self`'s lies beside a point of its edge: SHARED_DECK.REACH_M
- * out along `out`, its top within SHARED_DECK.RISE_M of `y` (a viaduct's tracks side by side).
+ * Another bridge's deck of the same layer beside a point of run `self`'s edge: the first met going
+ * out along `out` within SHARED_DECK.GAP_M, its top within SHARED_DECK.RISE_M of `y` (a viaduct's
+ * tracks, a bridge's carriageways and pavements side by side): which run, how far out its edge is,
+ * and its top there
  */
-function sharedDeckTest(runs: DeckRun[]): (self: number, x: number, z: number, out: V3, y: number) => boolean {
-  interface Stretch { run: number; a: DeckStation; b: DeckStation; minX: number; maxX: number; minZ: number; maxZ: number }
+function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: V3, y: number) => { run: number; d: number; top: number } | undefined {
+  interface Stretch { run: number; a: DeckStation; b: DeckStation; t0: number; t1: number; minX: number; maxX: number; minZ: number; maxZ: number }
   const CELL = 16;
   const grid = new Map<string, Stretch[]>();
   runs.forEach((run, ri) => {
     if (!run.bridge) return;
-    for (let i = 0; i + 1 < run.stations.length; i++) {
+    const last = run.stations.length - 2;
+    for (let i = 0; i <= last; i++) {
       const a = run.stations[i], b = run.stations[i + 1];
-      const h = Math.max(a.half, b.half);
-      const st: Stretch = { run: ri, a, b, minX: Math.min(a.x, b.x) - h, maxX: Math.max(a.x, b.x) + h, minZ: Math.min(a.z, b.z) - h, maxZ: Math.max(a.z, b.z) + h };
+      // a stretch at a cut end reaches on past it by SHARED_DECK.GAP_M
+      const len = Math.hypot(b.x - a.x, b.z - a.z), past = len > 1e-6 ? SHARED_DECK.GAP_M / len : 0;
+      const t0 = i === 0 && run.cut?.[0] ? -past : 0, t1 = i === last && run.cut?.[1] ? 1 + past : 1;
+      const h = Math.max(a.half, b.half) + (t0 < 0 || t1 > 1 ? SHARED_DECK.GAP_M : 0);
+      const st: Stretch = { run: ri, a, b, t0, t1, minX: Math.min(a.x, b.x) - h, maxX: Math.max(a.x, b.x) + h, minZ: Math.min(a.z, b.z) - h, maxZ: Math.max(a.z, b.z) + h };
       for (let cx = Math.floor(st.minX / CELL); cx <= Math.floor(st.maxX / CELL); cx++) {
         for (let cz = Math.floor(st.minZ / CELL); cz <= Math.floor(st.maxZ / CELL); cz++) {
           const k = `${cx},${cz}`;
@@ -395,21 +434,36 @@ function sharedDeckTest(runs: DeckRun[]): (self: number, x: number, z: number, o
     const dx = st.b.x - st.a.x, dz = st.b.z - st.a.z, l2 = dx * dx + dz * dz;
     if (l2 < 1e-9) return undefined;
     const t = ((x - st.a.x) * dx + (z - st.a.z) * dz) / l2;
-    if (t < 0 || t > 1) return undefined;
-    const half = st.a.half + (st.b.half - st.a.half) * t;
+    if (t < st.t0 || t > st.t1) return undefined;
+    const half = t < 0 ? st.a.half : t > 1 ? st.b.half : st.a.half + (st.b.half - st.a.half) * t;
     const off = Math.abs((x - st.a.x) * dz - (z - st.a.z) * dx) / Math.sqrt(l2);
     return off <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
   };
-  return (self, x, z, out, y) => {
-    if (!grid.size) return false;
-    for (const r of SHARED_DECK.REACH_M) {
-      const px = x + out[0] * r, pz = z + out[2] * r;
-      for (const st of grid.get(`${Math.floor(px / CELL)},${Math.floor(pz / CELL)}`) ?? []) {
-        if (st.run === self || px < st.minX || px > st.maxX || pz < st.minZ || pz > st.maxZ) continue;
-        const top = topOver(st, px, pz);
-        if (top !== undefined && Math.abs(top - y) <= SHARED_DECK.RISE_M) return true;
-      }
+  /** a deck other than self's of its layer over (x, z) about as high as y */
+  const over = (self: number, x: number, z: number, y: number): { run: number; top: number } | undefined => {
+    const layer = runs[self].layer;
+    for (const st of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) {
+      if (st.run === self || x < st.minX || x > st.maxX || z < st.minZ || z > st.maxZ) continue;
+      if (runs[st.run].layer !== layer) continue;
+      const top = topOver(st, x, z);
+      if (top !== undefined && Math.abs(top - y) <= SHARED_DECK.RISE_M) return { run: st.run, top };
     }
-    return false;
+    return undefined;
+  };
+  return (self, x, z, out, y) => {
+    if (!grid.size) return undefined;
+    let miss = 0;
+    for (let r = SHARED_DECK.STEP_M / 2; r <= SHARED_DECK.GAP_M + 1e-9; r += SHARED_DECK.STEP_M) {
+      const hit = over(self, x + out[0] * r, z + out[2] * r, y);
+      if (!hit) { miss = r; continue; }
+      // its edge between the last point off it and this one on it
+      let lo = miss, hi = r, found = hit;
+      for (let k = 0; k < 6; k++) {
+        const m = (lo + hi) / 2, h = over(self, x + out[0] * m, z + out[2] * m, y);
+        if (h && h.run === hit.run) { hi = m; found = h; } else lo = m;
+      }
+      return { run: hit.run, d: hi, top: found.top };
+    }
+    return undefined;
   };
 }

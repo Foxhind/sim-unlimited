@@ -51,3 +51,69 @@ describe('a bridge straight from end to end (Westminster Bridge)', () => {
     expect(Array.from(z)).toEqual(Array.from(before));
   });
 });
+
+describe('bridges side by side one deck (Waterloo Bridge)', () => {
+  it('a carriageway broken by a fork on the profile of the pavement beside it, both up to the hull of their heights', () => {
+    const tags = { highway: 'primary', lanes: '1' }, bridge = { ...tags, bridge: 'yes', layer: '2' };
+    const pave = { highway: 'footway', footway: 'sidewalk' }, paveBridge = { ...pave, bridge: 'yes', layer: '2' };
+    const y = (m: number): number => LAT0 + m / M_LAT;
+    const atY = (x: number, m: number): LonLat => [LON0 + x / M_LON, y(m)];
+    const lines: OsmLine[] = [
+      { tags, points: [atY(-300, 0), atY(-120, 0)] },
+      // a fork at its middle (a slip road off it): the carriageway two bridges, each ending there
+      { tags: bridge, points: [atY(-120, 0), atY(0, 0)] },
+      { tags: bridge, points: [atY(0, 0), atY(120, 0)] },
+      { tags: bridge, points: [atY(0, 0), atY(60, -60)] },
+      { tags, points: [atY(120, 0), atY(300, 0)] },
+      { tags: pave, points: [atY(-300, 5), atY(-110, 5)] },
+      { tags: paveBridge, points: [atY(-110, 5), atY(110, 5)] },
+      { tags: pave, points: [atY(110, 5), atY(300, 5)] },
+    ];
+    const net = buildRoadNet(lines);
+    const xOf = (i: number) => (net.samples[i].lon - LON0) * M_LON;
+    // the carriageway sags 4 m to the middle, the pavement 1 m from a level 2 m higher at its ends
+    const height = (i: number): number => {
+      const x = xOf(i), w = net.ways[net.samples[i].way];
+      if (!w.line.tags.bridge) return 10;
+      const f = 1 - Math.abs(x) / 120;
+      return w.line.tags.highway === 'footway' ? 10 - f : 10 - 4 * f;
+    };
+    const z = Float64Array.from(net.samples, (_, i) => height(i)), lift = new Float64Array(z.length);
+    straightBridges(net, z, lift);
+    // both on one line between the bridge's ends: its middle as high as its ends, neither lower than it was
+    net.samples.forEach((s, i) => {
+      const w = net.ways[s.way];
+      if (!w.line.tags.bridge || w === net.ways.find((o) => o.line === lines[3])) return;
+      expect(z[i], `${net.ways[s.way].line.tags.highway} ${xOf(i)}`).toBeCloseTo(10, 6);
+    });
+  });
+});
+
+describe('a bridge across a tile\'s edge', () => {
+  it('as high at the edge in both tiles, each seeing it only so far past the edge', () => {
+    const tags = { highway: 'primary' }, bridge = { ...tags, bridge: 'yes', layer: '1' };
+    // a V from x = -300 to 150, 6 m deep at x = -75, the edge at x = 0; each tile's OSM reaching
+    // 190 m past it: the west tile sees all of the bridge, the east one not its west end
+    const height = (x: number): number => (x <= -300 || x >= 150 ? 10 : 10 - 6 * (1 - Math.abs(x + 75) / 225));
+    const tileSees = (from: number, to: number) => {
+      const lines: OsmLine[] = [
+        { tags, points: [at(Math.max(from, -400)), at(-300)] },
+        { tags: bridge, points: [at(Math.max(from, -300)), at(Math.min(to, 150))] },
+        { tags, points: [at(150), at(Math.min(to, 400))] },
+      ].filter((l) => (l.points[1][0] - l.points[0][0]) > 1e-9);
+      const net = buildRoadNet(lines);
+      const xOf = (i: number) => (net.samples[i].lon - LON0) * M_LON;
+      const z = Float64Array.from(net.samples, (_, i) => height(xOf(i))), lift = new Float64Array(z.length);
+      return { net, z, lift, xOf };
+    };
+    const west = tileSees(-400, 190), east = tileSees(-190, 400);
+    straightBridges(west.net, west.z, west.lift, (lon) => lon < LON0);
+    straightBridges(east.net, east.z, east.lift, (lon) => lon >= LON0);
+    const atEdge = (t: typeof west): number => {
+      const i = t.net.samples.findIndex((s, k) => t.net.ways[s.way].line.tags.bridge && Math.abs(t.xOf(k)) < 1e-6);
+      return t.z[i];
+    };
+    expect(atEdge(west)).toBeGreaterThan(height(0));
+    expect(atEdge(west)).toBeCloseTo(atEdge(east), 6);
+  });
+});
