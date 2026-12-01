@@ -41,6 +41,9 @@ export interface MeshResponse {
   /** vertices drawn near (ground and skirts) and far (also the road, rail and runway faces); undefined: all */
   nearCount?: number;
   farCount?: number;
+  /** the far ring's thinned faces: a run of the index (TerrainMeshData.lodFirst, lodCount); undefined: none */
+  lodFirst?: number;
+  lodCount?: number;
 }
 
 export interface ErrorResponse {
@@ -75,7 +78,7 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     const key = terrainMeshKey(tile, osmRaw);
     const cached = useCache ? await getCachedMesh(key) : undefined;
     if (cached) {
-      const res: MeshResponse = { type: 'mesh', id, vertices: cached.vertices, ramps: cached.ramps, index: cached.index, morph: cached.morph, nearCount: cached.nearCount, farCount: cached.farCount };
+      const res: MeshResponse = { type: 'mesh', id, vertices: cached.vertices, ramps: cached.ramps, index: cached.index, morph: cached.morph, nearCount: cached.nearCount, farCount: cached.farCount, lodFirst: cached.lodFirst, lodCount: cached.lodCount };
       ctx.postMessage(res, [res.vertices, res.ramps, ...(res.index ? [res.index] : []), ...(res.morph ? [res.morph] : [])]);
       return;
     }
@@ -121,10 +124,10 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       areaStyles,
       glow,
     });
-    const { vertices, ramps, index, morph, nearCount, farCount } = terrainMeshBuffers(mesh, cover !== undefined);
+    const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount } = terrainMeshBuffers(mesh, cover !== undefined);
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
-    if (useCache) await putCachedMesh({ key, ts: Date.now(), vertices, ramps, index, morph, nearCount, farCount }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
-    const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, nearCount, farCount };
+    if (useCache) await putCachedMesh({ key, ts: Date.now(), vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
+    const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount };
     ctx.postMessage(res, [vertices, ramps, index, ...(morph ? [morph] : [])]);
   } catch (err) {
     const res: ErrorResponse = {

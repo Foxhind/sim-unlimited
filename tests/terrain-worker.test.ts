@@ -97,7 +97,9 @@ describe('the terrain worker with the covers', () => {
     const styled = await ask({ areaStyles: GREEN });
     expect(getCachedMesh).not.toHaveBeenCalled();
     expect(putCachedMesh).not.toHaveBeenCalled();
-    const a = corners(plain), b = corners(styled);
+    // the mesh's own faces (the far ring's thinned ones after them go by the colours: another count)
+    const a = corners(plain).subarray(0, plain.lodFirst), b = corners(styled).subarray(0, styled.lodFirst);
+    expect(plain.lodFirst).toBeGreaterThanOrEqual(plain.farCount);
     expect(b.length).toBe(a.length);
     expect(b.some((v, i) => v !== a[i])).toBe(true);
     // the default styles are the cached way

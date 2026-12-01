@@ -1,4 +1,5 @@
-import { isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { thinFaces } from './far-lod';
 import { weld } from './weld';
 import { DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { coverRamp, type GroundCover } from './ground-cover';
@@ -25,6 +26,13 @@ export interface TerrainMeshData {
    */
   nearCount?: number;
   farCount?: number;
+  /**
+   * With `cover`, after all of the above: the far ring's faces, `lodCount` vertices from `lodFirst`
+   * — the ground, the roads, rails and runways thinned (far-lod.ts), and the skirts again. Drawn
+   * beyond the roads' radius in place of the first `farCount`.
+   */
+  lodFirst?: number;
+  lodCount?: number;
 }
 
 export interface TerrainMeshOptions {
@@ -156,7 +164,7 @@ function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceColor?: Fa
  * A terrain mesh as it is cached and sent: its buffers, and the near and far vertex counts with a
  * cover (without one the whole mesh is drawn at any distance, as ever)
  */
-export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): { vertices: ArrayBuffer; ramps: ArrayBuffer; index: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number } {
+export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): { vertices: ArrayBuffer; ramps: ArrayBuffer; index: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number; lodFirst?: number; lodCount?: number } {
   // welded (weld.ts): the near and far counts, ranges of the triangle list, are the same of the index
   const w = weld(mesh.vertexCount, [
     { data: mesh.vertices, size: 6, normal: true },
@@ -170,6 +178,8 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): { v
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
     nearCount: covered ? mesh.nearCount : undefined,
     farCount: covered ? mesh.farCount : undefined,
+    lodFirst: covered ? mesh.lodFirst : undefined,
+    lodCount: covered ? mesh.lodCount : undefined,
   };
 }
 
@@ -199,7 +209,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   borders[3].sort((a, b) => vy[a] - vy[b]);
   const skirtQuads = borders.reduce((s, b) => s + Math.max(0, b.length - 1), 0);
 
-  const vertexCount = (landTris + skirtQuads * 2) * 3;
+  // room for the far ring's faces too (no more of them than the land's, and the skirts again)
+  const vertexCount = (landTris + skirtQuads * 2) * 3 * (opts.cover ? 2 : 1);
   const vertices = new Float32Array(vertexCount * 6);
   const ramps = new Uint32Array(vertexCount);
   const morph = coarse ? new Float32Array(vertexCount * 2) : undefined;
@@ -266,6 +277,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   };
   pushFaces(GROUND);
 
+  const pushSkirts = () => {
   for (const line of borders) {
     for (let q = 0; q + 1 < line.length; q++) {
       const a = line[q], b = line[q + 1];
@@ -282,10 +294,42 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       for (const [x, y, z, k] of quad) pushV(x, y, z, n, ramp, k);
     }
   }
+  };
+  pushSkirts();
   const nearCount = ri;
   pushFaces(ROAD);
   const farCount = ri;
   pushFaces(WATER);
+  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri };
 
-  return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: opts.cover ? farCount : ri };
+  // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
+  // night glow level is its patch (the glow goes face by face; each face left keeps its own); the
+  // tile's border stays (the neighbours, the skirts, the stitching to a coarser one), and the
+  // water's edge (the water is the OSM mesh's, drawn in full)
+  const lodFirst = ri;
+  {
+    const locked = new Uint8Array(vx.length);
+    for (let k = 0; k < vx.length; k++) if (vx[k] === 0 || vx[k] === grid || vy[k] === 0 || vy[k] === grid || (coarse && coarse.edges[k] !== 0)) locked[k] = 1;
+    const land: number[] = [], lodFaces: number[] = [], colour: number[] = [];
+    const patches = new Map<number, number>();
+    for (let ti = 0; ti < tris.length; ti++) {
+      const t = tris[ti], f = faces[ti];
+      if (f.group === WATER) { locked[t.a] = locked[t.b] = locked[t.c] = 1; continue; }
+      const key = ((f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0) + f.group * 4294967296;
+      let patch = patches.get(key);
+      if (patch === undefined) patches.set(key, patch = patches.size);
+      land.push(ti);
+      lodFaces.push(t.a, t.b, t.c);
+      colour.push(patch);
+    }
+    const thin = thinFaces({ x: wx, y: vyH, z: wz, locked: (v) => locked[v] === 1, faces: lodFaces, colour });
+    for (let q = 0; q < thin.from.length; q++) {
+      const t: Tri = { a: thin.faces[3 * q], b: thin.faces[3 * q + 1], c: thin.faces[3 * q + 2] };
+      const n = faceNormal(wx, vyH, wz, t), ramp = faces[land[thin.from[q]]].ramp;
+      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, ramp, k);
+    }
+    pushSkirts();
+  }
+
+  return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount, lodFirst, lodCount: ri - lodFirst };
 }

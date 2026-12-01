@@ -179,6 +179,9 @@ export interface Chunk {
   /** vertices drawn near (ground and skirts) and far (also road, rail and runway faces); undefined: all of the mesh */
   nearCount?: number;
   farCount?: number;
+  /** the far ring's thinned faces (far-lod.ts): a run of the index after the mesh's own, drawn far in place of the first farCount */
+  lodFirst?: number;
+  lodCount?: number;
   buffers: WebGLBuffer[];
   vao?: WebGLVertexArrayObject;
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -241,6 +244,17 @@ export function drawnCount(c: Pick<Chunk, 'centerEnu' | 'mesh' | 'nearCount' | '
   return (slantTo(c, camPos) < osmRadius ? c.nearCount : c.farCount) ?? all;
 }
 
+/**
+ * The run of a tile's mesh to draw: its first `nearCount` within `osmRadius` of the camera; beyond,
+ * the far ring's thinned faces (lodFirst, lodCount) where it has them, else its first `farCount`
+ */
+export function drawnRun(c: Pick<Chunk, 'centerEnu' | 'nearCount' | 'farCount' | 'lodFirst' | 'lodCount'> & { mesh?: Mesh }, camPos: vec3, osmRadius: number): Mesh {
+  const mesh = c.mesh!;
+  if (slantTo(c, camPos) < osmRadius) return { vao: mesh.vao, vertexCount: c.nearCount ?? mesh.vertexCount };
+  if (c.lodFirst !== undefined && c.lodCount) return { vao: mesh.vao, first: c.lodFirst, vertexCount: c.lodCount };
+  return { vao: mesh.vao, vertexCount: c.farCount ?? mesh.vertexCount };
+}
+
 export interface CameraWorld {
   /** ENU meters relative to manager origin: [east, up, -north] */
   pos: vec3;
@@ -257,6 +271,8 @@ interface TileBuffers {
   morph?: ArrayBuffer;
   nearCount?: number;
   farCount?: number;
+  lodFirst?: number;
+  lodCount?: number;
 }
 
 interface WorkerSlot {
@@ -295,11 +311,11 @@ export class ChunkManager {
       const worker = new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), { type: 'module' });
       const slot: WorkerSlot = { worker, nextId: 1, waiting: new Map() };
       worker.onmessage = (e) => {
-        const msg = e.data as { type: string; id: number; vertices?: ArrayBuffer; ramps?: ArrayBuffer; index?: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number; retryable?: boolean; message?: string };
+        const msg = e.data as { type: string; id: number; vertices?: ArrayBuffer; ramps?: ArrayBuffer; index?: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number; lodFirst?: number; lodCount?: number; retryable?: boolean; message?: string };
         const w = slot.waiting.get(msg.id);
         if (!w) return;
         slot.waiting.delete(msg.id);
-        if (msg.type === 'mesh') w.resolve({ vertices: msg.vertices!, ramps: msg.ramps!, index: msg.index, morph: msg.morph, nearCount: msg.nearCount, farCount: msg.farCount });
+        if (msg.type === 'mesh') w.resolve({ vertices: msg.vertices!, ramps: msg.ramps!, index: msg.index, morph: msg.morph, nearCount: msg.nearCount, farCount: msg.farCount, lodFirst: msg.lodFirst, lodCount: msg.lodCount });
         else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
         else w.reject(new Error(msg.message));
       };
@@ -493,9 +509,12 @@ export class ChunkManager {
     gl.bindVertexArray(null);
     chunk.vao = vao;
     [chunk.yMin, chunk.yMax] = heightRange(data.vertices);
-    chunk.mesh = { vao, vertexCount: (ib ? data.index! : data.ramps).byteLength / 4 };
+    // the mesh's own faces: the far ring's thinned ones come after them, a run of their own
+    chunk.mesh = { vao, vertexCount: data.lodFirst ?? (ib ? data.index! : data.ramps).byteLength / 4 };
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
+    chunk.lodFirst = data.lodCount ? data.lodFirst : undefined;
+    chunk.lodCount = data.lodCount || undefined;
     chunk.status = 'ready';
   }
 
@@ -517,7 +536,7 @@ export class ChunkManager {
     renderer.speckle = true;
     for (const c of this.renderList) {
       if (!c.mesh) continue;
-      const mesh = osmRadius === undefined ? c.mesh : { vao: c.mesh.vao, vertexCount: drawnCount(c, camPos, osmRadius) };
+      const mesh = osmRadius === undefined ? c.mesh : drawnRun(c, camPos, osmRadius);
       renderer.drawWorld(mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, this.stitch ? c.coarse : 0);
     }
     renderer.speckle = false;
@@ -532,7 +551,8 @@ export class ChunkManager {
       if (!c.mesh || c.yMin === undefined || c.yMax === undefined) continue;
       const drop = curvatureDrop(c, camPos);
       if (renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius, c.yMin - SHADOW_HEIGHT_PAD_M - drop, c.yMax + SHADOW_HEIGHT_PAD_M)) {
-        renderer.shadowMesh(c.mesh, c.offset, this.stitch ? c.coarse : 0);
+        // what the ground shows near: the faces as they are (not the thinned ones: a shadow is cast near), the water's never drawn left out
+        renderer.shadowMesh(c.farCount === undefined ? c.mesh : { vao: c.mesh.vao, vertexCount: c.farCount }, c.offset, this.stitch ? c.coarse : 0);
       }
     }
   }

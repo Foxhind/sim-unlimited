@@ -57,8 +57,8 @@ describe('the road and water faces of the two meshes', () => {
   it.each(['surface-14-9517-6397', 'surface-14-8710-5744'])('%s: on bit-identical vertices', async (name) => {
     const { mesh, terrain } = await build(name);
     const t = terrain();
-    // the terrain's road, rail and runway faces (drawn far) and its water faces (never drawn): terrain-mesher
-    const groups: [Float32Array, number, number][] = [[mesh.roads.vertices, t.nearCount!, t.farCount!], [mesh.water.vertices, t.farCount!, t.vertexCount]];
+    // the terrain's road, rail and runway faces (drawn far) and its water faces (never drawn), before the far ring's thinned ones: terrain-mesher
+    const groups: [Float32Array, number, number][] = [[mesh.roads.vertices, t.nearCount!, t.farCount!], [mesh.water.vertices, t.farCount!, t.lodFirst!]];
     for (const [osm, from, to] of groups) {
       expect(to - from).toBeGreaterThan(1000);
       // the OSM mesh's faces come first in its meshes, in the surface's order: the same vertices, bit for bit
