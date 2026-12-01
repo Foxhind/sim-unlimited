@@ -10,6 +10,7 @@ import { CULL_MARGIN_M, frustumPlanes, slantTo, sphereInFrustum, type CameraWorl
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { FLASH_STRIDE, litFlashes } from './lighthouse-mesher';
+import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
@@ -117,6 +118,13 @@ interface OsmChunk {
   signalData?: Float32Array;
   signalLit?: Uint8Array;
   lenses?: LensSet;
+  /**
+   * the road signs (road-signs SIGN_STRIDE), the faces of those near the camera, and where the
+   * camera was (the tile's frame) when they were last picked
+   */
+  signData?: Float32Array;
+  signs?: LensSet;
+  signCam?: [number, number, number];
   buffers: WebGLBuffer[];
   vaos: WebGLVertexArrayObject[];
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -158,6 +166,7 @@ interface MeshPayload {
   wires: ArrayBuffer;
   flashes: ArrayBuffer;
   signals: ArrayBuffer;
+  signs: ArrayBuffer;
   rVertices: ArrayBuffer;
   rRamps: ArrayBuffer;
   rAttrs: ArrayBuffer;
@@ -307,7 +316,7 @@ export class OsmManager {
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
             trees: buf(msg.trees), lights: buf(msg.lights),
             roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
-            beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), flashes: buf(msg.flashes), signals: buf(msg.signals),
+            beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
             rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
             wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
             lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
@@ -508,6 +517,42 @@ export class OsmManager {
   private lensVerts = new Float32Array(0);
   private lensRamps = new Uint32Array(0);
 
+  /**
+   * A chunk's road signs within SIGN_DETAIL_M of the camera (less with smaller props: detail
+   * propScale): their faces written anew once the camera has moved SIGN_REFRESH_M since they were
+   * picked; none while the whole tile is farther than that
+   */
+  private placeSigns(c: OsmChunk, camPos: vec3): void {
+    if (!c.signData || !c.signs) return;
+    const reach = SIGN_DETAIL_M * Math.min(1, detail.propScale);
+    if (slantTo(c, camPos) - c.radius > reach) {
+      c.signs.mesh.vertexCount = 0;
+      c.signCam = undefined;
+      return;
+    }
+    // the camera in the tile's frame (PLACE_VS toWorld, undone)
+    const dx = camPos[0] - c.offset[0], dy = camPos[1] - c.offset[1], dz = camPos[2] - c.offset[2];
+    const cs = Math.cos(c.offset[3]), sn = Math.sin(c.offset[3]);
+    const x = dx * cs + dz * sn, z = dz * cs - dx * sn;
+    if (c.signCam && Math.hypot(x - c.signCam[0], dy - c.signCam[1], z - c.signCam[2]) < SIGN_REFRESH_M) return;
+    c.signCam = [x, dy, z];
+    const room = (c.signData.length / SIGN_STRIDE) * SIGN_MAX_VERTICES;
+    if (this.signRamps.length < room) {
+      this.signVerts = new Float32Array(room * 6);
+      this.signRamps = new Uint32Array(room);
+    }
+    // the refresh step short of the reach: none farther than it until the next pick
+    const n = signFaces(c.signData, x, dy, z, reach - SIGN_REFRESH_M, this.signVerts, this.signRamps);
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, c.signs.vertices);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.signVerts.subarray(0, n * 6));
+    gl.bindBuffer(gl.ARRAY_BUFFER, c.signs.ramps);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.signRamps.subarray(0, n));
+    c.signs.mesh.vertexCount = n;
+  }
+  private signVerts = new Float32Array(0);
+  private signRamps = new Uint32Array(0);
+
   /** a chunk's traffic lights by the clock: their lit lenses rewritten when any light changed */
   private lightSignals(c: OsmChunk): void {
     if (!c.signalData || !c.signalLit || !c.lenses) return;
@@ -584,6 +629,11 @@ export class OsmManager {
       // room for the most lit at once (red and yellow) of every light
       chunk.lenses = this.dynamicWorldMesh(chunk, lights * MAX_LIT * LENS_VERTICES);
     }
+    if (data.signs.byteLength > 0) {
+      chunk.signData = new Float32Array(data.signs);
+      chunk.signCam = undefined;
+      chunk.signs = this.dynamicWorldMesh(chunk, (chunk.signData.length / SIGN_STRIDE) * SIGN_MAX_VERTICES);
+    }
     chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     chunk.roadLines = this.points(chunk, data.roadLines);
@@ -655,6 +705,7 @@ export class OsmManager {
     chunk.dots = chunk.trees = chunk.lights = undefined;
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
+    chunk.signData = chunk.signs = chunk.signCam = undefined;
     chunk.rmesh = chunk.wmesh = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
   }
@@ -721,6 +772,11 @@ export class OsmManager {
       if (slantTo(c, camPos) >= detail.drapeRadiusM) continue;
       renderer.speckle = true;
       if (c.mesh) renderer.drawWorld(c.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      // the road signs near the camera
+      if (c.signs && L.props) {
+        this.placeSigns(c, camPos);
+        if (c.signs.mesh.vertexCount > 0) renderer.drawWorld(c.signs.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      }
       // the traffic lights' lit lenses over their dark ones in the drape, as the drape draws them
       if (c.mesh && c.lenses) {
         this.lightSignals(c);

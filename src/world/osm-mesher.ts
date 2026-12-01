@@ -7,6 +7,7 @@ import { buildBuildingMesh, hangarTargets } from './building-mesher';
 import { clipTileData } from './clip';
 import { INSTANCE, LAMP_SHAPE, lampHead, pushInstance } from './props-mesher';
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
+import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
 export { PITCH_LIT_MIN_M2 } from './pitch-markings';
 export { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
@@ -155,6 +156,8 @@ export interface OsmMeshData extends TerrainMeshData {
   lampPosts: Float32Array;
   /** the traffic lights (traffic-signals SIGNAL_STRIDE): their lenses lit each frame by their cycle */
   signals: Float32Array;
+  /** the road signs (road-signs SIGN_STRIDE): the near ones' posts and plates drawn from their rows (signFaces) */
+  signs: Float32Array;
   /**
    * water areas and river/canal ribbons, drawn after the drape without writing depth: whatever
    * comes after (roads first of all) always shows over the water
@@ -328,6 +331,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const lamps: number[] = [];
   const lampPosts: number[] = [];
   const signals: number[] = [];
+  const signs: number[] = [];
   const { verts, ramps } = main;
 
   const enu = (lon: number, lat: number): [number, number] => {
@@ -1979,6 +1983,24 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
   };
   placeSignals();
+  /**
+   * With the cover: the road signs in this tile (ground-cover signs), a row each in `signs`: its
+   * foot on the ground, the way it faces, its kind. No faces here: only the signs near the camera
+   * are drawn, from their rows (road-signs signFaces)
+   */
+  const placeSigns = (): void => {
+    if (!cover || !tin) return;
+    const world = latticeToWorld(tile, tin.grid), g = tin.grid;
+    for (const s of cover.signs) {
+      // the neighbour tile's post
+      if (s.at[0] < 0 || s.at[1] < 0 || s.at[0] >= g || s.at[1] >= g) continue;
+      const [x, z] = world(s.at[0], s.at[1]);
+      const [fx, fz] = world(s.at[0] + s.facing[0] * 1e-3, s.at[1] + s.facing[1] * 1e-3), yaw = Math.atan2(fz - z, fx - x);
+      const ll = enuToLatLon(center, x, -z, 0), y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0);
+      signs.push(x, y0, z, yaw, SIGN_KINDS.indexOf(s.kind));
+    }
+  };
+  placeSigns();
   for (const area of data.areas) buildArea(area);
   if (tin) for (const area of opts.data.areas) if (area.tags.leisure === 'pitch') buildPitch(area);
   for (const line of data.lines) buildLine(line);
@@ -2021,6 +2043,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     lamps: new Float32Array(lamps),
     lampPosts: new Float32Array(lampPosts),
     signals: new Float32Array(signals),
+    signs: new Float32Array(signs),
     depthLevels: depthOf(main),
     roadDepthLevels: depthOf(roads),
     waterDepthLevels: depthOf(water),

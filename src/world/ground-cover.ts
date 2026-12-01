@@ -10,7 +10,7 @@
  * where it meets a lifted one at a joint (liftedJoints).
  */
 import earcut from 'earcut';
-import { colour, colourOf, RAMP, ROAD_EDGE_OFF, snowy, withGlow, rampGlowLevel, type RGB } from '../engine/palette';
+import { colour, colourOf, RAMP, ROAD_EDGE_OFF, ROAD_MARK, snowy, withGlow, rampGlowLevel, type RGB } from '../engine/palette';
 import { DEFAULT_AREA_STYLES, filterColour, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
@@ -19,6 +19,7 @@ import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, trim
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
+import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, exitTurn, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
 
@@ -56,10 +57,10 @@ export interface CoverShape {
   /**
    * drawn over the surface's faces, never an edge of them nor what holds a point (locate passes it
    * over): a junction's shoulders round its kerbs, which would take the vertex budget of whole roads;
-   * a pedestrian crossing's stripes
+   * a pedestrian crossing's stripes, the lanes' arrows (a zebra too: paint over the carriageway)
    */
   overlay?: boolean;
-  /** a zebra's colour (its stripes are white or yellow) */
+  /** a zebra's colour (a crossing's stripes are white or yellow, the lanes' arrows white) */
   paint?: number;
 }
 
@@ -82,6 +83,8 @@ export interface GroundCover {
   junctionNodes: ReadonlySet<string>;
   /** the traffic lights of the junctions mapped with them (placeSignals) */
   signals: ReadonlyArray<JunctionSignal>;
+  /** the road signs at the junctions' approaches and the pedestrian crossings (placeSigns, buildZebras) */
+  signs: ReadonlyArray<RoadSign>;
   /** how far from a junction's node (`at`) its junction takes a road ending there, metres, or undefined (painted holdAt) */
   junctionHold(line: OsmLine, at: LonLat): number | undefined;
 }
@@ -92,6 +95,9 @@ export interface GroundCover {
  * flashes yellow at night (traffic-signals.ts)
  */
 export interface JunctionSignal { at: P2; facing: P2; phases: number; shift: number; duty: boolean }
+
+/** a road sign (road-signs.ts): its post (lattice), the way its plate faces (lattice, unit: against the traffic it is for) */
+export interface RoadSign { at: P2; facing: P2; kind: SignKind }
 
 /** a floodlit pitch: its whole outline (the shape's source) is big enough (pitch-markings isLitPitch, as the mesh) */
 const isLitPitch = (source: CoverShape['source']): boolean =>
@@ -590,6 +596,16 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
   const signalNodes = new Set(data.points.filter((p) => p.tags.highway === 'traffic_signals').map((p) => nodeKey(p.at)));
   const signals: JunctionSignal[] = [];
   const pendingSignals: { tries: P2[]; facing: P2; phases: number; shift: number; duty: boolean }[] = [];
+  /** the nodes mapped as a stop or give-way sign (highway=stop, give_way): their approach's sign */
+  const signNodes = new Map<string, SignKind>();
+  for (const p of data.points) if (p.tags.highway === 'stop' || p.tags.highway === 'give_way') signNodes.set(nodeKey(p.at), p.tags.highway === 'stop' ? 'stop' : 'giveWay');
+  const signs: RoadSign[] = [];
+  const pendingSigns: { tries: P2[]; facing: P2; kind: SignKind }[] = [];
+  /** the lanes' arrows (their triangles, lattice) and the senior road that has any */
+  const arrowPaint: P2[] = [];
+  let arrowLead: OsmLine | undefined, arrowPrio = -Infinity;
+  /** a road's one way: 1 along its drawing direction, −1 against it, 0 both */
+  const onewayOf = (tags: Record<string, string>): 1 | -1 | 0 => (tags.oneway === '-1' ? -1 : isOnewayRoad(tags) ? 1 : 0);
   {
     const carriageway = (l: OsmLine) => { const st = l.tags.highway ? classifyLine(l.tags) : undefined; return !!st && !st.path && !isTunnel(l.tags) && l.points.length >= 2; };
     const atNode = new Map<string, { line: OsmLine; i: number }[]>();
@@ -956,6 +972,109 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     });
   };
 
+  /** the way an arm leaves its junction (lattice, unit), over its first THROUGH_PROBE_M or so */
+  const armOut = (a: JArm): P2 => {
+    const c = a.arm.c, cum = cumulative(c);
+    let i = 1;
+    while (i < c.length - 1 && cum[i] < THROUGH_PROBE_M * latticePerMetre) i++;
+    const l = Math.hypot(c[i][0] - c[0][0], c[i][1] - c[0][1]) || 1;
+    return [(c[i][0] - c[0][0]) / l, (c[i][1] - c[0][1]) / l];
+  };
+  const isRound = (l: OsmLine): boolean => l.tags.junction === 'roundabout' || l.tags.junction === 'circular';
+  /**
+   * A junction's signs (road-signs.ts), each at its arm's trim SIGN_SETBACK_M off the carriageway.
+   * Without traffic lights (`lit`), at each approach of a road of standing, on the right of its
+   * traffic and facing it: the sign of a highway=stop or give_way node mapped on the approach within
+   * SIGN_NODE_REACH_M, else, where a road is painted through the junction, the priority road's on
+   * that road (none round a roundabout) and give way on the others. And a one-way road arriving: no
+   * entry, on the right of whoever would turn into it, facing the junction. Their places are settled
+   * once every shape is in, as the traffic lights'.
+   */
+  const placeSigns = (j: Junction, corners: [P2, P2][], lit: boolean): void => {
+    const off = SIGN_SETBACK_M * latticePerMetre;
+    j.arms.forEach((a, k) => {
+      if (classifyLine(a.line.tags)!.minor) return;
+      const c = a.arm.c, i = Math.min(c.length - 1, 1);
+      const ul = Math.hypot(c[i][0] - c[0][0], c[i][1] - c[0][1]) || 1, u: P2 = [(c[i][0] - c[0][0]) / ul, (c[i][1] - c[0][1]) / ul];
+      // the right of the traffic coming in (placeSignals), the kerb there and the one across
+      const side: P2 = [u[1], -u[0]], [kerb, across] = corners[k], ow = onewayOf(a.line.tags);
+      if (!lit && !(ow !== 0 && ow === a.out)) {
+        let kind: SignKind | undefined;
+        const pts = a.line.points, key = a.node.split('|')[0], at = pts.findIndex((p) => nodeKey(p) === key), dAt = wayLength(a.line);
+        for (let m = at + a.out; at >= 0 && m >= 0 && m < pts.length && Math.abs(dAt[m] - dAt[at]) <= SIGN_NODE_REACH_M && !kind; m += a.out) kind = signNodes.get(nodeKey(pts[m]));
+        if (!kind && j.through.size) kind = !j.through.has(a.line) ? 'giveWay' : isRound(a.line) ? undefined : 'priority';
+        if (kind) pendingSigns.push({ tries: [1, 2, 4].map((f): P2 => [kerb[0] + side[0] * off * f, kerb[1] + side[1] * off * f]), facing: u, kind });
+      }
+      if (ow !== 0 && ow !== a.out && !isRound(a.line)) {
+        pendingSigns.push({ tries: [1, 2, 4].map((f): P2 => [across[0] - side[0] * off * f, across[1] - side[1] * off * f]), facing: [-u[0], -u[1]], kind: 'noEntry' });
+      }
+    });
+  };
+
+  /**
+   * The arrows of a junction's approaches (road-signs.ts): in each lane of the traffic coming in on
+   * an arm, its tip ARROW_GAP_M short of the stop line (the trim), where the arm is long enough for
+   * it short of the next junction and on the ground. The turns mapped on the way, a lane each; else,
+   * on a painted road of two lanes or more that way, the turns the junction offers (none round a
+   * roundabout). All of a tile's arrows are one overlay over the carriageways (buildArrows).
+   */
+  const paintArrows = (j: Junction): void => {
+    const lpm = latticePerMetre, round = j.arms.some((a) => isRound(a.line));
+    for (const a of j.arms) {
+      const style = classifyLine(a.line.tags)!, ow = onewayOf(a.line.tags);
+      if (style.minor || (ow !== 0 && ow === a.out)) continue;
+      const painted = (style.marks ?? 0) & ROAD_MARK.LANES;
+      const tagged = taggedTurns(a.line.tags, a.out === -1, ow !== 0);
+      let turns = tagged;
+      if (!turns) {
+        const lanes = ow !== 0 ? painted : Math.floor(painted / 2);
+        if (round || lanes < 2) continue;
+        const u = armOut(a), heading: P2 = [-u[0], -u[1]];
+        let exits = 0;
+        for (const b of j.arms) {
+          const bo = onewayOf(b.line.tags);
+          // not back the way it came, nor into a one-way road arriving
+          if (b !== a && (bo === 0 || bo === b.out)) exits |= exitTurn(heading, armOut(b));
+        }
+        turns = defaultTurns(lanes, exits);
+        if (!turns.length) continue;
+      }
+      const c = a.arm.c, cum = cumulative(c), total = cum[cum.length - 1];
+      const tip = a.trim + ARROW_GAP_M * lpm, tail = tip + LANE_ARROW.LENGTH * lpm;
+      if (tail > (a.next ? Math.min(total, a.next.d * lpm * 0.55) : total)) continue;
+      if (lifted(a.line, a.dNode + a.out * ((tip + tail) / 2 / lpm))) continue;
+      const at = (d: number): P2 => {
+        let m = 0;
+        while (m + 2 < c.length && cum[m + 1] < d) m++;
+        const f = cum[m + 1] > cum[m] ? (d - cum[m]) / (cum[m + 1] - cum[m]) : 0;
+        return [c[m][0] + (c[m + 1][0] - c[m][0]) * f, c[m][1] + (c[m + 1][1] - c[m][1]) * f];
+      };
+      // the arrow's frame: from its tail toward the junction, the traffic's right
+      const o = at(tail), e = at(tip), l = Math.hypot(e[0] - o[0], e[1] - o[1]) || 1;
+      const f: P2 = [(e[0] - o[0]) / l, (e[1] - o[1]) / l], r: P2 = [-f[1], f[0]];
+      const bands = laneBands(style.width, ow !== 0, painted, tagged ? tagged.length : undefined);
+      let any = false;
+      bands.forEach(([b0, b1], n) => {
+        // a narrow lane's arrow narrower with it
+        const mid = (b0 + b1) / 2, sx = Math.max(0.5, Math.min(1, (b1 - b0) / ARROW_LANE_M));
+        for (const [x, y] of arrowTris(turns![n] ?? 0)) {
+          arrowPaint.push([o[0] + (r[0] * (mid + x * sx) + f[0] * y) * lpm, o[1] + (r[1] * (mid + x * sx) + f[1] * y) * lpm]);
+          any = true;
+        }
+      });
+      const pr = roadPriority(a.line.tags, style.width);
+      if (any && pr > arrowPrio) { arrowPrio = pr; arrowLead = a.line; }
+    }
+  };
+  /** the lanes' arrows: white paint over the carriageways' faces, one overlay (a zebra) */
+  const buildArrows = (): void => {
+    if (!arrowLead || !arrowPaint.length) return;
+    const outline: P2[][] = [];
+    for (let k = 0; k < arrowPaint.length; k += 3) outline.push([arrowPaint[k], arrowPaint[k + 1], arrowPaint[k + 2], arrowPaint[k]]);
+    const d = add('zebra', arrowLead, arrowPrio, flat(arrowPaint), outline);
+    if (d) Object.assign(d.shape, { overlay: true, paint: ZEBRA_WHITE });
+  };
+
   /**
    * A junction's surface: a carriageway over its arms (their priority, and a little more), the
    * union of its pieces (junctionPieces: the arms to their trimmed ends, the kerbs' wedges; the ways
@@ -990,7 +1109,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
       return { tris: flat(tris), outline: unionOutline(ccw), pieces: ccw };
     };
     const corners = j.arms.map((a) => a.corners ?? trimCorners(a.arm, a.trim, 0));
-    if (j.keys.some((k) => signalNodes.has(k))) placeSignals(j, corners);
+    const lit = j.keys.some((k) => signalNodes.has(k));
+    if (lit) placeSignals(j, corners);
+    placeSigns(j, corners, lit);
+    paintArrows(j);
     const road = surface([...junctionPieces(j.shape, arms, corners, () => 0, latticePerMetre, triangulate), ...between()]);
     if (!road.tris.length) return;
     const draft = add('carriageway', lead, prio, road.tris, road.outline, tieBreak(j.at));
@@ -1047,7 +1169,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
    * crossing way (footway=crossing, cycleway=crossing) meets a carriageway on the ground, but an
    * unmarked one, stripes across the whole carriageway of the senior road there, ZEBRA_STRIPE_M wide
    * with ZEBRA_GAP_M of asphalt between, ZEBRA_LENGTH_M long along it, white and yellow in turn — two
-   * overlays (drawn over its faces)
+   * overlays (drawn over its faces). And its signs (road-signs.ts): one for each direction of the
+   * road's traffic, before the stripes on its right SIGN_SETBACK_M off the carriageway, facing it
    */
   function buildZebras(): void {
     const unmarked = (tags: Record<string, string>) => ['no', 'unmarked', 'informal'].includes(tags.crossing ?? '');
@@ -1099,6 +1222,13 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
           const a = first + s2 * (sw + gap), b = a + sw;
           const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
           (s2 % 2 ? yellow : white).push(q(a, -hl), q(b, -hl), q(b, hl), q(a, -hl), q(b, hl), q(a, hl));
+        }
+        const ow = onewayOf(line.tags), off = SIGN_SETBACK_M * latticePerMetre;
+        for (const way of [1, -1] as const) {
+          // traffic heading way·u: its right is way·n, the stripes' near edge hl before the node
+          if (ow !== 0 && ow !== way) continue;
+          const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
+          pendingSigns.push({ tries: [1, 2, 4].map((f) => q(way * (w / 2 + off * f), -way * hl)), facing: [-way * u[0], -way * u[1]], kind: 'crossing' });
         }
         const pr = roadPriority(line.tags, style.width);
         if (pr > leadPrio) { leadPrio = pr; lead = line; }
@@ -1182,6 +1312,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
 
   for (const line of data.lines) buildLine(line);
   for (const j of junctions) buildJunction(j);
+  buildArrows();
   buildZebras();
   for (const area of data.areas) buildArea(area);
   for (const p of data.points) buildPoint(p);
@@ -1337,6 +1468,11 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     const at = p.tries.find(([x, y]) => { const si = find(x, y, -1); return si < 0 || shapes[triShape[si]].kind !== 'carriageway'; });
     if (at) signals.push({ at, facing: p.facing, phases: p.phases, shift: p.shift, duty: p.duty });
   }
+  // and each sign's, the same way
+  for (const p of pendingSigns) {
+    const at = p.tries.find(([x, y]) => { const si = find(x, y, -1); return si < 0 || shapes[triShape[si]].kind !== 'carriageway'; });
+    if (at) signs.push({ at, facing: p.facing, kind: p.kind });
+  }
 
   return {
     shapes,
@@ -1347,6 +1483,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     outside,
     junctionNodes,
     signals,
+    signs,
     junctionHold: holdAt,
   };
 }

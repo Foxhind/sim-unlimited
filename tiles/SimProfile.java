@@ -96,6 +96,8 @@ public class SimProfile implements Profile {
     "service", "tracktype", "amenity", "parking", "junction", "sport", "shop", "healthcare", "trees", "ele", "religion", "power", "voltage", "indoor", "historic", "ruins", "aerialway", "tomb", "barrier", "material", "wall", "genus", "species", "taxon", "fence_type",
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
     "crossing", "footway", "cycleway",
+    // the lanes' arrows at the junctions (road-signs.ts taggedTurns)
+    "turn", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:forward", "turn:backward",
     // a place of worship's denomination: an Orthodox or a Western church (temples.ts faithOf)
     "denomination",
     // a crane's kind (crane-mesher craneKind), a dock's (way-styles dockKind)
@@ -194,6 +196,8 @@ public class SimProfile implements Profile {
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
+      // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
+      "stop".equals(s(f, "highway")) || "give_way".equals(s(f, "highway")) ||
       "crane".equals(s(f, "man_made"));
   }
 

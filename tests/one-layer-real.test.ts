@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { coastlineWays } from '../src/world/coast';
 import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
-import { buildGroundCover, coverRamp, type CoverKind } from '../src/world/ground-cover';
+import { buildGroundCover, coverRamp, ZEBRA_WHITE, ZEBRA_YELLOW, type CoverKind } from '../src/world/ground-cover';
 import type { Pad } from '../src/world/aerodrome';
 import { enuToLatLon, gridLatLon, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import type { OsmArea, OsmLine, OsmPoint } from '../src/world/osm-types';
@@ -167,6 +167,7 @@ describe('what the vertex budget drops on a real dense tile (Innsbruck 14/8710/5
     const h = tin.vh.map((v) => Math.max(v, 0));
     /** the area of the pieces on faces of each kind (not lifted over them: a bridge), m² */
     const over = { main: new Map<CoverKind, number>(), roads: new Map<CoverKind, number>(), water: new Map<CoverKind, number>() };
+    const paint = new Map<CoverKind, number>();
     for (const q of levelled(mesh, fx.tile, fx.grid)) {
       const x = (q.p[0][0] + q.p[1][0] + q.p[2][0]) / 3, y = (q.p[0][1] + q.p[1][1] + q.p[2][1]) / 3;
       const f = face(x, y);
@@ -177,8 +178,15 @@ describe('what the vertex budget drops on a real dense tile (Innsbruck 14/8710/5
       const lift = (q.y[0] + q.y[1] + q.y[2]) / 3 - (h[t.a] * (1 - w1 - w2) + h[t.b] * w1 + h[t.c] * w2);
       if (lift >= 0.5) continue;
       const kind = cover.shapes[tin.cover![f]].kind;
+      // the roads' paint (a crossing's stripes, the lanes' arrows) is meant for the carriageways' faces, and only them
+      if (q.mesh === 'roads' && (q.ramp === ZEBRA_WHITE || q.ramp === ZEBRA_YELLOW)) {
+        paint.set(kind, (paint.get(kind) ?? 0) + areaOf(q.p) * m2);
+        continue;
+      }
       over[q.mesh].set(kind, (over[q.mesh].get(kind) ?? 0) + areaOf(q.p) * m2);
     }
+    expect([...paint.keys()]).toEqual(['carriageway']);
+    expect(paint.get('carriageway')).toBeGreaterThan(10);
     const on = (mesh: keyof typeof over, kinds: CoverKind[]) => kinds.reduce((s, k) => s + (over[mesh].get(k) ?? 0), 0);
     // the budget drops the juniors first: every way left to its ribbon is junior to every road, railway and runway in the faces
     // (to a sliver along a face's edge, its centre found on the neighbour: under 2 cm² in all; 1.3
