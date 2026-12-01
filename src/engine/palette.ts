@@ -933,8 +933,8 @@ export function kelvinRgb(k: number): RGB {
   return [255, c(g), c(b)];
 }
 /**
- * Far lit windows (building-mesher buildingNightLights, POINTS_VS): in the far OSM ring (the detailed
- * tiles draw their lit facades at any distance) a building's windows are dots, one per facade cell CELL_M wide and CELL_M × CELL_ASPECT high (8 × 6 m:
+ * Far lit windows (building-mesher buildingNightLights, POINTS_VS): beyond the buildings' radius (the
+ * detailed tiles' far buildings, and the far OSM ring) a building's windows are dots, one per facade cell CELL_M wide and CELL_M × CELL_ASPECT high (8 × 6 m:
  * two window slots by two floors; FAR_RING_SCALE times that in the far OSM ring). A dot covers its
  * cell on screen (at least a framebuffer pixel, like a near pane) and, where cells get under a pixel, only about one per
  * pixel is kept, so the screen keeps the near facades' mean light: a cell is lit with LIT_FACTOR ×
@@ -959,6 +959,14 @@ export const FAR_WINDOWS = {
   FREE_PATH_M: 100,
 } as const;
 export const FAR_WINDOW_LIT_FACTOR = FAR_WINDOWS.PANE_FILL / 2;
+/**
+ * Far street lamps, where the buildings are dots and hide nothing (OsmManager.draw): a lamp is seen
+ * with the chance 1 / (1 + L / FAR_LAMP_FREE_PATH_M), L the run of its view ray through the
+ * FAR_WINDOWS.CANOPY_M of buildings round it — as the far window dots, over a longer free path: a
+ * lamp stands in the street's gap, not on a wall. Fitted to the light the same ring had with the
+ * buildings' bodies drawn (central Moscow from 600 m by night).
+ */
+export const FAR_LAMP_FREE_PATH_M = 250;
 /** brightness of a lit window seen from `d` metres (WINDOW_LIGHT.FADE_*), 1 at the eye */
 export function windowFade(d: number): number {
   return WINDOW_LIGHT.FADE_MIN + (1 - WINDOW_LIGHT.FADE_MIN) / (1 + Math.max(0, d) / WINDOW_LIGHT.FADE_HALF_M);

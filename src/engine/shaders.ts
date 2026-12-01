@@ -1761,9 +1761,25 @@ uniform float uCell;
 // and the fog they run into the haze with, like the near panes (renderer.pointFog)
 uniform float uFogStart;
 uniform float uFogEnd;
+// far street lamps (palette.ts FAR_LAMP_FREE_PATH_M): the free path among the buildings that are not
+// drawn there, metres; 0: every lamp is drawn (near: the buildings' bodies hide what they hide)
+uniform float uLampFree;
 ${FOG_GLSL}flat out vec3 vColor;
 out float vLogW;
 ${COLOUR_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
+// a point's own hash, the same from frame to frame
+uint pointHash(vec3 p) {
+  uvec3 q = uvec3(ivec3(floor(p * 4.0)) + 1048576);
+  uint hx = q.x * 0x8da6b343u ^ q.y * 0xd8163841u ^ q.z * 0xcb1ab31fu;
+  hx ^= hx >> 16u; hx *= 0x7feb352du; hx ^= hx >> 15u; hx *= 0x846ca68bu; hx ^= hx >> 16u;
+  return hx;
+}
+// the run of a point's view ray through the canopy of buildings round it, metres (FAR_WINDOWS.CANOPY_M); d: its distance in plan
+float canopyRun(vec3 wp, float d) {
+  vec3 te = toEye(wp);
+  float slope = uOrthoFar > 0.0 ? max(te.y, 0.0) / max(length(te.xz), 1e-4) : max(uCamPos.y - wp.y, 1.0) / max(d, 1.0);
+  return min(uOrthoFar > 0.0 ? 1e9 : d, ${FAR_WINDOWS.CANOPY_M.toFixed(1)} / max(slope, 1e-4));
+}
 void main() {
   vec3 wp = toWorld(aPos);
   vec3 rel = wp - uCamPos;
@@ -1805,13 +1821,15 @@ void main() {
   if (lamp && ${LAMP_SHAPE.LENS_LEN.toFixed(2)} * uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3) > uPointSize) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
   }
+  // a far street lamp among buildings that are dots: seen with the chance its ray clears them
+  if (lamp && uLampFree > 0.0 && float(pointHash(aPos) & 0xffffu) / 65536.0 >= 1.0 / (1.0 + canopyRun(wp, d) / uLampFree)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
+  }
   // a far facade cell of windows (palette.ts FAR_WINDOWS): the cell's size on screen; under a pixel
   // only about one cell per pixel is kept, and a kept cell is lit with the near facades' mean light
   if (aIndex == ${LIGHT.WINDOW_YELLOW}.0 || aIndex == ${LIGHT.WINDOW_WHITE}.0) {
     bool allNight = aIndex == ${LIGHT.WINDOW_WHITE}.0;
-    uvec3 q = uvec3(ivec3(floor(aPos * 4.0)) + 1048576);
-    uint hx = q.x * 0x8da6b343u ^ q.y * 0xd8163841u ^ q.z * 0xcb1ab31fu;
-    hx ^= hx >> 16u; hx *= 0x7feb352du; hx ^= hx >> 15u; hx *= 0x846ca68bu; hx ^= hx >> 16u;
+    uint hx = pointHash(aPos);
     float hLit = float(hx & 0xffffu) / 65536.0;
     float hKeep = float((hx >> 16u) & 0xffu) / 256.0 + 0.5 / 256.0;
     float hCol = float(((hx * 0x9e3779b9u) >> 8u) & 0xffffu) / 65536.0;
@@ -1819,10 +1837,7 @@ void main() {
     float cellPx = uCell * uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3);
     bool keep = cellPx >= 1.0 || hKeep < cellPx * cellPx;
     // the buildings likely in front of it along the view ray (FAR_WINDOWS.CANOPY_M, FREE_PATH_M)
-    vec3 te = toEye(wp);
-    float slope = uOrthoFar > 0.0 ? max(te.y, 0.0) / max(length(te.xz), 1e-4) : max(uCamPos.y - wp.y, 1.0) / max(d, 1.0);
-    float run = min(uOrthoFar > 0.0 ? 1e9 : d, ${FAR_WINDOWS.CANOPY_M.toFixed(1)} / max(slope, 1e-4));
-    float seen = 1.0 / (1.0 + run / ${FAR_WINDOWS.FREE_PATH_M.toFixed(1)});
+    float seen = 1.0 / (1.0 + canopyRun(wp, d) / ${FAR_WINDOWS.FREE_PATH_M.toFixed(1)});
     if (!keep || hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; }
     // at least one framebuffer pixel, as small as a near pane: on a supersampled frame it averages
     // into the screen pixel like the panes do, rather than a whole over-bright pixel clipped to yellow

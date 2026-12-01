@@ -171,6 +171,8 @@ export class Renderer {
   windowCellM: number = FAR_WINDOWS.CELL_M;
   /** the fog range (metres) the far window dots drawLights draws next run into the haze over; none by default */
   pointFog: readonly [number, number] = [1e9, 2e9];
+  /** street lamps drawn next stand among buildings that are not drawn: the free path among them, m (POINTS_VS uLampFree); 0: all drawn */
+  lampFreePathM = 0;
   /** the air's haze density at sea level, per metre (shaders.ts AIR_HAZE; 0: none) */
   hazeDensity: number = AIR_HAZE.DEFAULT_DENSITY;
   /** the haze this frame: none in an orthographic view, which has no single distance to the ground */
@@ -278,7 +280,7 @@ export class Renderer {
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uLampFree', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit',
     ]);
     this.skyProg = createProgram(gl, FULLSCREEN_VS, SKY_FS);
@@ -967,6 +969,7 @@ export class Renderer {
     gl.uniform1f(this.pointsU.uStackH, stacked ? fbHeight : 0);
     gl.uniform1f(this.pointsU.uFbH, fbHeight);
     gl.uniform1f(this.pointsU.uCell, this.windowCellM);
+    gl.uniform1f(this.pointsU.uLampFree, this.lampFreePathM);
     gl.uniform1f(this.pointsU.uFogStart, this.pointFog[0]);
     gl.uniform1f(this.pointsU.uFogEnd, this.pointFog[1]);
     gl.uniform1f(this.pointsU.uHazeK, this.hazeK());

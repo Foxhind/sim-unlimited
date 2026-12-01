@@ -1,6 +1,6 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
-import { RAMP, rampIndex } from '../engine/palette';
+import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex } from '../engine/palette';
 import { RequestQueue, RetryableError, tileWorkerCount } from '../engine/queue';
 import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
@@ -853,26 +853,28 @@ export class OsmManager {
           }
         }
       } else {
-        // far buildings by day: a 1 px roof-coloured dot over a 1 px wall-coloured one. By night the
-        // same lit facades as near (the windows shader keeps sub-pixel panes, the walls hide what is
-        // behind them), so no border shows between near and far at night; so too while the windows
-        // come on before the dusk, or go off after the dawn
-        if (lightsOn || farDayWindows) {
-          renderer.windows = 'lit';
-          renderer.rimWeight = houseRim;
-          renderer.outlined = true;
-          for (const h of this.houseParts(c, false)) renderer.drawWorld(h, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
-          renderer.outlined = false;
-          renderer.rimWeight = 0;
-          renderer.windows = 'off';
-          if (c.roofLights && lights && buildingsOn) renderer.drawLights(c.roofLights.vao, c.roofLights.count, c.offset, view, proj, camPos, Math.max(2, pointSize * 0.67), true);
-        } else if (c.dots && buildingsOn) {
+        // far buildings are dots, no bodies: by day a 1 px roof-coloured dot over a 1 px wall-coloured
+        // one; by night the dots of their windows, one a cell of a facade, lit by the hour (nightDots:
+        // building-mesher buildingNightLights, POINTS_VS; as the far ring's, FarOsmManager.draw), a
+        // red one on a tall roof. While the windows come on before the dusk, or go off after the
+        // dawn, the window dots over the day's.
+        if (!lightsOn && c.dots && buildingsOn) {
           renderer.drawLights(c.dots.vao, c.dots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', true);
+        }
+        if ((lightsOn ? lights : farDayWindows) && c.nightDots && buildingsOn) {
+          renderer.pointFog = [fogStart, fogEnd];
+          renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points');
+          renderer.pointFog = [1e9, 2e9];
         }
         // far roads: 1 px asphalt lines on the terrain by day; at night only the street-lit ones, as a
         // dotted line of their lamps: the same lamps, the same size as near
         if (lightsOn) {
-          if (c.lamps && lights && L.roads) renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true);
+          if (c.lamps && lights && L.roads) {
+            // no bodies here to hide a lamp behind: as many of them as would show among the buildings
+            renderer.lampFreePathM = FAR_LAMP_FREE_PATH_M;
+            renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true);
+            renderer.lampFreePathM = 0;
+          }
         } else if (c.roadLines && L.roads) {
           renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines');
         }

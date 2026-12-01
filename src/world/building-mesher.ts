@@ -2024,7 +2024,7 @@ export interface NightLights {
  * buildingDots. Near buildings show lit windows on their walls instead of points (WORLD_FS); far, the
  * same facades carry a dot per cell `cellM` wide (FAR_WINDOWS), over the band the near windows take:
  * edges of at least WINDOWS.MIN_EDGE_M, between the plinth and the technical floor (none when `cellM`
- * is 0: the detailed tiles draw their lit facades at night instead).
+ * is 0).
  */
 export function buildingNightLights(
   buildings: OsmBuilding[],
