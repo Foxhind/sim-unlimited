@@ -112,6 +112,16 @@ export class Renderer {
   originLat = 0;
   /** season factor of the sim date (palette.ts seasonOf; 0: the annual mean) */
   season = 0;
+  /**
+   * the season on the ground's own colours (palette.ts seasonShift; shaders.ts seasonal): the shift
+   * of what is green and of the rest, on the terrain, the OSM areas and the trees only
+   */
+  greenShift: ArrayLike<number> = [0, 0, 0];
+  earthShift: ArrayLike<number> = [0, 0, 0];
+  /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
+  deckSun = 0;
+  /** what drawWorld draws next is a cloud deck over the camera: the sun shows through its underside */
+  underDeck = false;
   /** seconds, for the glitter path's flicker (GLITTER_GLSL) */
   time = 0;
   /** far plane of an orthographic projection (near 0); 0 = perspective (see ORTHO_VS) */
@@ -286,7 +296,7 @@ export class Renderer {
     this.skyProg = createProgram(gl, FULLSCREEN_VS, SKY_FS);
     this.skyU = uniformMap(gl, this.skyProg, [
       'uInvViewProj', 'uCamPos', 'uSunDir', 'uMoonDir', 'uLut', 'uLight', 'uHaze', 'uSat', 'uGlow', 'uOriginLat', 'uSeason',
-      'uGroundH', 'uGroundRamp', 'uFogStart', 'uFogEnd', 'uHazeK', 'uSunEmit', 'uMoonEmit', 'uDeckUp', 'uDeckDown', 'uDeckColour', ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS,
+      'uGroundH', 'uGroundRamp', 'uFogStart', 'uFogEnd', 'uHazeK', 'uSunEmit', 'uMoonEmit', 'uDeckUp', 'uDeckDown', 'uDeckColour', 'uDeckUnder', ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS,
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
@@ -776,10 +786,11 @@ export class Renderer {
     gl.uniform1f(this.skyU.uDeckUp, ground.deck?.up ?? 0);
     gl.uniform1f(this.skyU.uDeckDown, ground.deck?.down ?? 0);
     gl.uniform1ui(this.skyU.uDeckColour, (ground.deck?.colour ?? 0) >>> 0);
+    gl.uniform1ui(this.skyU.uDeckUnder, (ground.deck?.under ?? ground.deck?.colour ?? 0) >>> 0);
     gl.uniform1i(this.skyU.uGlow, 0);
     gl.uniform1f(this.skyU.uOriginLat, this.originLat);
     gl.uniform1f(this.skyU.uSeason, this.season);
-    this.setLight(this.skyU);
+    this.setLight(this.skyU, false, this.deckSun);
     gl.uniform1f(this.skyU.uSunGlow, this.light?.sunGlow ?? 0);
     gl.uniform1f(this.skyU.uAureole, this.light?.aureole ?? 0);
     gl.uniform1f(this.skyU.uSunEmit, this.emission('sun'));
@@ -863,7 +874,8 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
-    this.setLight(u);
+    // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
+    this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
     this.setRim(u, this.selfLit ? 0 : this.rimWeight);
     gl.uniform1i(u.uTwoSided, this.selfLit ? 0 : 1);
     gl.uniform1f(u.uSelfLit, this.selfLit ? 1 : 0);
@@ -932,7 +944,7 @@ export class Renderer {
     gl.uniform1i(this.treeU.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(this.treeU.uOriginLat, this.originLat);
     gl.uniform1f(this.treeU.uSeason, this.season);
-    this.setLight(this.treeU);
+    this.setLight(this.treeU, true);
     this.setRim(this.treeU, this.rimTreeWeight);
     gl.uniform1i(this.treeU.uTwoSided, 1);
     gl.uniform1f(this.treeU.uOutlined, 0);
@@ -1120,8 +1132,13 @@ export class Renderer {
     this.gl.uniform3fv(u.uRimColor, r.colour);
   }
 
-  private setLight(u: Uniforms): void {
+  /** `ground`: the faces are the ground's or what grows on it (the season's shift); `cloudSun`: the sun through a deck */
+  private setLight(u: Uniforms, ground = false, cloudSun = 0): void {
     if (!this.light) return;
+    const zero = NO_SHIFT;
+    this.gl.uniform3fv(u.uGreenShift, ground ? (this.greenShift as number[]) : zero);
+    this.gl.uniform3fv(u.uEarthShift, ground ? (this.earthShift as number[]) : zero);
+    this.gl.uniform1f(u.uCloudSun, cloudSun);
     this.gl.uniform3fv(u.uLight, this.light.levels);
     this.gl.uniform3fv(u.uHaze, this.light.haze);
     this.gl.uniform1f(u.uSat, this.light.saturation);
@@ -1162,7 +1179,7 @@ export interface BaseGround {
    * the camera, `down` how far the camera is over the top of the nearest one below (0: none), m;
    * `colour` their face colour
    */
-  deck?: { up: number; down: number; colour: number };
+  deck?: { up: number; down: number; colour: number; under?: number };
 }
 
 /**
@@ -1215,7 +1232,8 @@ interface ClipControl {
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
-const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunGlow', 'uAureole'];
+const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uCloudSun'];
+const NO_SHIFT = [0, 0, 0];
 
 /** texture unit the LUT stays bound to */
 const LUT_UNIT = 5;

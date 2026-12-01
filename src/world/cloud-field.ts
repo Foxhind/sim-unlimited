@@ -120,10 +120,13 @@ export class CloudField {
     r.bare = true;
     for (const t of this.tiles.values()) {
       if (!t.visible || t.mesh.vertexCount === 0) continue;
+      // a deck over the eye: the sun shows through its underside (renderer.deckSun)
+      r.underDeck = t.layer.kind === 'deck' && t.layer.base > camPos[1];
       r.drawWorld(t.mesh, t.offset, view, proj, camPos, lightDir, fogStart, fogEnd);
       this.drawCalls++;
     }
     r.bare = false;
+    r.underDeck = false;
   }
 
   /** the clouds into the sun's shadow map (renderer.beginShadows): every tile over the box, in view or not */

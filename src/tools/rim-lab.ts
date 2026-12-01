@@ -61,6 +61,16 @@ const PRESETS: Preset[] = [
     query: 'clouds=0',
     view: { sunEl: 20, camYaw: 180, camPitch: 12, camDist: 60, pitch: -5, roll: 0, hdg: 90 },
   },
+  {
+    // an overcast day of late autumn from a hill over the town, toward Babadağ and the sun behind
+    // the cloud: the reference for the colours under cloud (a photograph of 1 Dec, 11:18 local)
+    id: 'fethiye',
+    name: 'Фетхие с холма, пасмурная осень',
+    at: { lat: 36.67134, lon: 29.12291 },
+    alt: 130,
+    query: 'clouds=85,1700&temp=15',
+    view: { sunEl: 20, camYaw: 5, camPitch: 3, camDist: 15, pitch: 0, roll: 0, hdg: 0 },
+  },
 ];
 
 const STORE_RIM = 'rimLab.rim';

@@ -70,6 +70,14 @@ const DECK_BOTTOM_BUMP = 40;
 const DECK_JITTER = 0.4;
 /** face colour of the clouds (RGB, lit and fogged in the world shader) */
 export const CLOUD_RGB = 0xf2f4f7;
+/**
+ * A deck's underside, thick to thin: the blue-grey of a heavy cloud base to the near-white of a
+ * thin one the light comes through. Patches of DECK_PATCH grid cells share a thickness.
+ */
+export const DECK_UNDER_RGB = [0xa0acc4, 0xb8c3d8, 0xd2dae8, 0xf0f3f8] as const;
+/** the deck's underside beyond its tiles (the sky's deck, renderer BaseGround.deck.under): the mean of the above */
+export const DECK_UNDER_MEAN = 0xc6cfdf;
+const DECK_PATCH = 4;
 
 const step = (v: number, s: number): number => Math.round(v / s) * s;
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
@@ -171,11 +179,13 @@ export interface CloudMesh {
 
 class Builder {
   v: number[] = [];
+  /** the face colours of the triangles that have their own (the vertex they start at, the colour) */
+  own: number[] = [];
   /**
    * A flat-shaded triangle; its normal is turned to point along `out` (away from the puff's centre,
    * up for a deck top...): the winding does not matter, there is no culling.
    */
-  tri(a: number[], b: number[], c: number[], ox: number, oy: number, oz: number): void {
+  tri(a: number[], b: number[], c: number[], ox: number, oy: number, oz: number, rgb?: number): void {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -183,11 +193,14 @@ class Builder {
     if (len < 1e-3) return; // degenerate (squashed flat onto the base)
     nx /= len; ny /= len; nz /= len;
     if (nx * ox + ny * oy + nz * oz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    if (rgb !== undefined) this.own.push(this.v.length / 6, rgb);
     for (const p of [a, b, c]) this.v.push(p[0], p[1], p[2], nx, ny, nz);
   }
   mesh(puffs: Puff[]): CloudMesh {
     const verts = new Float32Array(this.v);
-    return { verts, ramps: new Uint32Array(verts.length / 6).fill(CLOUD_RGB), puffs };
+    const ramps = new Uint32Array(verts.length / 6).fill(CLOUD_RGB);
+    for (let k = 0; k < this.own.length; k += 2) ramps.fill(this.own[k + 1], this.own[k], this.own[k] + 3);
+    return { verts, ramps, puffs };
   }
 }
 
@@ -257,6 +270,23 @@ export function cumulusTile(l: CloudLayer, ti: number, tj: number): CloudMesh {
   return b.mesh(puffs);
 }
 
+/**
+ * The colour of one of the two faces (`half`) of a deck's underside in grid cell (gx, gy): the
+ * thickness there is a smooth field over patches of DECK_PATCH cells (the same across tiles), a
+ * little of the face's own on top, in the steps of DECK_UNDER_RGB.
+ */
+export function deckUnderRgb(seed: number, gx: number, gy: number, half: number): number {
+  const u = (gx + 0.5) / DECK_PATCH, v = (gy + 0.5) / DECK_PATCH;
+  const i = Math.floor(u), j = Math.floor(v);
+  const s = (t: number) => t * t * (3 - 2 * t);
+  const fu = s(u - i), fv = s(v - j);
+  const at = (a: number, c: number) => hash4(seed, a, c, 11);
+  const field = (at(i, j) * (1 - fu) + at(i + 1, j) * fu) * (1 - fv) + (at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu) * fv;
+  // the field keeps to the middle of 0..1 (a mean of four): spread it, then the face's own share
+  const t = clamp(0.5 + (field - 0.5) * 2.2 + (hash4(seed, gx, gy, 12 + half) - 0.5) * 0.25, 0, 0.999);
+  return DECK_UNDER_RGB[Math.floor(t * DECK_UNDER_RGB.length)];
+}
+
 /** a deck layer in tile (ti, tj): the top and bottom surfaces, continuous across tiles */
 export function deckTile(l: CloudLayer, ti: number, tj: number): CloudMesh {
   const b = new Builder();
@@ -276,12 +306,15 @@ export function deckTile(l: CloudLayer, ti: number, tj: number): CloudMesh {
     for (let i = 0; i < N; i++) {
       for (let j = 0; j < N; j++) {
         const p00 = vert(i, j, top), p10 = vert(i + 1, j, top), p01 = vert(i, j + 1, top), p11 = vert(i + 1, j + 1, top);
+        // the underside: each face its own grey, by how thick the cloud is over it
+        const c0 = top ? undefined : deckUnderRgb(l.seed, gx0 + i, gy0 + j, 0);
+        const c1 = top ? undefined : deckUnderRgb(l.seed, gx0 + i, gy0 + j, 1);
         if (hash4(l.seed, gx0 + i, gy0 + j, 5) < 0.5) {
-          b.tri(p00, p10, p11, 0, up, 0);
-          b.tri(p00, p11, p01, 0, up, 0);
+          b.tri(p00, p10, p11, 0, up, 0, c0);
+          b.tri(p00, p11, p01, 0, up, 0, c1);
         } else {
-          b.tri(p00, p10, p01, 0, up, 0);
-          b.tri(p10, p11, p01, 0, up, 0);
+          b.tri(p00, p10, p01, 0, up, 0, c0);
+          b.tri(p10, p11, p01, 0, up, 0, c1);
         }
       }
     }

@@ -7,7 +7,7 @@
  */
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { ARCH_GLSL } from '../world/arch-styles';
-import { CLIMATE, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -167,7 +167,15 @@ vec3 vivid(vec3 c) {
   float y = dot(c, vec3(0.299, 0.587, 0.114));
   return clamp(vec3(y) + (c - vec3(y)) * uSat, 0.0, 1.0);
 }
-vec3 imageryShade(vec3 c, float s, uint lvl) { return vivid(min(c * (0.4 + 0.8 * s / 11.0), 1.0)) * uLight[lvl]; }
+// the season on the ground's own colours (palette.ts seasonShift; 0: as they are, and for all that is
+// not the ground or what grows on it): what is green by uGreenShift, the rest by uEarthShift
+uniform vec3 uGreenShift;
+uniform vec3 uEarthShift;
+vec3 seasonal(vec3 c) {
+  float green = clamp(6.0 * (c.g - max(c.r, c.b)) / max(c.g, 1e-3), 0.0, 1.0);
+  return c * (1.0 + mix(uEarthShift, uGreenShift, green));
+}
+vec3 imageryShade(vec3 c, float s, uint lvl) { return vivid(min(seasonal(c) * (0.4 + 0.8 * s / 11.0), 1.0)) * uLight[lvl]; }
 vec3 shadeRgb(vec3 c, uint s, uint lvl) {
   if (s < 12u) return imageryShade(c, float(s), lvl);
   return mix(imageryShade(c, 11.0, lvl), uHaze, float(s - 11u) / 4.0);
@@ -184,6 +192,18 @@ vec3 shadeRgb(vec3 c, uint s, uint lvl) {
  * on the sun's direct light.
  * sceneLight → rgb the tint (luminance 1), a the brightness 0..1 (the lighting step / 11).
  */
+/**
+ * The sun through an overcast deck seen from below (palette.ts CLOUD_SUN), per pixel: uCloudSun its
+ * strength (0: none); cloudSunGlow: how far the cloud in direction dir (unit) brightens toward the
+ * sun behind it, 0..1. For the deck's own faces (WORLD_FS) and the sky's deck beyond them (SKY_FS).
+ */
+const CLOUD_SUN_GLSL = `
+uniform float uCloudSun;
+float cloudSunGlow(vec3 dir, vec3 sun) {
+  float c = max(dot(dir, sun), 0.0);
+  return uCloudSun * (${CLOUD_SUN.CORE.toFixed(2)} * pow(c, ${CLOUD_SUN.CORE_POW.toFixed(1)}) + ${(1 - CLOUD_SUN.CORE).toFixed(2)} * pow(c, ${CLOUD_SUN.WIDE_POW.toFixed(1)}));
+}
+`;
 const SUNLIGHT_GLSL = `
 uniform vec3 uSun;
 uniform vec3 uMoon;
@@ -211,7 +231,7 @@ vec4 sceneLight(vec3 n, float height) {
   vec3 c = mix(uSky.rgb, dir, sqrt(clamp((ds + dm) / (1.0 - a), 0.0, 1.0)));
   return vec4(mix(vec3(1.0), c, uDirect.z), min(a + ds + dm, 1.0));
 }
-// the same face in a cast shadow (SHADOW_RECEIVE_VS): the sun blocked, the skylight (and the moon) left
+${CLOUD_SUN_GLSL}// the same face in a cast shadow (SHADOW_RECEIVE_VS): the sun blocked, the skylight (and the moon) left
 vec4 sceneShade(vec3 n) {
   float a = uSky.a;
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
@@ -1441,6 +1461,7 @@ flat out float vWood;
 // buildings with windows: a near-white RGB face shaded in this face's light (glow level kept), for
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
+flat out float vCloudSun;
 uniform highp int uWindows;
 // the vertex's corner of its triangle (meshes are triangle lists): WORLD_FS draws the edges from it (renderer.wire)
 out vec3 vBary;
@@ -1486,6 +1507,9 @@ void main() {
   shadeColours(aRamp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
   vColor = min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
+  // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
+  // pixel (WORLD_FS); less through the haze
+  vCloudSun = uCloudSun > 0.0 && aNormal.y < -0.5 ? 1.0 - 0.5 * fog : 0.0;
   shadowCoord(wp, n);
   vRef = uWindows > 0 && aWinEdge.y > 0.0
     ? shadeColour((aRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
@@ -1522,6 +1546,8 @@ in vec2 vWinUV;
 flat in vec3 vWinEdge;
 flat in float vWood;
 flat in vec3 vRef;
+flat in float vCloudSun;
+uniform vec3 uSun;
 uniform vec3 uSunDir;
 // windows on building facades (renderer.windows): 0 none, 1 glass, 2 glass with some lit (night)
 uniform highp int uWindows;
@@ -1563,11 +1589,13 @@ uniform vec4 uDirect;
 uniform sampler2D uLut;
 vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u)), 0).rgb; }
 out vec4 oColor;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${CLOUD_SUN_GLSL}
 void main() {
   writeLogDepth();
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
   vec3 c = sunShaded();
+  // a cloud deck's underside: the sun behind it (the true sun, uSun: the light's direction is the moon's by night)
+  if (vCloudSun > 0.0) c = mix(c, ${glslRgb(CLOUD_SUN.RGB)}, vCloudSun * cloudSunGlow(normalize(vRay), uSun));
   // the derivative is taken on every fragment: fwidth is undefined in non-uniform control flow
   vec2 wxz = uCamPos.xz + vRay.xz;
   vec2 fw = fwidth(wxz);
@@ -1679,6 +1707,7 @@ out vec2 vWinUV;
 flat out vec3 vWinEdge;
 flat out float vWood;
 flat out vec3 vRef;
+flat out float vCloudSun;
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}
 void main() {
@@ -1701,6 +1730,7 @@ void main() {
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
   vWater = 0.0;
   vRay = vec3(0.0, 1.0, 0.0);
+  vCloudSun = 0.0;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
   wp.y -= (d * d) / (2.0 * 6371000.0);
@@ -1991,6 +2021,7 @@ uniform float uMoonEmit;
 uniform float uDeckUp;
 uniform float uDeckDown;
 uniform uint uDeckColour;
+uniform uint uDeckUnder;
 out vec4 oColor;
 ${GLOW_VS}${GLITTER_GLSL}${WATER_GLSL}
 void main() {
@@ -2017,7 +2048,9 @@ void main() {
       fog = fogAt(dir * t, uCamPos.y);
     }
     vec4 lit = sceneLight(vec3(0.0, -1.0, 0.0), uCamPos.y + uDeckUp);
-    oColor = vec4(shadeColour(uDeckColour, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), 99.0), 1.0);
+    oColor = vec4(shadeColour(uDeckUnder, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), 99.0), 1.0);
+    // the sun behind it, as on the deck's own faces (WORLD_VS)
+    oColor.rgb = mix(oColor.rgb, ${glslRgb(CLOUD_SUN.RGB)}, (1.0 - 0.5 * fog) * cloudSunGlow(dir, uSun));
     return;
   }
   // the base sea's point in world xz and its footprint, taken here where every fragment runs

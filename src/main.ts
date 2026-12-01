@@ -6,7 +6,7 @@ import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
-import { BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
+import { autumnOf, cloudSun, seasonShift, BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
@@ -27,7 +27,7 @@ import { buildSkyPoints, limitingMagnitude, PLANETS_OFFSET, planetPoints, skyMat
 import { moonPosition, sunPosition } from './world/sun';
 import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
-import { CLOUD_RGB, cloudLayers, underDecks, type CloudInput } from './world/clouds';
+import { CLOUD_RGB, DECK_UNDER_MEAN, cloudLayers, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
 import { hazeDensity } from './world/haze';
@@ -259,7 +259,7 @@ function baseGround(camY: number): BaseGround {
   }
   return {
     y: baseY, ramp: baseSea ? RAMP.SEA : snowy(BASE_LAND), fogStart: fogStartM, fogEnd: fogEndM,
-    deck: { up, down, colour: CLOUD_RGB },
+    deck: { up, down, colour: CLOUD_RGB, under: DECK_UNDER_MEAN },
   };
 }
 let sunLoc: LatLon = start.latLon;
@@ -279,13 +279,17 @@ const dayPalette = (): PaletteParams => {
   const q = decksHere.under > 0 ? overcastSky(p, decksHere.under) : p;
   return k < 0 ? brighter(q, k) : q;
 };
+/** the haze under a closed deck against the grey of its sky (a photograph of Fethiye under broken overcast: 121,131,140 at the horizon) */
+const OVERCAST_HAZE = [0.8, 0.84, 0.9] as const;
 /** a palette whose sky is the grey of a closed cloud deck by `under` (0..1), each colour at its own brightness */
 function overcastSky(p: PaletteParams, under: number): PaletteParams {
   const grey = (c: readonly [number, number, number]): [number, number, number] => {
     const y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     return [c[0] + (0.98 * y - c[0]) * under, c[1] + (0.99 * y - c[1]) * under, c[2] + (1.03 * y - c[2]) * under];
   };
-  return { ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: grey(p.horizon), sunGlow: grey(p.sunGlow), glow: p.glow * (1 - under), aureole: p.aureole * (1 - under) };
+  // the haze under the deck: the far ground and the cloud's far edge, darker and bluer than the cloud overhead
+  const haze = grey(p.horizon).map((v, i) => v * (1 + (OVERCAST_HAZE[i] - 1) * under)) as [number, number, number];
+  return { ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: haze, sunGlow: grey(p.sunGlow), glow: p.glow * (1 - under), aureole: p.aureole * (1 - under) };
 }
 /** a palette with its light and sky scaled by 1 + k (k < 0 darker) */
 function brighter(p: PaletteParams, k: number): PaletteParams {
@@ -1159,6 +1163,13 @@ function frame(now: number): void {
   renderer.time = now / 1000;
   renderer.originLat = chunks.origin.lat;
   renderer.season = seasonOf(simTime);
+  {
+    // autumn under cloud: the ground's own colours (palette.ts AUTUMN_OVERCAST); the sun through a deck overhead
+    const shift = seasonShift(autumnOf(simTime, camLatLon.lat), sunnyNow());
+    renderer.greenShift = shift.green;
+    renderer.earthShift = shift.earth;
+    renderer.deckSun = cloudSun(sunDir[1]);
+  }
   renderer.rim = flashing ? NO_RIM : rimFrame(rim, palette, sunColour(sun.elevationDeg), sun.elevationDeg);
   profiler.stage('небо');
   renderer.drawSky(view, proj, camPos, sunDir, moonDir, baseGround(camPos[1]));

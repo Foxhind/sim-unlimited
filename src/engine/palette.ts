@@ -68,6 +68,56 @@ export function seasonOf(date: Date): number {
   return Math.cos((2 * Math.PI * (d - CLIMATE.COLDEST_DAY)) / YEAR_DAYS);
 }
 
+/** the middle of the northern autumn, day of the year (1 Nov), the days round it that are autumn in full, and the days it fades over on either side */
+const AUTUMN = { DAY: 305, FULL: 36, FADE: 30, TROPIC_DEG: [12, 25] } as const;
+
+/**
+ * How much of an autumn a moment is at a latitude, 0..1: in full from late September to early
+ * December in the north (from late March to early June in the south), fading over a month on either
+ * side; none in the tropics, which have no such season.
+ */
+export function autumnOf(date: Date, latDeg: number): number {
+  const jan1 = Date.UTC(date.getUTCFullYear(), 0, 1);
+  const d = (date.getTime() - jan1) / 86400000;
+  const mid = latDeg < 0 ? AUTUMN.DAY - YEAR_DAYS / 2 : AUTUMN.DAY;
+  let off = Math.abs(d - mid) % YEAR_DAYS;
+  if (off > YEAR_DAYS / 2) off = YEAR_DAYS - off;
+  const season = Math.max(0, Math.min(1, 1 - (off - AUTUMN.FULL) / AUTUMN.FADE));
+  const zone = Math.max(0, Math.min(1, (Math.abs(latDeg) - AUTUMN.TROPIC_DEG[0]) / (AUTUMN.TROPIC_DEG[1] - AUTUMN.TROPIC_DEG[0])));
+  return season * zone;
+}
+
+/**
+ * The ground under the cloud of an autumn day, matched to a photograph of Fethiye from a hill
+ * (1 Dec, 11:18, broken overcast, after rain): how far the ground's own colours move, as a share of
+ * each channel (0: as they are). GREEN: what grows — the grass deeper and yellower, the crowns
+ * darker; EARTH: the rest of the ground — wet soil, paving and gravel darker and a little cooler.
+ * Both in full at autumnOf 1 under overcast (seasonShift).
+ */
+export const AUTUMN_OVERCAST = {
+  GREEN: [-0.1, -0.12, -0.35] as RGB,
+  EARTH: [-0.15, -0.12, -0.1] as RGB,
+} as const;
+
+/** the shifts of the ground's colours (SEASON_GLSL uGreenShift, uEarthShift) for an autumn (autumnOf) and a sunniness */
+export function seasonShift(autumn: number, sunny: number): { green: RGB; earth: RGB } {
+  const k = Math.max(0, Math.min(1, autumn)) * (1 - Math.max(0, Math.min(1, sunny)));
+  return { green: AUTUMN_OVERCAST.GREEN.map((v) => v * k) as unknown as RGB, earth: AUTUMN_OVERCAST.EARTH.map((v) => v * k) as unknown as RGB };
+}
+
+/**
+ * The sun through an overcast deck seen from below (SUNLIGHT_GLSL cloudSunGlow): the cloud brightens
+ * to RGB toward the sun, a bright core (CORE of the strength, exponent CORE_POW of the cosine: half
+ * at some 10°) in a wide glow (WIDE_POW: half at some 27°). STRENGTH with the sun well up; none below
+ * the horizon.
+ */
+export const CLOUD_SUN = { RGB: [255, 251, 240] as RGB, STRENGTH: 0.9, CORE: 0.7, CORE_POW: 48, WIDE_POW: 6, RISE: 0.1 } as const;
+
+/** how strongly the sun shows through an overcast deck, 0..CLOUD_SUN.STRENGTH, for the sine of its elevation */
+export function cloudSun(sinElev: number): number {
+  return CLOUD_SUN.STRENGTH * Math.max(0, Math.min(1, sinElev / CLOUD_SUN.RISE));
+}
+
 /** mean daily temperature, °C, at latitude `latDeg`, `heightM` metres, season factor `season` (seasonOf; 0: the annual mean) */
 export function climateTemperature(latDeg: number, heightM: number, season = 0): number {
   const phi = (latDeg * Math.PI) / 180;
