@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LonLat, OsmArea, OsmLine } from '../src/world/osm-types';
-import { buildRoadLevels, CANAL_CLEAR_M, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, MIN_BRIDGE_LIFT_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
+import { buildRoadLevels, CANAL_CLEAR_M, FORK_GRADE_MAX, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, MIN_BRIDGE_LIFT_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
 
 /** points are given in metres (x east, y north) and stored as "degrees" of 1e-5 */
 const P = (x: number, y: number): LonLat => [x / 1e5, y / 1e5];
@@ -287,5 +287,38 @@ describe('a bridge over nothing that the levels know of', () => {
   it('is lifted only where it crosses something on layer 1 and up', () => {
     const b = way({ highway: 'residential', bridge: 'yes', layer: '1' }, [0, 0], [30, 0]);
     expect(levels([b]).maxLift(b)).toBe(0);
+  });
+
+  it('a fork\'s branches start in its plane: the one climbing to a bridge only once clear of the other', () => {
+    // a railway from the west forks at x = 0: one branch on east over a road at x = 55 (a bridge),
+    // the other leaving it at 10° on the ground. The first climbed from the fork itself, its deck
+    // sloping up beside and over the other
+    const rail = { railway: 'rail' }, bridge = { railway: 'rail', bridge: 'viaduct', layer: '1' };
+    const trunk = way(rail, [-200, 0], [0, 0]);
+    const climbs = way(rail, [0, 0], [30, 0]), deck = way(bridge, [30, 0], [80, 0]), on = way(rail, [80, 0], [300, 0]);
+    const t = (10 * Math.PI) / 180;
+    const leaves = way(rail, [0, 0], [200 * Math.cos(t), 200 * Math.sin(t)]);
+    const l = levels([trunk, climbs, deck, on, leaves, lowerRoad(55)]);
+    // the bridge as asked over the road
+    expect(l.liftAt(deck, 25)).toBeCloseTo(LEVEL_M, 2);
+    // one plane at the fork, both branches in it while beside each other (their 1.5 m halves part
+    // past x ≈ 17)
+    const fork = l.liftAt(trunk, 200);
+    expect(l.liftAt(climbs, 0)).toBeCloseTo(fork, 6);
+    for (let d = 0; d <= 15; d += 5) {
+      expect(l.liftAt(climbs, d)).toBeCloseTo(fork, 6);
+      expect(l.liftAt(leaves, d)).toBeCloseTo(fork, 6);
+    }
+    // then the one up to the bridge, at most FORK_GRADE_MAX, on onto it without a step; the other down
+    let last = l.liftAt(climbs, 15);
+    for (let d = 20; d <= 30; d += 5) {
+      const v = l.liftAt(climbs, d);
+      expect(v).toBeGreaterThanOrEqual(last - 1e-9);
+      expect(v - last).toBeLessThanOrEqual(FORK_GRADE_MAX * 5 + 1e-6);
+      last = v;
+    }
+    expect(l.liftAt(deck, 0)).toBeCloseTo(last, 6);
+    for (let d = 0; d < 20; d += 5) expect(l.liftAt(deck, d + 5) - l.liftAt(deck, d)).toBeLessThanOrEqual(FORK_GRADE_MAX * 5 + 1e-6);
+    expect(l.liftAt(leaves, 60)).toBeLessThan(fork);
   });
 });

@@ -50,6 +50,22 @@ export const MIN_BRIDGE_LIFT_M = 1;
 /** less than this is no lift */
 export const LIFT_EPS_M = 0.02;
 
+/** branches leaving a node within this of each other's heading are a fork, radians */
+export const FORK_ANGLE = Math.PI / 6;
+/** a fork's branches are clear of each other this far apart past their two half widths, m */
+const FORK_CLEAR_M = 0.5;
+/** a branch keeps the fork's height at most this far from it, m */
+export const FORK_PIN_MAX_M = 60;
+/** branches whose lifts beside each other differ by more than this go to different heights, m */
+const FORK_SPLIT_M = 0.5;
+/** a branch leaving the fork's plane climbs at most this steeply, unless it must */
+export const FORK_GRADE_MAX = 0.25;
+/** how far along a branch its climb is looked for, m */
+const FORK_SCAN_M = LIFT_REACH_M + FORK_PIN_MAX_M;
+/** a walked branch's points at most this far apart, m */
+const FORK_STEP_M = 5;
+/** a walk goes on through a node along a way turning less than this from it, radians */
+const FORK_ON_TURN = Math.PI / 4;
 /** a water area under a bridge holds the lift by points this far apart */
 const HOLD_STEP_M = 10;
 /** a bridge holds its height between two crossings at most this far apart along it */
@@ -354,92 +370,100 @@ export function buildRoadLevels(
     }
   });
 
-  // --- a bridge holds its height between two crossings: no dip between the roads it spans ---
   /**
-   * Between two points that ask, at most HOLD_GAP_M apart along bridges, the deck runs straight
-   * from the one's height to the other's: left to the grade it would dip between every two roads
-   * under a long bridge. Further apart they are two humps: whoever sees a point between them must
-   * see both (LIFT_REACH_M), or the tiles of a border would disagree. And past its outermost crossing
-   * a bridge stays level up to the vertex where the fall after it would still end within that reach.
+   * The lifts: what every node asks for, held straight along bridges between two asks, falling from
+   * there at the grade; per grade the lifts of the nodes
    */
-  const held = new Set<string>();
-  const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
-  const hold = new Map<number, number>();
-  for (const [from, reqFrom] of asked) {
-    if (!bridgeAdj[from].length) continue;
-    const dist = new Map<number, number>([[from, 0]]);
-    const prev = new Map<number, number>();
-    const heap = new Heap();
-    heap.push([0, from]);
-    while (heap.size) {
-      const [neg, n] = heap.pop();
-      if (-neg > dist.get(n)!) continue;
-      for (const [m, len] of bridgeAdj[n]) {
-        const d = -neg + len;
-        if (d > HOLD_GAP_M || d >= (dist.get(m) ?? Infinity)) continue;
-        dist.set(m, d);
-        prev.set(m, n);
-        heap.push([-d, m]);
+  const solve = () => {
+    // --- a bridge holds its height between two crossings: no dip between the roads it spans ---
+    /**
+     * Between two points that ask, at most HOLD_GAP_M apart along bridges, the deck runs straight
+     * from the one's height to the other's: left to the grade it would dip between every two roads
+     * under a long bridge. Further apart they are two humps: whoever sees a point between them must
+     * see both (LIFT_REACH_M), or the tiles of a border would disagree. And past its outermost crossing
+     * a bridge stays level up to the vertex where the fall after it would still end within that reach.
+     */
+    const held = new Set<string>();
+    const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
+    const hold = new Map<number, number>();
+    for (const [from, reqFrom] of asked) {
+      if (!bridgeAdj[from].length) continue;
+      const dist = new Map<number, number>([[from, 0]]);
+      const prev = new Map<number, number>();
+      const heap = new Heap();
+      heap.push([0, from]);
+      while (heap.size) {
+        const [neg, n] = heap.pop();
+        if (-neg > dist.get(n)!) continue;
+        for (const [m, len] of bridgeAdj[n]) {
+          const d = -neg + len;
+          if (d > HOLD_GAP_M || d >= (dist.get(m) ?? Infinity)) continue;
+          dist.set(m, d);
+          prev.set(m, n);
+          heap.push([-d, m]);
+        }
       }
-    }
-    // level along the bridge as far as leaves room for the fall after it within the reach: a short
-    // bridge is level from end to end, and its approaches do the climbing
-    const level = LIFT_REACH_M - reqFrom / LIFT_GRADE;
-    for (const [to, d] of dist) {
-      if (to === from || d > level + 1e-6) continue;
-      hold.set(to, Math.max(hold.get(to) ?? 0, reqFrom));
-      held.add(edgeKey(to, prev.get(to)!));
-    }
-    for (const [to, gap] of dist) {
-      const reqTo = asked.get(to);
-      // each pair once
-      if (reqTo === undefined || to <= from || gap <= 0) continue;
-      for (let n = to; n !== from; n = prev.get(n)!) {
-        const v = reqFrom + ((reqTo - reqFrom) * dist.get(n)!) / gap;
-        hold.set(n, Math.max(hold.get(n) ?? 0, v));
-        held.add(edgeKey(n, prev.get(n)!));
+      // level along the bridge as far as leaves room for the fall after it within the reach: a short
+      // bridge is level from end to end, and its approaches do the climbing
+      const level = LIFT_REACH_M - reqFrom / LIFT_GRADE;
+      for (const [to, d] of dist) {
+        if (to === from || d > level + 1e-6) continue;
+        hold.set(to, Math.max(hold.get(to) ?? 0, reqFrom));
+        held.add(edgeKey(to, prev.get(to)!));
       }
-    }
-  }
-  for (const [n, v] of hold) asked.set(n, Math.max(asked.get(n) ?? 0, v));
-
-  // --- the lift: what is asked for less the grade times the way there, the most of all ---
-  /** one pass for each grade: the asks of at most LIFT_GRADE · LIFT_REACH_M share one */
-  const byGrade = new Map<number, [number, number][]>();
-  for (const [n, req] of asked) {
-    // in steps of LEVEL_M, the steeper: a held height between two levels falls no further than the higher
-    const g = Math.max(LIFT_GRADE, (Math.ceil(req / LEVEL_M - 1e-9) * LEVEL_M) / LIFT_REACH_M);
-    let list = byGrade.get(g);
-    if (!list) byGrade.set(g, list = []);
-    list.push([req, n]);
-  }
-  const passes: { g: number; val: Float64Array }[] = [];
-  for (const [g, sources] of byGrade) {
-    const val = new Float64Array(adj.length).fill(-Infinity);
-    const heap = new Heap();
-    for (const s of sources) {
-      if (s[0] > val[s[1]]) {
-        val[s[1]] = s[0];
-        heap.push(s);
-      }
-    }
-    while (heap.size) {
-      const [v, n] = heap.pop();
-      if (v < val[n]) continue;
-      for (const [m, len, steep] of adj[n]) {
-        const next = v - Math.max(g, steep) * len;
-        if (next > 0 && next > val[m]) {
-          val[m] = next;
-          heap.push([next, m]);
+      for (const [to, gap] of dist) {
+        const reqTo = asked.get(to);
+        // each pair once
+        if (reqTo === undefined || to <= from || gap <= 0) continue;
+        for (let n = to; n !== from; n = prev.get(n)!) {
+          const v = reqFrom + ((reqTo - reqFrom) * dist.get(n)!) / gap;
+          hold.set(n, Math.max(hold.get(n) ?? 0, v));
+          held.add(edgeKey(n, prev.get(n)!));
         }
       }
     }
-    passes.push({ g, val });
-  }
+    const want = new Map(asked);
+    for (const [n, v] of hold) want.set(n, Math.max(want.get(n) ?? 0, v));
 
-  const nodeLift = new Float64Array(adj.length);
-  for (const { val } of passes) for (let n = 0; n < val.length; n++) nodeLift[n] = Math.max(nodeLift[n], val[n]);
+    // --- the lift: what is asked for less the grade times the way there, the most of all ---
+    /** one pass for each grade: the asks of at most LIFT_GRADE · LIFT_REACH_M share one */
+    const byGrade = new Map<number, [number, number][]>();
+    for (const [n, req] of want) {
+      // in steps of LEVEL_M, the steeper: a held height between two levels falls no further than the higher
+      const g = Math.max(LIFT_GRADE, (Math.ceil(req / LEVEL_M - 1e-9) * LEVEL_M) / LIFT_REACH_M);
+      let list = byGrade.get(g);
+      if (!list) byGrade.set(g, list = []);
+      list.push([req, n]);
+    }
+    const passes: { g: number; val: Float64Array }[] = [];
+    for (const [g, sources] of byGrade) {
+      const val = new Float64Array(adj.length).fill(-Infinity);
+      const heap = new Heap();
+      for (const s of sources) {
+        if (s[0] > val[s[1]]) {
+          val[s[1]] = s[0];
+          heap.push(s);
+        }
+      }
+      while (heap.size) {
+        const [v, n] = heap.pop();
+        if (v < val[n]) continue;
+        for (const [m, len, steep] of adj[n]) {
+            const next = v - Math.max(g, steep) * len;
+          if (next > 0 && next > val[m]) {
+            val[m] = next;
+            heap.push([next, m]);
+          }
+        }
+      }
+      passes.push({ g, val });
+    }
 
+    const nodeLift = new Float64Array(adj.length);
+    for (const { val } of passes) for (let n = 0; n < val.length; n++) nodeLift[n] = Math.max(nodeLift[n], val[n]);
+    return { held, passes, nodeLift };
+  };
+  const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
   const byLine = new Map<OsmLine, Way>();
   const byTags = new Map<Record<string, string>, Way[]>();
   for (const w of ways) {
@@ -448,7 +472,8 @@ export function buildRoadLevels(
     if (list) list.push(w);
     else byTags.set(w.line.tags, [w]);
   }
-  const liftOf = (w: Way, d: number): number => {
+  /** a way's lift d metres along it by a solution, before the forks' caps */
+  const rawLift = (sol: ReturnType<typeof solve>, w: Way, d: number): number => {
     const s = w.stops;
     d = Math.max(0, Math.min(s[s.length - 1].d, d));
     let lo = 0, hi = s.length - 1;
@@ -460,9 +485,171 @@ export function buildRoadLevels(
     const t = d - s[lo].d, rest = s[hi].d - d;
     let lift = 0;
     const steep = w.path && !w.bridge ? PATH_GRADE : 0;
-    for (const { g, val } of passes) lift = Math.max(lift, val[s[lo].node] - Math.max(g, steep) * t, val[s[hi].node] - Math.max(g, steep) * rest);
+    for (const { g, val } of sol.passes) lift = Math.max(lift, val[s[lo].node] - Math.max(g, steep) * t, val[s[hi].node] - Math.max(g, steep) * rest);
     // a held stretch of a bridge: straight between its ends
-    if (t + rest > 0 && held.has(edgeKey(s[lo].node, s[hi].node))) lift = Math.max(lift, (nodeLift[s[lo].node] * rest + nodeLift[s[hi].node] * t) / (t + rest));
+    if (t + rest > 0 && sol.held.has(edgeKey(s[lo].node, s[hi].node))) lift = Math.max(lift, (sol.nodeLift[s[lo].node] * rest + sol.nodeLift[s[hi].node] * t) / (t + rest));
+    return lift;
+  };
+
+  // --- forks: every branch starts in the plane of the others ---
+  /**
+   * Where a way forks into branches leaving side by side (within FORK_ANGLE of each other) and one
+   * of them climbs to a bridge the others do not take (or comes down off one), it climbed from the
+   * fork itself: a deck sloping up beside and over the other branch. Instead each branch keeps the
+   * fork's height until it is clear of the others (their decks apart), then climbs to what it asks,
+   * steeper if it must (FORK_GRADE_MAX at most: a branch that must climb sooner leaves the plane
+   * sooner), or comes down at LIFT_GRADE.
+   */
+  /** the ways' points at each node: the legs that leave it */
+  const legsAt = new Map<number, Array<{ w: Way; i: number; dir: 1 | -1 }>>();
+  for (const w of ways) {
+    w.line.points.forEach((pt, i) => {
+      const n = nodeOf.get(`${w.net}:${key(pt)}`)!;
+      let list = legsAt.get(n);
+      if (!list) legsAt.set(n, list = []);
+      if (i > 0) list.push({ w, i, dir: -1 });
+      if (i + 1 < w.p.length) list.push({ w, i, dir: 1 });
+    });
+  }
+  type Leg = { w: Way; i: number; dir: 1 | -1 };
+  const legDir = (l: Leg): XZ => {
+    const a = l.w.p[l.i];
+    // the leg's heading over its first few metres
+    let j = l.i + l.dir;
+    while (j + l.dir >= 0 && j + l.dir < l.w.p.length && Math.abs(l.w.cum[j] - l.w.cum[l.i]) < 5) j += l.dir;
+    const b = l.w.p[j], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  };
+  const angle = (a: XZ, b: XZ): number => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1])));
+  /** a leg walked out from its node: points every FORK_STEP_M or less (way, metres along it, place), on through each node along the straightest leg */
+  const walk = (l: Leg, length: number): Array<{ w: Way; d: number; s: number; x: number; z: number }> => {
+    const out: Array<{ w: Way; d: number; s: number; x: number; z: number }> = [];
+    let w = l.w, i = l.i, dir = l.dir, s = 0;
+    const seen = new Set<Way>();
+    out.push({ w, d: w.cum[i], s: 0, x: w.p[i][0], z: w.p[i][1] });
+    while (s < length) {
+      seen.add(w);
+      while (i + dir >= 0 && i + dir < w.p.length && s < length) {
+        const a = w.p[i], b = w.p[i + dir], len = Math.abs(w.cum[i + dir] - w.cum[i]);
+        const n = Math.max(1, Math.ceil(len / FORK_STEP_M));
+        for (let k = 1; k <= n; k++) {
+          const t = k / n;
+          out.push({ w, d: w.cum[i] + (w.cum[i + dir] - w.cum[i]) * t, s: s + len * t, x: a[0] + (b[0] - a[0]) * t, z: a[1] + (b[1] - a[1]) * t });
+        }
+        s += len;
+        i += dir;
+      }
+      if (s >= length) break;
+      // on through the node, the straightest way on
+      const node = nodeOf.get(`${w.net}:${key(w.line.points[i])}`)!;
+      const back: XZ = legDir({ w, i, dir: (-dir) as 1 | -1 });
+      let best: Leg | undefined, bestTurn = FORK_ON_TURN;
+      for (const o of legsAt.get(node) ?? []) {
+        if (o.w === w || seen.has(o.w)) continue;
+        const od = legDir(o), turn = Math.PI - angle(back, od);
+        if (turn < bestTurn) { bestTurn = turn; best = o; }
+      }
+      if (!best) break;
+      ({ w, i, dir } = best);
+      // the node again as the next way's first point
+      out.push({ w, d: w.cum[i], s, x: w.p[i][0], z: w.p[i][1] });
+    }
+    return out;
+  };
+  /** the distance from (x, z) to a walked leg */
+  const distTo = (path: ReturnType<typeof walk>, x: number, z: number): number => {
+    let best = Infinity;
+    for (let k = 0; k + 1 < path.length; k++) {
+      const a = path[k], b = path[k + 1], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / l2)) : 0;
+      best = Math.min(best, Math.hypot(x - a.x - dx * t, z - a.z - dz * t));
+    }
+    return best;
+  };
+  const sol = solve();
+  /** per way the bounds on its lift: from d0 to d1 at most (cap) or at least (floor) v0 to v1 */
+  type Bound = { d0: number; d1: number; v0: number; v1: number };
+  const caps = new Map<Way, Bound[]>(), floors = new Map<Way, Bound[]>();
+  const bound = (to: Map<Way, Bound[]>, path: ReturnType<typeof walk>, end: number, at: (s: number) => number): void => {
+    for (let k = 0; k + 1 < path.length && path[k].s < end - 1e-9; k++) {
+      const a = path[k], b = path[k + 1];
+      if (a.w !== b.w) continue;
+      let list = to.get(a.w);
+      if (!list) to.set(a.w, list = []);
+      list.push(a.d <= b.d ? { d0: a.d, d1: b.d, v0: at(a.s), v1: at(b.s) } : { d0: b.d, d1: a.d, v0: at(b.s), v1: at(a.s) });
+    }
+  };
+  for (const [node, legs] of legsAt) {
+    if (legs.length < 3) continue;
+    const dirs = legs.map(legDir);
+    const close = legs.map((_, a) => legs.map((__, b) => b !== a && angle(dirs[a], dirs[b]) < FORK_ANGLE));
+    if (!close.some((c) => c.some(Boolean))) continue;
+    const paths = new Map<number, ReturnType<typeof walk>>();
+    const pathOf = (a: number) => {
+      let p = paths.get(a);
+      if (!p) paths.set(a, p = walk(legs[a], FORK_SCAN_M));
+      return p;
+    };
+    // the fork's height
+    const plane = Math.max(...sol.passes.map(({ val }) => val[node]), 0);
+    legs.forEach((leg, a) => {
+      if (!close[a].some(Boolean)) return;
+      const path = pathOf(a);
+      // where it is clear of the branches beside it
+      let clear = FORK_PIN_MAX_M;
+      for (const pt of path) {
+        if (pt.s > FORK_PIN_MAX_M) break;
+        const apart = legs.every((o, b) => !close[a][b] || distTo(pathOf(b), pt.x, pt.z) > leg.w.half + o.w.half + FORK_CLEAR_M);
+        if (apart) { clear = pt.s; break; }
+      }
+      // beside them, its lift and theirs part: it leaves the fork's height only once clear of them
+      let split = false;
+      for (const pt of path) {
+        if (pt.s > clear || split) break;
+        const mine = rawLift(sol, pt.w, pt.d);
+        for (let b = 0; b < legs.length && !split; b++) {
+          if (!close[a][b]) continue;
+          const other = pathOf(b), q = other.find((o) => o.s >= pt.s) ?? other[other.length - 1];
+          if (Math.abs(mine - rawLift(sol, q.w, q.d)) > FORK_SPLIT_M) split = true;
+        }
+      }
+      if (!split) return;
+      // what it climbs to: everything asked along it over the fork's height, and the highest it is
+      const over: Array<{ s: number; v: number }> = [];
+      let top = -Infinity, topAt = 0;
+      for (let k = 0; k < path.length; k++) {
+        const pt = path[k], v = rawLift(sol, pt.w, pt.d);
+        if (v > top + 1e-6) { top = v; topAt = pt.s; }
+        const nx = path[k + 1];
+        if (!nx || nx.w !== pt.w) continue;
+        const lo = Math.min(pt.d, nx.d), hi = Math.max(pt.d, nx.d);
+        for (const ask of pt.w.asks) {
+          if (ask.d < lo - 1e-9 || ask.d > hi + 1e-9 || ask.req <= plane) continue;
+          over.push({ s: pt.s + ((nx.s - pt.s) * Math.abs(ask.d - pt.d)) / Math.max(1e-9, hi - lo), v: ask.req });
+        }
+      }
+      if (top > plane) over.push({ s: topAt, v: top });
+      // in the plane until clear of the others, or as long as leaves it room to climb to each of them
+      let pin = clear;
+      for (const o of over) pin = Math.min(pin, o.s - (o.v - plane) / FORK_GRADE_MAX);
+      pin = Math.max(0, pin);
+      // then straight up, steep enough to reach every one of them
+      let grade = 0, end = pin;
+      for (const o of over) {
+        if (o.s <= pin + 1e-6) continue;
+        grade = Math.max(grade, (o.v - plane) / (o.s - pin));
+        end = Math.max(end, o.s);
+      }
+      if (over.length) bound(caps, path, end, (s) => (s <= pin ? plane : plane + grade * (s - pin)));
+      // and down from it no sooner
+      bound(floors, path, pin + plane / LIFT_GRADE, (s) => (s <= pin ? plane : plane - LIFT_GRADE * (s - pin)));
+    });
+  }
+  const boundAt = (c: Bound, d: number): number => (c.d1 > c.d0 ? c.v0 + ((c.v1 - c.v0) * (d - c.d0)) / (c.d1 - c.d0) : c.v0);
+  const liftOf = (w: Way, d: number): number => {
+    let lift = rawLift(sol, w, d);
+    for (const c of floors.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.max(lift, boundAt(c, d));
+    for (const c of caps.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.min(lift, boundAt(c, d));
     return lift < LIFT_EPS_M ? 0 : lift;
   };
   const maxOf = new Map<Way, number>();
