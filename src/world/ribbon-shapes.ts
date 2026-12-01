@@ -4,7 +4,7 @@
  * ends, shifts onto a fork and stops its paint (lineNetwork); and the vertex attributes of a painted
  * road and a railway track (painted, trackSegs). Pure geometry: no terrain, no mesh.
  */
-import { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
+import { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
 import type { LonLat, OsmLine } from './osm-types';
 import { classifyLine, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
 
@@ -37,6 +37,12 @@ export function capSides(half: number, tol?: number): number {
 const FORK_PROBE_M = 15;
 /** a fork's branches leave within this of the trunk's line (cosine; 60°): one turning off more makes a junction */
 const FORK_MAX_COS = Math.cos((60 * Math.PI) / 180);
+/**
+ * A fork's trunk too short to widen from the narrower way continuing it at its other end with its
+ * sides splaying at most 1 in this (metres along per metre out) keeps that way's width all along: the
+ * widening is the branches' (a few metres of `lanes=4` between a two-lane road and a refuge)
+ */
+const TRUNK_SPLAY = 4;
 
 /** a ribbon's shape in the lattice */
 export interface RibbonGeom {
@@ -389,6 +395,13 @@ export interface LineNetwork {
    * one-way-ness ending there), or undefined where there is none or more than one
    */
   continuationWidth(line: OsmLine, at: LonLat): number | undefined;
+  /**
+   * The widths a road is drawn at at its first and last points where they are not its own, linear
+   * between (to 0.5 m): a fork's trunk too short to widen gently (TRUNK_SPLAY) at its continuation's
+   * all along; a branch round a short refuge from the width it leaves one fork at to the one it meets
+   * the other at, by how far along from one to the other it is (its ways each a stretch of that)
+   */
+  widthsAlong(line: OsmLine): [number, number] | undefined;
   /** whether the roads of `layer` at node `at` make a fork (forkShift lays its branches into the trunk) */
   isFork(at: LonLat, layer: number): boolean;
 }
@@ -419,6 +432,28 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
    * leaving with it), or one-way roads of which one flows the other way to all the rest (a road
    * splits in two or three, or they merge into one); the trunk and the branches, or undefined
    */
+  /** the one other road of `line`'s rank, layer and one-way-ness ending at `at`: its width, or undefined */
+  const sameRoadOn = (line: OsmLine, at: LonLat): number | undefined => {
+    const own = roadRank(line.tags), layer = roadLayer(line.tags), oneway = isOnewayRoad(line.tags);
+    let found: number | undefined, n = 0;
+    for (const o of roadsAtNode.get(nodeKey(at)) ?? []) {
+      if (o.line === line || o.rank !== own || o.layer !== layer) continue;
+      if (!o.end || isOnewayRoad(o.line.tags) !== oneway) return undefined;
+      found = o.half * 2;
+      n++;
+    }
+    return n === 1 ? found : undefined;
+  };
+  /**
+   * The width a fork's trunk is drawn at where it is not its own: the narrower way's that continues
+   * it at its other end, where it is too short to widen from that gently (TRUNK_SPLAY)
+   */
+  const trunkWidth = (trunk: OsmLine, at: LonLat): number | undefined => {
+    const own = classifyLine(trunk.tags)?.width ?? 0;
+    const first = trunk.points[0], far = nodeKey(first) === nodeKey(at) ? trunk.points[trunk.points.length - 1] : first;
+    const w = sameRoadOn(trunk, far);
+    return w !== undefined && w < own && lengthOf(trunk) < (TRUNK_SPLAY * (own - w)) / 2 ? w : undefined;
+  };
   const forkAt = (at: LonLat, layer: number): { at: LonLat; width: number; trunk: OsmLine; branches: { line: OsmLine; half: number }[] } | undefined => {
     const here = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.layer === layer);
     if (!here.length) return undefined;
@@ -445,7 +480,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       const [bx, bz] = leaving(o.line, at);
       if (-(tx * bx + tz * bz) < FORK_MAX_COS) return undefined;
     }
-    return { at, width: trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
+    return { at, width: trunkWidth(trunk.line, at) ?? trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
   };
   /**
    * The widths a fork's branches start at, where they leave or join its trunk. As they are, but where
@@ -680,15 +715,28 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       const w = Math.min(f.width, forkWidths(f).get(line)!);
       return w < b.half * 2 ? w : undefined;
     }
-    const own = roadRank(line.tags), layer = roadLayer(line.tags), oneway = isOnewayRoad(line.tags);
-    let found: number | undefined, n = 0;
-    for (const o of roadsAtNode.get(nodeKey(at)) ?? []) {
-      if (o.line === line || o.rank !== own || o.layer !== layer) continue;
-      if (!o.end || isOnewayRoad(o.line.tags) !== oneway) return undefined;
-      found = o.half * 2;
-      n++;
+    return sameRoadOn(line, at);
+  };
+
+  const widthsAlong = (line: OsmLine): [number, number] | undefined => {
+    const own = classifyLine(line.tags)?.width;
+    if (!line.tags.highway || own === undefined || line.points.length < 2) return undefined;
+    const layer = roadLayer(line.tags), first = line.points[0], last = line.points[line.points.length - 1];
+    const half = (w: number) => Math.round(w * 2) / 2;
+    // a fork's trunk too short to widen
+    for (const at of [first, last]) {
+      const f = forkAt(at, layer);
+      if (f?.trunk === line && f.width < own) return [half(f.width), half(f.width)];
     }
-    return n === 1 ? found : undefined;
+    // a branch round a short refuge
+    if (!isOnewayRoad(line.tags)) return undefined;
+    const back = walkToFork(line, first, layer), on = walkToFork(line, last, layer), length = lengthOf(line);
+    const chain = back.d + length + on.d;
+    if (!back.fork || !on.fork || chain >= 2 * FORK_TAPER_M) return undefined;
+    const at = (fork: NonNullable<typeof back.fork>) => Math.min(fork.f.width, forkWidths(fork.f).get(fork.branch)!, own);
+    const w0 = at(back.fork), w1 = at(on.fork);
+    const wa = Math.min(own, half(w0 + ((w1 - w0) * back.d) / chain)), wb = Math.min(own, half(w0 + ((w1 - w0) * (back.d + length)) / chain));
+    return wa < own || wb < own ? [wa, wb] : undefined;
   };
 
   const roadEnds = (line: OsmLine): RibbonEnds => {
@@ -708,8 +756,10 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       }
       if (f || big.length !== 1 || !big[0].end) return { cap: !big.length };
       const o = big[0].line;
-      const k = nodeKey(o.points[0]) === nodeKey(p) ? 1 : o.points.length - 2;
-      const a = toLattice(p), b = toLattice(o.points[Math.max(0, Math.min(o.points.length - 1, k))]);
+      // as the two are drawn (a fork's branch shifted along both: OSM's own bend there is not the ribbons')
+      const drawn = o.tags.highway ? forkShift(o, o.points.map((q) => ({ c: toLattice(q), e: enu(q[0], q[1]) }))).map((q) => q.c) : o.points.map(toLattice);
+      const k = nodeKey(o.points[0]) === nodeKey(p) ? 1 : drawn.length - 2;
+      const a = drawn[k === 1 ? 0 : drawn.length - 1], b = drawn[Math.max(0, Math.min(drawn.length - 1, k))];
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
       return l > 1e-9 ? { dir: [(b[0] - a[0]) / l, (b[1] - a[1]) / l], cap: false } : { cap: true };
     };
@@ -717,7 +767,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     return { start: s.dir, end: e.dir, capStart: s.cap, capEnd: e.cap };
   };
 
-  return { forkShift, roadEnds, junctionGap, continuationWidth, isFork: (at, layer) => !!forkAt(at, layer) };
+  return { forkShift, roadEnds, junctionGap, continuationWidth, widthsAlong, isFork: (at, layer) => !!forkAt(at, layer) };
 }
 
 /**
@@ -737,25 +787,44 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
  */
 export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, marks: number, net: LineNetwork, gapAt?: (line: OsmLine, at: LonLat) => number | undefined, holdAt?: (line: OsmLine, at: LonLat) => number | undefined): { c: P2[]; half: number[]; segs: VertexAttr[]; breaks: number[] } {
   const q = (v: number, step: number, max: number) => Math.max(0, Math.min(max, Math.round(v / step)));
-  const wq = q(half * 2, 0.25, 1023), width = wq * 0.25;
   const lens = src.slice(1).map((p, i) => Math.hypot(p.e[0] - src[i].e[0], p.e[1] - src[i].e[1]));
   const length = lens.reduce((a, b) => a + b, 0);
   if (length < 1e-3) return { c: [], half: [], segs: [], breaks: [] };
   const first = line.points[0], last = line.points[line.points.length - 1];
-  // an end at a junction's surface (holdAt: how far from it the junction takes the road) keeps its
-  // full width there: the junction takes whatever its roads' widths differ by
-  const h0 = holdAt?.(line, first), h1 = holdAt?.(line, last);
-  const narrow = (at: LonLat, hold: number | undefined) => {
-    if (hold !== undefined) return 0;
-    const w = net.continuationWidth(line, at);
-    return w !== undefined && w < width ? q(width - w, 0.5, 31) : 0;
-  };
-  const n0 = narrow(first, h0), n1 = narrow(last, h1);
-  // over ROAD_TAPER_M, or the whole way where it is shorter (half of it where it narrows at both ends;
-  // short of what a junction at the other end takes): a short approach to a roundabout taking a lane
-  // more does so over all its length, not in a step
-  const taperLen = (n: number, far: number | undefined) => (n ? q(Math.max(0, Math.min(ROAD_TAPER_M, (n0 && n1 ? length / 2 : length) - (far ?? 0) - 1)), 2, 63) : 0);
-  const t0q = taperLen(n0, h1), t1q = taperLen(n1, h0);
+  // drawn at widths not its own (widthsAlong): linear from one end to the other, the narrower end's
+  // taper the whole way (a whole number of 2 m, at most its length) and the whole way counted from
+  // that end (the paint tapers from one end only)
+  const along = net.widthsAlong(line);
+  const wq = q(along ? Math.max(...along) : half * 2, 0.25, 1023), width = wq * 0.25;
+  // narrower all along (a short trunk at the width of the road before it): as many lanes as fit
+  if (along && along[0] === along[1] && width < half * 2) {
+    const lanes = Math.max(1, Math.round(((marks & ROAD_MARK.LANES) * width) / (half * 2)));
+    marks = (marks & ~ROAD_MARK.LANES) | lanes;
+  }
+  // where u turns from counting from the start to counting from the end
+  let split = length / 2, n0 = 0, n1 = 0, t0q = 0, t1q = 0;
+  if (along) {
+    const [wa, wb] = along, whole = Math.min(63, Math.floor(length / 2));
+    if (wa < wb) [n0, t0q, split] = [q(wb - wa, 0.5, 31), whole, length];
+    else if (wb < wa) [n1, t1q, split] = [q(wa - wb, 0.5, 31), whole, 0];
+  } else {
+    // an end at a junction's surface (holdAt: how far from it the junction takes the road) keeps its
+    // full width there: the junction takes whatever its roads' widths differ by
+    const h0 = holdAt?.(line, first), h1 = holdAt?.(line, last);
+    const narrow = (at: LonLat, hold: number | undefined) => {
+      if (hold !== undefined) return 0;
+      const w = net.continuationWidth(line, at);
+      return w !== undefined && w < width ? q(width - w, 0.5, 31) : 0;
+    };
+    n0 = narrow(first, h0);
+    n1 = narrow(last, h1);
+    // over ROAD_TAPER_M, or the whole way where it is shorter (half of it where it narrows at both ends;
+    // short of what a junction at the other end takes): a short approach to a roundabout taking a lane
+    // more does so over all its length, not in a step
+    const taperLen = (n: number, far: number | undefined) => (n ? q(Math.max(0, Math.min(ROAD_TAPER_M, (n0 && n1 ? length / 2 : length) - (far ?? 0) - 1)), 2, 63) : 0);
+    t0q = taperLen(n0, h1);
+    t1q = taperLen(n1, h0);
+  }
   const t0 = t0q * 2, t1 = t1q * 2;
   const gap = (at: LonLat) => gapAt?.(line, at) ?? net.junctionGap(line, at);
   const g0q = q(gap(first), 0.5, 63), g1q = q(gap(last), 0.5, 63);
@@ -766,7 +835,7 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
     return w;
   };
   // vertices where the width bends and at the middle: each piece of the ribbon is linear in both
-  const cuts = [t0, length / 2, length - t1].filter((d) => d > 1e-3 && d < length - 1e-3);
+  const cuts = [t0, split, length - t1].filter((d) => d > 1e-3 && d < length - 1e-3);
   const pts: { c: P2; e: [number, number]; d: number }[] = [];
   let at = 0;
   for (let i = 0; i < src.length; i++) {
@@ -787,7 +856,7 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
   for (let i = 0; i + 1 < pts.length; i++) {
     const [ax, az] = pts[i].e, len = (pts[i + 1].d - pts[i].d) || 1;
     const dx = (pts[i + 1].e[0] - ax) / len, dz = (pts[i + 1].e[1] - az) / len, start = pts[i].d;
-    const secondHalf = (pts[i].d + pts[i + 1].d) / 2 > length / 2;
+    const secondHalf = (pts[i].d + pts[i + 1].d) / 2 > split;
     segs.push((p) => {
       const d0 = start + (p.x - ax) * dx + (p.z - az) * dz;
       const across = flip * ((p.z - az) * dx - (p.x - ax) * dz);

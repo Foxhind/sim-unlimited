@@ -10,7 +10,7 @@ import {
 } from '../src/world/osm-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import { osmFilter, parseOverpass } from '../src/world/overpass';
-import { lineNetwork, ribbonGeom } from '../src/world/ribbon-shapes';
+import { lineNetwork, painted, ribbonGeom } from '../src/world/ribbon-shapes';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
@@ -691,6 +691,59 @@ describe('round a refuge OSM draws as a bulge', () => {
     const mid = n.forkShift(b, pts(b))[1];
     expect(Math.abs(-mid.e[1] - (half - own + (12 - (half - own) - 2 * own)))).toBeLessThan(0.3);
     expect(-mid.e[1]).toBeGreaterThan(half - own);
+  });
+});
+
+describe('a refuge past a few metres of a wider road', () => {
+  // Kensington Road: a two-lane road (7 m), 6 m of four lanes (14 m), then a refuge 28 m long, its
+  // one-lane branch (one way) and two-lane one (two ways in a row) meeting a four-lane road beyond
+  const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
+  const w = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'primary', lanes: '2' } };
+  const stub = { points: [[0, 0], [6, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+  const e = { points: [[34, 0], [134, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+  const east = { points: [[6, 0], [34, 0]] as [number, number][], tags: { highway: 'primary', lanes: '1', oneway: 'yes' } };
+  const west1 = { points: [[34, 0], [20, -3]] as [number, number][], tags: { highway: 'primary', lanes: '2', oneway: 'yes' } };
+  const west2 = { points: [[20, -3], [6, 0]] as [number, number][], tags: { highway: 'primary', lanes: '2', oneway: 'yes' } };
+  const n = lineNetwork([w, stub, e, east, west1, west2], enu, (p) => enu(p[0], p[1]), 1);
+  const narrow = classifyLine(w.tags)!.width, wide = classifyLine(e.tags)!.width;
+  const drawn = (l: { points: [number, number][]; tags: Record<string, string> }) => {
+    const pts = n.forkShift(l, l.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) })));
+    const st = classifyLine(l.tags)!;
+    return painted(l, pts, st.width / 2, st.marks!, n);
+  };
+
+  it('the short wide stretch keeps the narrower road\'s width: no splay to the refuge\'s', () => {
+    expect(n.widthsAlong(stub)).toEqual([narrow, narrow]);
+    const p = drawn(stub);
+    for (const h of p.half) expect(h * 2).toBeCloseTo(narrow, 6);
+    // painted with the lanes that fit it: two, not four squeezed in
+    expect(p.segs[0]({ x: p.c[0][0], z: p.c[0][1] })[4] & ROAD_MARK.LANES).toBe(2);
+  });
+
+  it('the branches widen from fork to fork instead, their outer edges straight from one trunk\'s to the other\'s', () => {
+    const two = classifyLine(west1.tags)!.width;
+    // the two-lane branch leaves the narrow trunk beside the one-lane one, sharing its width out
+    const [a1, b1] = n.widthsAlong(west1)!, [a2, b2] = n.widthsAlong(west2)!;
+    expect(b1).toBe(a2);
+    expect(a1).toBe(two);
+    expect(b2).toBe(narrow - classifyLine(east.tags)!.width);
+    expect(a1 > b1 && b1 > b2).toBe(true);
+    // its outer edge (south, +z: the side OSM draws it on) along the line from the narrow trunk's edge to the wide one's
+    for (const l of [west1, west2]) {
+      const p = drawn(l);
+      p.c.forEach(([x, z], i) => {
+        const edge = z + p.half[i], want = narrow / 2 + ((wide - narrow) / 2) * ((x - 6) / 28);
+        expect(Math.abs(edge - want), `${x}`).toBeLessThan(0.6);
+      });
+    }
+  });
+
+  it('where its two ways join, each ends mitred onto the other as drawn, not onto OSM\'s bend there', () => {
+    // OSM bends 12° there; shifted onto the trunks' edges the branch runs all but straight
+    const next = drawn(west2).c, l = Math.hypot(next[1][0] - next[0][0], next[1][1] - next[0][1]);
+    const dir = n.roadEnds(west1).end!;
+    expect(dir[0]).toBeCloseTo((next[1][0] - next[0][0]) / l, 6);
+    expect(dir[1]).toBeCloseTo((next[1][1] - next[0][1]) / l, 6);
   });
 });
 
