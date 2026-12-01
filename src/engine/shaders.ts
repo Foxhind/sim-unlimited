@@ -1766,7 +1766,7 @@ uniform float uFogEnd;
 uniform float uLampFree;
 ${FOG_GLSL}flat out vec3 vColor;
 out float vLogW;
-${COLOUR_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
+${COLOUR_GLSL}${SUNLIGHT_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
 // a point's own hash, the same from frame to frame
 uint pointHash(vec3 p) {
   uvec3 q = uvec3(ivec3(floor(p * 4.0)) + 1048576);
@@ -1784,6 +1784,7 @@ void main() {
   vec3 wp = toWorld(aPos);
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
+  float height = wp.y;
   wp.y -= (d * d) / (2.0 * 6371000.0);
   if (uPull.x + uPull.y > 0.0) {
     vec3 ray = wp - uCamPos;
@@ -1800,6 +1801,19 @@ void main() {
   // the air between: as over the faces round them (wires, mast stays, far roads
   // fade into the haze with the hill behind them)
   float fog = fogAt(rel, uCamPos.y);
+  // a far building's dots (uStackH): lit as its faces would be (WORLD_VS). The wall one is a wall
+  // turned to the eye: looking into the sun its shaded side, the sun behind the eye its sunlit one;
+  // the roof one a flat roof. Their step of the ramp and the light's tint, as on a face.
+  vec3 tint = vec3(1.0);
+  if (uStackH > 0.0) {
+    vec3 te = toEye(wp);
+    float run = length(te.xz);
+    vec3 n = (gl_VertexID & 1) == 1 || run < 1e-4 ? vec3(0.0, 1.0, 0.0) : vec3(te.x, 0.0, te.z) / run;
+    vec4 light = sceneLight(n, height);
+    uint s = uint(clamp(light.a * 11.0 + 0.5, 0.0, 11.0));
+    vColor = aIndex >= 0.0 ? lutColor(uint(aIndex) / 16u * 16u + s) : shadeRgb(rgbOf(uint(-aIndex - 1.0)), s, 0u);
+    tint = light.rgb;
+  }
   // light sources (windows, street lamps, beacons, runway lights) shine above white on XDR, and
   // through half the haze, as self-lit faces do (shadeColour)
   bool emits = lamp, shines = lamp;
@@ -1810,7 +1824,7 @@ void main() {
     uint ramp = li / 16u;
     shines = emits || ramp == ${MAT.EMISSIVE}u || ramp == ${MAT.HUD_GREEN}u || ramp == ${MAT.HUD_AMBER}u;
   }
-  vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : hazeMix(vColor, uHaze, fog);
+  vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : min(hazeMix(vColor, uHaze, fog) * mix(tint, vec3(1.0), clamp(fog, 0.0, 1.0)), 1.0);
   if (emits) vColor = emitLight(vColor, uEmit);
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);

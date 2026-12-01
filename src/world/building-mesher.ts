@@ -1874,9 +1874,10 @@ function entranceGrid(points: OsmPoint[], toXZ: (ll: LonLat) => XZ, sampleHeight
 
 /**
  * Far stand-in for buildings: two points per building at its centroid, half-way up the building:
- * first in its wall colour, then in its roof colour (both lit step 9). The renderer draws them as
- * square dots of one size, the roof one stacked on screen right above the wall one (draw order:
- * even vertex = wall, odd = roof). Per point: x, y, z (tile-centre ENU like the meshes), palette index.
+ * first in its wall colour, then in its roof colour. The renderer draws them as square dots of one
+ * size, the roof one stacked on screen right above the wall one (draw order: even vertex = wall,
+ * odd = roof), each lit as that face would be: the wall as one turned to the eye, the roof as a flat
+ * one (POINTS_VS; the step in the value is not used). Per point: x, y, z (tile-centre ENU like the meshes), palette index.
  */
 export function buildingDots(buildings: OsmBuilding[], tile: Tile, sampleHeight: HeightSampler): Float32Array {
   const center = tileCenter(tile);

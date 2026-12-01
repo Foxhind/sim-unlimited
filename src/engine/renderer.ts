@@ -281,7 +281,7 @@ export class Renderer {
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uLampFree', 'uFogStart', 'uFogEnd', 'uHazeK',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit',
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', ...SUNLIGHT_UNIFORMS,
     ]);
     this.skyProg = createProgram(gl, FULLSCREEN_VS, SKY_FS);
     this.skyU = uniformMap(gl, this.skyProg, [

@@ -24,4 +24,13 @@ describe('far building dots', () => {
   it('the point shader lifts the odd (roof) one by its size', () => {
     expect(POINTS_VS).toContain('(gl_VertexID & 1) == 1');
   });
+
+  it('the point shader lights the wall one as a wall turned to the eye, the roof one as a flat roof', () => {
+    expect(POINTS_VS).toContain('vec3 n = (gl_VertexID & 1) == 1 || run < 1e-4 ? vec3(0.0, 1.0, 0.0) : vec3(te.x, 0.0, te.z) / run;');
+    expect(POINTS_VS).toContain('vec4 light = sceneLight(n, height);');
+    // its own step of the ramp, whatever step the value was built with
+    expect(POINTS_VS).toContain('lutColor(uint(aIndex) / 16u * 16u + s)');
+    // and the light's tint, fading with the haze as on a face (shadeColours)
+    expect(POINTS_VS).toContain('* mix(tint, vec3(1.0), clamp(fog, 0.0, 1.0))');
+  });
 });
