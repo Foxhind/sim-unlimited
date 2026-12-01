@@ -279,20 +279,41 @@ uniform float uOriginLat;
 // season factor of the sim date (palette.ts seasonOf): 1 in the northern midwinter, -1 in its summer
 uniform float uSeason;
 ${COLOUR_GLSL}${SUNLIGHT_GLSL}${SKY_COLOUR_GLSL}
+// skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
+// powers of the look's height gone (they are 1); run for every vertex (hazeAt)
+vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
+  float ang = acos(clamp(dot(dh, sun.xz), -1.0, 1.0));
+  float g = uSunGlow * clamp(1.0 - ang / ${GLOW_RADIUS.toFixed(2)}, 0.0, 1.0);
+  g = floor(g * ${GLOW_RINGS}.0 + 0.5) / ${GLOW_RINGS}.0;
+  vec3 col = lutColor(${MAT.SKY * 16 + SKY_BANDS - 1}u);
+  if (g > 0.0) {
+    uint ring = ${SKY_BANDS - 1 - GLOW_RINGS}u + uint(g * ${GLOW_RINGS}.0 + 0.5);
+    col = mix(col, lutColor(${MAT.SKY_GLOW * 16}u + ring), min(1.0, g * 1.25));
+  }
+  vec2 sh = sun.xz;
+  if (dot(sh, sh) > 1e-8) {
+    float away = smoothstep(0.2, 1.0, 0.5 - 0.5 * dot(dh, normalize(sh)));
+    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + 0.1) / 0.1, 0.0, 1.0);
+    float d = floor(away * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
+    col = mix(col, col * ${ANTISUN_TINT}, d);
+  }
+  return mix(col, ${AUREOLE.RGB}, aureole);
+}
 vec3 hazeAt(vec3 dir) {
   vec2 dh = dir.xz;
   if (dot(dh, dh) < 1e-10) return uHaze;
-  vec3 level = vec3(normalize(dh), 0.0).xzy;
+  dh = normalize(dh);
+  float aureole = aureoleAt(vec3(dh.x, 0.0, dh.y), uSun);
   vec3 haze = uHaze;
   if (uSunGlow > 0.0) {
-    vec3 sky = skyAt(level, uSun);
+    vec3 sky = skyLevel(dh, uSun, aureole);
     // lighter than the sky behind it: the air in front glows
     sky += (1.0 - sky) * ${HAZE_LIFT.toFixed(2)};
     haze = mix(uHaze, sky, uSunGlow);
   }
   // by day the haze toward the sun pales with the aureole there, HAZE share of it: hills against the
   // sun stay dark through a few kilometres of air, only the far ones melt into the glare
-  return mix(haze, ${AUREOLE.RGB}, ${AUREOLE.HAZE.toFixed(2)} * aureoleAt(level, uSun));
+  return mix(haze, ${AUREOLE.RGB}, ${AUREOLE.HAZE.toFixed(2)} * aureole);
 }
 // tint: the colour of the light on the face (sceneLight), faded out with the fog; street-lit faces
 // keep their own light; haze: the haze along the ray (hazeAt)
@@ -337,6 +358,34 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
     lit = shadeRgb(rgbOf(packedRamp), sl, lvl);
   }
   return min(hazeMix(lit, haze, f) * k, 1.0);
+}
+// The same face in two lights at once (in the sun and in a cast shadow: WORLD_VS, TREE_VS): what
+// shadeColour gives for each (a: litA, tintA; b: litB, tintB), the face's own part — its ramp, the
+// snow and ice on it, the haze over it — worked out once. both false: b is not wanted (left as a).
+void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tintB, bool both, float fog, vec3 haze, float tempC, out vec3 a, out vec3 b) {
+  if ((packedRamp & ${SELF_LIT_FLAG}u) != 0u) { a = b = mix(rgbOf(packedRamp), haze, 0.5 * fog); return; }
+  uint id = packedRamp & ${PAYLOAD_MASK}u;
+  bool material = (packedRamp & ${MATERIAL_FLAG}u) != 0u;
+  if (material && (id == ${MAT.EMISSIVE}u || id == ${MAT.HUD_AMBER}u)) { a = b = mix(lutColor(id * 16u + ${FLAME_STEP}u), haze, 0.5 * fog); return; }
+  uint lvl = uGlow == 1 ? (packedRamp >> ${GLOW_SHIFT}u) & ${GLOW_LEVEL_MASK}u : 0u;
+  float f = clamp(fog, 0.0, 1.0);
+  // hazeMix's share of the haze, and the tint's of the light
+  vec3 w = 1.0 - pow(vec3(1.0 - f), vec3(${AIR_HAZE.SPECTRUM.map((v) => v.toFixed(2)).join(', ')}));
+  bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool frozen = water && tempC <= ${CLIMATE.ICE_C.toFixed(1)};
+  bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);
+  bool ramped = snow || material;
+  uint ramp = lvl * ${LUT_SIZE}u + (snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id) * 16u;
+  vec3 rgb = rgbOf(packedRamp);
+  if (lvl > 0u) litA = max(litA, ${GLOW_STEP_BASE}.0 + float(lvl));
+  uint sa = uint(clamp(litA + 0.5, 0.0, 11.0));
+  vec3 la = ramped ? lutColor(ramp + sa) : shadeRgb(rgb, sa, lvl);
+  a = min(mix(la, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintA, vec3(1.0), f)), 1.0);
+  if (!both) { b = a; return; }
+  if (lvl > 0u) litB = max(litB, ${GLOW_STEP_BASE}.0 + float(lvl));
+  uint sb = uint(clamp(litB + 0.5, 0.0, 11.0));
+  vec3 lb = ramped ? lutColor(ramp + sb) : shadeRgb(rgb, sb, lvl);
+  b = min(mix(lb, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintB, vec3(1.0), f)), 1.0);
 }`;
 
 /**
@@ -1430,12 +1479,16 @@ void main() {
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
   vHaze = hazeAt(rel);
-  vColor = min(shadeColour(aRamp, light.a * 11.0, faceFog, light.rgb, vHaze, tempC) + rimLight(n, wp, fog), 1.0);
+  // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
   vec4 shade = sceneShade(n);
-  vShade = uShadowOn > 0.5 && light.a > shade.a ? shadeColour(aRamp, shade.a * 11.0, faceFog, shade.rgb, vHaze, tempC) : vColor;
+  bool shaded = uShadowOn > 0.5 && light.a > shade.a;
+  vec3 lit, dim;
+  shadeColours(aRamp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
+  vColor = min(lit + rimLight(n, wp, fog), 1.0);
+  vShade = shaded ? dim : vColor;
   shadowCoord(wp, n);
   vRef = uWindows > 0 && aWinEdge.y > 0.0
-    ? shadeColour((aRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, hazeAt(rel), 99.0)
+    ? shadeColour((aRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
     : vec3(0.0);
   vWater = open ? 1.0 : 0.0;
   vRay = wp - uCamPos;
@@ -1662,9 +1715,12 @@ void main() {
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos));
-  vColor = min(shadeColour(packed, light.a * 11.0, fog, light.rgb, hazeAt(rel), tempC) + rimLight(n, wp, fog), 1.0);
   vec4 shade = sceneShade(n);
-  vShade = uShadowOn > 0.5 && light.a > shade.a ? shadeColour(packed, shade.a * 11.0, fog, shade.rgb, hazeAt(rel), tempC) : vColor;
+  bool shaded = uShadowOn > 0.5 && light.a > shade.a;
+  vec3 lit, dim;
+  shadeColours(packed, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, hazeAt(rel), tempC, lit, dim);
+  vColor = min(lit + rimLight(n, wp, fog), 1.0);
+  vShade = shaded ? dim : vColor;
   shadowCoord(wp, n);
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);

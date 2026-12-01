@@ -521,7 +521,7 @@ describe('night glow by building density', () => {
     expect(entry(day, GLOW_LEVELS * LUT_SIZE + i)).toEqual(entry(day, i));
     expect(WORLD_VS).toContain(`lvl * ${LUT_SIZE}u`);
     expect(TREE_VS).toContain('uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);');
-    expect(TREE_VS).toContain('shadeColour(packed');
+    expect(TREE_VS).toContain('shadeColours(packed');
   });
 
   it('lights a built-up face by its glow level, not by a lifted copy', () => {
