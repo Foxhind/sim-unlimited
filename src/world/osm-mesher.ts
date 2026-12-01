@@ -82,6 +82,8 @@ type Lift = (p: { x: number; z: number }) => number;
 const LIFT_STEP_M = 10;
 /** a straight deck (straightDecks) is fitted to its way's ground and lift sampled this often, m */
 const DECK_SAMPLE_M = 2;
+/** a cover's shapes are fewer than this: a shape's index a share of a rank (shapeRank) */
+const SHAPE_RANK_SPAN = 1e7;
 /** a road lifted less than this has nothing built under it */
 const DECK_MIN_LIFT_M = 0.3;
 /** the paths whose lifted stretches are built, not heaped: a footbridge's ramp or steps a deck on walls like it (bridge-mesher solid) */
@@ -338,7 +340,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return { lon, lat, x, z, y };
   };
 
-  const emitTri = (a: Vtx, b: Vtx, c: Vtx, ramp: number, out: Out = main, attr?: VertexAttr): void => {
+  /** `normal`: a piece lying on a face of the ground takes the face's (its own, from a sliver's corners, was a hair off it) */
+  const emitTri = (a: Vtx, b: Vtx, c: Vtx, ramp: number, out: Out = main, attr?: VertexAttr, normal?: readonly [number, number, number]): void => {
     const e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
     const e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
     let nx = e1y * e2z - e1z * e2y;
@@ -347,6 +350,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const len = Math.hypot(nx, ny, nz);
     if (len < 1e-9) return;
     nx /= len; ny /= len; nz /= len;
+    if (normal) [nx, ny, nz] = normal;
     if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
     for (const p of [a, b, c]) {
       out.verts.push(p.x, p.y, p.z, nx, ny, nz);
@@ -456,6 +460,24 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * (its vertices' lifts; undefined: none), is left out; `floor`: what is left of it is drawn only where it is lifted `clear` over its face,
    * the rest of it on the face itself, into `low` of the face's cover (undefined: left out)
    */
+  /**
+   * Each face's unit normal, as the pieces on it are placed (onFace): every piece lying on a face lit
+   * alike. Two pieces over each other on one face (two shapes of one depth level, a belt's band over
+   * itself at its corners) took a normal each from their own corners, a hair apart, and the stepped
+   * light made two greens of one lawn where their depths took turns (14/8186/5448)
+   */
+  const faceNormals = new Map<number, [number, number, number]>();
+  const normalOf = (f: (typeof faces)[number]): [number, number, number] => {
+    let n = faceNormals.get(f.id);
+    if (!n) {
+      const [a, b, c] = f.c.map(([x, y]) => onFace(f, x, y, 0));
+      const e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z, e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, len = Math.hypot(nx, ny, nz) || 1;
+      n = ny < 0 ? [-nx / len, -ny / len, -nz / len] : [nx / len, ny / len, nz / len];
+      faceNormals.set(f.id, n);
+    }
+    return n;
+  };
   const onFaces = (tri: [P2, P2, P2], ramp: number, bias: number, out: Out = main, filter?: AreaFilter, attr?: VertexAttr, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
     const x0 = Math.min(tri[0][0], tri[1][0], tri[2][0]), x1 = Math.max(tri[0][0], tri[1][0], tri[2][0]);
     const y0 = Math.min(tri[0][1], tri[1][1], tri[2][1]), y1 = Math.max(tri[0][1], tri[1][1], tri[2][1]);
@@ -483,7 +505,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         // what is under the floor lies on the face itself
         const on = floor.low(f.cover);
         if (on) {
-          for (let k = 1; k + 1 < low.length; k++) emitTri(low[0], low[k], low[k + 1], ramp, on, attr);
+          for (let k = 1; k + 1 < low.length; k++) emitTri(low[0], low[k], low[k + 1], ramp, on, attr, normalOf(f));
           if (on.faceOf) while (on.faceOf.length < on.ramps.length) on.faceOf.push(f.id);
         }
         if (high.length < 3) continue;
@@ -492,7 +514,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       const under = filter && imageryOf(f);
       const col = under ? withGlow(snowy(colourOf(filterColour(under, filter))), rampGlowLevel(ramp)) : ramp;
-      for (let k = 1; k + 1 < pts.length; k++) emitTri(pts[0], pts[k], pts[k + 1], col, out, attr);
+      // on the face (not lifted off it): the face's normal
+      const flat = !lifts || lifts.every((l) => l === 0) ? normalOf(f) : undefined;
+      for (let k = 1; k + 1 < pts.length; k++) emitTri(pts[0], pts[k], pts[k + 1], col, out, attr, flat);
       if (out.faceOf) while (out.faceOf.length < out.ramps.length) out.faceOf.push(f.id);
     }
   };
@@ -1132,9 +1156,18 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   /**
    * What lies on the ground's own faces over them (with the cover), each with the mesh it goes to: a
    * dropped way's ribbon with its key (`item`), or what is the ground's under every ribbon (`rank`,
-   * its cover's: a dropped area's or water's pieces, a dropped railway's right-of-way strip)
+   * its cover's: a dropped area's or water's pieces, a dropped railway's right-of-way strip; a
+   * dropped shape's its cover's rank and a share of its index, shapeRank)
    */
   const loose: { item?: LevelItem; rank?: number; out: Out; part: Out }[] = [];
+  /**
+   * A dropped shape's place among the ground's pieces on a face: its cover's rank, and among the
+   * shapes of one rank its own (the senior, earlier in the cover, over the junior). Two of one rank
+   * shared a level: a park and the lawn in it coplanar, their depths a toss-up a few pixels at a time
+   * and the stepped light on the two pulls' slightly different slopes two greens in squares (the
+   * gardens by Westminster Bridge Road)
+   */
+  const shapeRank = (kind: CoverKind, si: number): number => COVER_RANK[kind] + (si + 1) / SHAPE_RANK_SPAN;
   /** a mesh of its own for what lies on the faces, as `out` is */
   const partOf = (out: Out): Out => ({ verts: [], ramps: [], attrs: out.attrs ? [] : undefined, faceOf: [] });
   /** per shape of the cover, a road's tie among its equals (ground-cover.ts: a carriageway's, a shoulder's and a track's) */
@@ -1219,7 +1252,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         : (fc, _lifts, f) => fc === si || (fc >= 0 && fc < si) || (wet ? onBank(f) : isSeaFace(tin, f));
       const t = shape.tris;
       for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, filter, undefined, undefined, over);
-      if (part.ramps.length) loose.push({ rank: COVER_RANK[shape.kind], out, part });
+      if (part.ramps.length) loose.push({ rank: shapeRank(shape.kind, si), out, part });
     }
   };
   /**

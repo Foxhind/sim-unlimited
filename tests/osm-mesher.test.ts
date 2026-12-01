@@ -11,7 +11,7 @@ import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
 import { tinToWorld } from '../src/world/terrain-mesher';
 import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
-import { LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
+import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
 import {
   areaOf, bordersOf, fnv, GRID as COVER_GRID, lattice, osmMeshOf, polygon, road as coverRoad, TILE as COVER_TILE, townFixture, vertexOfFace,
 } from './roads-helpers';
@@ -775,6 +775,47 @@ describe('roads and water as the terrain’s own faces', () => {
     expect(planArea(park) + own).toBeCloseTo(planArea(onlyRamp(ribbon, RAIL_ZONE_RAMP, true)), 0);
   });
 
+  it('a lawn in a park, both dropped: each shape a depth level of its own on a face, every piece on it lit by the face', () => {
+    // a park and a meadow in it, both smaller than the faces under them, of one rank of cover (areas), the TIN's budget dropping both
+    const d = {
+      lines: [],
+      areas: [areaOf({ leisure: 'park' }, polygon(30.2, 21.4, 1.3, 9, 0.2)), areaOf({ landuse: 'meadow' }, polygon(30.4, 21.2, 0.6, 7, 0.4))],
+      points: [],
+    };
+    const { opts, tin, cover } = osmMeshOf(d, rolling, 0);
+    // and their transition belts (the junior cover: the faces under the two, as at 14/8186/5448)
+    expect(tin.looseShapes!.length).toBeGreaterThanOrEqual(2);
+    // each in its style's colour (no imagery to filter: the two told apart)
+    const m = buildOsmMesh({ ...opts, faceColor: undefined, cover });
+    const park = classifyArea({ leisure: 'park' }, DEFAULT_AREA_STYLES)!.ramp, wood = classifyArea({ landuse: 'meadow' }, DEFAULT_AREA_STYLES)!.ramp;
+    expect(park).not.toBe(wood);
+    const locate = tinLocator(tin, COVER_TILE), c = tileCenter(COVER_TILE);
+    /** per TIN face: the levels of each colour's pieces on it, and the normals of all of them */
+    const byFace = new Map<number, { levels: Map<number, Set<number>>; normals: Set<string> }>();
+    for (let i = 0; i < m.vertexCount; i += 3) {
+      if (!m.depthLevels[i]) continue;
+      const at = (k: number) => (m.vertices[i * 6 + k] + m.vertices[i * 6 + 6 + k] + m.vertices[i * 6 + 12 + k]) / 3;
+      const ll = enuToLatLon(c, at(0), -at(2), 0), f = locate(ll.lon, ll.lat)!.tri;
+      const e = byFace.get(f) ?? { levels: new Map(), normals: new Set() };
+      byFace.set(f, e);
+      const ramp = m.ramps[i] & 0xffffff;
+      const set = e.levels.get(ramp) ?? new Set();
+      set.add(m.depthLevels[i]);
+      e.levels.set(ramp, set);
+      e.normals.add([3, 4, 5].map((k) => m.vertices[i * 6 + k].toFixed(6)).join());
+    }
+    let both = 0;
+    for (const { levels, normals } of byFace.values()) {
+      expect(normals.size).toBe(1);
+      const p = levels.get(park & 0xffffff), w = levels.get(wood & 0xffffff);
+      if (!p || !w) continue;
+      both++;
+      // never one level for the two: the meadow's pieces apart from the park's
+      for (const l of w) expect(p.has(l)).toBe(false);
+    }
+    expect(both).toBeGreaterThan(0);
+  });
+
   it('orders the dropped ways’ ribbons by depth levels, as their heights did: shoulder under carriageway, junior under senior', () => {
     const { opts, cover } = osmMeshOf(looseTown(), rolling, 0, false);
     const m = buildOsmMesh({ ...opts, cover });
@@ -851,11 +892,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for its roads' shoulders, narrowing with a road that narrows into its continuation (84 vertices more)
     // and for its lamps' lights: under the heads of the raised arms, in the colour of their street
     // and for its railway's rails: a band of their own over its ballast (2796 road vertices more)
+    // and for its pieces on the ground's faces: each the face's normal, not one from its own corners
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  7665, 3587145424, 2517069178, 21114, 463027692, 3040945093, 4095877149, 2685, 4088249153, 243433191, 570, 2770884446, 3865651733,
+  7665, 4016793865, 2517069178, 21114, 258505410, 3040945093, 4095877149, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
   275609523, 1348067417, 2585290415, 2037975868,
 ];
