@@ -286,6 +286,31 @@ describe('lifted roads in the mesh', () => {
     expect(body).toBeLessThanOrEqual(ribbon + 0.01);
   });
 
+  it('a deck as wide as its road is drawn: a short two-lane bridge between one-lane ways, theirs (Westbourne Bridge)', () => {
+    /** how far across the line (z) the deck reaches over the road under it */
+    const across = (lanes: string): number => {
+      const tags = { highway: 'tertiary', oneway: 'yes' };
+      const m = meshOf([
+        { tags: { ...tags, lanes: '1' }, points: [at(-300, 0), at(-3.5, 0)] },
+        { tags: { ...tags, lanes, bridge: 'yes', layer: '1' }, points: [at(-3.5, 0), at(3.5, 0)] },
+        { tags: { ...tags, lanes: '1', bridge: 'yes', layer: '1' }, points: [at(3.5, 0), at(60, 0)] },
+        { tags: { ...tags, lanes: '1' }, points: [at(60, 0), at(300, 0)] },
+        under,
+      ]);
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < m.bridges.vertexCount; i++) {
+        // the deck over the road under it (not the piers' feet)
+        if (Math.abs(m.bridges.vertices[i * 6]) > 3.6 || m.bridges.vertices[i * 6 + 1] - GROUND < LEVEL_M - 2) continue;
+        lo = Math.min(lo, m.bridges.vertices[i * 6 + 2]);
+        hi = Math.max(hi, m.bridges.vertices[i * 6 + 2]);
+      }
+      expect(hi).toBeGreaterThan(lo);
+      return hi - lo;
+    };
+    // two lanes tagged, one drawn: the deck no wider than the one-lane one's
+    expect(across('2')).toBeCloseTo(across('1'), 1);
+  });
+
   it('a road on the ground has no body', () => {
     expect(meshOf([under]).bridges.vertexCount).toBe(0);
   });

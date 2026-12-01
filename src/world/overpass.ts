@@ -5,6 +5,7 @@ import { isAntenna } from './mast-mesher';
 import { STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
 import { computeHeights } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
+import { underbridges } from './underbridge';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
@@ -362,7 +363,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     const f = footings.get(b.rings);
     return f !== undefined && b.tags[FOOTING_TAG] === undefined ? { rings: b.rings, tags: { ...b.tags, [FOOTING_TAG]: f } } : b;
   });
-  return { areas, lines, points, buildings: footed };
+  // a short passage under ways mapped as a tunnel: on the ground, they over it on bridges (underbridge.ts)
+  return { areas, lines: underbridges(lines), points, buildings: footed };
 }
 
 const isPart = (b: OsmBuilding) => b.tags['building:part'] !== undefined && b.tags['building:part'] !== 'no';

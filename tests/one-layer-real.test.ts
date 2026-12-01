@@ -10,6 +10,8 @@ import { buildGroundCover, coverRamp, type CoverKind } from '../src/world/ground
 import type { Pad } from '../src/world/aerodrome';
 import { enuToLatLon, gridLatLon, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import type { OsmArea, OsmLine, OsmPoint } from '../src/world/osm-types';
+import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
+import { TRACK_EDGE } from '../src/engine/palette';
 import { buildOsmMesh, type OsmMeshData } from '../src/world/osm-mesher';
 import { buildRoadNet } from '../src/world/road-net';
 import { buildSurfaceTin, roadSurfaceOf, type SurfaceTin } from '../src/world/surface-tin';
@@ -79,13 +81,14 @@ interface Piece {
   y: number[];
 }
 
-/** the triangles of the OSM mesh with a depth level, on the tile's lattice */
+/** the triangles of the OSM mesh with a depth level, on the tile's lattice; not a track's rails (their band over everything, the ballast its own) */
 function levelled(mesh: OsmMeshData, tile: Tile, grid: number): Piece[] {
   const c = tileCenter(tile), toLattice = tileLattice(tile, grid);
   const out: Piece[] = [];
-  const take = (name: Piece['mesh'], m: { vertices: Float32Array; ramps: Uint32Array }, levels: Float32Array) => {
+  const take = (name: Piece['mesh'], m: { vertices: Float32Array; ramps: Uint32Array }, levels: Float32Array, attrs?: Float32Array) => {
     for (let v = 0; v + 2 < levels.length; v += 3) {
       if (levels[v] === 0) continue;
+      if (attrs && attrs[v * WINDOW_ATTR_FLOATS + 2] === TRACK_EDGE && attrs[v * WINDOW_ATTR_FLOATS + 3] === 1) continue;
       const p: [number, number][] = [], y: number[] = [];
       for (let k = 0; k < 3; k++) {
         const ll = enuToLatLon(c, m.vertices[(v + k) * 6], -m.vertices[(v + k) * 6 + 2], 0);
@@ -96,7 +99,7 @@ function levelled(mesh: OsmMeshData, tile: Tile, grid: number): Piece[] {
     }
   };
   take('main', mesh, mesh.depthLevels);
-  take('roads', mesh.roads, mesh.roadDepthLevels);
+  take('roads', mesh.roads, mesh.roadDepthLevels, mesh.roadAttrs);
   take('water', mesh.water, mesh.waterDepthLevels);
   return out;
 }

@@ -798,8 +798,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     // nothing of it in the tile (none at all: no triangles)
     if (!(x1 >= 0 && x0 <= grid && y1 >= 0 && y0 <= grid)) return undefined;
     const outline = edge.map((l) => thinLine(l, THIN_M * latticePerMetre, keep));
-    // equal roads by their first point; anything else keeps its place
-    const road = kind === 'carriageway' || kind === 'shoulder';
+    // equal roads (and tracks) by their first point; anything else keeps its place
+    const road = kind === 'carriageway' || kind === 'shoulder' || kind === 'ballast';
     const draft: Draft = { shape: { kind, source, prio, tris, outline }, rank: COVER_RANK[kind], tie: road ? tie : 0, triSeg, index: -1 };
     if (segs && triSeg) draft.shape.attr = { segs, segAt: (x, y) => segAt(draft, x, y) };
     drafts.push(draft);
@@ -1186,7 +1186,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
   for (const area of data.areas) buildArea(area);
   for (const p of data.points) buildPoint(p);
 
-  // the senior first; roads among themselves by priority, equals by their first point; the rest as given
+  // the senior first; roads among themselves by priority, equals (and tracks) by their first point; the rest as given
   drafts.sort((a, b) => a.rank - b.rank || b.shape.prio - a.shape.prio || a.tie - b.tie);
   drafts.forEach((d, i) => { d.index = i; });
   const shapes = drafts.map((d) => d.shape);

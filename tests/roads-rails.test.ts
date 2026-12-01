@@ -115,18 +115,27 @@ describe('railways', () => {
     const zone = band(m, RAIL_ZONE_RAMP);
     expect(zone.width).toBeCloseTo(BALLAST_WIDTH_M + 2 * RAIL_ZONE_M, 1);
     expect(zone.y).toBeLessThan(ballast.y);
-    // every road vertex has its attributes; the ballast's say "track" with u along and v across
+    // every road vertex has its attributes; the ballast's say "track" with u along and v across, its
+    // rails' band (a[3] 1) the same, a metre each side of the line and over the ballast
     expect(m.roadAttrs.length).toBe(m.roads.vertexCount * WINDOW_ATTR_FLOATS);
-    let uMax = 0;
+    let uMax = 0, rails = 0, railsY = -Infinity, ballastY = -Infinity;
     for (let i = 0; i < m.roads.vertexCount; i++) {
       if (m.roads.ramps[i] !== BALLAST_RAMP) continue;
       const a = m.roadAttrs.subarray(i * WINDOW_ATTR_FLOATS, (i + 1) * WINDOW_ATTR_FLOATS);
       expect(a[2]).toBe(TRACK_EDGE);
-      expect(a[3]).toBe(0); // no windows
+      expect([0, 1]).toContain(a[3]);
       // the lattice's metre is the tile centre's: a hair off at the ribbon's edge
-      expect(Math.abs(a[1])).toBeLessThanOrEqual(BALLAST_WIDTH_M / 2 + 0.05);
+      expect(Math.abs(a[1])).toBeLessThanOrEqual((a[3] ? 1 : BALLAST_WIDTH_M / 2) + 0.05);
+      if (a[3]) rails++;
+      // at the line's middle the band over the ballast
+      if (Math.abs(a[1]) < 0.05) {
+        const y = m.roads.vertices[i * 6 + 1];
+        if (a[3]) railsY = Math.max(railsY, y); else ballastY = Math.max(ballastY, y);
+      }
       uMax = Math.max(uMax, a[0]);
     }
+    expect(rails).toBeGreaterThan(0);
+    expect(railsY).toBeGreaterThan(ballastY);
     expect(uMax).toBeGreaterThan(900); // the line is 60% of the tile, about 930 m here
   });
 
@@ -137,6 +146,9 @@ describe('railways', () => {
 
   it('the world shader draws the track on vertices marked TRACK_EDGE', () => {
     expect(WORLD_FS).toContain('vec3 trackAt(');
+    // the rails' band: only the rails, the rest of it discarded
+    expect(WORLD_FS).toContain('vec3 railsAt(');
+    expect(WORLD_FS).toMatch(/railCover\(vWinUV, winFw\);\s*if \(a <= 0\.0\) discard;/);
     expect(WORLD_FS).toContain('if (vWinEdge.x < -0.5)');
   });
 });
@@ -568,6 +580,7 @@ describe('paint on the terrain’s own faces', () => {
     let best: number[] | undefined, top = -Infinity;
     for (let t = 0; t + 2 < m.roads.vertexCount; t += 3) {
       if (a[t * WINDOW_ATTR_FLOATS + 2] === 0) continue; // a shoulder or a zone: no paint
+      if (a[t * WINDOW_ATTR_FLOATS + 2] === TRACK_EDGE && a[t * WINDOW_ATTR_FLOATS + 3] === 1) continue; // a track's rails: a band of their own over it
       const p = [0, 1, 2].map((k) => [v[(t + k) * 6], v[(t + k) * 6 + 1], v[(t + k) * 6 + 2]]);
       const det = (p[1][0] - p[0][0]) * (p[2][2] - p[0][2]) - (p[2][0] - p[0][0]) * (p[1][2] - p[0][2]);
       if (Math.abs(det) < 1e-9) continue;
@@ -744,6 +757,27 @@ describe('a refuge past a few metres of a wider road', () => {
     const dir = n.roadEnds(west1).end!;
     expect(dir[0]).toBeCloseTo((next[1][0] - next[0][0]) / l, 6);
     expect(dir[1]).toBeCloseTo((next[1][1] - next[0][1]) / l, 6);
+  });
+});
+
+describe('a bridge starting with a short wider way (Westbourne Bridge)', () => {
+  // a one-lane road (no layer), 7 m of a two-lane bridge (layer=1), a one-lane bridge on (layer=1)
+  const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
+  const road = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'tertiary', lanes: '1', oneway: 'yes' } };
+  const stub = { points: [[0, 0], [7, 0]] as [number, number][], tags: { highway: 'tertiary', lanes: '2', oneway: 'yes', bridge: 'yes', layer: '1' } };
+  const bridge = { points: [[7, 0], [100, 0]] as [number, number][], tags: { highway: 'tertiary', lanes: '1', oneway: 'yes', bridge: 'yes', layer: '1' } };
+  const n = lineNetwork([road, stub, bridge], enu, (p) => enu(p[0], p[1]), 1);
+  const one = classifyLine(road.tags)!.width;
+
+  it('is continued by its approach whatever their layers', () => {
+    expect(n.continuationWidth(stub, stub.points[0])).toBe(one);
+  });
+
+  it('is drawn as wide as the ways either side, not bulging between them', () => {
+    expect(n.widthsAlong(stub)).toEqual([one, one]);
+    const pts = stub.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) }));
+    const st = classifyLine(stub.tags)!;
+    for (const h of painted(stub, pts, st.width / 2, st.marks!, n).half) expect(h * 2).toBeCloseTo(one, 6);
   });
 });
 

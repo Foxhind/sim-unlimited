@@ -1101,10 +1101,13 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
 `;
 
 /**
- * A railway track on its ballast (osm-mesher rail ribbons in the road mesh, aWinEdge.x TRACK_EDGE):
- * uv is metres along and across the line. Concrete sleepers every 0.55 m, 2.7 m long, faded to their
- * mean share where they would be under about 2 pixels; two steel rails 1.52 m apart, at least a pixel
- * wide (thinner ones blended by their coverage); the ballast darker down the slopes of its prism.
+ * A railway track (osm-mesher rail ribbons in the road mesh, aWinEdge.x TRACK_EDGE): uv is metres
+ * along and across the line. On its ballast (aWinEdge.y 0) concrete sleepers every 0.55 m, 2.7 m
+ * long, faded to their mean share where they would be under about 2 pixels; the ballast darker down
+ * the slopes of its prism. Its rails (aWinEdge.y 1: a band of their own over every ballast, so a
+ * track's ballast never hides another's rails): two steel lines 1.52 m apart, at least a pixel wide
+ * (thinner ones blended by their coverage with the track's mean), nothing of the band elsewhere
+ * (railCover 0: discarded).
  */
 const TRACK_GLSL = `
 vec3 trackAt(vec3 c, vec2 uv, vec2 fw, float fog) {
@@ -1114,12 +1117,17 @@ vec3 trackAt(vec3 c, vec2 uv, vec2 fw, float fog) {
   float fade = clamp(2.0 - 4.0 * fw.x / 0.55, 0.0, 1.0);
   float sleeper = mix(0.4, step(fract(uv.x / 0.55), 0.4), fade);
   if (v < 1.35) c = min(mix(c, c * 1.4, sleeper * k), 1.0);
-  float hw = max(0.035, 0.5 * fw.y);
-  if (abs(v - 0.76) < hw) {
-    vec3 steel = min(vec3(dot(c, vec3(0.3, 0.4, 0.3))) * 1.8, 1.0);
-    c = mix(c, steel, min(1.0, 0.07 / (2.0 * hw)) * k);
-  }
   return c;
+}
+float railCover(vec2 uv, vec2 fw) {
+  float hw = max(0.035, 0.5 * fw.y);
+  return abs(abs(uv.y) - 0.76) < hw ? min(1.0, 0.07 / (2.0 * hw)) : 0.0;
+}
+vec3 railsAt(vec3 c, float a, float fog) {
+  // a thin rail's coverage blended with the track's mean (ballast and sleepers) as trackAt has it
+  vec3 under = min(c * 1.16, 1.0);
+  vec3 steel = min(vec3(dot(under, vec3(0.3, 0.4, 0.3))) * 1.8, 1.0);
+  return mix(under, steel, a * (1.0 - fog));
 }
 `;
 
@@ -1542,7 +1550,14 @@ void main() {
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
-    c = vWinEdge.x < ${ROAD_EDGE + 0.5} ? roadMarkAt(c, vWinUV, vWinEdge, winFw, fog) : trackAt(c, vWinUV, winFw, fog);
+    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog);
+    else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog);
+    else {
+      // the rails' band: only the rails (their coverage the fragment's alpha over what is under them)
+      float a = railCover(vWinUV, winFw);
+      if (a <= 0.0) discard;
+      c = railsAt(c, a, fog);
+    }
   }
 #endif
 #ifndef NO_WINDOWS

@@ -398,7 +398,7 @@ export interface LineNetwork {
   /**
    * The widths a road is drawn at at its first and last points where they are not its own, linear
    * between (to 0.5 m): a fork's trunk too short to widen gently (TRUNK_SPLAY) at its continuation's
-   * all along; a branch round a short refuge from the width it leaves one fork at to the one it meets
+   * all along; a way too short to widen and narrow again between narrower ways at theirs; a branch round a short refuge from the width it leaves one fork at to the one it meets
    * the other at, by how far along from one to the other it is (its ways each a stretch of that)
    */
   widthsAlong(line: OsmLine): [number, number] | undefined;
@@ -432,12 +432,21 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
    * leaving with it), or one-way roads of which one flows the other way to all the rest (a road
    * splits in two or three, or they merge into one); the trunk and the branches, or undefined
    */
-  /** the one other road of `line`'s rank, layer and one-way-ness ending at `at`: its width, or undefined */
+  /** the one other road of `line`'s rank and one-way-ness ending at `at` (of those meeting it there): its width, or undefined */
+  /**
+   * The other roads at `line`'s node `at`: those of its layer, or where there are none, those of any
+   * (ways sharing a node meet there: a bridge's layer=1 and its approach's none)
+   */
+  const meeting = (line: OsmLine, at: LonLat) => {
+    const all = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.line !== line), layer = roadLayer(line.tags);
+    const own = all.filter((o) => o.layer === layer);
+    return own.length ? own : all;
+  };
   const sameRoadOn = (line: OsmLine, at: LonLat): number | undefined => {
-    const own = roadRank(line.tags), layer = roadLayer(line.tags), oneway = isOnewayRoad(line.tags);
+    const own = roadRank(line.tags), oneway = isOnewayRoad(line.tags);
     let found: number | undefined, n = 0;
-    for (const o of roadsAtNode.get(nodeKey(at)) ?? []) {
-      if (o.line === line || o.rank !== own || o.layer !== layer) continue;
+    for (const o of meeting(line, at)) {
+      if (o.rank !== own) continue;
       if (!o.end || isOnewayRoad(o.line.tags) !== oneway) return undefined;
       found = o.half * 2;
       n++;
@@ -728,6 +737,10 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       const f = forkAt(at, layer);
       if (f?.trunk === line && f.width < own) return [half(f.width), half(f.width)];
     }
+    // a way too short to widen gently (TRUNK_SPLAY) from the narrower ways continuing it at both ends
+    // (each end's taper half of it: painted): as they are, linear between
+    const c0 = sameRoadOn(line, first), c1 = sameRoadOn(line, last);
+    if (c0 !== undefined && c1 !== undefined && c0 < own && c1 < own && lengthOf(line) / 2 < (TRUNK_SPLAY * (own - Math.max(c0, c1))) / 2) return [half(c0), half(c1)];
     // a branch round a short refuge
     if (!isOnewayRoad(line.tags)) return undefined;
     const back = walkToFork(line, first, layer), on = walkToFork(line, last, layer), length = lengthOf(line);
@@ -742,6 +755,8 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
   const roadEnds = (line: OsmLine): RibbonEnds => {
     const own = roadRank(line.tags), layer = roadLayer(line.tags);
     const at = (p: LonLat): { dir?: P2; cap: boolean } => {
+      // of its own layer only: a bridge's foot capped as it was (a mitre onto the ground road there
+      // left the water of a canal under a bank road's end: Fethiye)
       const others = (roadsAtNode.get(nodeKey(p)) ?? []).filter((o) => o.line !== line && o.layer === layer);
       if (!others.length) return { cap: true };
       const floor = Math.min(own, LINK_RANK);
@@ -772,7 +787,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
 
 /**
  * A painted road (WORLD_FS roadMarkAt) `half` metres wide each side, with paint `marks` (the
- * ROAD_MARK code): its centre line, half widths and per segment vertex attributes, nothing where it
+ * ROAD_MARK code): its centre line, half widths (and how far along `src` each point is, metres) and per segment vertex attributes, nothing where it
  * is shorter than a millimetre; `breaks` the vertices where the paint is not linear across (u turns
  * at the middle, the width bends where a taper begins or ends). Where the way that continues it is
  * narrower (a lane fewer: the speed-change lanes at ramps), this one narrows to its width at the
@@ -785,11 +800,11 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
  *   edge.y  full width / 0.25 m + (start narrowing / 0.5 m) · 1024 + (end narrowing / 0.5 m) · 32768
  *   edge.z  the ROAD_MARK code + (start gap / 0.5 m) << 7 + (end gap / 0.5 m) << 13
  */
-export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, marks: number, net: LineNetwork, gapAt?: (line: OsmLine, at: LonLat) => number | undefined, holdAt?: (line: OsmLine, at: LonLat) => number | undefined): { c: P2[]; half: number[]; segs: VertexAttr[]; breaks: number[] } {
+export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, marks: number, net: LineNetwork, gapAt?: (line: OsmLine, at: LonLat) => number | undefined, holdAt?: (line: OsmLine, at: LonLat) => number | undefined): { c: P2[]; half: number[]; d: number[]; segs: VertexAttr[]; breaks: number[] } {
   const q = (v: number, step: number, max: number) => Math.max(0, Math.min(max, Math.round(v / step)));
   const lens = src.slice(1).map((p, i) => Math.hypot(p.e[0] - src[i].e[0], p.e[1] - src[i].e[1]));
   const length = lens.reduce((a, b) => a + b, 0);
-  if (length < 1e-3) return { c: [], half: [], segs: [], breaks: [] };
+  if (length < 1e-3) return { c: [], half: [], d: [], segs: [], breaks: [] };
   const first = line.points[0], last = line.points[line.points.length - 1];
   // drawn at widths not its own (widthsAlong): linear from one end to the other, the narrower end's
   // taper the whole way (a whole number of 2 m, at most its length) and the whole way counted from
@@ -865,18 +880,21 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
     });
   }
   const breaks = pts.flatMap((p, i) => (cuts.some((d) => Math.abs(p.d - d) <= 1e-3) ? [i] : []));
-  return { c: pts.map((p) => p.c), half: pts.map((p) => widthAt(p.d) / 2), segs, breaks };
+  return { c: pts.map((p) => p.c), half: pts.map((p) => widthAt(p.d) / 2), d: pts.map((p) => p.d), segs, breaks };
 }
 
-/** a railway track: each segment's vertices carry u along the line (metres from its start) and v across it */
-export function trackSegs(pts: { e: P2 }[]): VertexAttr[] {
+/**
+ * A railway track: each segment's vertices carry u along the line (metres from its start) and v
+ * across it; its ballast's (sleepers) or, `rails`, its rails' band's (WORLD_FS trackAt, railsAt)
+ */
+export function trackSegs(pts: { e: P2 }[], rails = false): VertexAttr[] {
   const segs: VertexAttr[] = [];
   let u0 = 0;
   for (let i = 0; i + 1 < pts.length; i++) {
     const [ax, az] = pts[i].e, [bx, bz] = pts[i + 1].e;
     const len = Math.hypot(bx - ax, bz - az) || 1;
     const dx = (bx - ax) / len, dz = (bz - az) / len, start = u0;
-    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, TRACK_EDGE, 0, 0]);
+    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, TRACK_EDGE, rails ? 1 : 0, 0]);
     u0 += len;
   }
   return segs;
