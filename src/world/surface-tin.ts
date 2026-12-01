@@ -9,7 +9,7 @@ import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
 import { EARTH_R, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { COVER_RANK, type CoverKind, type GroundCover } from './ground-cover';
-import type { OsmArea, OsmLine } from './osm-types';
+import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
 import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
 import { buildRoadLevels } from './road-levels';
@@ -557,5 +557,110 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const levels = buildRoadLevels(data.lines, data.areas, ([lon, lat]) => [(lon - c.lon) * kx, -(lat - c.lat) * ky], { height: heightAt });
   const lift = Float64Array.from(net.samples, (s) => levels.liftAt(net.ways[s.way].line, s.d));
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
+  straightBridges(net, z, lift);
   return { net, z, dem, over: bridgeCrossings(net, data.lines), lift };
+}
+
+/**
+ * Every bridge's deck straight from end to end (a bridge mapped as several ways: from the first's
+ * start to the last's end): the upper hull of its heights along it, never lower than they were, at
+ * its ends where they were (its approaches meet it). Its height followed the relief under it, a
+ * river's banks smoothed into its water: Westminster Bridge sagged 3 m from the west bank to its
+ * middle, under the Thames as drawn. `lift` takes what the deck rises by.
+ */
+/** a bridge's deck sagging less than this under the straight line between what holds it highest is left as it is, m */
+export const BRIDGE_SAG_M = 0.5;
+export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array): void {
+  const key = (p: LonLat) => `${p[0]},${p[1]}`;
+  const kind = (w: RoadNet['ways'][number]) => `${w.line.tags.railway ? 'r' : 'h'}|${w.line.tags.layer ?? ''}`;
+  const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2;
+  const ends = new Map<string, number[]>();
+  net.ways.forEach((w, k) => {
+    if (!deck(w)) return;
+    for (const p of [w.line.points[0], w.line.points[w.line.points.length - 1]]) {
+      const list = ends.get(key(p));
+      if (list) list.push(k);
+      else ends.set(key(p), [k]);
+    }
+  });
+  /** the bridge way carrying way k on at its end `at` (two of one kind there, no more) */
+  const onFrom = (k: number, at: LonLat): number | undefined => {
+    const here = ends.get(key(at)) ?? [];
+    if (here.length !== 2) return undefined;
+    const o = here[0] === k ? here[1] : here[0];
+    return o !== k && kind(net.ways[o]) === kind(net.ways[k]) ? o : undefined;
+  };
+  const done = new Set<number>();
+  net.ways.forEach((w0, k0) => {
+    if (!deck(w0) || done.has(k0)) return;
+    // back to the first way of the bridge, then along it to the last
+    let start = k0, from = w0.line.points[0];
+    const seen = new Set([k0]);
+    for (;;) {
+      const o = onFrom(start, from);
+      if (o === undefined || seen.has(o)) break;
+      seen.add(o);
+      const pts = net.ways[o].line.points;
+      from = key(pts[0]) === key(from) ? pts[pts.length - 1] : pts[0];
+      start = o;
+    }
+    // its samples in order along it, metres from its start
+    const idx: number[] = [], at: number[] = [];
+    let cur: number | undefined = start, node = from, off = 0;
+    while (cur !== undefined && !done.has(cur)) {
+      done.add(cur);
+      const w = net.ways[cur], rev = key(w.line.points[0]) !== key(node);
+      const len = net.samples[w.first + w.count - 1].d;
+      for (let n = 0; n < w.count; n++) {
+        const i = rev ? w.first + w.count - 1 - n : w.first + n;
+        if (idx.length && n === 0) continue; // the joint: the way before has it
+        idx.push(i);
+        at.push(off + (rev ? len - net.samples[i].d : net.samples[i].d));
+      }
+      off += len;
+      node = rev ? w.line.points[0] : w.line.points[w.line.points.length - 1];
+      cur = onFrom(cur, node);
+    }
+    if (idx.length < 3) return;
+    // the upper hull of its heights
+    const hd: number[] = [], hh: number[] = [];
+    for (let n = 0; n < idx.length; n++) {
+      const d = at[n], hz = z[idx[n]];
+      if (hd.length && d - hd[hd.length - 1] < 1e-6) { hh[hh.length - 1] = Math.max(hh[hh.length - 1], hz); continue; }
+      while (hd.length >= 2 && (hh[hh.length - 1] - hh[hh.length - 2]) * (d - hd[hd.length - 2]) <= (hz - hh[hh.length - 2]) * (hd[hd.length - 1] - hd[hd.length - 2])) {
+        hd.pop();
+        hh.pop();
+      }
+      hd.push(d);
+      hh.push(hz);
+    }
+    const hullAt = (d: number): number => {
+      let j = 0;
+      while (j + 2 < hd.length && hd[j + 1] < d) j++;
+      const t = hd[j + 1] > hd[j] ? Math.max(0, Math.min(1, (d - hd[j]) / (hd[j + 1] - hd[j]))) : 0;
+      return hh[j] + (hh[j + 1] - hh[j]) * t;
+    };
+    // one that sags less than BRIDGE_SAG_M is straight enough as it is (where its cover meets its deck stays put)
+    if (!idx.some((i, n) => hullAt(at[n]) - z[i] > BRIDGE_SAG_M)) return;
+    // every sample of it (a joint's in both ways) up to the hull
+    const raise = (i: number, d: number) => {
+      const up = hullAt(d) - z[i];
+      if (up > 0) {
+        z[i] += up;
+        lift[i] += up;
+      }
+    };
+    off = 0;
+    cur = start;
+    node = from;
+    const again = new Set<number>();
+    while (cur !== undefined && !again.has(cur)) {
+      again.add(cur);
+      const w = net.ways[cur], rev = key(w.line.points[0]) !== key(node), len = net.samples[w.first + w.count - 1].d;
+      for (let i = w.first; i < w.first + w.count; i++) raise(i, off + (rev ? len - net.samples[i].d : net.samples[i].d));
+      off += len;
+      node = rev ? w.line.points[0] : w.line.points[w.line.points.length - 1];
+      cur = onFrom(cur, node);
+    }
+  });
 }

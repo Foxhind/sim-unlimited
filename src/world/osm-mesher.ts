@@ -699,52 +699,130 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * between its ends and between the points that hold it highest, nowhere lower than its lift asks,
    * at its ends where it was (its approaches meet it as before); each run of it the lift lifts on its
    * own, so a long way tagged a bridge still comes down to the ground at LIFT_GRADE where it did.
+   * A bridge mapped as several ways is one deck from end to end (each piece straightened alone sagged
+   * where the ground under it did). A road with a height of its own has its deck straight already
+   * (surface-tin straightBridges): its cover and the ground pulled to it agree with it.
    */
   function straightDecks(inner?: RoadLevels): (RoadLevels & { straight(line: OsmLine): boolean; own?(line: OsmLine): boolean }) | undefined {
     if (!inner) return undefined;
     const own = 'own' in inner ? (inner as RoadLevels & { own(l: OsmLine): boolean }).own : undefined;
-    /** per way: its lifted runs, each its hull's stations (metres along it, deck height); null for a way not straightened */
-    const hulls = new Map<OsmLine, Array<{ d: number[]; h: number[] }> | null>();
-    const hullOf = (line: OsmLine): Array<{ d: number[]; h: number[] }> | null => {
-      let runs = hulls.get(line);
-      if (runs !== undefined) return runs;
-      runs = null;
-      if (isBridge(line.tags) && !own?.(line) && line.points.length >= 2 && inner.maxLift(line) >= LIFT_EPS_M) {
-        let len = 0;
-        for (let i = 1; i < line.points.length; i++) {
-          const [ax, az] = enu(line.points[i - 1][0], line.points[i - 1][1]), [bx, bz] = enu(line.points[i][0], line.points[i][1]);
-          len += Math.hypot(bx - ax, bz - az);
-        }
-        const n = Math.max(1, Math.ceil(len / DECK_SAMPLE_M));
-        runs = [];
-        let cur: { d: number[]; h: number[] } | undefined;
-        for (let k = 0; k <= n; k++) {
-          const dk = (len * k) / n, lift = inner.liftAt(line, dk);
-          // each lifted run on its own: where the lift falls to the ground (at LIFT_GRADE, along a
-          // long way tagged a bridge) the deck comes down as it did
-          if (lift < LIFT_EPS_M) { cur = undefined; continue; }
-          if (!cur) runs.push(cur = { d: [], h: [] });
-          const { d, h } = cur, hk = groundAlong(line, dk) + lift;
-          // the upper hull: drop the last station while it lies on or under the chord past it
-          while (d.length >= 2 && (h[h.length - 1] - h[h.length - 2]) * (dk - d[d.length - 2]) <= (hk - h[h.length - 2]) * (d[d.length - 1] - d[d.length - 2])) {
-            d.pop();
-            h.pop();
-          }
-          d.push(dk);
-          h.push(hk);
-        }
-        runs = runs.filter((r) => r.d.length >= 2);
-        if (!runs.length) runs = null;
+    /**
+     * A bridge mapped as several ways (Westminster Bridge: four): the ways end to end, each where it
+     * lies along the whole (`off` metres from its start, `rev` drawn the other way) and how long it is.
+     * Ways of one kind (a road, a railway) in one layer, two of them at each joint and no more.
+     */
+    interface Chain { ways: Array<{ line: OsmLine; off: number; len: number; rev: boolean }>; runs: Array<{ d: number[]; h: number[] }> | null }
+    const nodeKey = (p: LonLat): string => `${p[0]},${p[1]}`;
+    const lengthOfWay = (line: OsmLine): number => {
+      let len = 0;
+      for (let i = 1; i < line.points.length; i++) {
+        const [ax, az] = enu(line.points[i - 1][0], line.points[i - 1][1]), [bx, bz] = enu(line.points[i][0], line.points[i][1]);
+        len += Math.hypot(bx - ax, bz - az);
       }
-      hulls.set(line, runs);
-      return runs;
+      return len;
+    };
+    const kindOf = (l: OsmLine): string => `${l.tags.railway ? 'r' : 'h'}|${l.tags.layer ?? ''}`;
+    const bridgeEnds = new Map<string, OsmLine[]>();
+    for (const l of opts.data.lines) {
+      if (!isBridge(l.tags) || (!l.tags.highway && !l.tags.railway) || l.points.length < 2) continue;
+      for (const p of [l.points[0], l.points[l.points.length - 1]]) {
+        const list = bridgeEnds.get(nodeKey(p));
+        if (list) list.push(l);
+        else bridgeEnds.set(nodeKey(p), [l]);
+      }
+    }
+    /** the way carrying `line` on at its end `at`, or undefined */
+    const onFrom = (line: OsmLine, at: LonLat): OsmLine | undefined => {
+      const here = bridgeEnds.get(nodeKey(at)) ?? [];
+      if (here.length !== 2) return undefined;
+      const o = here[0] === line ? here[1] : here[0];
+      return o !== line && kindOf(o) === kindOf(line) ? o : undefined;
+    };
+    const chains = new Map<OsmLine, Chain | null>();
+    const chainOf = (line: OsmLine): Chain | null => {
+      let chain = chains.get(line);
+      if (chain !== undefined) return chain;
+      chain = null;
+      if (isBridge(line.tags) && line.points.length >= 2) {
+        // back to the first way, then on to the last
+        let start = line, from = line.points[0];
+        const seen = new Set<OsmLine>([line]);
+        for (;;) {
+          const o = onFrom(start, from);
+          if (!o || seen.has(o)) break;
+          seen.add(o);
+          from = nodeKey(o.points[0]) === nodeKey(from) ? o.points[o.points.length - 1] : o.points[0];
+          start = o;
+        }
+        const ways: Chain['ways'] = [];
+        let cur: OsmLine | undefined = start, at = from, off = 0;
+        const walked = new Set<OsmLine>();
+        while (cur && !walked.has(cur)) {
+          walked.add(cur);
+          const rev = nodeKey(cur.points[0]) !== nodeKey(at), len = lengthOfWay(cur);
+          ways.push({ line: cur, off, len, rev });
+          off += len;
+          at = rev ? cur.points[0] : cur.points[cur.points.length - 1];
+          cur = onFrom(cur, at);
+        }
+        chain = { ways, runs: null };
+        // its profile: the deck as it was (the ground under it and its lift), each lifted run's upper hull
+        const runs: Array<{ d: number[]; h: number[] }> = [];
+        let open: { d: number[]; h: number[] } | undefined;
+        for (const w of ways) {
+          const n = Math.max(1, Math.ceil(w.len / DECK_SAMPLE_M));
+          for (let k = 0; k <= n; k++) {
+            if (k === 0 && w !== ways[0] && open) continue; // the joint: the way before has it
+            const dk = (w.len * k) / n, D = w.off + (w.rev ? w.len - dk : dk);
+            const lift = inner.liftAt(w.line, dk);
+            if (lift < LIFT_EPS_M) { open = undefined; continue; }
+            if (!open) runs.push(open = { d: [], h: [] });
+            const ground = groundAlong(w.line, dk);
+            open.d.push(D);
+            open.h.push(ground + lift);
+          }
+        }
+        const hulls: Array<{ d: number[]; h: number[] }> = [];
+        for (const r of runs) {
+          // in order along the chain (a way drawn the other way gave its stations backwards)
+          const order = r.d.map((_, k) => k).sort((a, b) => r.d[a] - r.d[b]);
+          const d: number[] = [], h: number[] = [];
+          for (const k of order) {
+            const dk = r.d[k], hk = r.h[k];
+            if (d.length && dk - d[d.length - 1] < 1e-6) { h[h.length - 1] = Math.max(h[h.length - 1], hk); continue; }
+            // the upper hull: drop the last station while it lies on or under the chord past it
+            while (d.length >= 2 && (h[h.length - 1] - h[h.length - 2]) * (dk - d[d.length - 2]) <= (hk - h[h.length - 2]) * (d[d.length - 1] - d[d.length - 2])) {
+              d.pop();
+              h.pop();
+            }
+            d.push(dk);
+            h.push(hk);
+          }
+          if (d.length >= 2) hulls.push({ d, h });
+        }
+        chain.runs = hulls.length ? hulls : null;
+        if (!chain.runs) chain = null;
+      }
+      if (chain) for (const w of chain.ways) chains.set(w.line, chain);
+      else chains.set(line, null);
+      return chain;
+    };
+    /** per way: its lifted runs on its chain (stations in the chain's metres), or null for a way not straightened */
+    const hullOf = (line: OsmLine): Array<{ d: number[]; h: number[] }> | null => (!own?.(line) && inner.maxLift(line) >= LIFT_EPS_M ? chainOf(line)?.runs ?? null : null);
+    /** where `d` metres along `line` lies along its chain */
+    const onChain = (line: OsmLine, d: number): number => {
+      const w = chainOf(line)!.ways.find((x) => x.line === line)!;
+      return w.off + (w.rev ? w.len - d : d);
     };
     const liftAt = (line: OsmLine, d: number): number => {
-      const hull = hullOf(line)?.find((r) => d >= r.d[0] && d <= r.d[r.d.length - 1]);
+      const runs = hullOf(line);
+      if (!runs) return inner.liftAt(line, d);
+      const D = onChain(line, d);
+      const hull = runs.find((r) => D >= r.d[0] - 1e-6 && D <= r.d[r.d.length - 1] + 1e-6);
       if (!hull) return inner.liftAt(line, d);
       let i = 0;
-      while (i + 2 < hull.d.length && hull.d[i + 1] < d) i++;
-      const t = hull.d[i + 1] > hull.d[i] ? Math.max(0, Math.min(1, (d - hull.d[i]) / (hull.d[i + 1] - hull.d[i]))) : 0;
+      while (i + 2 < hull.d.length && hull.d[i + 1] < D) i++;
+      const t = hull.d[i + 1] > hull.d[i] ? Math.max(0, Math.min(1, (D - hull.d[i]) / (hull.d[i + 1] - hull.d[i]))) : 0;
       return Math.max(0, hull.h[i] + (hull.h[i + 1] - hull.h[i]) * t - groundAlong(line, d));
     };
     /** the straightened bridges by their tags (a tile's share of a line keeps the whole line's) */
@@ -760,8 +838,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       straight: (line) => !!hullOf(line),
       liftAt,
       maxLift: (line) => {
-        const hull = hullOf(line);
-        return hull ? Math.max(inner.maxLift(line), ...hull.flatMap((r) => r.d.map((d) => liftAt(line, d)))) : inner.maxLift(line);
+        if (!hullOf(line)) return inner.maxLift(line);
+        const len = lengthOfWay(line), n = Math.max(1, Math.ceil(len / DECK_SAMPLE_M));
+        let top = inner.maxLift(line);
+        for (let k = 0; k <= n; k++) top = Math.max(top, liftAt(line, (len * k) / n));
+        return top;
       },
       liftNear: (tags, x, z) => {
         const lines = (byTags.get(tags) ?? []).filter((l) => hullOf(l));
