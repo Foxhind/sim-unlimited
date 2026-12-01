@@ -10,7 +10,7 @@ import {
 } from '../src/world/osm-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import { osmFilter, parseOverpass } from '../src/world/overpass';
-import { lineNetwork } from '../src/world/ribbon-shapes';
+import { lineNetwork, ribbonGeom } from '../src/world/ribbon-shapes';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
@@ -662,5 +662,28 @@ describe('a fork branch mapped as several ways', () => {
     for (const q of s) expect(q.e[1]).toBeCloseTo(half - own, 1);
     expect(s[0].e[0]).toBeCloseTo(0, 6);
     expect(s[s.length - 1].e[0]).toBeCloseTo(30, 6);
+  });
+});
+
+describe('a fork branch\'s end', () => {
+  const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
+  it('is cut square to the trunk, on the trunk\'s own end: no wedge into it, no gap', () => {
+    // a two-way trunk from the west; branches leaving 30° north and 30° south of its axis
+    const t = Math.tan(Math.PI / 6);
+    const trunk = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'secondary' } };
+    const north = { points: [[0, 0], [100, 100 * t]] as [number, number][], tags: { highway: 'secondary', oneway: 'yes' } };
+    const south = { points: [[100, -100 * t], [0, 0]] as [number, number][], tags: { highway: 'secondary', oneway: 'yes' } };
+    const net = lineNetwork([trunk, north, south], enu, (p) => enu(p[0], p[1]), 1);
+    for (const b of [north, south]) {
+      const pts = net.forkShift(b, b.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) })));
+      const half = classifyLine(b.tags)!.width / 2;
+      const { tris } = ribbonGeom(pts.map((p) => p.c), half, net.roadEnds(b), 1);
+      // the ribbon's points by how far east of the trunk's end (x = 0) they lie
+      // (within a few centimetres: the fork's shift turns the first stretch a little off the way's own)
+      expect(Math.min(...tris.map((p) => p[0]))).toBeGreaterThan(-0.15);
+      // its corners at the trunk's end line, the span across it as wide as the branch cut askew
+      const on = tris.filter((p) => Math.abs(p[0]) < 0.15).map((p) => p[1]);
+      expect(Math.max(...on) - Math.min(...on)).toBeCloseTo((2 * half) / Math.cos(Math.PI / 6), 0);
+    }
   });
 });

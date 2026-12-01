@@ -99,8 +99,9 @@ describe('real dense tiles in the surface budget', () => {
     expect(deep.filter((o) => ![o.kind, o.into].some((k) => ['carriageway', 'shoulder', 'path'].includes(k)))).toEqual([]);
     expect(Math.max(0, ...off.map((o) => o.reach)) * mPer).toBeLessThan(0.2);
     // the junctions' surfaces (junctions.ts) meet their arms' trimmed ends and round their kerbs, and
-    // the paths lie over the shoulders to the kerb: a few more shallow slivers there
-    expect(off.length).toBeLessThanOrEqual(19);
+    // the paths lie over the shoulders to the kerb: a few more shallow slivers there; and where a
+    // fork's branches end cut square to the trunk (ribbon-shapes roadEnds), askew to their own lines
+    expect(off.length).toBeLessThanOrEqual(23);
   });
 
   it('Fethiye 14/9517/6397: no face of a road’s cover falls more than 0.5 m to a river’s water: no road-cover vertex takes its level', async () => {

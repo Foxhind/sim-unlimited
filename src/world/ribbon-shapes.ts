@@ -419,7 +419,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
    * leaving with it), or one-way roads of which one flows the other way to all the rest (a road
    * splits in two or three, or they merge into one); the trunk and the branches, or undefined
    */
-  const forkAt = (at: LonLat, layer: number): { width: number; trunk: OsmLine; branches: { line: OsmLine; half: number }[] } | undefined => {
+  const forkAt = (at: LonLat, layer: number): { at: LonLat; width: number; trunk: OsmLine; branches: { line: OsmLine; half: number }[] } | undefined => {
     const here = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.layer === layer);
     if (!here.length) return undefined;
     // roads below this neither count nor spoil the fork
@@ -445,7 +445,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       const [bx, bz] = leaving(o.line, at);
       if (-(tx * bx + tz * bz) < FORK_MAX_COS) return undefined;
     }
-    return { width: trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
+    return { at, width: trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
   };
   /**
    * The widths a fork's branches start at, where they leave or join its trunk. As they are, but where
@@ -454,19 +454,28 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
    * narrower branches keeping theirs, the wider ones narrowed alike to the rest (lanes opening past the
    * fork, continuationWidth)
    */
+  /**
+   * The cosine of the angle a branch leaves its fork at, off the trunk's axis: cut square to the trunk
+   * where they meet (roadEnds), a branch w wide spans w / that across the trunk's end
+   */
+  const slant = (f: NonNullable<ReturnType<typeof forkAt>>, line: OsmLine): number => {
+    const [tx, tz] = leaving(f.trunk, f.at), [bx, bz] = leaving(line, f.at);
+    return Math.max(FORK_MAX_COS, -(tx * bx + tz * bz));
+  };
   const forkWidths = (f: NonNullable<ReturnType<typeof forkAt>>): Map<OsmLine, number> => {
     const widths = new Map(f.branches.map((b) => [b.line, b.half * 2] as [OsmLine, number]));
-    const sorted = [...widths.values()].sort((a, b) => a - b);
-    const total = sorted.reduce((a, b) => a + b, 0);
-    if (total - f.width < sorted[0]) return widths;
-    // the level each branch is cut down to: the narrow ones under it keep their widths
+    // what each spans across the trunk's end
+    const spans = f.branches.map((b) => ({ line: b.line, cos: slant(f, b.line), span: (b.half * 2) / slant(f, b.line) })).sort((a, b) => a.span - b.span);
+    const total = spans.reduce((a, b) => a + b.span, 0);
+    if (total - f.width < spans[0].span) return widths;
+    // the level each branch's span is cut down to: the narrow ones under it keep theirs
     let rest = f.width, level = 0;
-    for (let i = 0; i < sorted.length; i++) {
-      level = rest / (sorted.length - i);
-      if (sorted[i] > level) break;
-      rest -= sorted[i];
+    for (let i = 0; i < spans.length; i++) {
+      level = rest / (spans.length - i);
+      if (spans[i].span > level) break;
+      rest -= spans[i].span;
     }
-    for (const [l, w] of widths) widths.set(l, Math.min(w, level));
+    for (const { line, cos, span } of spans) widths.set(line, Math.min(span, level) * cos);
     return widths;
   };
   /** the unit direction (x, z) a way leaves the node `at` in, over its first FORK_PROBE_M or so */
@@ -549,8 +558,9 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
         .map((b) => { const [bx, bz] = leaving(b.line, at); return { b, s: Math.atan2(nx * bx + nz * bz, -tx * bx - tz * bz) }; })
         .sort((p, q) => p.s - q.s).map((p) => p.b);
       const k = across.indexOf(f.branches[i]);
-      // the widths they start at (forkWidths: narrowed where one would be lost under the others)
-      const widths = forkWidths(f), half = (b: { line: OsmLine }) => widths.get(b.line)! / 2;
+      // the widths they start at (forkWidths: narrowed where one would be lost under the others),
+      // each as wide across the trunk's end as it spans there, cut square to the trunk (roadEnds)
+      const widths = forkWidths(f), half = (b: { line: OsmLine }) => widths.get(b.line)! / 2 / slant(f, b.line);
       const total = across.reduce((a, b) => a + half(b) * 2, 0);
       const gap = (f.width - total) / (across.length - 1);
       let offset = -f.width / 2 + k * gap + half(across[k]);
@@ -670,7 +680,15 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       if (!others.length) return { cap: true };
       const floor = Math.min(own, LINK_RANK);
       const big = others.filter((o) => o.rank >= floor);
-      if (forkAt(p, layer) || big.length !== 1 || !big[0].end) return { cap: !big.length };
+      const f = forkAt(p, layer);
+      if (f && f.branches.some((b) => b.line === line)) {
+        // a branch at its fork: mitred onto the trunk's direction mirrored across the trunk's axis,
+        // so its end is cut square to the trunk, along the trunk's own end (no wedge nor gap between)
+        const [lx, lz] = leaving(f.trunk, p), [bx, bz] = leaving(line, p), k = 2 * (lx * bx + lz * bz);
+        const dx = bx - k * lx, dz = bz - k * lz, l = Math.hypot(dx, dz);
+        return l > 1e-9 ? { dir: [dx / l, dz / l], cap: false } : { cap: false };
+      }
+      if (f || big.length !== 1 || !big[0].end) return { cap: !big.length };
       const o = big[0].line;
       const k = nodeKey(o.points[0]) === nodeKey(p) ? 1 : o.points.length - 2;
       const a = toLattice(p), b = toLattice(o.points[Math.max(0, Math.min(o.points.length - 1, k))]);
