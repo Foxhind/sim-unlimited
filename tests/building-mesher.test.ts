@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { colour, isMaterial, rgbOf, SNOW_FLAG, WOOD_FLAG } from '../src/engine/palette';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import {
+  standingOf,
   buildBuildingMesh,
   buildingHeights,
   buildingSeed,
@@ -37,6 +38,7 @@ import {
   SMALL_WALL_M,
 } from '../src/world/building-mesher';
 import type { OsmBuilding } from '../src/world/osm-types';
+import { FOOTING_TAG } from '../src/world/temples';
 import { roundProfile } from '../src/world/roof-shapes';
 import { AC_SIZE, INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { FACADE, FACADE_SEED_BITS, WINDOWS } from '../src/engine/palette';
@@ -1055,5 +1057,26 @@ describe('farm buildings', () => {
     const caravan: OsmBuilding = { rings: [small()], tags: { building: 'static_caravan' } };
     expect(buildingTags(caravan)['roof:shape']).toBeUndefined();
     expect(buildingHeights(caravan)).toMatchObject({ wall: FARM.CARAVAN_WALL_M, roof: 0 });
+  });
+});
+
+describe('standingOf', () => {
+  // a slope rising 1 m a degree of longitude eastward (within a plinth's height)
+  const slope = (lon: number) => 100 + lon;
+  const west = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]] as [number, number][];
+  const east = [[2, 0], [3, 0], [3, 1], [2, 1], [2, 0]] as [number, number][];
+
+  it('a building on the ground under itself', () => {
+    expect(standingOf({}, west, slope).base).toBeCloseTo(101, 6);
+    expect(standingOf({}, east, slope).base).toBeCloseTo(103, 6);
+  });
+
+  it("the parts of one building on the ground they share, the plinth down to the lowest under either", () => {
+    const tags = { [FOOTING_TAG]: '1.5,0.5' };
+    const w = standingOf(tags, west, slope), e = standingOf(tags, east, slope);
+    expect(w.base).toBeCloseTo(101.5, 6);
+    expect(e.base).toBeCloseTo(101.5, 6);
+    expect(w.low).toBeCloseTo(100, 6);
+    expect(e.low).toBeCloseTo(101.5, 6);
   });
 });

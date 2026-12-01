@@ -10,6 +10,7 @@ import {
 } from '../src/world/osm-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import { osmFilter, parseOverpass } from '../src/world/overpass';
+import { lineNetwork } from '../src/world/ribbon-shapes';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
@@ -396,16 +397,15 @@ describe('one-way splits and merges', () => {
       return zs;
     };
     // the 3.5 m primary south (+z: it heads south-east), shifted 1.75 m: its outer edge on the 7 m
-    // trunk's at +3.5; the 10.5 m link, wider than the trunk, on the trunk's line, narrowed to the
-    // trunk's width there (continuationWidth): no step out of either side
+    // trunk's at +3.5; the 10.5 m link would hide it laid over the whole trunk: it starts narrowed to
+    // the rest of the trunk's width beside it (forkWidths, continuationWidth), no step out of either side
     const primary = zsOf(3.5), link = zsOf(10.5);
     expect(primary.length).toBeGreaterThan(0);
     expect(link.length).toBeGreaterThan(0);
     expect(Math.min(...primary)).toBeGreaterThan(-0.3);
     expect(Math.max(...primary)).toBeLessThan(3.5 + 0.3);
-    expect(Math.max(...link)).toBeGreaterThan(3);
-    expect(Math.min(...link)).toBeLessThan(-3);
-    expect(Math.max(...link)).toBeLessThan(3.5 + 0.3);
+    expect(Math.max(...link)).toBeLessThan(0.3);
+    expect(Math.min(...link)).toBeLessThan(-3.2);
     expect(Math.min(...link)).toBeGreaterThan(-3.5 - 0.3);
     // the trunk keeps its width up to the node (no taper to either branch)
     for (let i = 0; i < m.roads.vertexCount; i++) {
@@ -624,5 +624,43 @@ describe('paint on the terrain’s own faces', () => {
     }
     expect(painted).toBeGreaterThan(200);
     expect(across).toBeGreaterThan(20);
+  });
+});
+
+describe('a fork branch mapped as several ways', () => {
+  // metres as they are: x east (lon), z south (−lat)
+  const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
+  const pts = (line: { points: [number, number][] }) => line.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) }));
+  const trunk = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'secondary' } };
+  // eastbound: an 8 m way off the node, then one carrying it on; westbound back into the node
+  const a1 = { points: [[0, 0], [8, -1]] as [number, number][], tags: { highway: 'secondary', oneway: 'yes' } };
+  const a2 = { points: [[8, -1], [100, -4]] as [number, number][], tags: { highway: 'secondary', oneway: 'yes' } };
+  const back = { points: [[100, 4], [0, 0]] as [number, number][], tags: { highway: 'secondary', oneway: 'yes' } };
+  const net = lineNetwork([trunk, a1, a2, back], enu, (p) => enu(p[0], p[1]), 1);
+
+  it('the shift goes on into the next way, the two meeting where they join, easing out past the first', () => {
+    const s1 = net.forkShift(a1, pts(a1)), s2 = net.forkShift(a2, pts(a2));
+    const end1 = s1[s1.length - 1].e, start2 = s2[0].e;
+    expect(Math.hypot(end1[0] - start2[0], end1[1] - start2[1])).toBeLessThan(1e-6);
+    // still off its own line at the join (8 m in of a taper of about half the branch)
+    expect(Math.hypot(start2[0] - 8, start2[1] - 1)).toBeGreaterThan(1);
+    // and on it again by the far end
+    const end2 = s2[s2.length - 1].e;
+    expect(Math.hypot(end2[0] - 100, end2[1] - 4)).toBeLessThan(1e-6);
+  });
+
+  it('round a short pedestrian refuge: on the trunks\' edges all along, square to the trunk at each fork', () => {
+    // a 4-lane road (14 m) parts for 30 m round a refuge, its one-lane branches 2 m off its line
+    const w = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+    const e = { points: [[30, 0], [130, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+    const east = { points: [[0, 0], [8, -2], [22, -2], [30, 0]] as [number, number][], tags: { highway: 'primary', lanes: '1', oneway: 'yes' } };
+    const westb = { points: [[30, 0], [22, 2], [8, 2], [0, 0]] as [number, number][], tags: { highway: 'primary', lanes: '1', oneway: 'yes' } };
+    const n = lineNetwork([w, e, east, westb], enu, (p) => enu(p[0], p[1]), 1);
+    const half = classifyLine(w.tags)!.width / 2, own = classifyLine(east.tags)!.width / 2;
+    const s = n.forkShift(east, pts(east));
+    // every vertex as far south (z) as the trunk's edge puts it, the ends straight across the node
+    for (const q of s) expect(q.e[1]).toBeCloseTo(half - own, 1);
+    expect(s[0].e[0]).toBeCloseTo(0, 6);
+    expect(s[s.length - 1].e[0]).toBeCloseTo(30, 6);
   });
 });

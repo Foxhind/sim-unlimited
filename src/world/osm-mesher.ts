@@ -100,6 +100,11 @@ const FACE_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'b
 const JUNCTION_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'ballast', 'runway', 'path']);
 /** the covers a junction's shoulders (an overlay) are not drawn over: the ways' own, water and a railway's strip */
 const OVERLAY_OFF: ReadonlySet<CoverKind> = new Set<CoverKind>(['runway', 'ballast', 'carriageway', 'shoulder', 'path', 'water', 'railZone']);
+/**
+ * on a deck a carriageway's (a railway's) ribbon lies this far over a path's: a cycle track's link
+ * across the bridge's carriageway (Lambeth Bridge's) goes under the road, not over its paint, metres
+ */
+const DECK_OVER_PATH_M = 0.03;
 /** a lifted ribbon's piece lifted less than this over a junction's face is left out, metres */
 const JUNCTION_LIFT_M = 0.5;
 /**
@@ -1178,13 +1183,18 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
     const out = look.rail ? roads : look.out, deck = levelDeck(line);
+    // where it is lifted, a carriageway (a railway) over the paths on the same deck
+    // (on the deck proper: a piece barely lifted where it meets the ground's roads keeps to their face)
+    const overPaths: Lift | undefined = lift && !look.path ? (p) => { const l = lift(p); return l >= JUNCTION_LIFT_M ? l + DECK_OVER_PATH_M : l; } : lift;
+    /** onJunction on the lifts as they are, without that: what it leaves out stays as it was */
+    const leftOut: LeftOut = overPaths === lift ? onJunction : (si, lifts, face) => onJunction(si, lifts?.map((l) => (l >= JUNCTION_LIFT_M + DECK_OVER_PATH_M ? l - DECK_OVER_PATH_M : l)), face);
     for (const [d0, d1] of runs) {
       const part = runPart(cl, cum, half, ends, d0, d1, len);
       if (part.c.length < 2) continue;
       // under its floor a deck lies on the ground's faces as a dropped way's ribbon does (a road's, a path's and the water's are their own)
       const low = partOf(out);
       const floor = deck ? { clear: DECK_FLOOR_M, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
-      ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, lift, onJunction, floor);
+      ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, overPaths, leftOut, floor);
       onGround(part.c, part.half, look.bias, out, low);
     }
   };
@@ -1466,23 +1476,30 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
     // a road or railway over the tunnel is its cover (an underpass under an embankment the DEM does
     // not have): the tube stops short of it instead of rising over it
-    let length = Math.min(PORTAL.MAX, total / 2);
+    const reach = Math.min(PORTAL.MAX, total / 2);
+    let length = reach;
     for (const r of over) {
       for (let i = 0; i + 1 < pe.length; i++) {
         const t = crossAt(pe[i], pe[i + 1], r.a, r.b);
         if (t !== undefined) length = Math.min(length, cum[i] + t * (cum[i + 1] - cum[i]) - r.half - PORTAL.WALL);
       }
     }
+    /** a way over the tunnel stops the tube short */
+    const covered = length < reach;
     // the mouth itself is under that road: the tunnel just goes in beneath it
     if (length < 2) return;
     // rings every STEP until the hill covers the tube's crown and both its sides
     const rings: Frame[] = [];
+    let buried = false;
     for (let s = 0; ; s += PORTAL.STEP) {
       const f = frame(Math.min(s, length));
       rings.push(f);
       if (s >= length) break;
-      if (s > 0 && [0, -wo, wo].every((u) => heightAt(f.x + f.lx * u, f.z + f.lz * u) >= crown)) break;
+      if (s > 0 && [0, -wo, wo].every((u) => heightAt(f.x + f.lx * u, f.z + f.lz * u) >= crown)) { buried = true; break; }
     }
+    // an underpass under ways on the flat (on an embankment the DEM does not have: the East London
+    // line under Thameslink's): no hill takes the tube in, so none stands on open ground before them
+    if (covered && !buried) return;
 
     /** cross-section from the left foot up the wall, over the arch and down to the right foot */
     const profile = (w: number, rise: number): P2[] => {

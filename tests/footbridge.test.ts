@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { deckJoint, PARAPET_M, PARAPET_THICK_M } from '../src/world/bridge-mesher';
 import { latLonToEnu, tileCenter } from '../src/world/geodesy';
-import { buildOsmMesh } from '../src/world/osm-mesher';
+import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import type { LonLat } from '../src/world/osm-types';
 import { buildRoadNet } from '../src/world/road-net';
 import { bridgeDecks, DECK_CLEAR_M } from '../src/world/road-pull';
@@ -99,5 +99,27 @@ describe('a footbridge and its approaches', () => {
     for (const q of deckJoint(node, legs)[0] ? [deckJoint(node, legs)[0].l, deckJoint(node, legs)[0].r] : []) {
       expect(round.some((p) => Math.hypot(p.x - q[0], p.z - q[1]) < 0.02 && Math.abs(p.y - (deck + 0.03 + PARAPET_M)) < 0.02)).toBe(true);
     }
+  });
+});
+
+describe('a cycle track\'s link across a road bridge', () => {
+  it('goes under the carriageway on the deck, not over its paint', () => {
+    // a road bridge west to east over a street, and a short cycleway bridge from its middle to its edge, askew
+    const street = road({ highway: 'tertiary' }, [[30, 10], [30, 50]]);
+    const deck = road({ highway: 'secondary', bridge: 'yes', layer: '1' }, [[28, 30], [32, 30]]);
+    const link = road({ highway: 'cycleway', bridge: 'yes', layer: '1' }, [[30, 30], [30.3, 29.7]]);
+    const { opts, cover } = osmMeshOf(data([street, deck, link]), flat);
+    const m = buildOsmMesh({ ...opts, cover });
+    const path = classifyLine(link.tags)!.ramp;
+    const [x0, z0] = enu(link.points[0]);
+    // near the road's axis (within its half width) every vertex of the link lies under the road's top there
+    let roadTop = -Infinity, linkTop = -Infinity, n = 0;
+    for (let i = 0; i < m.roads.vertexCount; i++) {
+      const x = m.roads.vertices[i * 6], y = m.roads.vertices[i * 6 + 1], z = m.roads.vertices[i * 6 + 2];
+      if (Math.hypot(x - x0, z - z0) > 3) continue;
+      if ((m.roads.ramps[i] & 0xffff) === (path & 0xffff)) { linkTop = Math.max(linkTop, y); n++; } else roadTop = Math.max(roadTop, y);
+    }
+    expect(n).toBeGreaterThan(0);
+    expect(roadTop - linkTop).toBeGreaterThan(0.01);
   });
 });

@@ -487,6 +487,20 @@ describe('tunnels', () => {
     expect(darkOf(both)).toBe(darkOf(alone) / 2);
   });
 
+  it('no tube on the flat before a way the tunnel goes under (a railway on an embankment the DEM lacks)', () => {
+    const dLon = (b.east - b.west) * 0.2;
+    // a 44 m tunnel, a railway over it 12 m in from the northern mouth: within the tube's reach (22 m)
+    const tunnel = { points: [[lonA, lat - 0.0002], [lonA, lat + 0.0002]] as [number, number][], tags: { railway: 'rail', tunnel: 'yes', layer: '-1' } };
+    const off = 0.0002 - 12 / 111_320;
+    const rail = { points: [[lonA - dLon, lat + off], [lonA + dLon, lat + off]] as [number, number][], tags: { railway: 'rail', layer: '1' } };
+    const both = mesh(data([tunnel, rail]), flat);
+    const alone = mesh(data([tunnel]), flat);
+    const darkOf = (m: typeof both) => Array.from(m.roads.ramps).filter((r) => r === DARK).length;
+    expect(darkOf(alone)).toBeGreaterThan(0);
+    // the southern mouth keeps its portal (the railway is beyond its reach), the northern has none
+    expect(darkOf(both)).toBe(darkOf(alone) / 2);
+  });
+
   describe('a footway underpass is entered by a canopy over its stairs', () => {
     const CANOPY_ROOF = colour(84, 104, 122);
     const underpass = (hw: string): OsmTileData['lines'] => [{ points: [[lonA, lat], [lonA + 0.0004, lat]], tags: { highway: hw, tunnel: 'yes', layer: '-1' } }];

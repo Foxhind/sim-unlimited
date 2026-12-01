@@ -55,8 +55,14 @@ const WIRE_INDEX = rampIndex(RAMP.ASPHALT, 3);
 /** the supports drawn as lines: the masts' grey (mast-mesher LINE_INDEX) */
 const SUPPORT_LINE_INDEX = rampIndex(RAMP.HULL_LIGHT, 8);
 
+/**
+ * an overhead line: not one mapped in a tunnel or underground (power=line where power=cable belongs:
+ * the Wandsworth–Pimlico cable tunnel under the Thames), which would stand pylons in the river
+ */
 export function isPowerLine(tags: Record<string, string>): boolean {
-  return tags.power === 'line' || tags.power === 'minor_line';
+  if (tags.power !== 'line' && tags.power !== 'minor_line') return false;
+  if (tags.tunnel !== undefined && tags.tunnel !== 'no') return false;
+  return tags.location !== 'underground' && tags.location !== 'underwater';
 }
 
 /** a support's height on line `tags`: `height`, else by the highest of its voltages (a pole on a minor line) */

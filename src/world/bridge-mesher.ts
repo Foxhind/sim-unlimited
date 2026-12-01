@@ -19,6 +19,11 @@ const PIER_LENGTH_M = 1;
 const PIER_WIDTH = 0.6;
 /** piers and slopes reach this far into the ground */
 const FOOT_M = 1;
+/**
+ * a parapet stands only on an open edge: none where another bridge's deck lies within this far out
+ * of it, about as high (the tracks and crossovers of a viaduct, each mapped as its own bridge)
+ */
+export const SHARED_DECK = { REACH_M: [0.5, 1.5], RISE_M: 1.5, PIECE_M: 4 } as const;
 /** a deck's edge at a bend or a joint lies at most this many half widths from the node (a mitre, cut short at a sharp turn) */
 export const MITRE_LIMIT = 2.5;
 /** where an embankment's stretches meet: the slope swept round in steps of at most this, radians */
@@ -172,7 +177,8 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
     tri(a, c, d, out, ramp);
   };
 
-  for (const run of runs) {
+  const covered = sharedDeckTest(runs);
+  for (const [ri, run] of runs.entries()) {
     const st = run.stations;
     if (st.length < 2) continue;
     /** a point `u` metres left of the centre line at station s, at height y */
@@ -205,10 +211,30 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
           const ya = edgeY(a, side), yb = edgeY(b, side);
           // out from this stretch (its own normal: a station's at a joint points anywhere)
           const n: V3 = [t[2] * side, 0, -t[0] * side];
-          // the slab's side (or the wall) and the parapet over it, one face; the parapet's top and its inner face
-          quad(edge(a, side, under(a, side)), edge(b, side, under(b, side)), edge(b, side, yb + PARAPET_M), edge(a, side, ya + PARAPET_M), n, c);
-          quad(edge(a, side, ya + PARAPET_M), edge(b, side, yb + PARAPET_M), edge(b, side, yb + PARAPET_M, true), edge(a, side, ya + PARAPET_M, true), [0, 1, 0], c);
-          quad(edge(a, side, ya, true), edge(b, side, yb, true), edge(b, side, yb + PARAPET_M, true), edge(a, side, ya + PARAPET_M, true), [-n[0], 0, -n[2]], c);
+          // in pieces: a parapet only where no other deck lies beside the edge
+          const ea = edge(a, side, 0), eb = edge(b, side, 0), ia = edge(a, side, 0, true), ib = edge(b, side, 0, true);
+          const ua = under(a, side), ub = under(b, side);
+          const pieces = Math.max(1, Math.ceil(Math.hypot(eb[0] - ea[0], eb[2] - ea[2]) / SHARED_DECK.PIECE_M));
+          const lerp = (p: V3, q: V3, f: number, y: number): V3 => [p[0] + (q[0] - p[0]) * f, y, p[2] + (q[2] - p[2]) * f];
+          const flags = Array.from({ length: pieces }, (_, k) => {
+            const fm = (k + 0.5) / pieces, mid = lerp(ea, eb, fm, 0);
+            return covered(ri, mid[0], mid[2], n, ya + (yb - ya) * fm);
+          });
+          // the pieces alike in spans
+          for (let k0 = 0; k0 < pieces;) {
+            let k1 = k0 + 1;
+            while (k1 < pieces && flags[k1] === flags[k0]) k1++;
+            const f0 = k0 / pieces, f1 = k1 / pieces, shared = flags[k0];
+            k0 = k1;
+            const y0 = ya + (yb - ya) * f0, y1 = ya + (yb - ya) * f1;
+            const u0 = ua + (ub - ua) * f0, u1 = ua + (ub - ua) * f1;
+            // the slab's side (or the wall), and over an open edge the parapet in the same face; its top and its inner face
+            const top = shared ? 0 : PARAPET_M;
+            quad(lerp(ea, eb, f0, u0), lerp(ea, eb, f1, u1), lerp(ea, eb, f1, y1 + top), lerp(ea, eb, f0, y0 + top), n, c);
+            if (shared) continue;
+            quad(lerp(ea, eb, f0, y0 + PARAPET_M), lerp(ea, eb, f1, y1 + PARAPET_M), lerp(ia, ib, f1, y1 + PARAPET_M), lerp(ia, ib, f0, y0 + PARAPET_M), [0, 1, 0], c);
+            quad(lerp(ia, ib, f0, y0), lerp(ia, ib, f1, y1), lerp(ia, ib, f1, y1 + PARAPET_M), lerp(ia, ib, f0, y0 + PARAPET_M), [-n[0], 0, -n[2]], c);
+          }
         }
         // the slab's underside
         if (!run.solid) quad(edge(a, 1, under(a, 1)), edge(b, 1, under(b, 1)), edge(b, -1, under(b, -1)), edge(a, -1, under(a, -1)), [0, -1, 0], c);
@@ -233,9 +259,13 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
         }
         // a cut end: the slab's (a wall's) face
         quad(l, r, edge(s, -1, under(s, -1)), edge(s, 1, under(s, 1)), out, c);
-        // and each parapet's end over it
+        // and each parapet's end over it (where the edge has one: open, not beside another deck)
         for (const side of [1, -1] as const) {
           const y = edgeY(s, side);
+          const e = edge(s, side, 0), ins = along(s, o);
+          // a little way in from the end, out from the edge
+          const n: V3 = side === 1 ? [s.nx, 0, s.nz] : [-s.nx, 0, -s.nz];
+          if (covered(ri, e[0] + ins[0] * 0.5, e[2] + ins[2] * 0.5, n, y)) continue;
           quad(edge(s, side, y), edge(s, side, y, true), edge(s, side, y + PARAPET_M, true), edge(s, side, y + PARAPET_M), out, c);
         }
       }
@@ -335,4 +365,51 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
     }
   }
   return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps) };
+}
+
+/**
+ * Whether another bridge's deck than run `self`'s lies beside a point of its edge: SHARED_DECK.REACH_M
+ * out along `out`, its top within SHARED_DECK.RISE_M of `y` (a viaduct's tracks side by side).
+ */
+function sharedDeckTest(runs: DeckRun[]): (self: number, x: number, z: number, out: V3, y: number) => boolean {
+  interface Stretch { run: number; a: DeckStation; b: DeckStation; minX: number; maxX: number; minZ: number; maxZ: number }
+  const CELL = 16;
+  const grid = new Map<string, Stretch[]>();
+  runs.forEach((run, ri) => {
+    if (!run.bridge) return;
+    for (let i = 0; i + 1 < run.stations.length; i++) {
+      const a = run.stations[i], b = run.stations[i + 1];
+      const h = Math.max(a.half, b.half);
+      const st: Stretch = { run: ri, a, b, minX: Math.min(a.x, b.x) - h, maxX: Math.max(a.x, b.x) + h, minZ: Math.min(a.z, b.z) - h, maxZ: Math.max(a.z, b.z) + h };
+      for (let cx = Math.floor(st.minX / CELL); cx <= Math.floor(st.maxX / CELL); cx++) {
+        for (let cz = Math.floor(st.minZ / CELL); cz <= Math.floor(st.maxZ / CELL); cz++) {
+          const k = `${cx},${cz}`;
+          const l = grid.get(k);
+          if (l) l.push(st); else grid.set(k, [st]);
+        }
+      }
+    }
+  });
+  /** the deck's top over (x, z) on stretch st, or undefined off it */
+  const topOver = (st: Stretch, x: number, z: number): number | undefined => {
+    const dx = st.b.x - st.a.x, dz = st.b.z - st.a.z, l2 = dx * dx + dz * dz;
+    if (l2 < 1e-9) return undefined;
+    const t = ((x - st.a.x) * dx + (z - st.a.z) * dz) / l2;
+    if (t < 0 || t > 1) return undefined;
+    const half = st.a.half + (st.b.half - st.a.half) * t;
+    const off = Math.abs((x - st.a.x) * dz - (z - st.a.z) * dx) / Math.sqrt(l2);
+    return off <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
+  };
+  return (self, x, z, out, y) => {
+    if (!grid.size) return false;
+    for (const r of SHARED_DECK.REACH_M) {
+      const px = x + out[0] * r, pz = z + out[2] * r;
+      for (const st of grid.get(`${Math.floor(px / CELL)},${Math.floor(pz / CELL)}`) ?? []) {
+        if (st.run === self || px < st.minX || px > st.maxX || pz < st.minZ || pz > st.maxZ) continue;
+        const top = topOver(st, px, pz);
+        if (top !== undefined && Math.abs(top - y) <= SHARED_DECK.RISE_M) return true;
+      }
+    }
+    return false;
+  };
 }

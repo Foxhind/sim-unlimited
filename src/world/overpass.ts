@@ -245,6 +245,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   // parts of a type=building relation: one style (shareStyleInParts), the outline's tags its source
   const partGroup = new Map<OsmBuilding, number>();
   const groupStyle = new Map<number, Record<string, string>>();
+  /** a type=building relation's outline (its first outer ring): the ground its parts stand on */
+  const groupRing = new Map<number, LonLat[]>();
   const groupOfPartRel = new Map<number, number>();
   for (const rel of relations) {
     if (rel.tags?.type !== 'building') continue;
@@ -281,6 +283,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       if (!buildingVisible(tags)) continue;
       const { rings, partWays, partRelations, outlineTags } = memberRings(rel);
       groupStyle.set(rel.id, { ...tags, ...(outlineTags ?? {}) });
+      if (rings[0]?.[0]?.length) groupRing.set(rel.id, rings[0][0]);
       // S3DB: when parts exist, the outline itself is not drawn (part relations are drawn as multipolygons),
       // unless no part reaches the ground: then the outline is the base they stand on
       for (const p of partWays) {
@@ -291,9 +294,9 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
           buildings.push(part);
         }
       }
-      if (!partRelations && !partWays.some((p) => standsOnGround(p.tags ?? {}))) {
-        // the heights and colours live on the outline way; the relation adds what the way lacks
-        const outline = { ...tags, ...(outlineTags ?? {}) };
+      // the heights and colours live on the outline way; the relation adds what the way lacks
+      const outline = { ...tags, ...(outlineTags ?? {}) };
+      if (!partRelations && !partWays.some((p) => reachesBase(p.tags ?? {}, outline))) {
         delete outline.type;
         if (buildingVisible(outline)) for (const r of rings) buildings.push({ rings: r, tags: outline });
       }
@@ -351,8 +354,15 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   // each cliff's face: a band of bare rock on its low side (cliffs.ts)
   areas.push(...cliffBands(lines));
   // places of worship: as mapped (their symbols added), or built from a bare outline (temples.ts)
-  const styled = shareStyleInParts(buildings, partGroup, groupStyle);
-  return { areas, lines, points, buildings: hideOutlinesWithParts(expandTemples(styled, partOwners(styled))) };
+  const footings = new Map<LonLat[][], string>();
+  const styled = shareStyleInParts(buildings, partGroup, groupStyle, groupRing, footings);
+  const kept = hideOutlinesWithParts(expandTemples(styled, partOwners(styled)));
+  // the parts of one building on one ground (applied last: partOwners leaves out the parts with a footing, a temple's own)
+  const footed = kept.map((b) => {
+    const f = footings.get(b.rings);
+    return f !== undefined && b.tags[FOOTING_TAG] === undefined ? { rings: b.rings, tags: { ...b.tags, [FOOTING_TAG]: f } } : b;
+  });
+  return { areas, lines, points, buildings: footed };
 }
 
 const isPart = (b: OsmBuilding) => b.tags['building:part'] !== undefined && b.tags['building:part'] !== 'no';
@@ -421,17 +431,49 @@ function partOwners(buildings: OsmBuilding[]): Map<OsmBuilding, OsmBuilding[]> {
   return owners;
 }
 
+/** the centre of mass of flat rings together (each weighted by its area), else the mean of their vertices */
+function massCentre(rings: LonLat[][]): LonLat {
+  let w = 0, cx = 0, cy = 0, n = 0, mx = 0, my = 0;
+  for (const r of rings) {
+    // about the ring's first vertex: lon/lat products keep their precision that way
+    const [ox, oy] = r[0];
+    let a2 = 0, sx = 0, sy = 0;
+    for (let i = 0; i < r.length; i++) {
+      const [x0, y0] = r[i], [x1, y1] = r[(i + 1) % r.length];
+      const ax = x0 - ox, ay = y0 - oy, bx = x1 - ox, by = y1 - oy;
+      const c = ax * by - bx * ay;
+      a2 += c;
+      sx += (ax + bx) * c;
+      sy += (ay + by) * c;
+      mx += x0; my += y0; n++;
+    }
+    if (a2 === 0) continue;
+    const area = Math.abs(a2) / 2;
+    w += area;
+    cx += (ox + sx / (3 * a2)) * area;
+    cy += (oy + sy / (3 * a2)) * area;
+  }
+  return w > 0 ? [cx / w, cy / w] : [mx / n, my / n];
+}
+
 /**
  * The parts of one building look alike: a part takes each style tag it lacks (SHARED_STYLE_KEYS: wall
  * and roof colours and materials) from its building's outline, and all of them draw the defaults for
  * what is left untagged by one vertex (STYLE_AT_TAG) and one wall palette (STYLE_TYPE_TAG), not each by
  * its own. A building is a type=building relation (`partGroup`, its outline tags in `groupStyle`), else
  * the outline the parts lie in, else parts sharing a vertex.
+ *
+ * `footings`, when given, gets each part's footing (FOOTING_TAG, keyed by its rings): all the parts of a
+ * building stand on one ground, not each on the ground under itself. That is the building's outline
+ * (the relation's, `groupRing`, else the outline way the parts lie in), else the centre of mass of the
+ * parts together.
  */
 export function shareStyleInParts(
   buildings: OsmBuilding[],
   partGroup: ReadonlyMap<OsmBuilding, number> = new Map(),
   groupStyle: ReadonlyMap<number, Record<string, string>> = new Map(),
+  groupRing: ReadonlyMap<number, LonLat[]> = new Map(),
+  footings?: Map<LonLat[][], string>,
 ): OsmBuilding[] {
   const parts = buildings.filter((b) => isPart(b) && b.rings[0]?.length);
   if (!parts.length) return buildings;
@@ -465,6 +507,17 @@ export function shareStyleInParts(
       const t = (g !== undefined ? groupStyle.get(g) : undefined) ?? owners.get(parts[i])?.[0]?.tags;
       if (t) { source = t; break; }
     }
+    if (footings) {
+      let ring: LonLat[] | undefined;
+      for (const i of idx) {
+        const g = partGroup.get(parts[i]);
+        ring = (g !== undefined ? groupRing.get(g) : undefined) ?? owners.get(parts[i])?.[0]?.rings[0];
+        if (ring) break;
+      }
+      const at = ring ? undefined : massCentre(idx.map((i) => parts[i].rings[0]));
+      const footing = ring ? ring.map(([lo, la]) => `${lo},${la}`).join(' ') : `${at![0]},${at![1]}`;
+      for (const i of idx) footings.set(parts[i].rings, footing);
+    }
     // the anchor: the least vertex of all the parts (the same whichever tile lists them)
     let at: LonLat | undefined;
     for (const i of idx) for (const v of parts[i].rings[0]) if (!at || v[0] < at[0] || (v[0] === at[0] && v[1] < at[1])) at = v;
@@ -485,24 +538,27 @@ export function shareStyleInParts(
   return buildings.map((b) => shared.get(b) ?? b);
 }
 
-/** a part whose base is the ground: no min_height and no building:min_level above it */
-function standsOnGround(tags: Record<string, string>): boolean {
-  return computeHeights(tags).min < GROUND_BASE_M;
+/**
+ * a part that comes down to its outline's base (the ground, or the outline's own min_height: the
+ * London Eye's rim from 0.5 m under an outline from 1.5 m), so the outline is not a body under it
+ */
+function reachesBase(part: Record<string, string>, outline: Record<string, string>): boolean {
+  return computeHeights(part).min <= Math.max(computeHeights(outline).min, 0) + BASE_TOLERANCE_M;
 }
-/** a part based lower than this stands on the ground */
-const GROUND_BASE_M = 0.5;
+/** a part based no higher than this over its outline's base stands on that base */
+const BASE_TOLERANCE_M = 0.5;
 
 /**
  * S3DB: a building outline with building:part areas inside is drawn by its parts only. Parts of a
  * type=building relation are handled with the relation; this catches the far more common untied case,
  * where every part lying in the outline belongs to it. A part is in an outline when a point inside the
  * part (its vertex mean, or a vertex nudged toward it) lies in the outline. An outline none of whose
- * parts reaches the ground (all mapped from a min_height or building:min_level up: a dome and a tower
+ * parts comes down to its base (reachesBase; all mapped from a min_height or building:min_level up: a dome and a tower
  * over a body mapped only as the outline) stays: it is the body the parts stand on, else they float.
  */
 export function hideOutlinesWithParts(buildings: OsmBuilding[]): OsmBuilding[] {
   const grounded = new Set<OsmBuilding>();
-  for (const [part, outlines] of partOwners(buildings)) if (standsOnGround(part.tags)) for (const o of outlines) grounded.add(o);
+  for (const [part, outlines] of partOwners(buildings)) for (const o of outlines) if (reachesBase(part.tags, o.tags)) grounded.add(o);
   return grounded.size ? buildings.filter((b) => !grounded.has(b)) : buildings;
 }
 

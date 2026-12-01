@@ -1024,6 +1024,22 @@ function outlineFooting(ring: ReadonlyArray<LonLat>, sampleHeight: HeightSampler
   if (!f) of.set(ring, (f = buildingFooting(ring, sampleHeight)));
   return f;
 }
+/** the footings told by FOOTING_TAG (the ground a building's parts share), once per sampler */
+const toldCache = new WeakMap<HeightSampler, Map<string, { base: number; low: number }>>();
+/**
+ * Where a building or a part stands: its own outline's footing, or for a part with FOOTING_TAG the
+ * base of the footing its building's parts share (overpass shareStyleInParts), `low` the lowest ground
+ * under both (the plinth goes down to it).
+ */
+export function standingOf(tags: Record<string, string>, ownRing: ReadonlyArray<LonLat>, sampleHeight: HeightSampler, own = outlineFooting(ownRing, sampleHeight)): { base: number; low: number } {
+  const told = tags[FOOTING_TAG];
+  if (told === undefined) return own;
+  let tc = toldCache.get(sampleHeight);
+  if (!tc) toldCache.set(sampleHeight, (tc = new Map()));
+  let f = tc.get(told);
+  if (!f) tc.set(told, (f = buildingFooting(told.split(' ').map((p) => p.split(',').map(Number) as LonLat), sampleHeight)));
+  return { base: f.base, low: Math.min(f.low, own.low) };
+}
 export function buildingFooting(ring: ReadonlyArray<LonLat>, sampleHeight: HeightSampler): { base: number; low: number } {
   let lo = Infinity, hi = -Infinity;
   const at = (lon: number, lat: number) => {
@@ -1116,8 +1132,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
 
     // the walls stand at the highest ground under the footprint (a plinth below, see PLINTH_MAX_M)
     // (a temple's generated part: on the ground of the whole temple, temples.ts)
-    const footing = tags[FOOTING_TAG]?.split(' ').map((p) => p.split(',').map(Number) as LonLat);
-    const { base, low } = buildingFooting(footing ?? outer.map(([x, z]) => { const ll = enuToLatLon(center, x, -z, 0); return [ll.lon, ll.lat] as LonLat; }), sampleHeight);
+    // (the parts of a building: on the ground they share, overpass shareStyleInParts)
+    const ownLL = outer.map(([x, z]) => { const ll = enuToLatLon(center, x, -z, 0); return [ll.lon, ll.lat] as LonLat; });
+    const { base, low } = standingOf(tags, ownLL, sampleHeight, buildingFooting(ownLL, sampleHeight));
     const coreStart = core.ramps.length, smallStart = small.ramps.length;
     const shape = roofShape(tags);
     // a hangar's door wall (HANGAR), chosen first: an arch turns its end to it
@@ -1873,7 +1890,7 @@ export function buildingDots(buildings: OsmBuilding[], tile: Tile, sampleHeight:
     lat /= ring.length;
     const h = buildingHeights(b);
     const [e, n] = latLonToEnu(center, lat, lon, 0);
-    const y = outlineFooting(ring, sampleHeight).base + h.min + (h.wall + h.roof) * 0.5;
+    const y = standingOf(b.tags, ring, sampleHeight).base + h.min + (h.wall + h.roof) * 0.5;
     out.push(e, y, -n, pointValue(wallRamp(buildingTags(b), styleSeed(b))));
     out.push(e, y, -n, pointValue(roofRamp(buildingTags(b), styleSeed(b), lat)));
   }
@@ -2031,7 +2048,7 @@ export function buildingNightLights(
     if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
     if (ring.length < 3) continue;
     const h = buildingHeights(b);
-    const { base } = outlineFooting(ringLL, sampleHeight);
+    const { base } = standingOf(b.tags, ringLL, sampleHeight);
     const wallBase = base + h.min;
     const roofTop = wallBase + h.wall + h.roof;
     const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;

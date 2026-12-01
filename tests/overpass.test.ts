@@ -4,6 +4,7 @@ import { overpassQuery, parseOverpass, REACH_SELECTORS, ROAD_REACH_M, roadReachB
 import { LIFT_REACH_M } from '../src/world/road-levels';
 import { roofRamp, styleSeed, wallRamp } from '../src/world/building-mesher';
 import { STYLE_AT_TAG, STYLE_TYPE_TAG } from '../src/world/osm-types';
+import { FOOTING_TAG } from '../src/world/temples';
 
 const TILE = { z: 14, x: 8800, y: 5500 };
 
@@ -243,6 +244,71 @@ describe('parseOverpass buildings', () => {
       ],
     });
     expect(d.buildings.map((b) => b.tags.height).sort()).toEqual(['15', '20', '45']);
+  });
+
+  it('hides an outline over its base when a part comes down to it: the London Eye from 1.5 m, its rim from 0.5 m', () => {
+    const d = parseOverpass({
+      elements: [
+        ...square,
+        { type: 'node', id: 5, lat: 0, lon: 0.5 },
+        { type: 'node', id: 6, lat: 1, lon: 0.5 },
+        { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'yes', height: '136.5', min_height: '1.5', 'roof:shape': 'round' } },
+        { type: 'way', id: 11, nodes: [1, 5, 6, 4, 1], tags: { 'building:part': 'yes', height: '3', min_height: '0.5' } },
+        { type: 'way', id: 12, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'yes', height: '70', min_height: '67' } },
+      ],
+    });
+    expect(d.buildings.map((b) => b.tags.height).sort()).toEqual(['3', '70']);
+  });
+
+  describe('the parts of one building stand on one ground', () => {
+    it("on the outline's, the outline hidden", () => {
+      const d = parseOverpass({
+        elements: [
+          ...square,
+          { type: 'node', id: 5, lat: 0, lon: 0.5 },
+          { type: 'node', id: 6, lat: 1, lon: 0.5 },
+          { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'yes' } },
+          { type: 'way', id: 11, nodes: [1, 5, 6, 4, 1], tags: { 'building:part': 'yes', height: '30' } },
+          { type: 'way', id: 12, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'yes', height: '15' } },
+        ],
+      });
+      expect(d.buildings).toHaveLength(2);
+      for (const b of d.buildings) expect(b.tags[FOOTING_TAG]).toBe('0,0 1,0 1,1 0,1 0,0');
+    });
+
+    it("on a type=building relation's outline", () => {
+      const d = parseOverpass({
+        elements: [
+          ...square,
+          { type: 'node', id: 5, lat: 0, lon: 0.5 },
+          { type: 'node', id: 6, lat: 1, lon: 0.5 },
+          { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1] },
+          { type: 'way', id: 11, nodes: [1, 5, 6, 4, 1], tags: { 'building:part': 'yes', height: '30' } },
+          { type: 'way', id: 12, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'yes', height: '15' } },
+          { type: 'relation', id: 20, members: [{ type: 'way', ref: 10, role: 'outline' }, { type: 'way', ref: 11, role: 'part' }, { type: 'way', ref: 12, role: 'part' }], tags: { type: 'building', building: 'yes' } },
+        ],
+      });
+      expect(d.buildings).toHaveLength(2);
+      for (const b of d.buildings) expect(b.tags[FOOTING_TAG]).toBe('0,0 1,0 1,1 0,1 0,0');
+    });
+
+    it('without an outline: on the centre of mass of the parts sharing a vertex', () => {
+      const d = parseOverpass({
+        elements: [
+          ...square,
+          { type: 'node', id: 5, lat: 0, lon: 3 },
+          { type: 'node', id: 6, lat: 1, lon: 3 },
+          // a 1×1 part and a 2×1 part beside it: the centre of mass at lon 1.5 (their vertices' mean is 1.1)
+          { type: 'way', id: 11, nodes: [1, 2, 3, 4, 1], tags: { 'building:part': 'yes', height: '30' } },
+          { type: 'way', id: 12, nodes: [2, 5, 6, 3, 2], tags: { 'building:part': 'yes', height: '15' } },
+        ],
+      });
+      expect(d.buildings).toHaveLength(2);
+      const [a, b] = d.buildings.map((x) => x.tags[FOOTING_TAG].split(',').map(Number));
+      expect(a).toEqual(b);
+      expect(a[0]).toBeCloseTo(1.5, 9);
+      expect(a[1]).toBeCloseTo(0.5, 9);
+    });
   });
 
   describe('the parts of one building share its style', () => {

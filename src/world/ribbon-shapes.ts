@@ -365,7 +365,10 @@ export interface LineNetwork {
    * by half the difference of their widths) and eases onto its own line over FORK_TAPER_M (at most
    * half its length): the centre line shifted, with a vertex where the shift ends. Two branches as
    * wide as the trunk together lie side by side; wider ones overlap in the middle (lanes merging),
-   * narrower ones leave a gap (a median beginning).
+   * unless one would be lost under the others (forkWidths: then they start narrowed, side by side);
+   * narrower ones leave a gap (a median beginning). A branch mapped as several ways is shifted along
+   * all of them; round a short refuge (fork to fork in less than two tapers) it keeps to the trunks'
+   * edges all along. At the fork's node the shift lies square to the trunk.
    */
   forkShift(line: OsmLine, pts: { c: P2; e: P2 }[]): { c: P2; e: P2 }[];
   /**
@@ -444,6 +447,28 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     }
     return { width: trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
   };
+  /**
+   * The widths a fork's branches start at, where they leave or join its trunk. As they are, but where
+   * they overlap across the trunk by as much as the narrowest of them is wide (it would be lost under
+   * the others: one lane and three off a three-lane road): then the trunk's width is shared out, the
+   * narrower branches keeping theirs, the wider ones narrowed alike to the rest (lanes opening past the
+   * fork, continuationWidth)
+   */
+  const forkWidths = (f: NonNullable<ReturnType<typeof forkAt>>): Map<OsmLine, number> => {
+    const widths = new Map(f.branches.map((b) => [b.line, b.half * 2] as [OsmLine, number]));
+    const sorted = [...widths.values()].sort((a, b) => a - b);
+    const total = sorted.reduce((a, b) => a + b, 0);
+    if (total - f.width < sorted[0]) return widths;
+    // the level each branch is cut down to: the narrow ones under it keep their widths
+    let rest = f.width, level = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      level = rest / (sorted.length - i);
+      if (sorted[i] > level) break;
+      rest -= sorted[i];
+    }
+    for (const [l, w] of widths) widths.set(l, Math.min(w, level));
+    return widths;
+  };
   /** the unit direction (x, z) a way leaves the node `at` in, over its first FORK_PROBE_M or so */
   const leaving = (line: OsmLine, at: LonLat): [number, number] => {
     const pts = nodeKey(line.points[0]) === nodeKey(at) ? line.points : [...line.points].reverse();
@@ -457,23 +482,66 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     return [(bx - ax) / l, (bz - az) / l];
   };
 
+  /** a way's length along its points, metres */
+  const lengthOf = (line: OsmLine): number => {
+    let len = 0;
+    for (let i = 1; i < line.points.length; i++) {
+      const [ax, az] = enu(line.points[i - 1][0], line.points[i - 1][1]), [bx, bz] = enu(line.points[i][0], line.points[i][1]);
+      len += Math.hypot(bx - ax, bz - az);
+    }
+    return len;
+  };
+  /**
+   * The one-way road that carries `line` on at its node `at` (the one other road of standing there,
+   * ending there, one-way too, not a fork): a branch mapped as several ways, or undefined
+   */
+  const carriedOn = (line: OsmLine, at: LonLat, layer: number): OsmLine | undefined => {
+    if (forkAt(at, layer)) return undefined;
+    const floor = Math.min(roadRank(line.tags), LINK_RANK);
+    const big = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.line !== line && o.layer === layer && o.rank >= floor);
+    return big.length === 1 && big[0].end && isOnewayRoad(big[0].line.tags) ? big[0].line : undefined;
+  };
+  /**
+   * From `line`'s end `at` along the ways that carry it on, away from it: the fork the branch reaches
+   * (its node and the way of it that is its branch there) and how far it is from `at`, metres; or
+   * only that far, to where the ways end without one
+   */
+  const walkToFork = (line: OsmLine, at: LonLat, layer: number): { d: number; fork?: { f: NonNullable<ReturnType<typeof forkAt>>; at: LonLat; branch: OsmLine } } => {
+    let cur = line, node = at, d = 0;
+    const seen = new Set<OsmLine>([line]);
+    for (;;) {
+      const f = forkAt(node, layer);
+      if (f) return f.branches.some((b) => b.line === cur) ? { d, fork: { f, at: node, branch: cur } } : { d };
+      if (d >= FORK_TAPER_M) return { d };
+      const next = carriedOn(cur, node, layer);
+      if (!next || seen.has(next)) return { d };
+      seen.add(next);
+      d += lengthOf(next);
+      cur = next;
+      node = nodeKey(next.points[0]) === nodeKey(node) ? next.points[next.points.length - 1] : next.points[0];
+    }
+  };
+
   const forkShift = (line: OsmLine, pts: { c: P2; e: [number, number] }[]): { c: P2; e: [number, number] }[] => {
     if (!isOnewayRoad(line.tags)) return pts;
     const layer = roadLayer(line.tags);
     const lens = pts.slice(1).map((p, i) => Math.hypot(p.e[0] - pts[i].e[0], p.e[1] - pts[i].e[1]));
     const length = lens.reduce((a, b) => a + b, 0);
-    const taper = Math.min(FORK_TAPER_M, length / 2 - 1);
     const first = line.points[0], last = line.points[line.points.length - 1];
-    const f0 = forkAt(first, layer), f1 = forkAt(last, layer);
-    if ((!f0 && !f1) || taper <= 1) return pts;
+    // the branch may be mapped as several ways: its fork may lie a way or more back (or on)
+    const back = walkToFork(line, first, layer), on = walkToFork(line, last, layer);
+    if (!back.fork && !on.fork) return pts;
+    // eased over FORK_TAPER_M, at most half the branch from fork to fork (or to where it ends)
+    const taper = Math.min(FORK_TAPER_M, (back.d + length + on.d) / 2 - 1);
+    if (taper <= 1) return pts;
     /**
-     * The shift there (+ right of the drawing direction): the branches lie across the trunk in the
+     * The shift there (+ right of the direction away from the fork): the branches lie across the trunk in the
      * order they leave the node, side by side, the outer ones' outer edges on the trunk's; whatever
      * their widths miss or exceed the trunk's by is shared out evenly between them (a median, or
      * lanes merging), none past the trunk's edges. Two branches: each with its outer edge on the trunk's.
      */
-    const shiftAt = (f: NonNullable<ReturnType<typeof forkAt>>, at: LonLat, atStart: boolean): number => {
-      const i = f.branches.findIndex((b) => b.line === line);
+    const shiftAt = (f: NonNullable<ReturnType<typeof forkAt>>, at: LonLat, branch: OsmLine): number => {
+      const i = f.branches.findIndex((b) => b.line === branch);
       if (i < 0) return 0; // this is the trunk
       // the axis: away from the trunk, its right normal (x east, z south)
       const [tx, tz] = leaving(f.trunk, at), nx = tz, nz = -tx;
@@ -481,19 +549,45 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
         .map((b) => { const [bx, bz] = leaving(b.line, at); return { b, s: Math.atan2(nx * bx + nz * bz, -tx * bx - tz * bz) }; })
         .sort((p, q) => p.s - q.s).map((p) => p.b);
       const k = across.indexOf(f.branches[i]);
-      const total = across.reduce((a, b) => a + b.half * 2, 0);
+      // the widths they start at (forkWidths: narrowed where one would be lost under the others)
+      const widths = forkWidths(f), half = (b: { line: OsmLine }) => widths.get(b.line)! / 2;
+      const total = across.reduce((a, b) => a + half(b) * 2, 0);
       const gap = (f.width - total) / (across.length - 1);
-      let offset = -f.width / 2 + k * gap + across[k].half;
-      for (let j = 0; j < k; j++) offset += across[j].half * 2;
+      let offset = -f.width / 2 + k * gap + half(across[k]);
+      for (let j = 0; j < k; j++) offset += half(across[j]) * 2;
       // never past the trunk's edges: a branch wider than the trunk keeps to its axis
-      const room = Math.max(0, f.width / 2 - across[k].half);
-      offset = Math.max(-room, Math.min(room, offset));
-      // right of the axis is right of the drawing direction where it leaves (the start), left where it arrives
-      return atStart ? offset : -offset;
+      const room = Math.max(0, f.width / 2 - half(across[k]));
+      return Math.max(-room, Math.min(room, offset));
     };
-    const o0 = f0 ? shiftAt(f0, first, true) : 0;
-    const o1 = f1 ? shiftAt(f1, last, false) : 0;
+    // right of the axis away from the fork is right of the drawing direction behind the way, left ahead of it
+    const o0 = back.fork ? shiftAt(back.fork.f, back.fork.at, back.fork.branch) : 0;
+    const o1 = on.fork ? -shiftAt(on.fork.f, on.fork.at, on.fork.branch) : 0;
     if (!o0 && !o1) return pts;
+    // a branch from fork to fork shorter than two tapers (round a pedestrian refuge): from one shift to
+    // the other all along, not back onto its own line between them (an S each side of the island)
+    const chain = back.d + length + on.d;
+    const between = !!back.fork && !!on.fork && chain < 2 * FORK_TAPER_M;
+    // there the branch keeps to the side of the chord between the two forks' nodes: as far out as the
+    // trunks' edges put it, or as its own line lies if that is farther (a median wider than the refuge)
+    const f0e = back.fork ? enu(back.fork.at[0], back.fork.at[1]) : [0, 0], f1e = on.fork ? enu(on.fork.at[0], on.fork.at[1]) : [0, 0];
+    const cl = Math.hypot(f1e[0] - f0e[0], f1e[1] - f0e[1]) || 1;
+    /** a point's offset right of that chord (the drawing direction runs from the fork behind to the one ahead) */
+    const offChord = (e: P2): number => ((e[0] - f0e[0]) * -(f1e[1] - f0e[1]) + (e[1] - f0e[1]) * (f1e[0] - f0e[0])) / cl;
+    /** the shift `d` metres along this way, its point at `e` */
+    const shiftOf = (d: number, e: P2): number => {
+      if (!between) return o0 * Math.max(0, 1 - (back.d + d) / taper) + o1 * Math.max(0, 1 - (on.d + length - d) / taper);
+      const want = o0 + (o1 - o0) * ((back.d + d) / chain), own = offChord(e);
+      return Math.sign(own) === Math.sign(want) && Math.abs(own) >= Math.abs(want) ? 0 : want - own;
+    };
+    /** at a fork's node the shift lies square to its trunk (a branch leaving askew would end past the trunk's end) */
+    const squareAt = (fork: { f: NonNullable<ReturnType<typeof forkAt>>; at: LonLat }, offset: number): P2 => {
+      const [tx, tz] = leaving(fork.f.trunk, fork.at);
+      return [tz * offset, -tx * offset];
+    };
+    const ends: [P2 | undefined, P2 | undefined] = [
+      back.fork && back.d === 0 ? squareAt(back.fork, o0) : undefined,
+      on.fork && on.d === 0 ? squareAt(on.fork, -o1) : undefined,
+    ];
     // the vertices, with ones where the shifts end
     const out: { c: P2; e: [number, number]; d: number }[] = [];
     let at = 0;
@@ -501,7 +595,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       out.push({ ...pts[i], d: at });
       if (i + 1 === pts.length) break;
       const next = at + lens[i];
-      for (const d of [taper, length - taper]) {
+      for (const d of between ? [] : [taper - back.d, length - (taper - on.d)]) {
         if (d <= at + 1e-3 || d >= next - 1e-3) continue;
         const f = (d - at) / (lens[i] || 1), a = pts[i], b = pts[i + 1];
         out.push({ c: [a.c[0] + (b.c[0] - a.c[0]) * f, a.c[1] + (b.c[1] - a.c[1]) * f], e: [a.e[0] + (b.e[0] - a.e[0]) * f, a.e[1] + (b.e[1] - a.e[1]) * f], d });
@@ -509,10 +603,22 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       at = next;
     }
     out.sort((a, b) => a.d - b.d);
+    /** where a way carries the branch on, its point next to the joint: the two ways shift there alike */
+    const across = (at: LonLat): P2 | undefined => {
+      const o = carriedOn(line, at, layer);
+      if (!o || o.points.length < 2) return undefined;
+      const q = nodeKey(o.points[0]) === nodeKey(at) ? o.points[1] : o.points[o.points.length - 2];
+      return enu(q[0], q[1]);
+    };
+    const before = across(first), after = across(last);
     return out.map((p, i) => {
-      const shift = o0 * Math.max(0, 1 - p.d / taper) + o1 * Math.max(0, 1 - (length - p.d) / taper);
+      const end = i === 0 ? ends[0] : i === out.length - 1 ? ends[1] : undefined;
+      if (end) return { e: [p.e[0] + end[0], p.e[1] + end[1]], c: [p.c[0] + end[0] * latticePerMetre, p.c[1] + end[1] * latticePerMetre] };
+      const shift = shiftOf(p.d, p.e);
       if (shift === 0) return { c: p.c, e: p.e };
-      const a = out[Math.max(0, i - 1)].e, b = out[Math.min(out.length - 1, i + 1)].e;
+      // at an end the way's own next vertex (not one put in where a shift ends): the same either side of a joint
+      const a = i === 0 ? before ?? out[0].e : i === out.length - 1 ? pts[pts.length - 2].e : out[i - 1].e;
+      const b = i === out.length - 1 ? after ?? out[i].e : i === 0 ? pts[1].e : out[i + 1].e;
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
       // right of the drawing direction (x east, z south; the lattice's y runs south too)
       const nx = -(b[1] - a[1]) / l, nz = (b[0] - a[0]) / l;
@@ -539,9 +645,12 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
   const continuationWidth = (line: OsmLine, at: LonLat): number | undefined => {
     const f = forkAt(at, roadLayer(line.tags));
     if (f) {
-      // a branch wider than the trunk it leaves or joins (three lanes merging into two) narrows to it there
+      // a branch wider than the trunk it leaves or joins (three lanes merging into two) narrows to it
+      // there, or to its share of it where it would hide another (forkWidths)
       const b = f.branches.find((x) => x.line === line);
-      return b && b.half * 2 > f.width ? f.width : undefined;
+      if (!b) return undefined;
+      const w = Math.min(f.width, forkWidths(f).get(line)!);
+      return w < b.half * 2 ? w : undefined;
     }
     const own = roadRank(line.tags), layer = roadLayer(line.tags), oneway = isOnewayRoad(line.tags);
     let found: number | undefined, n = 0;

@@ -61,6 +61,19 @@ describe('bridge bodies and embankments', () => {
     expect(Math.min(...low.filter((v) => v.z < 0).map((v) => v.y))).toBeCloseTo(GROUND - 1, 2);
   });
 
+  it('no parapet where another bridge deck lies beside the edge: a viaduct\'s tracks side by side, its crossovers', () => {
+    const shift = (r: DeckRun, dz: number): DeckRun => ({ ...r, stations: r.stations.map((s) => ({ ...s, z: s.z + dz })) });
+    const tops = (m: { vertices: Float32Array; ramps: Uint32Array }) => points(m).filter((v) => near(v.y, 106 + PARAPET_M));
+    // tracks 9 m apart (5 m half widths): the parapets only on the viaduct's outer edges, z −5 and 14
+    const pair = tops(buildDecks([run(106, true), shift(run(106, true), 9)]));
+    expect(new Set(pair.map((v) => Math.round(v.z * 10) / 10))).toEqual(new Set([-5, -4.7, 13.7, 14]));
+    // a deck crossing over them at its own height higher up keeps its parapets
+    expect(tops(buildDecks([run(106, true), shift(run(106, true), 9)])).length).toBe(pair.length);
+    const over = points(buildDecks([run(106, true), { ...shift(run(106, true), 4), stations: shift(run(106, true), 4).stations.map((s) => ({ ...s, y: 116 })) }]));
+    expect(over.filter((v) => near(v.y, 116 + PARAPET_M)).length).toBeGreaterThan(0);
+    expect(over.filter((v) => near(v.y, 106 + PARAPET_M)).length).toBeGreaterThan(0);
+  });
+
   it('a top of its own just under the deck (cap), edge to edge', () => {
     const p = points(buildDecks([{ ...run(106, true), cap: true }]));
     const top = p.filter((v) => near(v.y, 106 - 0.03));

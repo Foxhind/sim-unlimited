@@ -5,7 +5,7 @@
  */
 import { applyPads, loadPads, type Pad } from './aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from './peaks';
-import { buildingFooting, buildingHeights } from './building-mesher';
+import { buildingHeights, standingOf } from './building-mesher';
 import { DETAIL_Z, gridForZoom } from './chunks';
 import { coastlineWays } from './coast';
 import { latLonToEnu, type Tile } from './geodesy';
@@ -106,7 +106,7 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
         }),
       );
       // as the mesh stands it: walls at the highest ground under it (capped), a plinth down to the lowest
-      const footing = buildingFooting(outer, surface);
+      const footing = standingOf(b.tags, outer, surface);
       const base = footing.low;
       const boundR = rings[0].reduce((m, [x, z]) => Math.max(m, Math.hypot(x, z)), 0);
       prisms.push({ lat, lon, rings, base, top: footing.base + h.min + h.wall + h.roof, boundR });

@@ -104,6 +104,15 @@ describe('buildPower', () => {
     expect(next.ramps.length).toBe(here.ramps.length);
   });
 
+  it('nothing on a line mapped in a tunnel or underground (a cable tunnel under a river tagged power=line)', () => {
+    const extras: Record<string, string>[] = [{ tunnel: 'yes' }, { tunnel: 'culvert' }, { location: 'underground' }, { location: 'underwater' }];
+    for (const extra of extras) {
+      const p = buildPower(TILE, [{ ...line, tags: { ...line.tags, ...extra } }], ground);
+      expect(p.ramps.length).toBe(0);
+    }
+    expect(buildPower(TILE, [{ ...line, tags: { ...line.tags, tunnel: 'no' } }], ground).ramps.length).toBeGreaterThan(0);
+  });
+
   it('from OSM: a power line is a line, fetched near', () => {
     const n = (id: number, x: number) => ({ type: 'node' as const, id, lon: at(x, 0)[0], lat: at(x, 0)[1] });
     const d = parseOverpass({ elements: [n(1, 0), n(2, 100), { type: 'way', id: 5, nodes: [1, 2], tags: { power: 'line', voltage: '154000' } }] });

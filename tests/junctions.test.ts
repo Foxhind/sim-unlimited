@@ -235,15 +235,16 @@ describe('the regression set of real junctions (fixtures/junctions.json)', () =>
         }
       }
       // no hole: every point of a carriageway on the ground within 120 m lies on a carriageway's cover
-      // (but a fork's branches: laid onto the trunk, off their own lines)
+      // (but a fork's branches and the ways that carry them on: laid onto the trunk, off their own lines)
       const tc = tileCenter(fx.tile);
       const net = lineNetwork(fx.lines, (lon, lat) => { const [e, n] = latLonToEnu(tc, lat, lon, 0); return [e, -n]; }, to, perM);
       const holes: string[] = [];
       for (const line of fx.lines) {
         const st = line.tags.highway ? classifyLine(line.tags) : undefined;
         if (!st || st.path || isTunnel(line.tags) || roadLayer(line.tags) !== 0 || line.tags.bridge) continue;
-        if ([line.points[0], line.points[line.points.length - 1]].some((p) => net.isFork(p, 0))) continue;
         const c = line.points.map(to);
+        const pts = line.points.map((p, i) => { const [e, n] = latLonToEnu(tc, p[1], p[0], 0); return { c: c[i], e: [e, -n] as P2 }; });
+        if (net.forkShift(line, pts).some((q, i) => q.c !== pts[i]?.c)) continue;
         for (let i = 0; i + 1 < c.length; i++) {
           const n = Math.ceil(Math.hypot(c[i + 1][0] - c[i][0], c[i + 1][1] - c[i][1]) / (0.5 * perM));
           for (let k = 0; k <= n; k++) {
