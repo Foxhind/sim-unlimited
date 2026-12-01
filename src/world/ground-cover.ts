@@ -147,7 +147,11 @@ export const BELT_M = 20;
 /** a pedestrian crossing's stripes, white and yellow in turn (Russian GOST 52289 marking 1.14.1) */
 export const ZEBRA_WHITE = colour(236, 236, 230);
 export const ZEBRA_YELLOW = colour(236, 196, 44);
-/** a zebra's stripes: this wide across the road with this much asphalt between, this long along it, metres */
+/**
+ * a zebra's stripes: this wide across the road with this much asphalt between, this long along it,
+ * metres; parallel to the road (tactile guides along the way across), its direction the chord this
+ * long either side of the crossing
+ */
 const ZEBRA_STRIPE_M = 0.5;
 const ZEBRA_GAP_M = 0.4;
 const ZEBRA_LENGTH_M = 4;
@@ -1069,7 +1073,23 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         const node = toLattice(p);
         let k = 0, best = Infinity;
         for (let m = 0; m + 1 < pts.length; m++) { const d = toSegment(node, pts[m], pts[m + 1]); if (d < best) { best = d; k = m; } }
-        const dx = pts[k + 1][0] - pts[k][0], dy = pts[k + 1][1] - pts[k][1], l = Math.hypot(dx, dy) || 1;
+        // the road's direction there: the chord ZEBRA_LENGTH_M either side along it, not the one stretch
+        // nearest (the crossing's node is a vertex of its own, often where the road bends a little)
+        const cum = cumulative(pts);
+        const sx = pts[k + 1][0] - pts[k][0], sy = pts[k + 1][1] - pts[k][1], sl2 = sx * sx + sy * sy;
+        const tk = sl2 > 0 ? Math.max(0, Math.min(1, ((node[0] - pts[k][0]) * sx + (node[1] - pts[k][1]) * sy) / sl2)) : 0;
+        const dNode = cum[k] + tk * (cum[k + 1] - cum[k]), reach = ZEBRA_LENGTH_M * latticePerMetre;
+        const along = (d: number): P2 => {
+          d = Math.max(0, Math.min(cum[cum.length - 1], d));
+          let m = 0;
+          while (m + 2 < pts.length && cum[m + 1] < d) m++;
+          const f = cum[m + 1] > cum[m] ? (d - cum[m]) / (cum[m + 1] - cum[m]) : 0;
+          return [pts[m][0] + (pts[m + 1][0] - pts[m][0]) * f, pts[m][1] + (pts[m + 1][1] - pts[m][1]) * f];
+        };
+        const a0 = along(dNode - reach), a1 = along(dNode + reach);
+        let dx = a1[0] - a0[0], dy = a1[1] - a0[1];
+        if (Math.hypot(dx, dy) < 1e-9) { dx = sx; dy = sy; }
+        const l = Math.hypot(dx, dy) || 1;
         const u: P2 = [dx / l, dy / l], n: P2 = [-u[1], u[0]];
         // stripes apart, the asphalt between them, centred on the road: as many as fit
         const w = style.width * latticePerMetre, sw = ZEBRA_STRIPE_M * latticePerMetre, gap = ZEBRA_GAP_M * latticePerMetre, hl = (ZEBRA_LENGTH_M / 2) * latticePerMetre;

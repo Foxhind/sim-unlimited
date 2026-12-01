@@ -665,6 +665,35 @@ describe('a fork branch mapped as several ways', () => {
   });
 });
 
+describe('round a refuge OSM draws as a bulge', () => {
+  const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
+  const pts = (line: { points: [number, number][] }) => line.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) }));
+  const w = { points: [[-100, 0], [0, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+  const e = { points: [[30, 0], [130, 0]] as [number, number][], tags: { highway: 'primary', lanes: '4' } };
+  const west = (off: number) => ({ points: [[30, 0], [22, off], [8, off], [0, 0]] as [number, number][], tags: { highway: 'primary', lanes: '2', oneway: 'yes' } });
+  const east = { points: [[0, 0], [8, -2], [22, -2], [30, 0]] as [number, number][], tags: { highway: 'primary', lanes: '1', oneway: 'yes' } };
+
+  it('the branch keeps to the trunks\' edge all along, not out on the bulge nor turning sharply into it', () => {
+    // the two-lane branch's line 7 m off the road's: 3.5 m farther than the trunk's edge puts it, less than it is wide
+    const b = west(7), n = lineNetwork([w, e, east, b], enu, (p) => enu(p[0], p[1]), 1);
+    const half = classifyLine(w.tags)!.width / 2, own = classifyLine(b.tags)!.width / 2;
+    for (const q of n.forkShift(b, pts(b))) expect(Math.abs(-q.e[1] - (half - own))).toBeLessThan(0.3);
+    // its ends cut square to the trunk
+    const { start, end } = n.roadEnds(b);
+    expect(Math.abs(start![1])).toBeLessThan(1e-6);
+    expect(Math.abs(end![1])).toBeLessThan(1e-6);
+  });
+
+  it('a median wider than the branch is kept, all but the branch\'s width of it', () => {
+    // 12 m off: 8.5 m past the trunk's edge, 1.5 m more than the branch is wide
+    const b = west(12), n = lineNetwork([w, e, east, b], enu, (p) => enu(p[0], p[1]), 1);
+    const half = classifyLine(w.tags)!.width / 2, own = classifyLine(b.tags)!.width / 2;
+    const mid = n.forkShift(b, pts(b))[1];
+    expect(Math.abs(-mid.e[1] - (half - own + (12 - (half - own) - 2 * own)))).toBeLessThan(0.3);
+    expect(-mid.e[1]).toBeGreaterThan(half - own);
+  });
+});
+
 describe('a fork branch\'s end', () => {
   const enu = (lon: number, lat: number): [number, number] => [lon, -lat];
   it('is cut square to the trunk, on the trunk\'s own end: no wedge into it, no gap', () => {

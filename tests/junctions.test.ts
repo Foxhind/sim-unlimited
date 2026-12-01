@@ -203,6 +203,20 @@ describe('junctions in the ground cover', () => {
     const plain = road({ highway: 'footway', footway: 'crossing', crossing: 'unmarked' }, [[24, 20], [24, 32], [24, 44]]);
     expect(buildGroundCover(TILE, GRID, data([street, plain])).shapes.some((s) => s.kind === 'zebra')).toBe(false);
   });
+  it('a crossing where the road bends a little at its node: the stripes along the road, not along one stretch of it', () => {
+    // the road turns 20° at the crossing's node, a short stretch on into it from the west
+    const t = Math.tan((20 * Math.PI) / 180);
+    const street = road({ highway: 'secondary' }, [[8, 32], [23, 32], [24, 32], [40, 32 + 16 * t]]);
+    const walk = road({ highway: 'footway', footway: 'crossing', crossing: 'marked' }, [[24, 20], [24, 32], [24, 44]]);
+    const zebras = buildGroundCover(TILE, GRID, data([street, walk])).shapes.filter((s) => s.kind === 'zebra');
+    expect(zebras.length).toBeGreaterThan(0);
+    // each stripe's long sides (its first triangle's a→d, b→c): turned about half the bend, not 0° nor 20°
+    for (const z of zebras) for (let k = 0; k < z.tris.length; k += 12) {
+      const ang = (Math.atan2(z.tris[k + 5] - z.tris[k + 3], z.tris[k + 4] - z.tris[k + 2]) * 180) / Math.PI;
+      expect(ang).toBeGreaterThan(5);
+      expect(ang).toBeLessThan(15);
+    }
+  });
   it('a driveway joining a road makes no junction (only roads of standing do)', () => {
     const drive = road({ highway: 'service' }, [[32, 32], [32, 50]]);
     const cover = buildGroundCover(TILE, GRID, data([ew, drive]));

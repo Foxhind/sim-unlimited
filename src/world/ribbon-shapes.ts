@@ -459,7 +459,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
    * where they meet (roadEnds), a branch w wide spans w / that across the trunk's end
    */
   const slant = (f: NonNullable<ReturnType<typeof forkAt>>, line: OsmLine): number => {
-    const [tx, tz] = leaving(f.trunk, f.at), [bx, bz] = leaving(line, f.at);
+    const [tx, tz] = leaving(f.trunk, f.at), [bx, bz] = branchDir(f, line);
     return Math.max(FORK_MAX_COS, -(tx * bx + tz * bz));
   };
   const forkWidths = (f: NonNullable<ReturnType<typeof forkAt>>): Map<OsmLine, number> => {
@@ -477,6 +477,21 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     }
     for (const { line, cos, span } of spans) widths.set(line, Math.min(span, level) * cos);
     return widths;
+  };
+  /**
+   * The direction a branch leaves its fork in as drawn: round a short refuge (the branch reaches
+   * another fork in less than two tapers, forkShift lays it along the chord between them) towards
+   * that fork's node, else as the way leaves (leaving)
+   */
+  const branchDir = (f: NonNullable<ReturnType<typeof forkAt>>, line: OsmLine): [number, number] => {
+    const first = line.points[0], last = line.points[line.points.length - 1];
+    const far = nodeKey(first) === nodeKey(f.at) ? last : first;
+    const w = walkToFork(line, far, roadLayer(line.tags));
+    if (w.fork && nodeKey(w.fork.at) !== nodeKey(f.at) && lengthOf(line) + w.d < 2 * FORK_TAPER_M) {
+      const [ax, az] = enu(f.at[0], f.at[1]), [bx, bz] = enu(w.fork.at[0], w.fork.at[1]), l = Math.hypot(bx - ax, bz - az);
+      if (l > 1e-9) return [(bx - ax) / l, (bz - az) / l];
+    }
+    return leaving(line, f.at);
   };
   /** the unit direction (x, z) a way leaves the node `at` in, over its first FORK_PROBE_M or so */
   const leaving = (line: OsmLine, at: LonLat): [number, number] => {
@@ -575,10 +590,11 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     if (!o0 && !o1) return pts;
     // a branch from fork to fork shorter than two tapers (round a pedestrian refuge): from one shift to
     // the other all along, not back onto its own line between them (an S each side of the island)
-    const chain = back.d + length + on.d;
+    const chain = back.d + length + on.d, ownWidth = classifyLine(line.tags)?.width ?? 0;
     const between = !!back.fork && !!on.fork && chain < 2 * FORK_TAPER_M;
-    // there the branch keeps to the side of the chord between the two forks' nodes: as far out as the
-    // trunks' edges put it, or as its own line lies if that is farther (a median wider than the refuge)
+    // there the branch keeps to the side of the chord between the two forks' nodes, as far out as the
+    // trunks' edges put it: its own line only where that lies farther out by more than the branch is
+    // wide (a median, not the bulge OSM draws round a refuge), and then only by what it is farther
     const f0e = back.fork ? enu(back.fork.at[0], back.fork.at[1]) : [0, 0], f1e = on.fork ? enu(on.fork.at[0], on.fork.at[1]) : [0, 0];
     const cl = Math.hypot(f1e[0] - f0e[0], f1e[1] - f0e[1]) || 1;
     /** a point's offset right of that chord (the drawing direction runs from the fork behind to the one ahead) */
@@ -587,7 +603,8 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const shiftOf = (d: number, e: P2): number => {
       if (!between) return o0 * Math.max(0, 1 - (back.d + d) / taper) + o1 * Math.max(0, 1 - (on.d + length - d) / taper);
       const want = o0 + (o1 - o0) * ((back.d + d) / chain), own = offChord(e);
-      return Math.sign(own) === Math.sign(want) && Math.abs(own) >= Math.abs(want) ? 0 : want - own;
+      const extra = Math.sign(own) === Math.sign(want) ? Math.max(0, Math.abs(own) - Math.abs(want) - ownWidth) : 0;
+      return want + Math.sign(want) * extra - own;
     };
     /** at a fork's node the shift lies square to its trunk (a branch leaving askew would end past the trunk's end) */
     const squareAt = (fork: { f: NonNullable<ReturnType<typeof forkAt>>; at: LonLat }, offset: number): P2 => {
@@ -630,8 +647,9 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       const a = i === 0 ? before ?? out[0].e : i === out.length - 1 ? pts[pts.length - 2].e : out[i - 1].e;
       const b = i === out.length - 1 ? after ?? out[i].e : i === 0 ? pts[1].e : out[i + 1].e;
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-      // right of the drawing direction (x east, z south; the lattice's y runs south too)
-      const nx = -(b[1] - a[1]) / l, nz = (b[0] - a[0]) / l;
+      // right of the drawing direction (x east, z south; the lattice's y runs south too); round a
+      // refuge right of the chord, as the shift is measured (offChord)
+      const nx = between ? -(f1e[1] - f0e[1]) / cl : -(b[1] - a[1]) / l, nz = between ? (f1e[0] - f0e[0]) / cl : (b[0] - a[0]) / l;
       return {
         e: [p.e[0] + nx * shift, p.e[1] + nz * shift],
         c: [p.c[0] + nx * shift * latticePerMetre, p.c[1] + nz * shift * latticePerMetre],
@@ -684,7 +702,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       if (f && f.branches.some((b) => b.line === line)) {
         // a branch at its fork: mitred onto the trunk's direction mirrored across the trunk's axis,
         // so its end is cut square to the trunk, along the trunk's own end (no wedge nor gap between)
-        const [lx, lz] = leaving(f.trunk, p), [bx, bz] = leaving(line, p), k = 2 * (lx * bx + lz * bz);
+        const [lx, lz] = leaving(f.trunk, p), [bx, bz] = branchDir(f, line), k = 2 * (lx * bx + lz * bz);
         const dx = bx - k * lx, dz = bz - k * lz, l = Math.hypot(dx, dz);
         return l > 1e-9 ? { dir: [dx / l, dz / l], cap: false } : { cap: false };
       }
