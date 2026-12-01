@@ -82,10 +82,14 @@ export class Renderer {
   private shadowTreeU: Uniforms;
   /** world → the shadow map's clip space this frame (SHADOW_CLIP_GLSL) */
   private shadowMat = mat4.create();
-  private shadowView = mat4.create();
-  private shadowProj = mat4.create();
-  /** the shadow box's half-width this frame, m */
+  /** the sun's slant this frame: metres along the ground a ray runs per metre it climbs, east and south (sun.xz / sun.y) */
+  private shadowSlant: [number, number] = [0, 0];
+  /** the shadow square's centre on the ground plane this frame (snapped to whole texels), world x and z */
+  private shadowCentre: [number, number] = [0, 0];
+  /** the shadow square's half-width this frame, m */
   private shadowR = 0;
+  /** the sine of the sun's elevation this frame */
+  private shadowSunY = 1;
   /** the shadow box's centre on the ground this frame (world, m): casters tested against it take its height */
   readonly shadowGround = vec3.create();
   /** the shadow map holds this frame's casters: the world passes take shadows */
@@ -365,9 +369,14 @@ export class Renderer {
   /**
    * Sun shadows, step 1 of 3, before beginFrame: fit the shadow map round `ground` (a point on the
    * ground near the camera) for the sun in `sunDir`, and start drawing casters into it (shadowMesh,
-   * shadowTrees). The box's half-width grows with the camera's height over that ground, in steps
-   * (so the shadows do not crawl as it changes), and its centre snaps to whole texels. Returns
-   * false (and the world takes no shadows this frame) when shadows are off or the sun is down.
+   * shadowTrees). The map is the ground's plane seen along the sun's rays: a point lies where its
+   * ray meets the plane at the ground's height, and its depth is its height. So the map covers a
+   * square of the ground whatever the sun's height (a box seen from a low sun covered a strip of it
+   * 1 / sin(elevation) longer than wide, its texels as long, and took every caster along the strip),
+   * with square texels on level ground. The square's half-width grows with the camera's height over
+   * that ground, in steps (so the shadows do not crawl as it changes), and its centre snaps to whole
+   * texels. Returns false (and the world takes no shadows this frame) when shadows are off or the
+   * sun is down.
    */
   beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3): boolean {
     this.shadowsOn = false;
@@ -383,16 +392,19 @@ export class Renderer {
     const fl = Math.hypot(fx, fz);
     const ahead = fl > 1e-3 ? (SHADOW_AHEAD * r) / fl : 0;
     const ground = vec3.set(this.shadowGround, camPos[0] + fx * ahead, groundY, camPos[2] + fz * ahead);
-    // the sun's view: looking down the sun's rays at the world origin, then the centre snapped there
-    const up = Math.abs(sunDir[1]) > 0.99 ? vec3.fromValues(0, 0, -1) : vec3.fromValues(0, 1, 0);
-    const eye = vec3.create();
-    mat4.lookAt(this.shadowView, eye, vec3.negate(vec3.create(), sunDir), up);
-    const c = vec3.transformMat4(vec3.create(), ground, this.shadowView);
+    // along the sun's rays onto the ground's plane: x − (y − g)·kx, z − (y − g)·kz; the centre snapped there
+    const kx = sunDir[0] / sunDir[1], kz = sunDir[2] / sunDir[1], g = groundY, H = SHADOW_DEPTH_M;
     const texel = (2 * r) / SHADOW_SIZE;
-    const cx = Math.round(c[0] / texel) * texel, cy = Math.round(c[1] / texel) * texel;
-    // view space looks down −z: the box runs SHADOW_DEPTH_M toward the sun and away from it round the centre
-    mat4.ortho(this.shadowProj, cx - r, cx + r, cy - r, cy + r, -c[2] - SHADOW_DEPTH_M, -c[2] + SHADOW_DEPTH_M);
-    mat4.multiply(this.shadowMat, this.shadowProj, this.shadowView);
+    const cx = Math.round(ground[0] / texel) * texel, cz = Math.round(ground[2] / texel) * texel;
+    this.shadowSlant = [kx, kz];
+    this.shadowCentre = [cx, cz];
+    this.shadowSunY = sunDir[1];
+    // clip x, y: the plane's x and z within the square; z: −(y − g) / H, the higher the nearer the sun
+    mat4.set(this.shadowMat,
+      1 / r, 0, 0, 0,
+      -kx / r, -kz / r, -1 / H, 0,
+      0, 1 / r, 0, 0,
+      (kx * g - cx) / r, (kz * g - cz) / r, g / H, 1);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
@@ -415,14 +427,14 @@ export class Renderer {
   /** the shadow map's texel this frame, m (0: no shadows) */
   get shadowTexel(): number { return this.shadowR > 0 ? (2 * this.shadowR) / SHADOW_SIZE : 0; }
 
-  /** a caster round `center` (m, world) within `radius` falls on the shadow map this frame */
-  shadowSees(center: vec3, radius: number): boolean {
-    const v = this.shadowView, p = this.shadowProj;
-    // the box's centre and half-width in the sun's view (ortho: x = (2·vx − (r+l)) / (r − l))
-    const vx = v[0] * center[0] + v[4] * center[1] + v[8] * center[2] + v[12];
-    const vy = v[1] * center[0] + v[5] * center[1] + v[9] * center[2] + v[13];
-    const sx = p[0], sy = p[5];
-    return Math.abs(vx * sx + p[12]) <= 1 + radius * sx && Math.abs(vy * sy + p[13]) <= 1 + radius * sy;
+  /**
+   * A caster may shade the shadow map's square this frame: an upright cylinder `radius` round
+   * world (x, z) from height `lo` to `hi` (m, world). Its shadow on the ground's plane is the
+   * stretch from where its foot's falls to where its top's does, `radius` round it.
+   */
+  shadowSees(x: number, z: number, radius: number, lo: number, hi: number): boolean {
+    const g = this.shadowGround[1];
+    return shadowOnSquare(x - this.shadowCentre[0], z - this.shadowCentre[1], lo - g, hi - g, this.shadowSlant, this.shadowR + radius);
   }
 
   /** Sun shadows, step 2: a mesh drawn as drawWorld places it (`coarse`: terrain edges stitched). */
@@ -558,7 +570,8 @@ export class Renderer {
     gl.uniformMatrix4fv(u.uShadowMat, false, this.shadowMat);
     const texel = (2 * this.shadowR) / SHADOW_SIZE;
     gl.uniform1f(u.uShadowNormal, texel * SHADOW_NORMAL_TEXELS);
-    gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel / (2 * SHADOW_DEPTH_M));
+    // texels along the sun's ray, as a height (the map's depth)
+    gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel * this.shadowSunY / (2 * SHADOW_DEPTH_M));
     gl.uniform1f(u.uShadowSoft, Math.max(SHADOW_PENUMBRA.RADIUS_M, SHADOW_PENUMBRA.MIN_TEXELS * texel) / (2 * this.shadowR));
     const [tr, tg, tb] = SHADOW_PENUMBRA.TINT;
     gl.uniform4f(u.uPenumbra, tr, tg, tb, SHADOW_PENUMBRA.MIX);
@@ -1216,7 +1229,7 @@ const SHADOW_SIZE = 2048;
 const SHADOW_MIN_R = 600;
 const SHADOW_MAX_R = 6000;
 const SHADOW_R_PER_AGL = 1.2;
-/** the box reaches this far toward the sun and away from it round its centre, m (clouds included) */
+/** the map holds casters this far above its ground and below it, m (clouds included) */
 const SHADOW_DEPTH_M = 15000;
 /** no shadows with the sun this low (sine of its elevation): it no longer lights the faces */
 const SHADOW_MIN_SUN_Y = 0.01;
@@ -1234,6 +1247,28 @@ const SHADOW_SLOPE = 4;
 const SHADOW_PENUMBRA = { RADIUS_M: 0.5, MIN_TEXELS: 1, MIX: 0.45, SAT: 1.6, TINT: [1.16, 0.85, 0.97] };
 /** the box's centre lies this share of its half-width ahead of the camera, where it looks */
 const SHADOW_AHEAD = 0.4;
+
+/**
+ * A caster's shadow reaches a square of the ground's plane, `half` each way round the origin: the
+ * caster at (x, z) from height `lo` to `hi` over the plane, the sun's rays running `slant` (east,
+ * south) along the ground per metre they climb. The shadow is the stretch from where the foot's
+ * falls to where the top's does: clipped against the square, a slab an axis.
+ */
+export function shadowOnSquare(x: number, z: number, lo: number, hi: number, slant: readonly [number, number], half: number): boolean {
+  let t0 = 0, t1 = 1;
+  for (const [a, b] of [[x - lo * slant[0], x - hi * slant[0]], [z - lo * slant[1], z - hi * slant[1]]]) {
+    const d = b - a;
+    if (Math.abs(d) < 1e-9) {
+      if (Math.abs(a) > half) return false;
+      continue;
+    }
+    const u = (-half - a) / d, v = (half - a) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+    if (t0 > t1) return false;
+  }
+  return true;
+}
 
 /** uOffset (see PLACE_VS): a vec3 offset places a mesh without turning it */
 function setPlacement(gl: WebGL2RenderingContext, loc: WebGLUniformLocation | null, offset: vec3 | vec4): void {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import {
   ChunkManager,
+  curvatureDrop,
+  heightRange,
   drawnCount,
   type Chunk,
   coarseEdges,
@@ -242,5 +244,20 @@ describe('ChunkManager.update: a z14 tile built once its OSM is ready', () => {
     }
     expect(mgr.detailTiles.length).toBeGreaterThan(0);
     expect(mgr.detailTiles.every((t) => asked.includes(`${t.z}/${t.x}/${t.y}`))).toBe(true);
+  });
+});
+
+describe('a tile’s heights for its shadow', () => {
+  it('finds the lowest and the highest vertex of a mesh (pos + normal a vertex)', () => {
+    const v = new Float32Array([0, 12, 0, 0, 1, 0, 5, -3, 5, 0, 1, 0, 9, 140.5, 2, 0, 1, 0]);
+    expect(heightRange(v.buffer)).toEqual([-3, 140.5]);
+    expect(heightRange(new ArrayBuffer(0))).toEqual([0, 0]);
+  });
+  it('lowers a far tile by the Earth’s curve at its farthest point', () => {
+    const cam = vec3.fromValues(0, 500, 0);
+    // under the camera: its own radius alone
+    expect(curvatureDrop({ centerEnu: vec3.fromValues(0, 0, 0), radius: 1000 }, cam)).toBeCloseTo(1000 ** 2 / (2 * 6371000), 6);
+    // 79 km out and 1 km across: 80 km, about half a kilometre down
+    expect(curvatureDrop({ centerEnu: vec3.fromValues(79000, 0, 0), radius: 1000 }, cam)).toBeCloseTo(502.3, 0);
   });
 });

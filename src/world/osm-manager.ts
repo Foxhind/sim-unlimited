@@ -6,7 +6,7 @@ import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
-import { CULL_MARGIN_M, frustumPlanes, slantTo, sphereInFrustum, type CameraWorld } from './chunks';
+import { CULL_MARGIN_M, curvatureDrop, frustumPlanes, heightRange, slantTo, sphereInFrustum, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { FLASH_STRIDE, litFlashes } from './lighthouse-mesher';
@@ -23,8 +23,9 @@ const PITCH_LINE_PULL = [0.05, 0.0004] as const;
 /** within this slant distance a detailed tile draws its buildings and road ribbons; beyond, wall + roof dots and 1 px road lines (at night its lit buildings still) */
 /** trees cast shadows while a shadow-map texel is no coarser than this, m (a crown is a few metres) */
 const SHADOW_TREE_TEXEL_M = 1.5;
+/** an instanced prop stands at most this high over its foot, m, or 1.4 of its scale (a tree its height, a yacht its length: the mast 1.35 of it) */
+const PROP_TOP_M = 40;
 /** how far the relief may stand above or below the shadow box's ground, m (drawShadows) */
-const SHADOW_RELIEF_M = 1500;
 
 export const HOUSE_RADIUS_M = FULL_DETAIL.houseRadiusM;
 /** the drape (areas and covers on the terrain's faces) is drawn within this slant of the eye, m (draw) */
@@ -131,6 +132,9 @@ interface OsmChunk {
   offset: vec4;
   centerEnu: vec3;
   radius: number;
+  /** the lowest foot and the highest top of its buildings, trees and props, m (the tile's frame); none: nothing casts a shadow */
+  yMin?: number;
+  yMax?: number;
   lastUsed: number;
   lastAttempt: number;
 }
@@ -602,6 +606,17 @@ export class OsmManager {
     this.dispose(chunk);
     const gl = this.gl;
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index);
+    // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
+    {
+      let [lo, hi] = data.bVertices.byteLength > 0 ? heightRange(data.bVertices) : [Infinity, -Infinity];
+      const inst = new Float32Array(data.trees);
+      for (let i = 0; i + TREE_STRIDE <= inst.length; i += TREE_STRIDE) {
+        lo = Math.min(lo, inst[i + 1]);
+        hi = Math.max(hi, inst[i + 1] + Math.max(inst[i + 3] * 1.4, PROP_TOP_M));
+      }
+      chunk.yMin = lo <= hi ? lo : undefined;
+      chunk.yMax = lo <= hi ? hi : undefined;
+    }
     chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex);
     chunk.gmesh = this.worldMesh(chunk, data.gVertices, data.gRamps, undefined, undefined, data.gIndex);
     chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
@@ -918,11 +933,11 @@ export class OsmManager {
    * or roof details) is enough for their shadows.
    */
   drawShadows(renderer: Renderer, camPos: vec3): void {
-    const at = vec3.create();
     const trees = renderer.shadowTexel <= SHADOW_TREE_TEXEL_M;
     for (const c of this.shownList) {
-      vec3.set(at, c.centerEnu[0], renderer.shadowGround[1], c.centerEnu[2]);
-      if (!renderer.shadowSees(at, c.radius * 0.71 + SHADOW_RELIEF_M)) continue;
+      // what stands in the tile, from its lowest foot to its highest top
+      if (c.yMin === undefined || c.yMax === undefined) continue;
+      if (!renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius * 0.71, c.yMin - curvatureDrop(c, camPos), c.yMax)) continue;
       for (const h of this.houseParts(c, !c.bcore)) renderer.shadowMesh(h, c.offset);
       if (!trees || !c.trees) continue;
       const slant = slantTo(c, camPos) - c.radius * 0.71;

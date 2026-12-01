@@ -421,7 +421,7 @@ function frame(now: number): void {
   renderer.time = now / 1000;
   // as in the simulator: sun shadows (in free flight only: the renderer casts none in the plan view)
   if (renderer.beginShadows(cam.pos, 0, view, sunDir)) {
-    chunks.drawShadows(renderer);
+    chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
     renderer.endShadows();
   }

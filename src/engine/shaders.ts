@@ -1187,10 +1187,10 @@ const SHADOW_PENUMBRA_CUT = { SHADE: 0.3, LIT: 0.7 };
 /** the shadows fade out from this share of the shadow map's half-width to its edge */
 const SHADOW_FADE = 0.8;
 /**
- * Sun shadows (renderer.ts beginShadows): a depth map of the casters seen from the sun, an
- * orthographic box round the ground near the camera. uShadowMat takes a world point (the
- * curvature drop applied, as everywhere) to its clip space there: xy −1..1 across the map, z −1..1
- * from the sun's side of the box to the far side. With REVERSED_Z the map stores 1 − depth
+ * Sun shadows (renderer.ts beginShadows): a depth map of the casters seen along the sun's rays, a
+ * square of the ground's plane near the camera. uShadowMat takes a world point (the curvature drop
+ * applied, as everywhere) to its clip space there: xy −1..1 across the square, where its ray meets
+ * the plane; z −1..1 from the highest caster the map holds to the lowest. With REVERSED_Z the map stores 1 − depth
  * (cleared to 0, GREATER), as the world's own depth buffer does.
  */
 const SHADOW_CLIP_GLSL = `

@@ -558,6 +558,8 @@ if (import.meta.env.DEV) {
     get consent() { return consent; },
     respawn,
     detail,
+    // a frame drawn on demand (benches: a hidden page gets no animation frames)
+    frame: (now: number) => frame(now),
   };
 }
 
@@ -1120,7 +1122,7 @@ function frame(now: number): void {
   profiler.stage('тени');
   if (renderer.beginShadows(camPos, baseGround(camPos[1]).y, view, sunDir)) {
     if (land) {
-      chunks.drawShadows(renderer);
+      chunks.drawShadows(renderer, camPos);
       osm.drawShadows(renderer, camPos);
       clouds.drawShadows(renderer);
     }

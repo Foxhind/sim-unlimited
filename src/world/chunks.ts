@@ -166,8 +166,9 @@ export function sphereInFrustum(planes: Float32Array[], center: vec3, radius: nu
 
 export type ChunkStatus = 'pending' | 'ready' | 'error';
 
-/** how far the relief of a tile may stand above or below the shadow box's ground, m (drawShadows) */
-const SHADOW_RELIEF_M = 1500;
+/** a tile's heights are taken this much wider for its shadow, m: its stitched edges (the morph) and skirts (drawShadows) */
+const SHADOW_HEIGHT_PAD_M = 30;
+const EARTH_R_M = 6371000;
 
 export interface Chunk {
   tile: Tile;
@@ -186,6 +187,9 @@ export interface Chunk {
   /** edges stitched to a coarser neighbour this frame (see coarseEdges) */
   coarse: number;
   radius: number;
+  /** the lowest and highest vertex of its mesh, m (the tile's frame: world heights before the curvature drop) */
+  yMin?: number;
+  yMax?: number;
   lastUsed: number;
   lastAttempt: number;
   /**
@@ -209,6 +213,24 @@ export interface Chunk {
 export const CULL_MARGIN_M = 2500;
 
 /** the slant distance from the camera to a tile's centre (at sea level), metres: what the near and far draws of a tile are told apart by */
+/** the lowest and highest y of a mesh's vertices (pos + normal, 24 bytes each); [0, 0] of an empty one */
+export function heightRange(vertices: ArrayBuffer): [number, number] {
+  const v = new Float32Array(vertices);
+  if (v.length < 6) return [0, 0];
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 1; i < v.length; i += 6) {
+    if (v[i] < lo) lo = v[i];
+    if (v[i] > hi) hi = v[i];
+  }
+  return [lo, hi];
+}
+
+/** how far the Earth's curve lowers the farthest point of a tile as the shaders draw it (wp.y −= r² / 2R), m */
+export function curvatureDrop(c: { centerEnu: vec3; radius: number }, camPos: vec3): number {
+  const d = Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2]) + c.radius;
+  return (d * d) / (2 * EARTH_R_M);
+}
+
 export function slantTo(c: { centerEnu: vec3 }, camPos: vec3): number {
   return Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2], camPos[1]);
 }
@@ -470,6 +492,7 @@ export class ChunkManager {
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
     chunk.vao = vao;
+    [chunk.yMin, chunk.yMax] = heightRange(data.vertices);
     chunk.mesh = { vao, vertexCount: (ib ? data.index! : data.ramps).byteLength / 4 };
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
@@ -500,13 +523,17 @@ export class ChunkManager {
     renderer.speckle = false;
   }
 
-  /** the terrain into the sun's shadow map (renderer.beginShadows): every tile shown over the box, not only those in view */
-  drawShadows(renderer: Renderer): void {
-    const at = vec3.create();
+  /**
+   * The terrain into the sun's shadow map (renderer.beginShadows): every tile shown whose relief,
+   * between its lowest and highest vertex, may shade the map's square, in view or not
+   */
+  drawShadows(renderer: Renderer, camPos: vec3): void {
     for (const c of this.shownList) {
-      if (!c.mesh) continue;
-      vec3.set(at, c.centerEnu[0], renderer.shadowGround[1], c.centerEnu[2]);
-      if (renderer.shadowSees(at, c.radius + SHADOW_RELIEF_M)) renderer.shadowMesh(c.mesh, c.offset, this.stitch ? c.coarse : 0);
+      if (!c.mesh || c.yMin === undefined || c.yMax === undefined) continue;
+      const drop = curvatureDrop(c, camPos);
+      if (renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius, c.yMin - SHADOW_HEIGHT_PAD_M - drop, c.yMax + SHADOW_HEIGHT_PAD_M)) {
+        renderer.shadowMesh(c.mesh, c.offset, this.stitch ? c.coarse : 0);
+      }
     }
   }
 
