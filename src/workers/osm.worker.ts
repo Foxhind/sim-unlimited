@@ -41,7 +41,8 @@ import { KindRuns, STRUCTURE } from '../world/structure-kinds';
 import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLevels } from '../world/night-glow';
 
 // 83: orchard trees, greenhouse glass (gVertices, gRamps) on a frame; 84: summits, cliff bands; 85: piers, yachts; 86: minarets; 87: power lines (wires); 88: double-circuit pylons; 89: pools; 90: land zones (the junior zone cover); 91: ruins (roofless walls); 92: cable cars and chair lifts; 93: lighthouses (flashes); 94: structure kinds of the building vertices (bKinds); 95: a house's night glow as one, by its footprint; 96: a level deck's slab and parapets level across; 97: tombs; 98: walls; 99: the shaded forest floor, far trees thinned; 100: sectored lights (the flashes' sectors); 101: every sports ground on a level pad; 102: stadium stands; 103: dams and weirs; 104: single trees and tree rows; 105: fences; 106: a 1 px line along every wall and fence; 107: masts as hexagonal monopoles with antenna housings; 108: power supports whose arms would cross merged into one; 109: facade codes with a 16-bit seed, two-floor buildings uniform, panoramic windows; 110: shop windows on every wall of supermarkets, malls, newer retail and commercial; 111: traffic lights on their cycle (signals), their lenses dark in the drape; 112: small yes/residential without levels are one-storey outbuildings under a flat roof; 113: architectural styles (building:architecture): cornices, belt courses, the profile on the facade's wall height; 114: the style inferred from start_date where untagged; 115: welded meshes drawn by their index (weld.ts); 116: a building's faces without windows carry their height over its ground (snow on roofs as on the ground); 117: power supports as 1 px lines too (poleLines: a phone's simple props); 118: cranes (crane-mesher), dry and floating docks (dock-mesher), buoys (lighthouse-mesher); 120: the lanes' arrows and the road signs at the junctions and crossings (road-signs.ts); 121: the arrows smaller, clear of the lanes' lines; 122: the signs as rows (signs), drawn near the camera only; 123: far window dots again (nightDots): the far buildings dots by night too
-export const OSM_MESH_SCHEMA = 123;
+// 124: road clearance and a horizontal scale limit per tree instance.
+export const OSM_MESH_SCHEMA = 124;
 
 export interface OsmRequest {
   type: 'osm';
@@ -375,7 +376,10 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const dotData = buildingDots(own, tile, drape);
     // the far window dots: beyond the buildings' radius a tile's buildings are dots by night as by day (OsmManager.draw)
     const night = buildingNightLights(own, tile, drape);
-    const props = buildProps({ tile, detail, data, sampleHeight: drape, treeRamp, treeDensity });
+    const props = buildProps({
+      tile, detail, data, sampleHeight: drape, treeRamp, treeDensity,
+      roadCover: cover && { shapes: cover.shapes, grid },
+    });
     applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);

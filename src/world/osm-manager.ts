@@ -706,6 +706,9 @@ export class OsmManager {
         gl.enableVertexAttribArray(6);
         gl.vertexAttribPointer(6, 1, gl.FLOAT, false, iStride, start * iStride + 28);
         gl.vertexAttribDivisor(6, 1);
+        gl.enableVertexAttribArray(7);
+        gl.vertexAttribPointer(7, 1, gl.FLOAT, false, iStride, start * iStride + 32);
+        gl.vertexAttribDivisor(7, 1);
         gl.bindVertexArray(null);
         chunk.vaos.push(vao);
         sets.push({ vao, buffer: ib, type: type | 0, first: mesh.first, count: end - start, vertexCount: mesh.count });

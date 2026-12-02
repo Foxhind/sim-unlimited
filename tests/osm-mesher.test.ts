@@ -915,11 +915,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for its lamps' lights: under the heads of the raised arms, in the colour of their street
     // and for its railway's rails: a band of their own over its ballast (2796 road vertices more)
     // and for its pieces on the ground's faces: each the face's normal, not one from its own corners
+    // and for the width limit in every prop instance, including lamp posts
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
   7665, 4016793865, 2517069178, 21114, 258505410, 3040945093, 4095877149, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
-  275609523, 1348067417, 2585290415, 2037975868,
+  275609523, 1348067417, 2585290415, 1538648268,
 ];

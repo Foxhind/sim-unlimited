@@ -190,7 +190,7 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('is cache schema 123', () => {
-    expect(OSM_MESH_SCHEMA).toBe(123);
+  it('uses cache schema 124 for the wider prop instances', () => {
+    expect(OSM_MESH_SCHEMA).toBe(124);
   });
 });

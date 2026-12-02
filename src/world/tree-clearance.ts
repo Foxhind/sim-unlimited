@@ -1,0 +1,123 @@
+import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
+import type { CoverShape } from './ground-cover';
+import type { OsmLine } from './osm-types';
+import { classifyLine, isTunnel } from './way-styles';
+
+export interface TreeRoadCover {
+  shapes: readonly CoverShape[];
+  grid: number;
+}
+
+type Point = [number, number];
+interface Strip {
+  a: Point;
+  b: Point;
+  half: number;
+}
+interface PavementTriangle {
+  a: Point;
+  b: Point;
+  c: Point;
+  half: number;
+}
+
+const CELL_M = 48;
+const ROAD_MARGIN_M = 0.4;
+const PATH_MARGIN_M = 0.15;
+
+function segmentDistanceSq(x: number, z: number, a: Point, b: Point): number {
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const qx = x - a[0], qz = z - a[1];
+  const t = Math.max(0, Math.min(1, (qx * dx + qz * dz) / (dx * dx + dz * dz || 1)));
+  return (qx - t * dx) ** 2 + (qz - t * dz) ** 2;
+}
+
+function side(x: number, z: number, a: Point, b: Point): number {
+  return (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]);
+}
+
+function distanceSq(x: number, z: number, surface: Strip | PavementTriangle): number {
+  const { a, b } = surface;
+  if (!('c' in surface)) return segmentDistanceSq(x, z, a, b);
+  const { c } = surface;
+  const ab = side(x, z, a, b), bc = side(x, z, b, c), ca = side(x, z, c, a);
+  if ((ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0)) return 0;
+  return Math.min(segmentDistanceSq(x, z, a, b), segmentDistanceSq(x, z, b, c), segmentDistanceSq(x, z, c, a));
+}
+
+/** The free canopy radius at an ENU point, up to the largest crown we render. */
+export function treeRoadClearance(
+  tile: Tile,
+  lines: readonly OsmLine[],
+  enu: (lon: number, lat: number) => Point,
+  maxRadius: number,
+  cover?: TreeRoadCover,
+): (x: number, z: number) => number {
+  const cells = new Map<number, Array<Strip | PavementTriangle>>();
+  const limit = Math.ceil(tileSizeMeters(tile) / (2 * CELL_M)) + 1;
+  const cell = (m: number) => Math.floor(m / CELL_M);
+  const key = (x: number, z: number) => x + z * (2 * limit + 1);
+  const index = (surface: Strip | PavementTriangle) => {
+    const { a, b, half } = surface;
+    const c = 'c' in surface ? surface.c : b;
+    const pad = half + maxRadius;
+    const x0 = Math.max(-limit, cell(Math.min(a[0], b[0], c[0]) - pad));
+    const x1 = Math.min(limit, cell(Math.max(a[0], b[0], c[0]) + pad));
+    const z0 = Math.max(-limit, cell(Math.min(a[1], b[1], c[1]) - pad));
+    const z1 = Math.min(limit, cell(Math.max(a[1], b[1], c[1]) + pad));
+    for (let z = z0; z <= z1; z++) {
+      for (let x = x0; x <= x1; x++) {
+        const k = key(x, z);
+        const entries = cells.get(k);
+        if (entries) entries.push(surface);
+        else cells.set(k, [surface]);
+      }
+    }
+  };
+
+  // Use the whole lines so a road just across the tile border still protects its edge.
+  for (const { tags, points } of lines) {
+    if (!tags.highway || isTunnel(tags) || tags.location === 'underground' || points.length < 2) continue;
+    const style = classifyLine(tags);
+    if (!style) continue;
+    const half = style.width / 2 + (style.shoulder ?? 0) + (style.path ? PATH_MARGIN_M : ROAD_MARGIN_M);
+    let a = enu(...points[0]);
+    for (let i = 1; i < points.length; i++) {
+      const b = enu(...points[i]);
+      index({ a, b, half });
+      a = b;
+    }
+  }
+
+  if (cover) {
+    const toEnu = (x: number, z: number) => {
+      const { lon, lat } = gridLatLon(tile, x, z, cover.grid);
+      return enu(lon, lat);
+    };
+    // Follow the drawn pavement too, including tapered widths and paved junction corners.
+    for (const shape of cover.shapes) {
+      if (shape.kind !== 'carriageway' && shape.kind !== 'shoulder' && shape.kind !== 'path') continue;
+      const half = shape.kind === 'path' ? PATH_MARGIN_M : ROAD_MARGIN_M;
+      const { tris } = shape;
+      for (let i = 0; i < tris.length; i += 6) {
+        const a = toEnu(tris[i], tris[i + 1]);
+        const b = toEnu(tris[i + 2], tris[i + 3]);
+        const c = toEnu(tris[i + 4], tris[i + 5]);
+        if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half });
+      }
+    }
+  }
+
+  return (x, z) => {
+    let room = maxRadius;
+    const nearby = cells.get(key(cell(x), cell(z)));
+    if (nearby) {
+      for (const surface of nearby) {
+        const d2 = distanceSq(x, z, surface);
+        if (d2 <= surface.half ** 2) return 0;
+        if (d2 < (surface.half + room) ** 2) room = Math.sqrt(d2) - surface.half;
+      }
+    }
+    return room;
+  };
+}

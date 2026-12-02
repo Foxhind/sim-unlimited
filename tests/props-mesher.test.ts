@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LIGHT, RAMP, rampIndex, snowy } from '../src/engine/palette';
-import { tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
+import { tileBounds, tileCenter, tileLattice, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildProps, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
@@ -218,6 +218,81 @@ describe('buildProps trees (Q36)', () => {
     const forest: OsmTileData = { ...empty, areas: [{ rings: [squareRing()], tags: { landuse: 'forest' } }] };
     expect(props(forest, 'large').trees.length).toBe(0);
     expect(props(forest, 'large').lights.length).toBe(0);
+  });
+});
+
+describe('tree clearance at roads', () => {
+  const center = tileCenter(TILE);
+  const lonMetre = 1 / (111320 * Math.cos(center.lat * Math.PI / 180));
+  const at = (x: number, n: number): [number, number] => [center.lon + x * lonMetre, center.lat + n / 111320];
+  const road = { points: [at(-100, 0), at(100, 0)], tags: { highway: 'residential', width: '12' } };
+  const spruce = (x: number, n: number) => ({ at: at(x, n), tags: { natural: 'tree', genus: 'Picea', height: '20' } });
+  const instances = (t: Float32Array) => Array.from({ length: t.length / TREE_STRIDE }, (_, i) =>
+    t.subarray(i * TREE_STRIDE, (i + 1) * TREE_STRIDE));
+
+  function maxCrownRadius(tree: Float32Array): number {
+    const { first, count } = TREE_MESHES[tree[5]];
+    let radius = 0;
+    for (let i = first; i < first + count; i++) {
+      const k = i * TREE_VERTEX_FLOATS;
+      radius = Math.max(radius, Math.hypot(TREE_GEOMETRY[k], TREE_GEOMETRY[k + 2]));
+    }
+    return radius * tree[3] * tree[8];
+  }
+
+  it('rejects spruces on the road, narrows nearby mapped ones and caps distant widening', () => {
+    const points = [spruce(0, 0), spruce(0, 6.3), spruce(0, 12), spruce(0, 18), spruce(0, 35)];
+    const t = instances(props({ ...empty, lines: [road], points }).trees).sort((a, b) => b[2] - a[2]);
+    expect(t).toHaveLength(3);
+    expect(t[0][2]).toBeCloseTo(-12, 1);
+    expect(t[0][3]).toBe(20);
+    expect(t[0][8]).toBeGreaterThan(0.5);
+    expect(t[0][8]).toBeLessThan(1);
+    expect(t[1][8]).toBeGreaterThan(1);
+    expect(t[1][8]).toBeLessThan(2);
+    expect(t[2][8]).toBe(2);
+    for (const tree of t) expect(Math.abs(tree[2]) - maxCrownRadius(tree)).toBeGreaterThan(6.5);
+  });
+
+  it('filters rows, orchards and forests where their full crowns would reach the road', () => {
+    const rings = [[at(-70, -60), at(70, -60), at(70, 60), at(-70, 60), at(-70, -60)]];
+    const row = { points: [at(-70, 0), at(70, 0)], tags: { natural: 'tree_row', genus: 'Picea' } };
+    expect(props({ ...empty, lines: [road, row] }).trees).toHaveLength(0);
+    for (const landuse of ['forest', 'orchard']) {
+      const trees = instances(props({ ...empty, lines: [road], areas: [{ tags: { landuse }, rings }] }).trees);
+      expect(trees.length).toBeGreaterThan(20);
+      for (const tree of trees) {
+        expect(tree[8]).toBeGreaterThanOrEqual(1);
+        expect(Math.abs(tree[2]) - maxCrownRadius(tree)).toBeGreaterThan(6.45);
+      }
+    }
+  });
+
+  it('retains trees over tunnels and checks footways outside the tile edge', () => {
+    const points = [spruce(0, 0)];
+    const tunnel = { ...road, tags: { ...road.tags, tunnel: 'yes' } };
+    expect(props({ ...empty, lines: [tunnel], points }).trees).toEqual(props({ ...empty, points }).trees);
+
+    const { east } = tileBounds(TILE);
+    const line = { points: [at(0, -30), at(0, 30)].map(([, n]): [number, number] => [east + lonMetre * 0.4, n]), tags: { highway: 'footway' } };
+    const trees = [spruce(0, 0), spruce(0, 0)];
+    trees[0].at[0] = east - lonMetre * 0.3;
+    trees[1].at[0] = east - lonMetre * 15;
+    const kept = instances(props({ ...empty, lines: [line], points: trees }).trees);
+    expect(kept).toHaveLength(1);
+    expect(kept[0][0]).toBeLessThan((east - center.lon) / lonMetre - 14);
+  });
+
+  it('clears paved junction corners outside the individual road strips', () => {
+    const grid = 64;
+    const lattice = tileLattice(TILE, grid);
+    const data = { ...empty, lines: [road], points: [spruce(0, 20)] };
+    expect(props(data).trees).toHaveLength(TREE_STRIDE);
+    const shape = {
+      source: road, kind: 'carriageway' as const, prio: 0, outline: [], junction: {},
+      tris: new Float64Array([at(-15, 14), at(15, 14), at(0, 28)].flatMap(lattice)),
+    };
+    expect(buildProps({ tile: TILE, detail: 'full', data, sampleHeight: flat, roadCover: { grid, shapes: [shape] } }).trees).toHaveLength(0);
   });
 });
 

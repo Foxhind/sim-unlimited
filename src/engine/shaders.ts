@@ -1402,13 +1402,13 @@ void main() {
  */
 const TREE_THIN_GLSL = `
 uniform float uThinCount;
-vec2 treeThin(vec3 at) {
-  if (uThinCount <= 0.0) return vec2(1.0);
+vec2 treeThin(vec3 at, float widthLimit) {
+  if (uThinCount <= 0.0) return vec2(min(1.0, widthLimit), 1.0);
   float keep = mix(1.0, ${TREE_THIN.KEEP.toFixed(3)}, clamp((length(at - uCamPos) - ${TREE_THIN.NEAR_M.toFixed(1)}) / ${(TREE_THIN.FAR_M - TREE_THIN.NEAR_M).toFixed(1)}, 0.0, 1.0));
   float rank = (float(gl_InstanceID) + 0.5) / uThinCount;
   float grow = clamp((keep - rank) / (${TREE_THIN.GROW.toFixed(3)} * keep), 0.0, 1.0);
   float wide = inversesqrt(keep);
-  return vec2(wide, sqrt(wide)) * grow;
+  return vec2(min(wide, widthLimit), sqrt(wide)) * grow;
 }
 `;
 
@@ -1419,11 +1419,12 @@ layout(location=0) in vec3 aPos;
 layout(location=3) in vec3 aInstPos;
 layout(location=4) in vec2 aInstSR;
 layout(location=6) in float aInstYaw;
+layout(location=7) in float aInstWidthLimit;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
 ${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}
 void main() {
-  vec2 thin = treeThin(toWorld(aInstPos));
+  vec2 thin = treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
@@ -1748,6 +1749,7 @@ layout(location=4) in vec2 aInstSR;
 layout(location=5) in float aInstFlags;
 // yaw: the mesh's +x turns towards (cos, sin) in x, z
 layout(location=6) in float aInstYaw;
+layout(location=7) in float aInstWidthLimit;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec4 uOffset;
@@ -1771,7 +1773,7 @@ out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}
 void main() {
   // a far tree thinned out (TREE_THIN): off the screen, before any of the lighting
-  vec2 thin = treeThin(toWorld(aInstPos));
+  vec2 thin = treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;

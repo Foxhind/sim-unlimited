@@ -4,6 +4,7 @@ import { clipTileData } from './clip';
 import type { LonLat, OsmDetail, OsmLine, OsmTileData } from './osm-types';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
+import { treeRoadClearance, type TreeRoadCover } from './tree-clearance';
 
 export interface PropsOptions {
   tile: Tile;
@@ -14,6 +15,7 @@ export interface PropsOptions {
   treeRamp?: (lon: number, lat: number) => number;
   /** trees in a wood or forest × FOREST's (relief inspector; the game: 1) */
   treeDensity?: number;
+  roadCover?: TreeRoadCover;
 }
 
 /** trees of an OSM wood or forest (landuse=forest, natural=wood) */
@@ -25,7 +27,7 @@ export const FOREST = {
 } as const;
 
 export interface PropsData {
-  /** per tree: x, y, z, height, colour payload, type, colour flags, yaw (TREE_STRIDE, treeColour), sorted by type */
+  /** tree instances (TREE_STRIDE), sorted by type */
   trees: Float32Array;
   /** per light: x, y, z, palette index (stride 4) */
   lights: Float32Array;
@@ -69,13 +71,16 @@ const LIGHT_TAXI = LIGHT.TAXI_BLUE;
 /**
  * Far trees are thinned: beyond NEAR_M a falling share of a tile's trees is drawn, down to KEEP at
  * FAR_M, and those left are widened by 1 / sqrt(share) (their height by its square root), so the
- * canopy covers the same ground with fewer of them. A tree's rank is its place in its type's run of
- * the instances (shuffled: any first part of a run is an even sample of the tile's trees); it is
+ * canopy covers the same ground with fewer of them. Widening stops at the road clearance.
+ * A tree's rank is its place in its type's shuffled run of instances. It is
  * drawn where the share at its distance exceeds its rank, growing over the last GROW of the share
  * (no popping). The shader does it per tree (shaders TREE_THIN_GLSL), the tile drawing only the
  * first share of each run at its nearest point (treeKeep).
  */
 export const TREE_THIN = { NEAR_M: 500, FAR_M: 2000, KEEP: 0.25, GROW: 0.2 } as const;
+const MAX_TREE_WIDTH_SCALE = 1 / Math.sqrt(TREE_THIN.KEEP);
+/** Keep a mapped tree in place if at least half of its normal crown width fits. */
+const MIN_MAPPED_TREE_WIDTH_SCALE = 0.5;
 /** the share of the trees drawn `d` metres from the eye */
 export function treeKeep(d: number): number {
   const t = Math.max(0, Math.min(1, (d - TREE_THIN.NEAR_M) / (TREE_THIN.FAR_M - TREE_THIN.NEAR_M)));
@@ -102,16 +107,16 @@ export const TREE_TYPES = 5;
 /**
  * floats per instance (trees and the other instanced props: INSTANCE): x, y, z, scale (a tree's
  * height; 1 for a prop modelled in metres), colour payload, type, colour flags, yaw (radians: the
- * mesh's +x turns towards (cos yaw, sin yaw) in x, z). The face colour (palette.ts) is split in two
- * floats, its low 24 bits and its flag byte, so a float holds each exactly.
+ * mesh's +x turns towards (cos yaw, sin yaw) in x, z), and maximum horizontal scale. The face colour
+ * (palette.ts) is split in two floats, its low 24 bits and its flag byte, so a float holds each exactly.
  */
-export const TREE_STRIDE = 8;
+export const TREE_STRIDE = 9;
 /** instanced props drawn with the trees, by their type (after the tree types) */
 export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4 } as const;
 
 /** appends one instance (TREE_STRIDE floats) */
-export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number): void {
-  out.push(x, y, z, scale, packed & PAYLOAD_MASK, type, packed >>> GLOW_SHIFT, yaw);
+export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number, widthLimit = MAX_TREE_WIDTH_SCALE): void {
+  out.push(x, y, z, scale, packed & PAYLOAD_MASK, type, packed >>> GLOW_SHIFT, yaw, widthLimit);
 }
 
 /** a deterministic yaw from a position (trees face every way, stable across rebuilds) */
@@ -361,6 +366,15 @@ export const TREE_MESHES: { first: number; count: number }[] = (() => {
   });
 })();
 
+/** Unit-height footprint radius of each silhouette, valid at any yaw. */
+const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }) => {
+  let radius = 0;
+  for (let i = first * TREE_VERTEX_FLOATS; i < (first + count) * TREE_VERTEX_FLOATS; i += TREE_VERTEX_FLOATS) {
+    radius = Math.max(radius, Math.hypot(TREE_GEOMETRY[i], TREE_GEOMETRY[i + 2]));
+  }
+  return radius;
+});
+
 /** height range (m) of each tree type */
 const TREE_HEIGHT: [number, number][] = [[10, 20], [8, 16], [8, 14], [10, 18], [8, 14]];
 
@@ -460,6 +474,9 @@ export const ORCHARD = {
   MAX_TREES: 6000,
 } as const;
 
+const MAX_TREE_HEIGHT_M = Math.max(LONE_TREE.HEIGHT_M[1], ORCHARD.HEIGHT_M[1], ...TREE_HEIGHT.map(([, max]) => max));
+const MAX_TREE_RADIUS = MAX_TREE_HEIGHT_M * Math.max(...TREE_RADII) * MAX_TREE_WIDTH_SCALE;
+
 /** deterministic 0..1 hash of two integers and a salt (the same in every tile) */
 function hash2(i: number, j: number, salt: number): number {
   let h = Math.imul(i | 0, 73856093) ^ Math.imul(j | 0, 19349663) ^ Math.imul(salt | 0, 83492791);
@@ -478,9 +495,7 @@ function plantOrchard(
   area: { rings: LonLat[][]; tags: Record<string, string> },
   tile: Tile,
   sampleHeight: HeightSampler,
-  enu: (lon: number, lat: number) => [number, number],
-  treeRamp: ((lon: number, lat: number) => number) | undefined,
-  out: number[][],
+  plant: (lon: number, lat: number, y: number, type: number, height: number, minWidth: number) => boolean,
 ): void {
   const outer = area.rings[0];
   if (!outer || outer.length < 3) return;
@@ -518,9 +533,7 @@ function plantOrchard(
       if (!insideRing(lon, lat, outer) || area.rings.slice(1).some((hole) => insideRing(lon, lat, hole))) continue;
       const y = sampleHeight(lon, lat);
       if (y <= 0) continue;
-      const [x, z] = enu(lon, lat);
-      const packed = snowy(treeRamp?.(lon, lat) ?? RAMP.FOREST);
-      pushInstance(out[type], x, y, z, h0 + hash2(i, j, salt + 2) * (h1 - h0), packed, type, yawAt(x, z));
+      plant(lon, lat, y, type, h0 + hash2(i, j, salt + 2) * (h1 - h0), 1);
     }
   }
 }
@@ -630,6 +643,16 @@ export function buildProps(opts: PropsOptions): PropsData {
   const rng = mulberry32((tile.z * 73856093) ^ (tile.x * 19349663) ^ (tile.y * 83492791));
 
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
+  let roadRoom: ReturnType<typeof treeRoadClearance> | undefined;
+  const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number): boolean => {
+    const [x, z] = enu(lon, lat);
+    roadRoom ??= treeRoadClearance(tile, data.lines, enu, MAX_TREE_RADIUS, opts.roadCover);
+    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, roadRoom(x, z) / (height * TREE_RADII[type]));
+    if (widthLimit < minWidth) return false;
+    const packed = snowy(opts.treeRamp?.(lon, lat) ?? RAMP.FOREST);
+    pushInstance(byType[type], x, y, z, height, packed, type, yawAt(x, z), widthLimit);
+    return true;
+  };
   for (const area of areas) {
     if (area.tags.landuse !== 'forest' && area.tags.natural !== 'wood') continue;
     const outer = area.rings[0];
@@ -649,17 +672,14 @@ export function buildProps(opts: PropsOptions): PropsData {
       if (area.rings.slice(1).some((hole) => insideRing(lon, lat, hole))) continue;
       const y = sampleHeight(lon, lat);
       if (y <= 0) continue;
-      const [x, z] = enu(lon, lat);
       const type = pickType(treeWeights(climateLatitude(lat, y), area.tags), rng());
       const [h0, h1] = TREE_HEIGHT[type];
-      const packed = snowy(opts.treeRamp?.(lon, lat) ?? RAMP.FOREST);
-      pushInstance(byType[type], x, y, z, h0 + rng() * (h1 - h0), packed, type, yawAt(x, z));
-      placed++;
+      if (plant(lon, lat, y, type, h0 + rng() * (h1 - h0), 1)) placed++;
     }
   }
   // orchards from their whole outlines (plantOrchard keeps the trees inside the tile)
   for (const area of data.areas) {
-    if (area.tags.landuse === 'orchard') plantOrchard(area, tile, sampleHeight, enu, opts.treeRamp, byType);
+    if (area.tags.landuse === 'orchard') plantOrchard(area, tile, sampleHeight, plant);
   }
   // single trees and tree rows, from the whole rows (each tree kept by the tile it stands in)
   const inTile = (lon: number, lat: number) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
@@ -667,13 +687,12 @@ export function buildProps(opts: PropsOptions): PropsData {
     if (!inTile(lon, lat)) return;
     const y = sampleHeight(lon, lat);
     if (y <= 0) return;
-    const [x, z] = enu(lon, lat);
     const hi = Math.round(lon * 1e6), hj = Math.round(lat * 1e6);
     const type = loneTreeType(tags, treeWeights(climateLatitude(lat, y), tags), hash2(hi, hj, 1));
     const tagged = parseFloat(tags.height);
     const [h0, h1] = TREE_HEIGHT[type];
     const h = Number.isFinite(tagged) ? Math.max(LONE_TREE.HEIGHT_M[0], Math.min(LONE_TREE.HEIGHT_M[1], tagged)) : h0 + hash2(hi, hj, 2) * (h1 - h0);
-    pushInstance(byType[type], x, y, z, h, snowy(opts.treeRamp?.(lon, lat) ?? RAMP.FOREST), type, yawAt(x, z));
+    plant(lon, lat, y, type, h, MIN_MAPPED_TREE_WIDTH_SCALE);
   };
   for (const p of data.points) if (p.tags.natural === 'tree') plantOne(p.at[0], p.at[1], p.tags);
   for (const l of data.lines) {
