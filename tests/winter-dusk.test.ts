@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { paletteAt, winterOf } from '../src/engine/palette';
+import { lightUniforms, paletteAt, winterOf } from '../src/engine/palette';
 
 const day = (m: number, d: number) => new Date(Date.UTC(2022, m - 1, d, 13));
 const hue = ([r, g, b]: readonly number[]) => {
@@ -62,6 +62,33 @@ describe('the dusk of a winter in the high latitudes', () => {
     // half a winter is half-way
     const half = paletteAt(0, 0, false, 0.5), warm = paletteAt(0), cold = paletteAt(0, 0, false, 1);
     expect(half.zenith[2]).toBeCloseTo((warm.zenith[2] + cold.zenith[2]) / 2);
+  });
+});
+
+describe('clear winter low sun', () => {
+  it('warms the horizon and lights the snow against cool shade at sunrise and sunset', () => {
+    for (const morning of [true, false]) {
+      const p = paletteAt(4, 1, morning, 1);
+      const winter = lightUniforms(p);
+      const plain = lightUniforms(paletteAt(4, 1, morning));
+      expect(winter.winterSun).toBe(1);
+      expect(p.sunGlow[0]).toBeGreaterThan(p.sunGlow[1]);
+      expect(p.sunGlow[1]).toBeGreaterThan(p.sunGlow[2]);
+      expect(winter.sky[2]).toBeGreaterThan(winter.sky[0]);
+      expect(winter.sky[3]).toBeLessThan(plain.sky[3]);
+      expect(winter.direct[3]).toBeGreaterThan(plain.direct[3]);
+    }
+  });
+
+  it('fades with the season, clouds and solar elevation', () => {
+    expect(paletteAt(4, 1, true, 0.5).winterSun).toBe(0.5);
+    expect(paletteAt(4, 0.5, true, 1).winterSun).toBe(0.5);
+    for (const el of [1, 8]) {
+      expect(paletteAt(el, 1, true, 1).winterSun).toBeGreaterThan(0);
+      expect(paletteAt(el, 1, true, 1).winterSun).toBeLessThan(1);
+    }
+    for (const el of [-4, 0, 12, 30]) expect(paletteAt(el, 1, true, 1).winterSun).toBeUndefined();
+    expect(paletteAt(4, 0, true, 1).winterSun).toBeUndefined();
   });
 });
 

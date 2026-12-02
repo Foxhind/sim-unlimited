@@ -16,6 +16,7 @@ import { parseMapLink, RELIEF_TILES_ACROSS } from '../ui/map-links';
 import { CLOUD_RGB } from '../world/clouds';
 import { hazeDensity } from '../world/haze';
 import { ChunkManager, DETAIL_RADIUS_M, type CameraWorld, type Chunk } from '../world/chunks';
+import { FarElevation } from '../world/far-elevation';
 import { farOsmTiles } from '../world/far-osm';
 import { FarOsmManager } from '../world/far-osm-manager';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type LatLon, type Tile } from '../world/geodesy';
@@ -24,6 +25,7 @@ import { ALL_STRUCTURES, STRUCTURE_KINDS, STRUCTURE_LABELS, type StructureKind }
 import { FOG_CLEAR } from '../world/precipitation';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
 import { moonPosition, sunPosition } from '../world/sun';
+import { DEM_MAX_Z } from '../world/terrain-source';
 import { deleteCachedMeshes, isTileMeshKey } from '../world/tile-cache';
 import { solarClock, solarInstant } from '../world/time-of-day';
 import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
@@ -172,6 +174,7 @@ const canvas = $<HTMLCanvasElement>('screen');
 const marks = $<HTMLCanvasElement>('marks');
 const renderer = new Renderer(canvas);
 const chunks = new ChunkManager(renderer.gl, state.centre);
+const shadowElevation = new FarElevation(DEM_MAX_Z);
 const osm = new OsmManager(renderer.gl, state.centre);
 /** the far ring round the simulator camera, as in flight: building dots by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
@@ -362,11 +365,11 @@ let hashAt = 0;
 const pacer = new FramePacer();
 
 /**
- * Nothing moves, no tile arrived, nothing was touched: this frame need not be drawn. A tile counts by
- * its arrival (the managers' counts change), not by being queued: a detailed tile waits for its OSM,
- * which may never come (an Overpass outage), and the loading itself runs on promises, not frames.
+ * Nothing moves, no tile or elevation sample arrived, nothing was touched: this frame need not be
+ * drawn. A tile counts by its arrival (the managers' counts change), not by being queued: a detailed
+ * tile waits for its OSM, which may never come (an Overpass outage).
  */
-function stillView(now: number): boolean {
+function stillView(now: number, shadowGroundY: number): boolean {
   if (fly.on && (fly.mouseDX || fly.mouseDY || Object.values(fly.keys).some(Boolean))) {
     pacer.wake();
     return false;
@@ -374,7 +377,7 @@ function stillView(now: number): boolean {
   return pacer.still(now, [
     `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,
     JSON.stringify(state), fly.on, fly.latLon.lat, fly.latLon.lon, fly.alt, fly.yaw, fly.pitch,
-    JSON.stringify(chunks.stats), JSON.stringify(osm.stats), JSON.stringify(farOsm.stats),
+    JSON.stringify(chunks.stats), JSON.stringify(osm.stats), JSON.stringify(farOsm.stats), shadowGroundY,
   ].join('|'));
 }
 
@@ -383,7 +386,8 @@ function frame(now: number): void {
     requestAnimationFrame(frame);
     return;
   }
-  if (stillView(now)) {
+  const shadowGroundY = fly.on ? Math.max(0, shadowElevation.heightAt(fly.latLon.lon, fly.latLon.lat) ?? 0) : 0;
+  if (stillView(now, shadowGroundY)) {
     fly.last = 0; // the flight stood still meanwhile: no long step after it
     requestAnimationFrame(frame);
     return;
@@ -438,8 +442,8 @@ function frame(now: number): void {
   }
   // the lit windows' flicker and the water's glitter run on it
   renderer.time = now / 1000;
-  // as in the simulator: sun shadows (in free flight only: the renderer casts none in the plan view)
-  if (renderer.beginShadows(cam.pos, 0, view, sunDir)) {
+  // Fit the shadow map to the local ground under the flying camera.
+  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir)) {
     chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
     renderer.endShadows();

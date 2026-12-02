@@ -45,14 +45,14 @@ describe('sun colour', () => {
   it('the moon glows on XDR like the lit windows, far below the sun', async () => {
     const { HDR_EMISSION } = await import('../src/engine/renderer');
     expect(SKY_FS).toContain('uniform float uMoonEmit;');
-    expect(SKY_FS).toContain(`idx == ${LIGHT.SUN}u ? uSunEmit : uMoonEmit`);
+    expect(SKY_FS).toContain('emitLight(lutColor(idx), uMoonEmit)');
+    expect(SKY_FS).toContain('emitLight(sun, uSunEmit)');
     expect(HDR_EMISSION.cityLights).toBeLessThan(HDR_EMISSION.sun);
   });
 
-  it('the sky shader draws the sun as one plain disc from the LUT entry applySunColors writes', () => {
-    expect(SKY_FS).toContain(`idx = ${LIGHT.SUN}u;`);
-    expect(SKY_FS).not.toContain('halo');
-    expect(SKY_FS.match(/idx = \d+u;/g)?.filter((m) => m === `idx = ${LIGHT.SUN}u;`)).toHaveLength(1);
+  it('the sun uses its LUT colour, with a soft disc in clear winter light', () => {
+    expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), uWinterSun)`);
+    expect(SKY_FS).toContain('mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun)');
     const lut = buildLUT(paletteAt(45));
     applySunColors(lut, 45);
     expect(entry(lut, LIGHT.SUN)).toEqual([255, 255, 255]);

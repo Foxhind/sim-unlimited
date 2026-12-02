@@ -294,7 +294,11 @@ function overcastSky(p: PaletteParams, under: number): PaletteParams {
   };
   // the haze under the deck: the far ground and the cloud's far edge, darker and bluer than the cloud overhead
   const haze = grey(p.horizon).map((v, i) => v * (1 + (OVERCAST_HAZE[i] - 1) * under)) as [number, number, number];
-  return { ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: haze, sunGlow: grey(p.sunGlow), glow: p.glow * (1 - under), aureole: p.aureole * (1 - under) };
+  const exposure = 1 - under;
+  return {
+    ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: haze, sunGlow: grey(p.sunGlow),
+    glow: p.glow * exposure, aureole: p.aureole * exposure, winterSun: (p.winterSun ?? 0) * exposure,
+  };
 }
 /** a palette with its light and sky scaled by 1 + k (k < 0 darker) */
 function brighter(p: PaletteParams, k: number): PaletteParams {

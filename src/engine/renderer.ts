@@ -616,8 +616,10 @@ export class Renderer {
     gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel * this.shadowSunY / (2 * SHADOW_DEPTH_M));
     gl.uniform1f(u.uShadowSoft, Math.max(SHADOW_PENUMBRA.RADIUS_M, SHADOW_PENUMBRA.MIN_TEXELS * texel) / (2 * this.shadowR));
     const [tr, tg, tb] = SHADOW_PENUMBRA.TINT;
-    gl.uniform4f(u.uPenumbra, tr, tg, tb, SHADOW_PENUMBRA.MIX);
-    gl.uniform1f(u.uPenumbraSat, SHADOW_PENUMBRA.SAT);
+    // Keep the transition between warm snow and cool shade free of a painted fringe in winter light.
+    const tint = 1 - (this.light?.winterSun ?? 0);
+    gl.uniform4f(u.uPenumbra, 1 + (tr - 1) * tint, 1 + (tg - 1) * tint, 1 + (tb - 1) * tint, SHADOW_PENUMBRA.MIX);
+    gl.uniform1f(u.uPenumbraSat, 1 + (SHADOW_PENUMBRA.SAT - 1) * tint);
   }
 
   /** Q12: "MSAA" = 2x supersampled world pass, averaged 2×2 down to the screen. */
@@ -1218,6 +1220,7 @@ export class Renderer {
       this.gl.uniform3fv(u.uMoon, this.skyMoon);
       this.gl.uniform4fv(u.uSky, this.light.sky);
       this.gl.uniform4fv(u.uDirect, this.light.direct);
+      this.gl.uniform1f(u.uWinterSun, this.light.winterSun);
       // the sunset glow turns the fog's haze toward the sky's colour (shaders.ts hazeAt)
       this.gl.uniform1f(u.uSunGlow, this.light.sunGlow);
       this.gl.uniform1f(u.uAureole, this.light.aureole);
@@ -1303,7 +1306,7 @@ interface ClipControl {
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
-const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
+const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const NO_SHIFT = [0, 0, 0];
 
 /** texture unit the LUT stays bound to */

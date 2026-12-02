@@ -215,6 +215,7 @@ uniform vec3 uSun;
 uniform vec3 uMoon;
 uniform vec4 uSky;
 uniform vec4 uDirect;
+uniform float uWinterSun;
 const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 vec4 sunlightAt(float height) {
   float h = max(height, 0.0);
@@ -229,11 +230,15 @@ vec4 sunlightAt(float height) {
 vec4 sceneLight(vec3 n, float height) {
   vec4 sun = sunlightAt(height);
   float a = uSky.a;
-  float ds = (1.0 - a) * max(dot(n, uSun), 0.0) * sun.a * uDirect.x * uDirect.w;
+  // Lift grazing sunlight on winter snow while retaining the direction of the light.
+  float incidence = max(dot(n, uSun), 0.0);
+  incidence = mix(incidence, sqrt(incidence), uWinterSun);
+  float ds = (1.0 - a) * incidence * sun.a * uDirect.x * uDirect.w;
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
   // the hue goes from the sky's (shade) to the direct light's as a face turns to it
   vec3 dir = (ds * sun.rgb + vec3(dm)) / max(ds + dm, 1e-4);
   dir /= max(dot(dir, LUMA), 1e-3);
+  dir = mix(dir, vec3(1.0), 0.60 * uWinterSun);
   vec3 c = mix(uSky.rgb, dir, sqrt(clamp((ds + dm) / (1.0 - a), 0.0, 1.0)));
   return vec4(mix(vec3(1.0), c, uDirect.z), min(a + ds + dm, 1.0));
 }
@@ -252,6 +257,25 @@ vec4 sceneShade(vec3 n) {
 const SKY_COLOUR_GLSL = `
 uniform float uSunGlow;
 uniform float uAureole;
+// Clear winter sunlight spreads along the horizon and into a soft halo around the disc.
+float winterHorizonGlow(vec2 dir, vec3 sun) {
+  float len = dot(dir, dir) * dot(sun.xz, sun.xz);
+  float toward = clamp(dot(dir, sun.xz) * inversesqrt(max(len, 1e-8)), -1.0, 1.0);
+  return exp(-4.0 * (1.0 - toward));
+}
+vec3 winterSkyAt(vec3 dir, vec3 sun) {
+  float up = max(dir.y, 0.0);
+  vec3 mid = lutColor(${MAT.SKY * 16 + 4}u);
+  vec3 base = mix(mid, lutColor(${MAT.SKY * 16}u), smoothstep(0.17, 0.8, up));
+  base = mix(base, lutColor(${MAT.SKY * 16 + SKY_BANDS - 1}u), exp(-8.0 * up));
+  vec3 gold = lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u);
+  base = mix(base, gold, winterHorizonGlow(dir.xz, sun) * exp(-7.5 * up));
+  float separation = max(0.0, 1.0 - dot(dir, sun));
+  float halo = 0.87 * exp(-16.0 * separation) * mix(0.30, 1.0, smoothstep(0.0, 0.16, up));
+  vec3 cream = vec3(1.0, 0.92, 0.78);
+  base = mix(base, cream, halo);
+  return mix(base, vec3(1.0, 0.98, 0.92), 0.68 * exp(-290.0 * separation));
+}
 // the day's aureole round the sun (uAureole, palette.ts aureole), 0..1: rings by the angle from the
 // sun alone, in steps like the bands, so they are circles centred on it; within them the glow is
 // stronger low down, where the ray crosses the most haze (smoothly, not moving the rings); faded
@@ -265,6 +289,7 @@ float aureoleAt(vec3 dir, vec3 sun) {
   return min(uAureole * up * ring * (${AUREOLE.HIGH.toFixed(2)} + ${(AUREOLE.LOW - AUREOLE.HIGH).toFixed(2)} * low * low), 1.0);
 }
 vec3 skyAt(vec3 dir, vec3 sun) {
+  if (uWinterSun >= 1.0) return winterSkyAt(dir, sun);
   float t = clamp(dir.y, 0.0, 1.0);
   float h = pow(1.0 - t, 1.6) * ${SKY_BANDS}.0;
   // Sunset glow: rings round the sun disc, by the angle from the sun (so they are circles centred
@@ -289,7 +314,8 @@ vec3 skyAt(vec3 dir, vec3 sun) {
     d = floor(d * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
-  return mix(col, ${AUREOLE.RGB}, aureoleAt(dir, sun));
+  col = mix(col, ${AUREOLE.RGB}, aureoleAt(dir, sun));
+  return uWinterSun > 0.0 ? mix(col, winterSkyAt(dir, sun), uWinterSun) : col;
 }
 `;
 /**
@@ -328,6 +354,12 @@ vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
 vec3 hazeAt(vec3 dir) {
   vec2 dh = dir.xz;
   if (dot(dh, dh) < 1e-10) return uHaze;
+  vec3 winterHaze = uHaze;
+  if (uWinterSun > 0.0) {
+    vec3 gold = lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u);
+    winterHaze = mix(uHaze, gold, 0.70 * winterHorizonGlow(dh, uSun));
+    if (uWinterSun >= 1.0) return winterHaze;
+  }
   dh = normalize(dh);
   float aureole = aureoleAt(vec3(dh.x, 0.0, dh.y), uSun);
   vec3 haze = uHaze;
@@ -339,7 +371,8 @@ vec3 hazeAt(vec3 dir) {
   }
   // by day the haze toward the sun pales with the aureole there, HAZE share of it: hills against the
   // sun stay dark through a few kilometres of air, only the far ones melt into the glare
-  return mix(haze, ${AUREOLE.RGB}, ${AUREOLE.HAZE.toFixed(2)} * aureole);
+  haze = mix(haze, ${AUREOLE.RGB}, ${AUREOLE.HAZE.toFixed(2)} * aureole);
+  return uWinterSun > 0.0 ? mix(haze, winterHaze, uWinterSun) : haze;
 }
 // tint: the colour of the light on the face (sceneLight), faded out with the fog; street-lit faces
 // keep their own light; haze: the haze along the ray (hazeAt)
@@ -2125,9 +2158,15 @@ void main() {
       if (dot(n, uSunDir) > 0.0) idx = ${MOON_LIT_INDEX}u;
     }
   }
-  // the sun: one plain disc (~1.7 deg radius), white by day, yellow when low (applySunColors)
-  if (ang < 0.03) idx = ${LIGHT.SUN}u;
-  oColor = vec4(idx > 0u ? emitLight(lutColor(idx), idx == ${LIGHT.SUN}u ? uSunEmit : uMoonEmit) : col, 1.0);
+  if (idx > 0u) col = emitLight(lutColor(idx), uMoonEmit);
+  // The sun keeps its angular size. In clear winter light its edge dissolves into the halo.
+  float disc = 1.0 - step(0.03, ang);
+  if (uWinterSun > 0.0) disc = mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun);
+  if (disc > 0.0) {
+    vec3 sun = mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), uWinterSun);
+    col = mix(col, emitLight(sun, uSunEmit), disc);
+  }
+  oColor = vec4(col, 1.0);
 }
 `;
 

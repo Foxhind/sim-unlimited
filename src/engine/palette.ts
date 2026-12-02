@@ -330,6 +330,8 @@ export interface PaletteParams {
   tint: RGB;
   /** colour saturation of lit surfaces (1 = as they are), applied before the light */
   saturation: number;
+  /** strength of the clear winter low sun, 0..1 */
+  winterSun?: number;
 }
 
 /**
@@ -413,6 +415,21 @@ const WINTER_DUSK: PaletteParams = {
 };
 /** how the winter's dusk holds on under the horizon: the share of the dusk left is raised to this (1: as any dusk) */
 const WINTER_DUSK_HOLD = 0.5;
+
+/** Clear winter sky with the sun still above the horizon, over snow. */
+const WINTER_LOW_SUN: PaletteParams = {
+  zenith: [42, 83, 143],
+  skyMid: [54, 116, 180],
+  skyLow: [165, 173, 176],
+  sunGlow: [255, 208, 149],
+  horizon: [104, 110, 128],
+  glow: 0.5,
+  waterSky: 0.5,
+  aureole: 0,
+  lightMul: 0.835,
+  tint: [0.94, 0.95, 0.98],
+  saturation: 1,
+};
 
 /** daylight under a cloudy sky: the plain, even light; a faint bright patch round the sun */
 const DAY: PaletteParams = {
@@ -595,11 +612,14 @@ const HAZE_EXP = 0.5;
  * the sun through dusk like the rest of the day, so nights and sunsets keep their look.
  * `morning` (the sun rising): the low-sun keyframe is the cool DAWN instead of the violet DUSK.
  * `winter` (0..1, winterOf): the evening's low-sun keyframe moves to the blue hour of a winter in
- * the high latitudes (WINTER_DUSK), which also holds on longer under the horizon.
+ * the high latitudes (WINTER_DUSK), which also holds on longer under the horizon. In clear winter
+ * weather the low sun warms the horizon and lights the snow at sunrise and sunset.
  */
 export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, winter = 0): PaletteParams {
-  const day = sunny > 0 ? lerpParams(DAY, SUNNY_DAY, Math.min(1, sunny)) : DAY;
-  const w = morning ? 0 : Math.max(0, Math.min(1, winter));
+  const clear = Math.max(0, Math.min(1, sunny));
+  const day = clear > 0 ? lerpParams(DAY, SUNNY_DAY, clear) : DAY;
+  const winterAmount = Math.max(0, Math.min(1, winter));
+  const w = morning ? 0 : winterAmount;
   const low = morning ? DAWN : w > 0 ? lerpParams(DUSK, WINTER_DUSK, w) : DUSK;
   if (sunElevationDeg <= -8) return NIGHT;
   if (sunElevationDeg < 0) {
@@ -612,7 +632,10 @@ export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, w
     const p = lerpParams(low, day, k ** 1.5);
     // the haze turns to the day's earlier than the sky above it, so the two never meet in one
     // colour on the way (the dusk haze is darker than the sky band over it, the day's lighter)
-    return { ...p, horizon: lerpRGB(low.horizon, day.horizon, k ** HAZE_EXP) };
+    p.horizon = lerpRGB(low.horizon, day.horizon, k ** HAZE_EXP);
+    const winterSun = clear * winterAmount
+      * smoothstep(0, 3, sunElevationDeg) * (1 - smoothstep(6, DUSK_DAY_DEG, sunElevationDeg));
+    return winterSun > 0 ? { ...lerpParams(p, WINTER_LOW_SUN, winterSun), winterSun } : p;
   }
   return day;
 }
@@ -729,6 +752,8 @@ export interface LightUniforms {
   sunGlow: number;
   /** the day's aureole round the sun, 0..1 (PaletteParams.aureole, shaders.ts aureoleAt) */
   aureole: number;
+  /** strength of the clear winter low sun (PaletteParams.winterSun) */
+  winterSun: number;
   /**
    * the water surface (GLITTER_GLSL, WATER_GLSL): [0] the dusk look's strength 0..1 (the sky glow:
    * the glitter path, the mirrored sky bands, the neon grid), [1..3] rgb 0..1 of the glitter's core
@@ -749,10 +774,12 @@ export interface LightUniforms {
 /** the skylight's share of a face's light under a clear sky and under overcast */
 const AMBIENT_CLEAR = 0.3;
 const AMBIENT_OVERCAST = 0.55;
+const AMBIENT_WINTER_SUN = 0.2;
 /** how far the light's colour tints faces (1: the full colour of the sun and the sky) */
 const LIGHT_TINT = 0.7;
 /** gain on the sun's direct light on faces (SUNLIGHT_GLSL uDirect.w): above 1 the lit sides come out brighter */
 const SUN_GAIN = 1.35;
+const WINTER_SUN_GAIN = 2.45;
 const LUMA: RGB = [0.299, 0.587, 0.114];
 const luma = (c: RGB): number => c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
 /**
@@ -789,12 +816,14 @@ export function lightUniforms(p: PaletteParams, sunny = 1, cloud: RGB = OVERCAST
     for (let i = 0; i < 3; i++) levels[k * 3 + i] = q.lightMul * q.tint[i];
   }
   const clear = Math.max(0, Math.min(1, sunny));
+  const winterSun = p.winterSun ?? 0;
   const hue = skylightHue(p, 1 - clear, cloud);
   const y = luma(hue);
+  const ambient = lerp(lerp(AMBIENT_OVERCAST, AMBIENT_CLEAR, clear), AMBIENT_WINTER_SUN, winterSun);
   return {
-    levels, haze: Float32Array.from(p.horizon, (v) => v / 255), saturation: p.saturation, sunGlow: p.glow, aureole: p.aureole, glitter: glitterOf(p),
-    sky: Float32Array.from([hue[0] / y, hue[1] / y, hue[2] / y, lerp(AMBIENT_OVERCAST, AMBIENT_CLEAR, clear)]),
-    direct: Float32Array.from([0.5 + 0.5 * clear, 0, LIGHT_TINT, SUN_GAIN]),
+    levels, haze: Float32Array.from(p.horizon, (v) => v / 255), saturation: p.saturation, sunGlow: p.glow, aureole: p.aureole, winterSun, glitter: glitterOf(p),
+    sky: Float32Array.from([hue[0] / y, hue[1] / y, hue[2] / y, ambient]),
+    direct: Float32Array.from([0.5 + 0.5 * clear, 0, LIGHT_TINT, lerp(SUN_GAIN, WINTER_SUN_GAIN, winterSun)]),
   };
 }
 
@@ -846,6 +875,7 @@ export const FLASH_LIGHT: LightUniforms = {
   saturation: 1,
   sunGlow: 0,
   aureole: 0,
+  winterSun: 0,
   glitter: new Float32Array(8),
   sky: new Float32Array([1, 1, 1, 1]),
   direct: new Float32Array(4),

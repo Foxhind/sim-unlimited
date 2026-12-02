@@ -37,7 +37,8 @@ describe('sun shadows', () => {
       expect(vs).toContain('vec4 shade = sceneShade(n);');
       expect(vs).toContain('shadowCoord(wp, n);');
     }
-    expect(WORLD_FS).toContain('vec3 c = sunLit() > 0.5 ? vColor : vShade;');
+    expect(WORLD_FS).toContain('vec3 c = sunShaded();');
+    expect(WORLD_FS).toContain('return vShade;');
   });
 
   it('casters drop with the curvature as the world pass does, so a face never shadows itself', () => {
