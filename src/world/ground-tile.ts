@@ -5,7 +5,7 @@
  */
 import { applyPads, loadPads, type Pad } from './aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from './peaks';
-import { buildingHeights, standingOf } from './building-mesher';
+import { applyArenaFootings, buildingHeights, standingOf } from './building-mesher';
 import { DETAIL_Z, gridForZoom } from './chunks';
 import { coastlineWays } from './coast';
 import { latLonToEnu, type Tile } from './geodesy';
@@ -87,7 +87,7 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
   const surface = tinSampler(tin, tile);
   let prisms: Prism[] = [];
   try {
-    for (const b of data.buildings) {
+    for (const b of applyArenaFootings(data.buildings, pads)) {
       const outer = b.rings[0];
       if (!outer || outer.length < 3) continue;
       let lat = 0;

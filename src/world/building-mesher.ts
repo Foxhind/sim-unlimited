@@ -1,7 +1,8 @@
 import earcut from 'earcut';
 import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, pointValue, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter, type Tile } from './geodesy';
-import { STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmPoint } from './osm-types';
+import { ARENA_BASE_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmPoint } from './osm-types';
+import type { Pad } from './aerodrome';
 import type { HeightSampler } from './terrain-source';
 import type { TerrainMeshData } from './terrain-mesher';
 import { AC_SIZE, INSTANCE, pushInstance } from './props-mesher';
@@ -1026,12 +1027,27 @@ function outlineFooting(ring: ReadonlyArray<LonLat>, sampleHeight: HeightSampler
 }
 /** the footings told by FOOTING_TAG (the ground a building's parts share), once per sampler */
 const toldCache = new WeakMap<HeightSampler, Map<string, { base: number; low: number }>>();
+
+/** An arena's parts take its absolute pad height even when another tile owns their meshes. */
+export function applyArenaFootings(buildings: OsmBuilding[], pads: ReadonlyArray<Pad>): OsmBuilding[] {
+  const bases = new Map<string, number>();
+  for (const p of pads) if (p.arenaOutline !== undefined) bases.set(p.arenaOutline, p.h0);
+  if (!bases.size) return buildings;
+  return buildings.map((b) => {
+    const outline = b.tags[FOOTING_TAG] ?? (b.tags.building === 'stadium' && b.rings[0] ? outlineKey(b.rings[0]) : undefined);
+    const base = outline === undefined ? undefined : bases.get(outline);
+    return base === undefined ? b : { ...b, tags: { ...b.tags, [ARENA_BASE_TAG]: String(base) } };
+  });
+}
+
 /**
  * Where a building or a part stands: its own outline's footing, or for a part with FOOTING_TAG the
  * base of the footing its building's parts share (overpass shareStyleInParts), `low` the lowest ground
  * under both (the plinth goes down to it).
  */
 export function standingOf(tags: Record<string, string>, ownRing: ReadonlyArray<LonLat>, sampleHeight: HeightSampler, own = outlineFooting(ownRing, sampleHeight)): { base: number; low: number } {
+  const arenaBase = Number(tags[ARENA_BASE_TAG]);
+  if (Number.isFinite(arenaBase)) return { base: arenaBase, low: Math.min(arenaBase, own.low) };
   const told = tags[FOOTING_TAG];
   if (told === undefined) return own;
   let tc = toldCache.get(sampleHeight);

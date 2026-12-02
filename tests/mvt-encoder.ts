@@ -12,7 +12,7 @@ export const bytes = (f: number, b: number[]) => [...field(f, 2), ...varint(b.le
 export const str = (f: number, s: string) => bytes(f, [...new TextEncoder().encode(s)]);
 export const zz = (v: number) => (v < 0 ? -2 * v - 1 : 2 * v);
 
-export interface F { type: 1 | 2 | 3; props: Record<string, MvtValue>; parts: Array<Array<[number, number]>> }
+export interface F { id?: number; type: 1 | 2 | 3; props: Record<string, MvtValue>; parts: Array<Array<[number, number]>> }
 
 export function geometry(type: number, parts: Array<Array<[number, number]>>): number[] {
   const out: number[] = [];
@@ -34,7 +34,8 @@ export function layer(name: string, features: F[], extent = 4096): number[] {
   const idx = <T>(list: T[], v: T) => { let i = list.indexOf(v); if (i < 0) { i = list.length; list.push(v); } return i; };
   const feats = features.map((f) => {
     const tags = Object.entries(f.props).flatMap(([k, v]) => [idx(keys, k), idx(values, v)]);
-    return bytes(2, [...bytes(2, tags.flatMap((t) => varint(t))), ...field(3, 0), ...varint(f.type), ...bytes(4, geometry(f.type, f.parts))]);
+    const id = f.id === undefined ? [] : [...field(1, 0), ...varint(f.id)];
+    return bytes(2, [...id, ...bytes(2, tags.flatMap((t) => varint(t))), ...field(3, 0), ...varint(f.type), ...bytes(4, geometry(f.type, f.parts))]);
   });
   const vals = values.map((v) => bytes(4, typeof v === 'string' ? str(1, v) : typeof v === 'boolean' ? [...field(7, 0), v ? 1 : 0] : [...field(5, 0), ...varint(v)]));
   return bytes(3, [...field(15, 0), 2, ...str(1, name), ...feats.flat(), ...keys.flatMap((k) => str(3, k)), ...vals.flat(), ...field(5, 0), ...varint(extent)]);

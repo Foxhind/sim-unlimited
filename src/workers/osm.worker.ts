@@ -4,7 +4,7 @@ import { tileKey, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
 import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
-import { buildBuildingMesh, buildingDots, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
+import { applyArenaFootings, buildBuildingMesh, buildingDots, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
 import { buildProps } from '../world/props-mesher';
@@ -267,7 +267,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     };
     const mesh = buildOsmMesh({ tile, detail, data, sampleHeight: drape, tin, buildings: false, faceColor: ls.faceColor, areaStyles, roads, cover });
     const clipped = clipTileData(data, tile);
-    const own = clipped.buildings;
+    const own = applyArenaFootings(clipped.buildings, pads);
     // entrances from the whole fetch, not only the tile's own share: one by the border may belong to an own building
     // a house's plinth on a slope takes the colour of the terrain face under it, as the terrain mesh draws it
     const groundColour = (lon: number, lat: number): number | undefined => {

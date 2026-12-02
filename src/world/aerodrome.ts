@@ -11,8 +11,8 @@
  * (applyPads); the TIN takes the pad outline as fixed edges and every vertex on or inside it at
  * the plane's height (TinOptions.pads), so no face inside the territory bends.
  */
-import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileRowMeters, type LatLon, type Tile } from './geodesy';
-import type { LonLat, OsmArea, OsmLine } from './osm-types';
+import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileForLatLon, tileRowMeters, tileSizeMeters, type LatLon, type Tile } from './geodesy';
+import { outlineKey, type LonLat, type OsmTileData } from './osm-types';
 import { demHeights, type TileBorders } from './terrain-source';
 import { parseLength } from './building-mesher';
 
@@ -33,6 +33,8 @@ const PAD_MAX_SIZE_M = 15000;
  */
 export const PITCH_PAD = { MARGIN_M: 3, BLEND_M: 25, MAX_GRADE: 0.01, MAX_AREA_M2: 200_000 } as const;
 const PITCH_LEISURE = new Set(['pitch', 'track', 'stadium']);
+/** Sample beyond roof pixels and correct only a distinct rise above the surrounding ground. */
+const ARENA_PAD = { SAMPLE_OFFSET_M: 50, SAMPLE_STEP_M: 15, MIN_RISE_M: 10, MARGIN_M: 5, BLEND_M: 40 } as const;
 
 /** a sports ground to put on a pad of its own: on the ground, an area */
 export function isPitchGround(tags: Record<string, string>): boolean {
@@ -60,6 +62,8 @@ export interface Pad {
   gn: number;
   /** the relief blends into it over this width beyond its flat part (PITCH_PAD.BLEND_M); PAD_BLEND_M unless given */
   blend?: number;
+  /** Whole stadium outline used to share the pad height with the building's parts. */
+  arenaOutline?: string;
 }
 
 /** what a pad is made from: an outline (lon/lat) and a stable key; an aerodrome's sizes unless given */
@@ -69,7 +73,7 @@ export interface PadSource {
    * an aerodrome's outline, a runway outside any, or a sports ground: an aerodrome's or a runway's
    * pad blends PAD_BLEND_M into its neighbours' relief, a pitch's PITCH_PAD.BLEND_M stays at home
    */
-  kind: 'aerodrome' | 'runway' | 'pitch';
+  kind: 'aerodrome' | 'runway' | 'pitch' | 'arena';
   pts: LonLat[];
   margin?: number;
   blend?: number;
@@ -158,12 +162,26 @@ function widenHull(hull: [number, number][], m: number, tol: number): [number, n
  * outside every aerodrome outline (its centreline widened by half its width).
  */
 /** the pads of the OSM whose blend reaches the neighbouring tiles' relief: aerodromes and runways, not sports grounds */
-export function neighbourPads(data: { areas: ReadonlyArray<OsmArea>; lines: ReadonlyArray<OsmLine> }): PadSource[] {
-  return padSources(data).filter((s) => s.kind !== 'pitch');
+type PadData = Readonly<{
+  areas: ReadonlyArray<OsmTileData['areas'][number]>;
+  lines: ReadonlyArray<OsmTileData['lines'][number]>;
+  arenas?: ReadonlyArray<LonLat[]>;
+}>;
+
+export function neighbourPads(data: PadData): PadSource[] {
+  return padSources(data).filter((s) => s.kind === 'aerodrome' || s.kind === 'runway');
 }
 
-export function padSources(data: { areas: ReadonlyArray<OsmArea>; lines: ReadonlyArray<OsmLine> }): PadSource[] {
+export function padSources(data: PadData): PadSource[] {
   const out: PadSource[] = [];
+  // Keep the correction ahead of other pads. It supplies the ground under any pitch in its bowl.
+  for (const ring of data.arenas ?? []) {
+    const [lon, lat] = ring[0];
+    const width = tileSizeMeters(tileForLatLon(lat, lon, 14));
+    // The blend, margin and flat extension all fit within the archive's building buffer.
+    const blend = Math.max(0, Math.min(ARENA_PAD.BLEND_M, width / 12 - ARENA_PAD.MARGIN_M));
+    out.push({ key: `s${outlineKey(ring)}`, kind: 'arena', pts: ring, margin: ARENA_PAD.MARGIN_M, blend });
+  }
   const outlines: { origin: LatLon; hull: [number, number][] }[] = [];
   for (const a of data.areas) {
     if (a.tags.aeroway !== 'aerodrome') continue;
@@ -247,6 +265,41 @@ function fitPlane(e: number[], n: number[], h: number[]): [number, number, numbe
   return [mh - b * me - c * mn, b, c];
 }
 
+/** Regular samples around the exterior hull, independent of the outline's vertex density. */
+function arenaExterior(core: [number, number][], origin: LatLon): LonLat[] {
+  const outside = widenHull(core, ARENA_PAD.SAMPLE_OFFSET_M, 1);
+  const lengths = outside.map(([e, n], i) => {
+    const next = outside[(i + 1) % outside.length];
+    return Math.hypot(next[0] - e, next[1] - n);
+  });
+  const perimeter = lengths.reduce((a, b) => a + b, 0);
+  const count = Math.ceil(perimeter / ARENA_PAD.SAMPLE_STEP_M);
+  const step = perimeter / count;
+  const points: LonLat[] = [];
+  let edge = 0, start = 0;
+  for (let i = 0; i < count; i++) {
+    const distance = (i + 0.5) * step;
+    while (distance > start + lengths[edge] && edge < lengths.length - 1) start += lengths[edge++];
+    const [e, n] = outside[edge], [e2, n2] = outside[(edge + 1) % outside.length];
+    const t = (distance - start) / lengths[edge];
+    const p = enuToLatLon(origin, e + t * (e2 - e), n + t * (n2 - n), 0);
+    points.push([p.lon, p.lat]);
+  }
+  return points;
+}
+
+async function arenaGround(origin: LatLon, core: [number, number][], inside: ReadonlyArray<readonly [number, number]>): Promise<number | null> {
+  const outside = arenaExterior(core, origin);
+  const samples = await demHeights([...inside, ...outside], FIT_ZOOM);
+  const highs = samples.slice(0, inside.length).filter(Number.isFinite).sort();
+  const ground = samples.slice(inside.length).filter(Number.isFinite).sort();
+  if (highs.length < Math.max(3, inside.length / 2) || ground.length < Math.max(3, outside.length / 2)) return null;
+  const at = (values: Float64Array, q: number) => values[Math.floor(q * (values.length - 1))];
+  // On a slope the higher side of the exterior can reach the elevation inside the outline.
+  if (!(at(highs, 0.5) >= at(ground, 0.75) + ARENA_PAD.MIN_RISE_M)) return null;
+  return at(ground, 0.5);
+}
+
 /** Build a pad: hull, outline and plane. Null for an outline too large or with no DEM under it. */
 export async function buildPad(src: PadSource): Promise<Pad | null> {
   const origin = { lon: src.pts[0][0], lat: src.pts[0][1] };
@@ -269,6 +322,10 @@ export async function buildPad(src: PadSource): Promise<Pad | null> {
     const p = enuToLatLon(origin, e, sn[k], 0);
     return [p.lon, p.lat] as const;
   });
+  if (src.kind === 'arena') {
+    const h0 = await arenaGround(origin, core, ll);
+    return h0 === null ? null : makePad(src, origin, core, h0, 0, 0);
+  }
   const dem = await demHeights(ll, FIT_ZOOM);
   let E: number[] = [], N: number[] = [], H: number[] = [];
   dem.forEach((h, k) => {
@@ -300,6 +357,10 @@ export async function buildPad(src: PadSource): Promise<Pad | null> {
   let h0 = 0;
   for (let k = 0; k < H.length; k++) h0 += H[k] - ge * E[k] - gn * N[k];
   h0 /= H.length;
+  return makePad(src, origin, core, h0, ge, gn);
+}
+
+function makePad(src: PadSource, origin: LatLon, core: [number, number][], h0: number, ge: number, gn: number): Pad {
   const margin = src.margin ?? PAD_MARGIN_M;
   const hull = widenHull(core, margin, Math.min(HULL_TOL_M, margin));
   const ring: LonLat[] = hull.map(([e, n]) => {
@@ -307,7 +368,10 @@ export async function buildPad(src: PadSource): Promise<Pad | null> {
     return [p.lon, p.lat];
   });
   ring.push(ring[0]);
-  return { key: src.key, origin, hull, ring, h0, ge, gn, blend: src.blend ?? PAD_BLEND_M };
+  return {
+    key: src.key, origin, hull, ring, h0, ge, gn, blend: src.blend ?? PAD_BLEND_M,
+    ...(src.kind === 'arena' ? { arenaOutline: outlineKey(src.pts) } : {}),
+  };
 }
 
 /** pads by key: neighbouring tiles share an aerodrome, and the fit costs DEM reads */
@@ -315,19 +379,26 @@ const padCache = new Map<string, Promise<Pad | null>>();
 const PAD_CACHE_MAX = 64;
 
 /** the pads of a tile's OSM (see padSources), each built once per thread */
-export async function loadPads(data: { areas: ReadonlyArray<OsmArea>; lines: ReadonlyArray<OsmLine> }): Promise<Pad[]> {
-  const pads = await Promise.all(padSources(data).map((s) => {
-    let hit = padCache.get(s.key);
-    if (hit) padCache.delete(s.key);
-    else {
-      hit = buildPad(s);
-      hit.catch(() => padCache.delete(s.key));
-    }
-    padCache.set(s.key, hit);
-    if (padCache.size > PAD_CACHE_MAX) padCache.delete(padCache.keys().next().value!);
-    return hit;
-  }));
-  return pads.filter((p): p is Pad => p !== null);
+export async function loadPads(data: PadData): Promise<Pad[]> {
+  const load = async (sources: PadSource[]): Promise<Pad[]> => {
+    const pads = await Promise.all(sources.map((s) => {
+      let hit = padCache.get(s.key);
+      if (hit) padCache.delete(s.key);
+      else {
+        hit = buildPad(s);
+        hit.catch(() => { if (padCache.get(s.key) === hit) padCache.delete(s.key); });
+      }
+      padCache.set(s.key, hit);
+      if (padCache.size > PAD_CACHE_MAX) padCache.delete(padCache.keys().next().value!);
+      return hit;
+    }));
+    return pads.filter((p): p is Pad => p !== null);
+  };
+  const sources = padSources(data);
+  const arenas = await load(sources.filter((s) => s.kind === 'arena'));
+  const others = sources.filter((s) => s.kind !== 'arena' && (s.kind !== 'pitch' ||
+    !arenas.some((pad) => s.pts.every(([lon, lat]) => padDistance(pad, ...enu2(pad.origin, lon, lat)) <= 0))));
+  return [...arenas, ...await load(others)];
 }
 
 /** lon/lat of lattice node (i, j) of a tile, from its global index: the same numbers in every tile that shares it */

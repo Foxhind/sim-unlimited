@@ -29,6 +29,8 @@ export interface OsmTileData {
   lines: OsmLine[];
   points: OsmPoint[];
   buildings: OsmBuilding[];
+  /** Whole outer outlines of built stadiums, retained even when their parts replace them. */
+  arenas?: LonLat[][];
 }
 
 export type OsmDetail = 'full' | 'large';
@@ -43,3 +45,10 @@ export interface TileSource {
 export const STYLE_AT_TAG = 'sim:style_at';
 /** the building type whose wall palette all the parts of a building take (building-mesher wallRamp) */
 export const STYLE_TYPE_TAG = 'sim:style_type';
+
+/** A stadium outline cut at an archive's buffer boundary. */
+export const CLIPPED_ARENA_TAG = 'sim:clipped_arena';
+/** The absolute ground height of a part on a corrected arena pad. */
+export const ARENA_BASE_TAG = 'sim:arena_base';
+
+export const outlineKey = (ring: ReadonlyArray<LonLat>): string => ring.map(([lon, lat]) => `${lon},${lat}`).join(' ');

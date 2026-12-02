@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { enuToLatLon, latLonToEnu, mercatorYToLat, type LatLon, type Tile } from '../src/world/geodesy';
-import type { LonLat, OsmArea, OsmLine } from '../src/world/osm-types';
+import { outlineKey, type LonLat, type OsmArea, type OsmLine } from '../src/world/osm-types';
+import { applyArenaFootings, standingOf } from '../src/world/building-mesher';
+import { FOOTING_TAG } from '../src/world/temples';
 
 /** the DEM the pads are fitted on: a tilted plane with a bump and some noise */
 const PLANE = { h0: 180, ge: 0.012, gn: -0.006 };
 const CENTRE: LatLon = { lat: 55.97, lon: 37.41 };
+let stadiumRelief: ((lon: number, lat: number) => number) | undefined;
 function relief(lon: number, lat: number): number {
   const [e, n] = latLonToEnu(CENTRE, lat, lon, 0);
   return PLANE.h0 + PLANE.ge * e + PLANE.gn * n + 40 * Math.sin(e / 700) * Math.cos(n / 900);
@@ -13,13 +16,14 @@ vi.mock('../src/world/terrain-source', async (orig) => ({
   ...(await orig<typeof import('../src/world/terrain-source')>()),
   demHeights: async (pts: ReadonlyArray<readonly [number, number]>) => {
     return Float64Array.from(pts, ([lon, lat]) => {
+      if (stadiumRelief) return stadiumRelief(lon, lat);
       const [e, n] = latLonToEnu(CENTRE, lat, lon, 0);
       return PLANE.h0 + PLANE.ge * e + PLANE.gn * n + (((Math.round(e * 7 + n * 13) % 5) + 5) % 5) - 2;
     });
   },
 }));
 
-const { applyPads, buildPad, isPitchGround, neighbourPads, padDistance, padHeight, padSources, PAD_BLEND_M, PITCH_PAD } = await import('../src/world/aerodrome');
+const { applyPads, buildPad, isPitchGround, loadPads, neighbourPads, padDistance, padHeight, padSources, PAD_BLEND_M, PITCH_PAD } = await import('../src/world/aerodrome');
 const { buildTerrainTin, tinSampler } = await import('../src/world/terrain-tin');
 
 const GRID = 48;
@@ -209,6 +213,35 @@ describe('aerodrome pads', () => {
     expect(isPitchGround({ leisure: 'stadium' })).toBe(true);
     for (const tags of [{ leisure: 'pitch', location: 'roof' }, { leisure: 'pitch', indoor: 'yes' }, { leisure: 'pitch', building: 'yes' }, { leisure: 'pitch', layer: '1' }, { leisure: 'park' }] as Record<string, string>[]) {
       expect(isPitchGround(tags), JSON.stringify(tags)).toBe(false);
+    }
+  });
+
+  it('removes a stadium rise using the surrounding ground and shares its footing across the seam', async () => {
+    const origin = { lat: tileLat, lon: seamLon };
+    const ring = (half: number): LonLat[] => [[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]].map(([e, n]) => {
+      const { lon, lat } = enuToLatLon(origin, e, n, 0);
+      return [lon, lat];
+    });
+    const stadium = ring(110);
+    const data = { areas: [{ rings: [ring(45)], tags: { leisure: 'pitch' } }], lines: [], arenas: [stadium] };
+    stadiumRelief = (lon, lat) => {
+      const [e, n] = latLonToEnu(origin, lat, lon, 0);
+      return Math.max(Math.abs(e), Math.abs(n)) < 112 ? 175 : 129;
+    };
+    try {
+      const [pad, ...otherPads] = await loadPads(data);
+      expect(otherPads).toHaveLength(0);
+      expect(pad).toMatchObject({ h0: 129, ge: 0, gn: 0, arenaOutline: outlineKey(stadium) });
+      const [part] = applyArenaFootings([{ rings: [ring(70)], tags: { [FOOTING_TAG]: outlineKey(stadium) } }], [pad]);
+      for (const tile of [A, B]) {
+        const dem = lattice(tile);
+        applyPads(dem, tile, GRID, [pad]);
+        const surface = tinSampler(buildTerrainTin(tile, GRID, dem.heights, { borders: dem.borders, pads: [pad] }), tile);
+        expect(surface(seamLon, tileLat)).toBeCloseTo(129, 3);
+        expect(standingOf(part.tags, part.rings[0], surface).base).toBe(129);
+      }
+    } finally {
+      stadiumRelief = undefined;
     }
   });
 });

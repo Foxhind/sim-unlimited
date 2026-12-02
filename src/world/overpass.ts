@@ -1,8 +1,9 @@
+import earcut from 'earcut';
 import { tileBounds, type Tile, type TileBounds } from './geodesy';
 import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
-import { STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
+import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
 import { computeHeights } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
@@ -24,6 +25,8 @@ export const ROAD_REACH_M = 150;
 /** what a near tile is given from ROAD_REACH_M round it, as Overpass statements without their bbox */
 export const REACH_SELECTORS = [
   ROAD_SELECTOR,
+  'way["building"="stadium"]',
+  'relation["building"="stadium"]["type"="multipolygon"]',
   'way["railway"~"^(rail|narrow_gauge|light_rail)$"]',
   'way["waterway"~"^(river|riverbank|canal|stream|brook|ditch|drain)$"]',
   'way["natural"="water"]',
@@ -242,7 +245,16 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   const areas: OsmArea[] = [];
   const lines: OsmLine[] = [];
   const buildings: OsmBuilding[] = [];
+  const arenas: LonLat[][] = [];
   const usedWays = new Set<number>();
+  const keepArena = (tags: Record<string, string>, rings: LonLat[][]): void => {
+    if (tags.building !== 'stadium' || tags[CLIPPED_ARENA_TAG] !== undefined || isPart({ rings, tags })) return;
+    const ring = rings[0];
+    if (!ring || ring.length < 4 || compareLonLat(ring[0], ring[ring.length - 1]) !== 0) return;
+    const outer = canonicalArenaRing(ring);
+    rings[0] = outer;
+    arenas.push(outer);
+  };
 
   const relById = new Map(relations.map((r) => [r.id, r]));
   // parts of a type=building relation: one style (shareStyleInParts), the outline's tags its source
@@ -285,7 +297,10 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     if (tags.type === 'building') {
       if (!buildingVisible(tags)) continue;
       const { rings, partWays, partRelations, outlineTags } = memberRings(rel);
-      groupStyle.set(rel.id, { ...tags, ...(outlineTags ?? {}) });
+      // The heights and colours live on the outline way; the relation adds what the way lacks.
+      const outline = { ...tags, ...(outlineTags ?? {}) };
+      for (const r of rings) keepArena(outline, r);
+      groupStyle.set(rel.id, outline);
       if (rings[0]?.[0]?.length) groupRing.set(rel.id, rings[0][0]);
       // S3DB: when parts exist, the outline itself is not drawn (part relations are drawn as multipolygons),
       // unless no part reaches the ground: then the outline is the base they stand on
@@ -297,8 +312,6 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
           buildings.push(part);
         }
       }
-      // the heights and colours live on the outline way; the relation adds what the way lacks
-      const outline = { ...tags, ...(outlineTags ?? {}) };
       if (!partRelations && !partWays.some((p) => reachesBase(p.tags ?? {}, outline))) {
         delete outline.type;
         if (buildingVisible(outline)) for (const r of rings) buildings.push({ rings: r, tags: outline });
@@ -310,6 +323,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     if (hasBuildingTags(tags)) {
       const group = groupOfPartRel.get(rel.id);
       if (buildingVisible(tags)) for (const r of rings) {
+        keepArena(tags, r);
         const b = { rings: r, tags };
         if (group !== undefined) partGroup.set(b, group);
         buildings.push(b);
@@ -344,7 +358,11 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     }
     if (closed && !usedWays.has(w.id)) {
       if (hasBuildingTags(tags)) {
-        if (buildingVisible(tags)) buildings.push({ rings: [geom], tags });
+        if (buildingVisible(tags)) {
+          const rings = [geom];
+          keepArena(tags, rings);
+          buildings.push({ rings, tags });
+        }
         continue;
       }
       if (isAreaTags(tags)) {
@@ -366,10 +384,21 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     return f !== undefined && b.tags[FOOTING_TAG] === undefined ? { rings: b.rings, tags: { ...b.tags, [FOOTING_TAG]: f } } : b;
   });
   // a short passage under ways mapped as a tunnel: on the ground, they over it on bridges (underbridge.ts)
-  return { areas, lines: underbridges(lines), points, buildings: footed };
+  return { areas, lines: underbridges(lines), points, buildings: footed, ...(arenas.length ? { arenas } : {}) };
 }
 
 const isPart = (b: OsmBuilding) => b.tags['building:part'] !== undefined && b.tags['building:part'] !== 'no';
+
+const compareLonLat = (a: LonLat, b: LonLat): number => a[0] - b[0] || a[1] - b[1];
+
+/** The pad samples the same points even when the tile lists the outline from another vertex or in reverse. */
+function canonicalArenaRing(ring: LonLat[]): LonLat[] {
+  const n = ring.length - 1;
+  let first = 0;
+  for (let i = 1; i < n; i++) if (compareLonLat(ring[i], ring[first]) < 0) first = i;
+  const direction = compareLonLat(ring[(first + 1) % n], ring[(first + n - 1) % n]) <= 0 ? 1 : -1;
+  return Array.from({ length: n + 1 }, (_, i) => ring[(first + i * direction + n) % n]);
+}
 
 /**
  * The style tags a part takes from its building's outline, by family: walls, roof, architectural style. A part with any tag of
@@ -385,19 +414,31 @@ export const SHARED_STYLE_KEYS = [
   ['religion', 'denomination'],
 ] as const;
 
-/** the vertex mean of a ring, or a vertex nudged toward it when that falls outside (a concave ring) */
-function probeOf(ring: LonLat[]): LonLat {
+/** A point on the part's actual footprint, including when its centre falls in a courtyard. */
+function probeOf([ring, ...holes]: LonLat[][]): LonLat | undefined {
   const n = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring.length - 1 : ring.length;
   let lon = 0, lat = 0;
   for (let i = 0; i < n; i++) { lon += ring[i][0]; lat += ring[i][1]; }
-  let probe: LonLat = [lon / n, lat / n];
-  if (!pointInRing(probe, ring)) {
-    for (let i = 0; i < n; i++) {
-      const q: LonLat = [ring[i][0] + (probe[0] - ring[i][0]) * 0.02, ring[i][1] + (probe[1] - ring[i][1]) * 0.02];
-      if (pointInRing(q, ring)) { probe = q; break; }
-    }
+  const probe: LonLat = [lon / n, lat / n];
+  if (pointInRing(probe, ring) && !holes.some((h) => pointInRing(probe, h))) return probe;
+
+  const vertices = ring.slice(0, n);
+  const holeStarts: number[] = [];
+  for (const hole of holes) {
+    holeStarts.push(vertices.length);
+    vertices.push(...hole);
   }
-  return probe;
+  const triangles = earcut(vertices.flat(), holeStarts);
+  let bestArea = 0;
+  let inside: LonLat | undefined;
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = vertices[triangles[i]], b = vertices[triangles[i + 1]], c = vertices[triangles[i + 2]];
+    const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+    if (area <= bestArea) continue;
+    bestArea = area;
+    inside = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
+  }
+  return inside;
 }
 
 /** the outlines (non-part buildings) each part lies in: a point inside the part lies in the outline */
@@ -408,7 +449,8 @@ function partOwners(buildings: OsmBuilding[]): Map<OsmBuilding, OsmBuilding[]> {
   for (const p of buildings) {
     // a temple's generated parts stand in its body, which they do not hide (temples.ts)
     if (!isPart(p) || !p.rings[0]?.length || p.tags[FOOTING_TAG] !== undefined) continue;
-    const probe = probeOf(p.rings[0]);
+    const probe = probeOf(p.rings);
+    if (!probe) continue;
     const key = `${Math.floor(probe[0] / CELL)},${Math.floor(probe[1] / CELL)}`;
     const list = grid.get(key);
     if (list) list.push({ part: p, probe });
@@ -519,7 +561,7 @@ export function shareStyleInParts(
         if (ring) break;
       }
       const at = ring ? undefined : massCentre(idx.map((i) => parts[i].rings[0]));
-      const footing = ring ? ring.map(([lo, la]) => `${lo},${la}`).join(' ') : `${at![0]},${at![1]}`;
+      const footing = outlineKey(ring ?? [at!]);
       for (const i of idx) footings.set(parts[i].rings, footing);
     }
     // the anchor: the least vertex of all the parts (the same whichever tile lists them)
@@ -556,7 +598,7 @@ const BASE_TOLERANCE_M = 0.5;
  * S3DB: a building outline with building:part areas inside is drawn by its parts only. Parts of a
  * type=building relation are handled with the relation; this catches the far more common untied case,
  * where every part lying in the outline belongs to it. A part is in an outline when a point inside the
- * part (its vertex mean, or a vertex nudged toward it) lies in the outline. An outline none of whose
+ * part lies within the outline's footprint. An outline none of whose
  * parts comes down to its base (reachesBase; all mapped from a min_height or building:min_level up: a dome and a tower
  * over a body mapped only as the outline) stays: it is the body the parts stand on, else they float.
  */

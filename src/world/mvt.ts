@@ -6,6 +6,7 @@
 export type MvtValue = string | number | boolean;
 
 export interface MvtFeature {
+  id?: number;
   /** 1 point, 2 line, 3 polygon */
   type: number;
   props: Record<string, MvtValue>;
@@ -117,13 +118,15 @@ export function decodeMvt(data: Uint8Array, wanted?: ReadonlySet<string>): MvtLa
     if (wanted && !wanted.has(name)) continue;
     const features: MvtFeature[] = [];
     for (const fr of raw) {
+      let id: number | undefined;
       let type = 0;
       const props: Record<string, MvtValue> = {};
       let parts: Array<Array<[number, number]>> = [];
       while (!fr.done) {
         const t = fr.varint();
         const f = t >> 3;
-        if (f === 3) type = fr.varint();
+        if (f === 1) id = fr.varint();
+        else if (f === 3) type = fr.varint();
         else if (f === 2) {
           const tr = fr.sub();
           while (!tr.done) {
@@ -133,7 +136,7 @@ export function decodeMvt(data: Uint8Array, wanted?: ReadonlySet<string>): MvtLa
         } else if (f === 4) parts = readGeometry(fr.sub());
         else fr.skip(t & 7);
       }
-      features.push({ type, props, parts });
+      features.push({ id, type, props, parts });
     }
     out.push({ name, extent, features });
   }

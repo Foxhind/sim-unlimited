@@ -8,10 +8,10 @@
  * them over whole (and from AERODROME_REACH_DEG around the tile, see overpass.ts).
  */
 import { tileBounds, type Tile, type TileBounds } from './geodesy';
-import { decodeMvt, ringArea, type MvtLayer } from './mvt';
+import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
 import { AERODROME_REACH_DEG, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { httpRange, Pmtiles } from './pmtiles';
-import type { LonLat } from './osm-types';
+import { CLIPPED_ARENA_TAG, type LonLat } from './osm-types';
 
 export interface AerodromeIndex {
   aerodromes: { tags: Record<string, string>; rings: LonLat[][] }[];
@@ -19,6 +19,27 @@ export interface AerodromeIndex {
 }
 
 const LAYERS = new Set(['areas', 'lines', 'points']);
+const AREAS = new Set(['areas']);
+/** The building buffer used by SimProfile.java, as a fraction of a tile. */
+const BUILDING_BUFFER = 32 / 256;
+
+const isArena = (f: MvtFeature): boolean =>
+  f.type === 3 && f.props.building === 'stadium' && (!f.props['building:part'] || f.props['building:part'] === 'no');
+
+/** Directions in which the archive clipped this outline against its buffer. */
+function clippedSides(f: MvtFeature, extent: number): { x: number[]; y: number[] } {
+  const lo = -extent * BUILDING_BUFFER, hi = extent - lo;
+  const xs = new Set<number>(), ys = new Set<number>();
+  for (const ring of f.parts) for (const [x, y] of ring) {
+    if (x <= lo) xs.add(-1);
+    if (x >= hi) xs.add(1);
+    if (y <= lo) ys.add(-1);
+    if (y >= hi) ys.add(1);
+  }
+  return { x: [...xs], y: [...ys] };
+}
+
+type ArenaFeature = { feature: MvtFeature; extent: number; tile: Tile };
 
 /** builds Overpass elements with fresh negative ids */
 class Elements {
@@ -69,7 +90,7 @@ function toLonLat(tile: Tile, extent: number): (p: [number, number]) => LonLat {
 const strTags = (props: Record<string, string | number | boolean>): Record<string, string> =>
   Object.fromEntries(Object.entries(props).map(([k, v]) => [k, String(v)]));
 
-function addLayers(out: Elements, layers: MvtLayer[], tile: Tile): void {
+function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: ReadonlyMap<MvtFeature, ArenaFeature>): void {
   for (const layer of layers) {
     const ll = toLonLat(tile, layer.extent);
     for (const f of layer.features) {
@@ -79,14 +100,20 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile): void {
       } else if (layer.name === 'lines' && f.type === 2) {
         for (const part of f.parts) if (part.length >= 2) out.way(part.map(ll), tags);
       } else if (layer.name === 'areas' && f.type === 3) {
+        const arena = isArena(f);
+        const whole = wholeArenas.get(f);
+        const sides = whole || !arena ? undefined : clippedSides(f, layer.extent);
+        if (sides && (sides.x.length || sides.y.length)) tags[CLIPPED_ARENA_TAG] = 'yes';
+        const source = whole?.feature ?? f;
+        const project = whole ? toLonLat(whole.tile, whole.extent) : ll;
         // MVT 2.1: an exterior ring (area > 0 in tile units, y down) and then its holes
         let poly: LonLat[][] | undefined;
-        for (const ring of f.parts) {
+        for (const ring of source.parts) {
           if (ring.length < 4) continue;
           if (ringArea(ring) > 0) {
             if (poly) out.polygon(poly, tags);
-            poly = [ring.map(ll)];
-          } else poly?.push(ring.map(ll));
+            poly = [ring.map(project)];
+          } else poly?.push(ring.map(project));
         }
         if (poly) out.polygon(poly, tags);
       }
@@ -121,10 +148,50 @@ function addAerodromes(out: Elements, index: AerodromeIndex, tile: Tile): void {
 
 /** a decompressed z14 tile (or none) + the aerodrome index → Overpass-shaped JSON */
 export function pmtilesToOverpass(mvt: Uint8Array | undefined, tile: Tile, index: AerodromeIndex): OverpassJson {
+  return layersToOverpass(mvt ? decodeMvt(mvt, LAYERS) : [], tile, index);
+}
+
+function layersToOverpass(layers: MvtLayer[], tile: Tile, index: AerodromeIndex, wholeArenas = new Map<MvtFeature, ArenaFeature>()): OverpassJson {
   const out = new Elements();
-  if (mvt) addLayers(out, decodeMvt(mvt, LAYERS), tile);
+  addLayers(out, layers, tile, wholeArenas);
   addAerodromes(out, index, tile);
   return { elements: out.elements };
+}
+
+/** Recover stadium outlines clipped by the standard building buffer in existing archives. */
+export async function restoreArenaOutlines(
+  layer: MvtLayer | undefined, tile: Tile, read: (tile: Tile) => Promise<MvtLayer | undefined>,
+): Promise<Map<MvtFeature, ArenaFeature>> {
+  const restored = new Map<MvtFeature, ArenaFeature>();
+  if (!layer) return restored;
+  const pending = new Map<string, Promise<MvtLayer | undefined>>();
+  for (const feature of layer.features) {
+    if (!isArena(feature) || feature.id === undefined || feature.id === 0) continue;
+    const sides = clippedSides(feature, layer.extent);
+    const candidates: Tile[] = [];
+    const size = 2 ** tile.z;
+    for (const dy of [0, ...sides.y]) for (const dx of [0, ...sides.x]) {
+      const x = tile.x + dx, y = tile.y + dy;
+      if ((dx || dy) && x >= 0 && x < size && y >= 0 && y < size) candidates.push({ z: tile.z, x, y });
+    }
+    for (const candidate of candidates) {
+      const key = `${candidate.x}/${candidate.y}`;
+      let loading = pending.get(key);
+      if (!loading) pending.set(key, loading = read(candidate));
+      const neighbour = await loading;
+      if (!neighbour) continue;
+      const whole = neighbour.features.find((f) => {
+        if (f.id !== feature.id || !isArena(f)) return false;
+        const cuts = clippedSides(f, neighbour.extent);
+        return !cuts.x.length && !cuts.y.length;
+      });
+      if (whole) {
+        restored.set(feature, { feature: whole, extent: neighbour.extent, tile: candidate });
+        break;
+      }
+    }
+  }
+  return restored;
 }
 
 /** the manifest tiles/build.sh writes: the archives' URLs, relative to it (under the site's base path) */
@@ -231,11 +298,21 @@ export class PmtilesOsm {
     const own = archives.filter((a) => meets(b, a.bounds));
     if (!own.length) return null;
     // the first archive that has the tile serves it; aerodromes come from every archive within reach
-    let mvt: Uint8Array | undefined;
-    for (const a of own) if ((mvt = await a.archive.tiles.tile(tile.z, tile.x, tile.y))) break;
+    let layers: MvtLayer[] = [];
+    let wholeArenas = new Map<MvtFeature, ArenaFeature>();
+    for (const a of own) {
+      const mvt = await a.archive.tiles.tile(tile.z, tile.x, tile.y);
+      if (!mvt) continue;
+      layers = decodeMvt(mvt, LAYERS);
+      wholeArenas = await restoreArenaOutlines(layers.find((l) => l.name === 'areas'), tile, async (t) => {
+        const neighbour = await a.archive.tiles.tile(t.z, t.x, t.y);
+        return neighbour && decodeMvt(neighbour, AREAS)[0];
+      });
+      break;
+    }
     const wide = aerodromeWindow(b);
     const indexes = await Promise.all(archives.filter((a) => meets(wide, a.bounds)).map((a) => this.aerodromes(a.archive)));
     const index: AerodromeIndex = { aerodromes: indexes.flatMap((i) => i.aerodromes), runways: indexes.flatMap((i) => i.runways) };
-    return JSON.stringify(pmtilesToOverpass(mvt, tile, index));
+    return JSON.stringify(layersToOverpass(layers, tile, index, wholeArenas));
   }
 }

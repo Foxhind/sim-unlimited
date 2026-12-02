@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { gzipSync } from 'node:zlib';
-import { PmtilesOsm, pmtilesToOverpass, type AerodromeIndex } from '../src/world/osm-pmtiles';
+import { PmtilesOsm, pmtilesToOverpass, restoreArenaOutlines, type AerodromeIndex } from '../src/world/osm-pmtiles';
 import { parseOverpass } from '../src/world/overpass';
 import { parseDirectory, Pmtiles, zxyToTileId } from '../src/world/pmtiles';
 import { tileBounds, type Tile } from '../src/world/geodesy';
+import { decodeMvt } from '../src/world/mvt';
+import { FOOTING_TAG } from '../src/world/temples';
+import { outlineKey } from '../src/world/osm-types';
 import { layer, mvt, square, varint } from './mvt-encoder';
 
 const TILE: Tile = { z: 14, x: 8710, y: 5744 };
@@ -146,6 +149,36 @@ describe('our tiles as Overpass JSON', () => {
     expect(Math.min(...ring.map(([lon]) => lon))).toBeLessThan(b.west);
     expect(Math.min(...ring.map(([, lat]) => lat))).toBeLessThan(b.south);
     expect(Math.max(...ring.map(([lon]) => lon))).toBeGreaterThan(b.west);
+  });
+
+  it('groups ring-shaped parts with columns while keeping the arena outline for the ground', () => {
+    const outer = square(300, 300, 600);
+    const hole = square(450, 450, 300).reverse();
+    const data = mvt(layer('areas', [
+      { type: 3, props: { building: 'stadium' }, parts: [outer, hole] },
+      { type: 3, props: { 'building:part': 'roof', min_height: 22 }, parts: [outer, hole] },
+      { type: 3, props: { 'building:part': 'yes' }, parts: [outer, hole] },
+      { type: 3, props: { 'building:part': 'yes' }, parts: [square(420, 350, 10)] },
+      { type: 3, props: { 'building:part': 'yes' }, parts: [square(570, 570, 10)] },
+    ]));
+    const osm = parseOverpass(pmtilesToOverpass(data, TILE, NO_AERODROMES));
+    const footing = outlineKey(osm.arenas![0]);
+    expect(osm.buildings.map((b) => b.tags[FOOTING_TAG] === footing)).toEqual([true, true, true, false]);
+  });
+
+  it('recovers a whole stadium by feature ID from the tile beyond the buffer cut', async () => {
+    const partial = mvt(layer('areas', [{ id: 55, type: 3, props: { building: 'stadium' }, parts: [square(3900, 600, 708)] }]));
+    const [west] = decodeMvt(partial);
+    const [east] = decodeMvt(mvt(layer('areas', [
+      { id: 19, type: 3, props: { building: 'stadium' }, parts: [square(100, 2000, 700)] },
+      { id: 55, type: 3, props: { building: 'stadium' }, parts: [square(-196, 600, 800)] },
+    ])));
+    const read = vi.fn(async () => east);
+    const neighbour = { ...TILE, x: TILE.x + 1 };
+    const restored = await restoreArenaOutlines(west, TILE, read);
+    expect(read).toHaveBeenCalledExactlyOnceWith(neighbour);
+    expect(restored.get(west.features[0])).toMatchObject({ tile: neighbour, feature: east.features[1] });
+    expect(parseOverpass(pmtilesToOverpass(partial, TILE, NO_AERODROMES)).arenas).toBeUndefined();
   });
 
   it('aerodromes within reach of the tile and runways crossing it come whole from the index', () => {
