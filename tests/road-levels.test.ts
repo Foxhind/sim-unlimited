@@ -264,6 +264,13 @@ describe('clearance between the roads’ own heights', () => {
 
 describe('a bridge over a river with the roads’ and the river’s own heights', () => {
   const bridge = way(BRIDGE, [0, 0], [400, 0]), river = way({ waterway: 'river' }, [200, -100], [200, 100]);
+  it('uses the channel level across its mapped water polygon, including across bridge segments', () => {
+    const deck = way(BRIDGE, [170, 0], [190, 0], [230, 0]);
+    const area: OsmArea = { tags: { natural: 'water' }, rings: [[[180, -20], [220, -20], [220, 20], [180, 20]]] };
+    const l = buildRoadLevels([deck, river], [area], xz, { height: (line) => line === river ? 496 : 499 });
+    expect(l.maxLift(deck)).toBeCloseTo(1, 6);
+    expect(l.liftAt(deck, 15)).toBeCloseTo(1, 6);
+  });
   it('clears the river’s own level, not the ground', () => {
     // the river at 495 (its bed pulled down to the water), the bridge's own height 500: 4 m over the water is 1 m under it
     const l = buildRoadLevels([bridge, river], [], xz, { height: (line) => (line === bridge ? 500 : 495) });

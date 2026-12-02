@@ -17,7 +17,7 @@ import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
-import { NET_STEP_M, type NetWay, type RoadNet } from './road-net';
+import { isUrbanPath, NET_STEP_M, type NetWay, type RoadNet } from './road-net';
 import { classifyLine, isBridge, isTunnel } from './way-styles';
 
 /** the roads of a tile with the height of each network sample: H and the lift */
@@ -28,6 +28,8 @@ export interface RoadSurface {
   dem?: ArrayLike<number>;
   /** per way (its index), a bridge's stretches over a mapped way it crosses (bridgeCrossings), the network's metres along it */
   over?: ReadonlyArray<ReadonlyArray<[number, number]>>;
+  /** bridge ways sharing one deck, keyed to the line that supplies its axis */
+  deckGroups?: ReadonlyMap<OsmLine, OsmLine>;
   /**
    * the lift in each sample's height (road-levels: what a bridge over what it crosses adds to H,
    * falling along the ways from it): a footbridge's approach (NetWay.approach) is a deck only where
@@ -37,6 +39,8 @@ export interface RoadSurface {
 }
 
 export interface RoadPull {
+  /** Terrain samples across the bank ends of shared bridge decks. */
+  landingPoints: Pt[];
   /** how far the ground at lattice point (x, y) is pulled to the roads: 1 on a bed, 0 beyond every band */
   weight(x: number, y: number): number;
   /**
@@ -157,6 +161,9 @@ const DECK_PROBE_M = 0.5;
 const DECK_EDGE_M = 0.01;
 /** a bridge's low stretch shorter than this is lifted with the rest, metres (its deck's ends meet its approaches) */
 const DECK_LOW_MIN_M = 1;
+/** A sidewalk climbing onto a shared road deck stays on its graded approach for small rises. */
+const SHARED_SIDEWALK_LIFT_M = 1.5;
+const LANDING_BLEND_M = 2;
 
 /**
  * Per way of `net` (its index), where a bridge crosses a mapped way (a road, a path, a railway or
@@ -586,13 +593,77 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   const surface = (x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean) => {
     const e = evaluate(x, y);
     // under a road's cover the river gives way, as everywhere: the ground as if it were not there
-    if (e.bed && e.water && roadAt?.(x, y)) return height(x, y, base, rivers);
-    if (e.bed) return e.r;
-    return e.w > 0 ? base + e.w * (e.r - base) : base;
+    const h = e.bed
+      ? e.water && roadAt?.(x, y) ? height(x, y, base, rivers) : e.r
+      : e.w > 0 ? base + e.w * (e.r - base) : base;
+    const nearby = landings.get(ckey(Math.floor(x / CELL), Math.floor(y / CELL)));
+    if (!nearby) return h;
+    let amount = 0, target = h;
+    for (const s of nearby) {
+      const m = mpc(s.y), ex = (x - s.x) * m, ey = (y - s.y) * m;
+      const along = ex * s.dx + ey * s.dy, across = Math.abs(ex * s.dy - ey * s.dx);
+      const longitudinal = along < 0 ? 1 + (along + END_SLACK_M) / BANK_M : 1 - (along - END_SLACK_M) / LANDING_BLEND_M;
+      const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / BANK_M);
+      if (blend <= amount) continue;
+      amount = blend;
+      target = s.h;
+    }
+    return h + amount * (target - h);
   };
   /** per network bridge (its way's index): its lifted stretches, metres along it (the network's) */
   const decks = new Map<number, Array<[number, number]>>();
   if (covered && roads.dem) liftDecks(roads.dem);
+  interface Landing { x: number; y: number; dx: number; dy: number; half: number; h: number }
+  const landings = new Map<number, Landing[]>();
+  const landingPoints: Pt[] = [];
+  // Pin the entire approach cross-section at a shared slab's end. Beds on the same bank can
+  // otherwise win parts of the seam, leaving a step across the asphalt or the sidewalk.
+  for (const [wi, runs] of decks) {
+    const w = ways[wi];
+    if (!runs.length || !roads.deckGroups?.has(w.line)) continue;
+    const first = w.first, last = first + w.count - 1;
+    for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
+      const d = net.samples[end].d;
+      if (!runs.some(([a, b]) => d >= a - 1e-6 && d <= b + 1e-6)) continue;
+      const grounds = net.next[end].filter(([other, distance]) => {
+        if (distance !== 0) return false;
+        const v = ways[net.samples[other].way];
+        if (v.water || v.tunnel || !!v.line.tags.railway !== !!w.line.tags.railway || isUrbanPath(v.line.tags) !== isUrbanPath(w.line.tags)) return false;
+        return !v.bridge || (v.approach && !decks.get(net.samples[other].way)?.some(([a, b]) => net.samples[other].d >= a && net.samples[other].d <= b));
+      });
+      if (!grounds.length) continue;
+      const x = sx[end], y = sy[end], l = Math.hypot(x - sx[inside], y - sy[inside]);
+      let dx = (x - sx[inside]) / l, dy = (y - sy[inside]) / l, half = w.half;
+      const [other] = grounds[0], adj = net.next[other].filter(([, distance]) => distance > 0);
+      if (grounds.length === 1 && adj.length === 1) {
+        const [next] = adj[0], len = Math.hypot(sx[next] - x, sy[next] - y);
+        const ax = (sx[next] - x) / len, ay = (sy[next] - y) / len;
+        if (dx * ax + dy * ay > 0) {
+          const sum = Math.hypot(dx + ax, dy + ay);
+          dx = (dx + ax) / sum;
+          dy = (dy + ay) / sum;
+          half *= 2 / sum;
+        }
+      }
+      const m = mpc(y), reach = (half + LANDING_BLEND_M + BANK_M) / m;
+      if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
+      const section = { x, y, dx, dy, half, h: z[end] };
+      for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
+        for (let cy = Math.floor((y - reach) / CELL); cy <= Math.floor((y + reach) / CELL); cy++) {
+          const key = ckey(cx, cy);
+          const items = landings.get(key) ?? [];
+          items.push(section);
+          landings.set(key, items);
+        }
+      }
+      const count = Math.ceil(2 * half);
+      for (let i = 0; i <= count; i++) {
+        const s = (2 * half * i / count - half) / m;
+        const p = { x: x + s * dy, y: y - s * dx };
+        if (p.x > 0 && p.x < grid && p.y > 0 && p.y < grid) landingPoints.push(p);
+      }
+    }
+  }
   const borderPoints: Pt[] = [];
   /** each sample's latitude and the band scale there */
   const latAt = Float64Array.from(sy, (y) => latOf(y));
@@ -630,7 +701,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return false;
   };
-  return { weight, height, surface, beds, banks, borderPoints, bandPoints, ways, decks, bank };
+  return { weight, height, surface, beds, banks, borderPoints, bandPoints, landingPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {
@@ -931,13 +1002,28 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       // and so would its low stretches, which pull
       const over = roads.over?.[wi] ?? [];
       const lift = roads.lift;
+      // A separately mapped sidewalk on a road bridge generally continues on a graded bank.
+      // Standalone footbridges and stairs still get their elevated approaches.
+      let approachClear = DECK_CLEAR_M;
+      if (w.approach && w.line.tags.highway !== 'steps' && roads.deckGroups?.size) {
+        for (let i = first; i <= last; i++) {
+          if (!net.next[i].some(([other, distance]) => {
+            if (distance !== 0) return false;
+            const l = net.ways[net.samples[other].way].line;
+            const deck = roads.deckGroups?.get(l);
+            return deck && isUrbanPath(l.tags) && !isUrbanPath(deck.tags);
+          })) continue;
+          approachClear = SHARED_SIDEWALK_LIFT_M;
+          break;
+        }
+      }
       const lifted = (d: number): boolean => {
         if (over.some(([a, b]) => d >= a && d <= b)) return true;
         const { i, t } = along(first, last, d);
         // a footbridge's approach: only where the bridge's lift holds it up, DECK_CLEAR_M or more (a
         // long pavement's height lies over the raw DEM here and there by itself: the window along
         // it, a slope; there the ground is pulled up to it, as under any way)
-        if (w.approach && !(lift && lift[i] + (lift[i + 1] - lift[i]) * t >= DECK_CLEAR_M)) return false;
+        if (w.approach && !(lift && lift[i] + (lift[i + 1] - lift[i]) * t >= approachClear)) return false;
         return z[i] + (z[i + 1] - z[i]) * t - (dem[i] + (dem[i + 1] - dem[i]) * t) >= DECK_CLEAR_M;
       };
       const runs: Array<[number, number]> = [];

@@ -25,6 +25,8 @@ const FOOT_M = 1;
  * pavements, each mapped as its own way); the gap between the two decked over, one surface
  */
 export const SHARED_DECK = { GAP_M: 4, STEP_M: 0.5, RISE_M: 1.5, PIECE_M: 4 } as const;
+/** extra space for the kerb and verge between a carriageway and its separately mapped sidewalk */
+export const SHARED_WALKWAY_GAP_M = 6;
 /** a deck's edge at a bend or a joint lies at most this many half widths from the node (a mitre, cut short at a sharp turn) */
 export const MITRE_LIMIT = 2.5;
 /** where an embankment's stretches meet: the slope swept round in steps of at most this, radians */
@@ -85,6 +87,8 @@ export interface DeckRun {
   blocked?: (x: number, z: number) => boolean;
   /** the way's layer: a deck beside it shares its surface only in the same one */
   layer?: number;
+  /** the same profile joins the runs of one deck, including its separately mapped sidewalks */
+  group?: object;
   /**
    * whether its first and its last station is where the tile's edge cuts the way (the neighbour
    * tile builds the rest): a deck beside it is decked over to it a little past there too
@@ -440,11 +444,12 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
     return off <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
   };
   /** a deck other than self's of its layer over (x, z) about as high as y */
-  const over = (self: number, x: number, z: number, y: number): { run: number; top: number } | undefined => {
-    const layer = runs[self].layer;
+  const over = (self: number, x: number, z: number, y: number, reach: number): { run: number; top: number } | undefined => {
+    const { layer, group } = runs[self];
     for (const st of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) {
       if (st.run === self || x < st.minX || x > st.maxX || z < st.minZ || z > st.maxZ) continue;
       if (runs[st.run].layer !== layer) continue;
+      if (reach > SHARED_DECK.GAP_M && (!group || runs[st.run].group !== group)) continue;
       const top = topOver(st, x, z);
       if (top !== undefined && Math.abs(top - y) <= SHARED_DECK.RISE_M) return { run: st.run, top };
     }
@@ -453,13 +458,15 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
   return (self, x, z, out, y) => {
     if (!grid.size) return undefined;
     let miss = 0;
-    for (let r = SHARED_DECK.STEP_M / 2; r <= SHARED_DECK.GAP_M + 1e-9; r += SHARED_DECK.STEP_M) {
-      const hit = over(self, x + out[0] * r, z + out[2] * r, y);
+    const limit = runs[self].group ? SHARED_WALKWAY_GAP_M : SHARED_DECK.GAP_M;
+    for (let r = SHARED_DECK.STEP_M / 2; ; r = Math.min(r + SHARED_DECK.STEP_M, limit)) {
+      const hit = over(self, x + out[0] * r, z + out[2] * r, y, r);
+      if (!hit && r === limit) break;
       if (!hit) { miss = r; continue; }
       // its edge between the last point off it and this one on it
       let lo = miss, hi = r, found = hit;
       for (let k = 0; k < 6; k++) {
-        const m = (lo + hi) / 2, h = over(self, x + out[0] * m, z + out[2] * m, y);
+        const m = (lo + hi) / 2, h = over(self, x + out[0] * m, z + out[2] * m, y, m);
         if (h && h.run === hit.run) { hi = m; found = h; } else lo = m;
       }
       return { run: hit.run, d: hi, top: found.top };

@@ -53,6 +53,25 @@ describe('a bridge straight from end to end (Westminster Bridge)', () => {
 });
 
 describe('bridges side by side one deck (Waterloo Bridge)', () => {
+  it('joins an offset sidewalk to a wide carriageway and ties its raised end back to the bank', () => {
+    const atY = (x: number, y: number): LonLat => [LON0 + x / M_LON, LAT0 + y / M_LAT];
+    const bridge = { bridge: 'yes', layer: '1' };
+    const road: OsmLine = { tags: { ...bridge, highway: 'secondary', lanes: '4' }, points: [atY(-20, 0), atY(20, 0)] };
+    const path: OsmLine = { tags: { ...bridge, highway: 'footway' }, points: [atY(20, 13), atY(-20, 13)] };
+    const approach: OsmLine = { tags: { highway: 'footway' }, points: [atY(-45, 13), path.points[1]] };
+    const crossing: OsmLine = { tags: path.tags, points: [atY(0, -17), atY(0, 17)] };
+    const net = buildRoadNet([road, path, approach, crossing]);
+    const z = Float64Array.from(net.samples, (s) => s.way === 0 ? 10 : s.way === 3 ? 13 : 9.7);
+    const groups = straightBridges(net, z, new Float64Array(z.length));
+    const [, sidewalk, landing] = net.ways;
+    expect(groups.get(road)).toBe(road);
+    expect(groups.get(path)).toBe(road);
+    expect(groups.has(crossing)).toBe(false);
+    expect(Array.from(z.slice(sidewalk.first, sidewalk.first + sidewalk.count))).toEqual(Array(sidewalk.count).fill(10));
+    expect(z[landing.first + landing.count - 1]).toBe(10);
+    expect(z[landing.first]).toBe(9.7);
+  });
+
   it('a carriageway broken by a fork on the profile of the pavement beside it, both up to the hull of their heights', () => {
     const tags = { highway: 'primary', lanes: '1' }, bridge = { ...tags, bridge: 'yes', layer: '2' };
     const pave = { highway: 'footway', footway: 'sidewalk' }, paveBridge = { ...pave, bridge: 'yes', layer: '2' };

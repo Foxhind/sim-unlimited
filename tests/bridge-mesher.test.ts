@@ -102,6 +102,15 @@ describe('bridge bodies and embankments', () => {
     expect(Math.max(...top.map((v) => Math.abs(v.z)))).toBeCloseTo(5, 2);
   });
 
+  it('spans a wider verge only between runs of the same shared deck', () => {
+    const group = {}, road = { ...run(106, true), group };
+    const side = run(106, true);
+    side.stations = side.stations.map((s) => ({ ...s, z: 15.5 }));
+    const hasSlabOverVerge = (r: DeckRun): boolean => points(buildDecks([road, r])).some((v) => near(v.z, 10.5) && near(v.y, 106 - 0.03));
+    expect(hasSlabOverVerge(side)).toBe(false);
+    expect(hasSlabOverVerge({ ...side, group })).toBe(true);
+  });
+
   it('deckJoint: two decks at a right angle meet in a mitre, each corner shared; straight on or alone, square', () => {
     // one leg east, one south (z grows south), both 2 m half wide
     const [e, s] = deckJoint([10, 20], [{ dir: [1, 0], half: 2 }, { dir: [0, 1], half: 2 }]);

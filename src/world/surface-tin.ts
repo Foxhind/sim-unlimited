@@ -12,11 +12,12 @@ import { COVER_RANK, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
 import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
-import { buildRoadLevels } from './road-levels';
-import { buildRoadNet, type NetWay, type RoadNet } from './road-net';
+import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
+import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
+import { buildRoadNet, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { BED_MARGIN_M, BED_PLAN_TOL_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
 import { buildTerrainTin, type SurfacePlan, type TerrainTin, type TinOptions } from './terrain-tin';
-import { classifyLine, roadPriority, tieBreak } from './way-styles';
+import { classifyLine, roadLayer, roadPriority, tieBreak } from './way-styles';
 
 export type { RoadSurface } from './road-pull';
 
@@ -168,7 +169,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
         // the fall from a road to the relief: points on rows along the roads in their bands (not the
         // lattice: that made the bands square), and on the border the lattice nodes the roads pull
         // (the neighbour has the same) and where the outlines and rows cross it
-        points.push(...pull.bandPoints(MAX_BAND_POINTS));
+        points.push(...pull.bandPoints(MAX_BAND_POINTS), ...pull.landingPoints);
         for (let k = 0; k <= grid; k++) {
           for (const [i, j] of [[k, 0], [k, grid], [0, k], [grid, k]]) if (pull.weight(i, j) > 0) points.push({ x: i, y: j });
         }
@@ -558,8 +559,8 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const lift = Float64Array.from(net.samples, (s) => levels.liftAt(net.ways[s.way].line, s.d));
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
   const b = tileBounds(tile);
-  straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north);
-  return { net, z, dem, over: bridgeCrossings(net, data.lines), lift };
+  const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north);
+  return { net, z, dem, over: bridgeCrossings(net, data.lines), lift, deckGroups };
 }
 
 /**
@@ -587,9 +588,10 @@ export const BRIDGE_SIDE_M = 10;
  * tile's edge), so the two decks meet there, m
  */
 export const BRIDGE_REACH_M = 80;
-export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean): void {
+export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean): Map<OsmLine, OsmLine> {
+  const deckGroups = new Map<OsmLine, OsmLine>();
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
-  const kind = (w: RoadNet['ways'][number]) => `${w.line.tags.railway ? 'r' : 'h'}|${w.line.tags.layer ?? ''}`;
+  const kind = (w: NetWay) => `${w.line.tags.railway ? 'r' : 'h'}|${roadLayer(w.line.tags)}`;
   const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2;
   const ends = new Map<string, number[]>();
   net.ways.forEach((w, k) => {
@@ -607,13 +609,13 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const o = here[0] === k ? here[1] : here[0];
     return o !== k && kind(net.ways[o]) === kind(net.ways[k]) ? o : undefined;
   };
-  if (!net.samples.length) return;
+  if (!net.samples.length) return deckGroups;
   // metres in a plane round the first sample
   const lat0 = net.samples[0].lat, lon0 = net.samples[0].lon;
   const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((lat0 * Math.PI) / 180);
   const xy = (i: number): [number, number] => [(net.samples[i].lon - lon0) * kx, (net.samples[i].lat - lat0) * ky];
   /** a bridge mapped as ways end to end: its samples in order along it (a joint's once), its ways */
-  interface Chain { idx: number[]; ways: number[]; kind: string; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
+  interface Chain { ways: number[]; kind: string; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
   const chains: Chain[] = [];
   const done = new Set<number>();
   net.ways.forEach((w0, k0) => {
@@ -646,7 +648,8 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     for (let n = 1; n < pts.length; n++) cum.push(cum[n - 1] + Math.hypot(pts[n][0] - pts[n - 1][0], pts[n][1] - pts[n - 1][1]));
     const box: Chain['box'] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of pts) box.splice(0, 4, Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y));
-    chains.push({ idx, ways, kind: kind(w0), pts, cum, box });
+    const half = Math.max(...ways.map((k) => net.ways[k].half));
+    chains.push({ ways, kind: kind(w0), path: isUrbanPath(w0.line.tags), half, pts, cum, box });
   });
   /** where point p lies along chain c: metres along it (past its ends along its end stretches) and off it */
   const project = (c: Chain, p: [number, number]): { s: number; e: number } => {
@@ -667,11 +670,11 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   const parent = chains.map((_, n) => n);
   const root = (n: number): number => (parent[n] === n ? n : (parent[n] = root(parent[n])));
   /** whether most of chain b lies beside chain a */
-  const beside = (a: Chain, b: Chain): boolean => {
+  const beside = (a: Chain, b: Chain, reach: number): boolean => {
     let near = 0;
     for (const p of b.pts) {
       const { s, e } = project(a, p);
-      if (e <= BRIDGE_SIDE_M && s >= -BRIDGE_SIDE_M && s <= a.cum[a.cum.length - 1] + BRIDGE_SIDE_M) near++;
+      if (e <= reach && s >= -BRIDGE_SIDE_M && s <= a.cum[a.cum.length - 1] + BRIDGE_SIDE_M) near++;
     }
     return near >= b.pts.length / 2;
   };
@@ -679,8 +682,18 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     for (let n = m + 1; n < chains.length; n++) {
       const a = chains[m], b = chains[n];
       if (a.kind !== b.kind || root(m) === root(n)) continue;
-      if (a.box[0] > b.box[2] + BRIDGE_SIDE_M || b.box[0] > a.box[2] + BRIDGE_SIDE_M || a.box[1] > b.box[3] + BRIDGE_SIDE_M || b.box[1] > a.box[3] + BRIDGE_SIDE_M) continue;
-      if (beside(a, b) || beside(b, a)) parent[root(n)] = root(m);
+      const mixed = a.path !== b.path;
+      const reach = mixed ? Math.max(BRIDGE_SIDE_M, a.half + b.half + SHARED_WALKWAY_GAP_M) : BRIDGE_SIDE_M;
+      if (a.box[0] > b.box[2] + reach || b.box[0] > a.box[2] + reach || a.box[1] > b.box[3] + reach || b.box[1] > a.box[3] + reach) continue;
+      if (a.path || b.path) {
+        const [ax, ay] = a.pts[0], [bx, by] = b.pts[0], [ae, an] = a.pts.at(-1)!, [be, bn] = b.pts.at(-1)!;
+        const parallel = Math.abs((ae - ax) * (be - bx) + (an - ay) * (bn - by));
+        if (parallel < Math.cos(Math.PI / 6) * Math.hypot(ae - ax, an - ay) * Math.hypot(be - bx, bn - by)) continue;
+        const [from, to] = [project(a, b.pts[0]).s, project(a, b.pts.at(-1)!).s].sort((x, y) => x - y);
+        const overlap = Math.min(a.cum.at(-1)!, to) - Math.max(0, from);
+        if (overlap < 0.5 * Math.min(a.cum.at(-1)!, b.cum.at(-1)!)) continue;
+      }
+      if (beside(a, b, reach) || beside(b, a, reach)) parent[root(n)] = root(m);
     }
   }
   const groups = new Map<number, Chain[]>();
@@ -689,10 +702,17 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     if (g) g.push(c);
     else groups.set(root(n), [c]);
   });
+  const adjusted = new Set<number>();
   for (const group of groups.values()) {
-    // along its longest chain
-    const main = group.reduce((a, b) => (b.cum[b.cum.length - 1] > a.cum[a.cum.length - 1] ? b : a));
+    // Along the longest chain, preferring a carriageway of comparable length over a sidewalk.
+    const longest = group.reduce((a, b) => b.cum.at(-1)! > a.cum.at(-1)! ? b : a);
+    const road = group.filter((c) => !c.path).sort((a, b) => b.cum.at(-1)! - a.cum.at(-1)!)[0];
+    const main = longest.path && road && road.cum.at(-1)! >= 0.8 * longest.cum.at(-1)! ? road : longest;
     if (main.pts.length < 2) continue;
+    if (group.length > 1) {
+      const id = net.ways[(road ?? main).ways[0]].line;
+      for (const c of group) for (const k of c.ways) deckGroups.set(net.ways[k].line, id);
+    }
     const samples: number[] = [];
     for (const c of group) for (const k of c.ways) for (let i = net.ways[k].first; i < net.ways[k].first + net.ways[k].count; i++) samples.push(i);
     if (samples.length < 3) continue;
@@ -780,14 +800,38 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const target = (d: number): number => (bandOf(d) >= 0 ? local(d) : (stretches.find((st) => d >= st.lo - 1e-6 && d <= st.hi + 1e-6) ?? stretches[0]).at(d));
     // one that sags less than BRIDGE_SAG_M is straight enough as it is (where its cover meets its
     // deck stays put); one that crosses the tile's edge is always straightened, as the neighbour does
-    if (!bands.length && !samples.some((i) => target(along.get(i)!) - z[i] > BRIDGE_SAG_M)) continue;
+    if (group.length === 1 && !bands.length && !samples.some((i) => target(along.get(i)!) - z[i] > BRIDGE_SAG_M)) continue;
     // every sample of it (a joint's in both ways) up to the hull
     for (const i of samples) {
       const up = target(along.get(i)!) - z[i];
       if (up > 0) {
         z[i] += up;
         lift[i] += up;
+        adjusted.add(i);
       }
     }
   }
+  for (const w of net.ways) {
+    if (deck(w) || w.water || w.tunnel || w.count < 2) continue;
+    const first = w.first, last = first + w.count - 1, len = net.samples[last].d;
+    const connection = (i: number): number => {
+      let height = z[i];
+      for (const [other, length] of net.next[i]) {
+        if (length !== 0 || !adjusted.has(other)) continue;
+        const bridge = net.ways[net.samples[other].way];
+        if (isUrbanPath(bridge.line.tags) === isUrbanPath(w.line.tags) && !!bridge.line.tags.railway === !!w.line.tags.railway) height = Math.max(height, z[other]);
+      }
+      return height - z[i];
+    };
+    const start = connection(first), end = connection(last);
+    if (!(start > 0 || end > 0)) continue;
+    const grade = isUrbanPath(w.line.tags) ? PATH_GRADE : LIFT_GRADE;
+    for (let i = first; i <= last; i++) {
+      const d = net.samples[i].d;
+      const up = Math.max(0, start - d * Math.max(grade, start / len), end - (len - d) * Math.max(grade, end / len));
+      z[i] += up;
+      lift[i] += up;
+    }
+  }
+  return deckGroups;
 }

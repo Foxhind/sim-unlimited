@@ -266,6 +266,8 @@ export function buildRoadLevels(
 
   for (const w of bridges) {
     const total = w.cum[w.cum.length - 1];
+    const waterHits: { d: number; height: number; clear: number }[] = [];
+    const waterRuns = new Map<(typeof water)[number], [number, number][]>();
     const ask = (d: number, req: number): void => {
       if (req > 0 && Number.isFinite(d)) w.asks.push({ d: Math.max(0, Math.min(total, d)), req });
     };
@@ -299,7 +301,9 @@ export function buildRoadLevels(
           const under = u.way ?? u.water;
           if (under && opts.height) {
             const du = under.cum[u.seg] + hit[1] * (under.cum[u.seg + 1] - under.cum[u.seg]);
-            const gap = opts.height(w.line, d) - opts.height(under.line, du);
+            const height = opts.height(under.line, du);
+            if (u.water && Number.isFinite(height)) waterHits.push({ d, height, clear: req });
+            const gap = opts.height(w.line, d) - height;
             if (Number.isFinite(gap)) req = Math.max(0, req - gap);
           }
           // held over the whole width of what is crossed
@@ -323,9 +327,25 @@ export function buildRoadLevels(
           if (t1 - t0 < 1e-9) continue;
           const tm = (t0 + t1) / 2;
           if (!inRings(a.rings, p[0] + (q[0] - p[0]) * tm, p[1] + (q[1] - p[1]) * tm)) continue;
-          const n = Math.max(1, Math.ceil(((t1 - t0) * len) / HOLD_STEP_M));
-          for (let s = 0; s <= n; s++) ask(w.cum[i] + (t0 + ((t1 - t0) * s) / n) * len, WATER_CLEAR_M);
+          const runs = waterRuns.get(a) ?? [];
+          const from = w.cum[i] + t0 * len, to = w.cum[i] + t1 * len;
+          const last = runs.at(-1);
+          if (last && from <= last[1] + 1e-6) last[1] = to;
+          else runs.push([from, to]);
+          waterRuns.set(a, runs);
         }
+      }
+    }
+    for (const runs of waterRuns.values()) for (const [from, to] of runs) {
+      // A waterway and its polygon describe the same crossing. Use the channel's measured level
+      // across the polygon, including at the banks where the road's DEM is higher than the water.
+      const hits = waterHits.filter(({ d }) => d >= from - 1e-6 && d <= to + 1e-6);
+      const n = Math.max(1, Math.ceil((to - from) / HOLD_STEP_M));
+      for (let s = 0; s <= n; s++) {
+        const d = from + ((to - from) * s) / n;
+        const hit = hits.reduce<(typeof hits)[number] | undefined>((best, h) => !best || Math.abs(h.d - d) < Math.abs(best.d - d) ? h : best, undefined);
+        const h = opts.height?.(w.line, d) ?? NaN;
+        ask(d, hit && Number.isFinite(h) ? hit.height + hit.clear - h : WATER_CLEAR_M);
       }
     }
   }
