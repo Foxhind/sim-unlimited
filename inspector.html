@@ -32,6 +32,7 @@
       #right { display: grid; grid-template-rows: 1fr 1fr; min-height: 0; }
       #right .pane { border-top: 1px solid var(--line); }
       canvas { display: block; width: 100%; height: 100%; }
+      #mapMarks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
       .overlay { position: absolute; left: 8px; bottom: 8px; background: rgba(16,19,24,.85); padding: 6px 8px; border: 1px solid var(--line); pointer-events: none; }
       .title { position: absolute; left: 8px; top: 6px; color: var(--dim); pointer-events: none; }
       .tag { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: middle; }
@@ -117,7 +118,14 @@
       <div class="hint">Карта: колесо — масштаб, перетаскивание — сдвиг, Shift+перетаскивание — линия профиля.<br />3D: перетаскивание — поворот, колесо — масштаб.</div>
     </aside>
     <main>
-      <div class="pane"><canvas id="map"></canvas><div class="title">План тайла (единицы решётки)</div><div id="hover" class="overlay"></div></div>
+      <div class="pane">
+        <canvas id="map"></canvas>
+        <svg id="mapMarks" aria-hidden="true" fill="none" stroke-width="2">
+          <polygon id="hoverFace" stroke="white" />
+          <line id="profileLine" stroke="#ff5ad1" stroke-dasharray="6 4" />
+        </svg>
+        <div class="title">План тайла (единицы решётки)</div><div id="hover" class="overlay"></div>
+      </div>
       <div id="right">
         <div class="pane"><canvas id="view3d"></canvas><div class="title">3D</div></div>
         <div class="pane"><canvas id="profile"></canvas><div class="title">Профиль</div></div>

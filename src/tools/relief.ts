@@ -4,7 +4,7 @@
  * level-of-detail boundaries and whole neighbourhoods of tiles can be looked at from above.
  * Levels of detail are chosen from a "simulator camera" (a point and an altitude), as in flight.
  */
-import { FramePacer, inputEvents } from '../engine/frame-pace';
+import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
 import { autumnOf, BASE_LAND, frameLighting, litShare, moonLightOn, paletteAt, seasonOf, seasonShift, snowy, solarHour, sunColour, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
@@ -360,7 +360,6 @@ let hashAt = 0;
 
 /** frames with nothing new to show are not drawn (frame-pace.ts) */
 const pacer = new FramePacer();
-const events = inputEvents();
 
 /**
  * Nothing moves, no tile arrived, nothing was touched: this frame need not be drawn. A tile counts by
@@ -368,12 +367,12 @@ const events = inputEvents();
  * which may never come (an Overpass outage), and the loading itself runs on promises, not frames.
  */
 function stillView(now: number): boolean {
-  if (fly.on && Object.values(fly.keys).some(Boolean)) {
+  if (fly.on && (fly.mouseDX || fly.mouseDY || Object.values(fly.keys).some(Boolean))) {
     pacer.wake();
     return false;
   }
   return pacer.still(now, [
-    `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, events.count, renderer.output,
+    `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,
     JSON.stringify(state), fly.on, fly.latLon.lat, fly.latLon.lon, fly.alt, fly.yaw, fly.pitch,
     JSON.stringify(chunks.stats), JSON.stringify(osm.stats), JSON.stringify(farOsm.stats),
   ].join('|'));
@@ -569,6 +568,7 @@ function initFly(): void {
   window.addEventListener('blur', () => (fly.keys = noKeys()));
   document.addEventListener('pointerlockchange', () => {
     if (!locked()) fly.mouseDX = fly.mouseDY = 0;
+    pacer.wake();
   });
   document.addEventListener('mousemove', (e) => {
     if (!fly.on || !locked()) return;
@@ -944,6 +944,9 @@ function openTileInspector(t: Tile): void {
 }
 
 function init(): void {
+  // Some layer and display controls live outside state. Hover only changes the DOM readout.
+  document.addEventListener('change', () => pacer.wake());
+  document.addEventListener('input', () => pacer.wake());
   initDisplay();
   const sel = $<HTMLSelectElement>('preset');
   sel.innerHTML = '<option value="">— пресеты —</option>' + PRESETS.map((p, k) => `<option value="${k}">${p[0]}</option>`).join('');
@@ -1097,6 +1100,7 @@ function init(): void {
     } else {
       selected = tileAt(ll)?.tile ?? null;
       showTile();
+      pacer.wake();
     }
   });
   canvas.addEventListener('dblclick', (e) => {
@@ -1111,6 +1115,7 @@ function init(): void {
       // the wheel sets the speed, by steps of ×1.25
       const f = fly.speedFactor * 1.25 ** -Math.sign(e.deltaY);
       fly.speedFactor = Math.max(FLY_SPEED_FACTOR_MIN, Math.min(FLY_SPEED_FACTOR_MAX, f));
+      pacer.wake();
       return;
     }
     const [x, y] = at(e);

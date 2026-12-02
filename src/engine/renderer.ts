@@ -44,6 +44,7 @@ export class Renderer {
   private colorFbo: WebGLFramebuffer;
   private colorTex: WebGLTexture;
   private lutTex: WebGLTexture;
+  private uploadedLut?: Uint8Array;
   private triVao: WebGLVertexArrayObject;
 
   /** the world shader's variants (WorldVariant), each a program and its uniforms */
@@ -755,7 +756,6 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  /** `lut`: material ramps, sky, lights and overlay colours (buildLUT); `light`: how RGB face colours are lit (lightUniforms) */
   /** the street lamps' light map (street-light.ts streetLightMap) round a centre at x, z in the world */
   setStreetLight(map: Uint8Array, cx: number, cz: number): void {
     const gl = this.gl;
@@ -769,15 +769,35 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
   }
 
+  /** The exhaust animates entries in place, while a change of lighting supplies a new LUT. */
+  private updateLut(lut: Uint8Array): void {
+    const width = 256;
+    let first = 0, last = lut.length - 1;
+    const previous = this.uploadedLut;
+    if (previous) {
+      while (first <= last && previous[first] === lut[first]) first++;
+      if (first > last) return;
+      while (previous[last] === lut[last]) last--;
+    }
+    const firstPixel = Math.floor(first / 4), lastPixel = Math.floor(last / 4);
+    const y = Math.floor(firstPixel / width), rows = Math.floor(lastPixel / width) - y + 1;
+    // A change within one row (such as the flame) needs only the span of affected texels.
+    const x = rows === 1 ? firstPixel % width : 0;
+    const columns = rows === 1 ? lastPixel - firstPixel + 1 : width;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + LUT_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, columns, rows, gl.RGBA, gl.UNSIGNED_BYTE, lut, (y * width + x) * 4);
+    gl.activeTexture(gl.TEXTURE0);
+    if (previous) previous.set(lut);
+    else this.uploadedLut = lut.slice();
+  }
+
   beginFrame(lut: Uint8Array, light: LightUniforms): void {
     const gl = this.gl;
     this.light = light;
     this.trianglesDrawn = 0;
-    gl.activeTexture(gl.TEXTURE0 + LUT_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, LUT_ENTRIES / 256, gl.RGBA, gl.UNSIGNED_BYTE, lut);
-    gl.activeTexture(gl.TEXTURE0);
-
+    this.updateLut(lut);
     const s = this.msaa ? 2 : 1;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.viewport(0, 0, this.width * s, this.height * s);

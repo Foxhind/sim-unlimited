@@ -48,7 +48,7 @@ let built: Built | null = null;
 let demImg: HTMLCanvasElement | null = null;
 let errImg: HTMLCanvasElement | null = null;
 let profileLine: [[number, number], [number, number]] | null = null;
-let hover: [number, number] | null = null;
+let pointer: [number, number] | null = null; // CSS pixels relative to the map
 /** Landsat: stitched 3×3 mosaic around the imagery tile, its processing, and per-face land palette colours */
 let lsMosaic: RgbaImage | null = null;
 let lsProc: ProcessedLandsat | null = null;
@@ -469,15 +469,6 @@ function drawMap(): void {
       ctx.fill();
     }
   }
-  if (hover) {
-    const r = built.locate(...hover);
-    if (r) {
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      tri(r.tri);
-      ctx.stroke();
-    }
-  }
   const pu = pinUV();
   if (pu) {
     const [x, y] = toScr(...pu);
@@ -506,29 +497,27 @@ function drawMap(): void {
       ctx.stroke();
     }
   }
-  if (profileLine) {
-    ctx.strokeStyle = '#ff5ad1';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.moveTo(...toScr(...profileLine[0]));
-    ctx.lineTo(...toScr(...profileLine[1]));
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
+}
+
+function drawProfileLine(): void {
+  const line = document.querySelector<SVGLineElement>('#profileLine')!;
+  line.style.display = profileLine && built && dem ? '' : 'none';
+  if (!profileLine) return;
+  const [start, end] = profileLine;
+  [line.x1.baseVal.value, line.y1.baseVal.value] = toScr(...start);
+  [line.x2.baseVal.value, line.y2.baseVal.value] = toScr(...end);
 }
 
 function renderHover(): void {
   const el = $('hover');
-  if (!hover || !built || !dem) {
+  const face = document.getElementById('hoverFace')!;
+  const hover = pointer && toLat(...pointer);
+  if (!hover || !built || !dem || hover.some(v => v < 0 || v > grid)) {
+    face.removeAttribute('points');
     el.style.display = 'none';
     return;
   }
   const [u, v] = hover;
-  if (u < 0 || v < 0 || u > grid || v > grid) {
-    el.style.display = 'none';
-    return;
-  }
   el.style.display = '';
   const ll = gridLatLon(tile, u, v, grid);
   const dh = demAt(u, v), lh = latticeAt(u, v);
@@ -537,7 +526,10 @@ function renderHover(): void {
   let tri = '';
   if (r) {
     const t = tin.tris[r.tri];
+    face.setAttribute('points', [t.a, t.b, t.c].map(k => toScr(tin.vx[k], tin.vy[k]).join(',')).join(' '));
     tri = `\nтреугольник #${r.tri}: ${[t.a, t.b, t.c].map((k) => `${k}@${tin.vh[k].toFixed(0)}`).join(' ')}${built.flat[r.tri] ? ' (плоский)' : ''}`;
+  } else {
+    face.removeAttribute('points');
   }
   el.innerHTML = `<pre>u ${u.toFixed(2)}  v ${v.toFixed(2)}   ${ll.lat.toFixed(5)}, ${ll.lon.toFixed(5)}
 DEM ${dh.toFixed(1)}  решётка ${lh.toFixed(1)}  TIN ${r ? r.h.toFixed(1) : '—'}  Δ ${r ? (r.h - Math.max(0, dh)).toFixed(1) : '—'} м${tri}${lsHover(u, v, r?.tri)}</pre>`;
@@ -705,17 +697,22 @@ function drawView3d(): void {
   ctx.fillText(`${items.length} треуг.  ×${exag}`, 8, r.height - 8);
 }
 
-let pending = false;
+const pending = new Set<() => void>();
+function redraw(...views: Array<() => void>): void {
+  if (!pending.size) {
+    requestAnimationFrame(() => {
+      try {
+        for (const draw of pending) draw();
+      } finally {
+        pending.clear();
+      }
+    });
+  }
+  for (const draw of views) pending.add(draw);
+}
+
 function drawAll(): void {
-  if (pending) return;
-  pending = true;
-  requestAnimationFrame(() => {
-    pending = false;
-    drawMap();
-    renderHover();
-    drawProfile();
-    drawView3d();
-  });
+  redraw(drawMap, drawProfileLine, renderHover, drawProfile, drawView3d);
 }
 
 // ---------- loading ----------
@@ -952,7 +949,7 @@ function init(): void {
     applyGameDefaults(true);
     void relattice();
   };
-  $('fill').onchange = drawAll;
+  $('fill').onchange = () => redraw(drawMap, drawView3d);
   $('lsBlur').onchange = processLs;
   // processLs rebuilds the mesh when it follows the colours; switching that off needs one plain rebuild
   $('lsMesh').onchange = () => {
@@ -966,9 +963,9 @@ function init(): void {
   };
   for (const id of ['lsMinArea', 'lsEps', 'lsMaxVerts']) $(id).onchange = processLs;
   $('lsColours').onchange = processLs;
-  $('surf3d').onchange = drawAll;
-  $('exag').oninput = drawAll;
-  document.querySelectorAll('[data-layer]').forEach((el) => el.addEventListener('change', drawAll));
+  $('surf3d').onchange = () => redraw(drawView3d);
+  $('exag').oninput = () => redraw(drawView3d);
+  document.querySelectorAll('[data-layer]').forEach((el) => el.addEventListener('change', () => redraw(drawMap)));
 
   // map: wheel zoom, drag pan, shift-drag profile
   const map = $<HTMLCanvasElement>('map');
@@ -983,7 +980,8 @@ function init(): void {
     view.s *= Math.exp(-e.deltaY * 0.0015);
     view.ox = x - u * view.s;
     view.oy = y - v * view.s;
-    drawAll();
+    pointer = [x, y];
+    redraw(drawMap, drawProfileLine, renderHover);
   }, { passive: false });
   let drag: { mode: 'pan' | 'profile'; x: number; y: number } | null = null;
   map.addEventListener('mousedown', (e) => {
@@ -992,30 +990,33 @@ function init(): void {
     if (drag.mode === 'profile') {
       const p = toLat(x, y);
       profileLine = [p, p];
+      redraw(drawProfileLine, drawProfile);
     }
   });
   window.addEventListener('mouseup', () => (drag = null));
   map.addEventListener('mousemove', (e) => {
     const [x, y] = local(e);
-    hover = toLat(x, y);
+    pointer = [x, y];
     if (drag?.mode === 'pan') {
       view.ox += x - drag.x;
       view.oy += y - drag.y;
       drag.x = x;
       drag.y = y;
+      redraw(drawMap, drawProfileLine);
     } else if (drag?.mode === 'profile' && profileLine) {
       const clamp = (q: number) => Math.max(0, Math.min(grid, q));
-      profileLine = [profileLine[0].map(clamp) as [number, number], hover.map(clamp) as [number, number]];
+      profileLine = [profileLine[0].map(clamp) as [number, number], toLat(x, y).map(clamp) as [number, number]];
+      redraw(drawProfileLine, drawProfile);
     }
-    drawAll();
+    redraw(renderHover);
   });
   map.addEventListener('mouseleave', () => {
-    hover = null;
-    drawAll();
+    pointer = null;
+    redraw(renderHover);
   });
   map.addEventListener('dblclick', () => {
     fitView();
-    drawAll();
+    redraw(drawMap, drawProfileLine, renderHover);
   });
 
   // 3D: drag rotate, wheel zoom
@@ -1028,12 +1029,12 @@ function init(): void {
     cam.yaw += (e.clientX - rot[0]) * 0.008;
     cam.pitch = Math.max(0.05, Math.min(1.55, cam.pitch + (e.clientY - rot[1]) * 0.008));
     rot = [e.clientX, e.clientY];
-    drawAll();
+    redraw(drawView3d);
   });
   v3.addEventListener('wheel', (e) => {
     e.preventDefault();
     cam.zoom *= Math.exp(-e.deltaY * 0.0015);
-    drawAll();
+    redraw(drawView3d);
   }, { passive: false });
 
   new ResizeObserver(() => {
