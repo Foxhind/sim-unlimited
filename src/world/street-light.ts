@@ -102,6 +102,22 @@ export function mapKey(cx: number, cz: number, sets: readonly LampSet[]): string
 }
 
 /**
+ * Keeps a renderer's street light map (renderer.setStreetLight) up to date for a camera and the
+ * lamps round it: made again only when its centre or the lamps have changed. For the game
+ * (main.ts) and the relief inspector alike.
+ */
+export class StreetLightFeed {
+  private key = '';
+  update(camX: number, camZ: number, sets: readonly LampSet[], put: (map: Uint8Array, cx: number, cz: number) => void): void {
+    const [cx, cz] = mapCentre(camX, camZ);
+    const key = mapKey(cx, cz, sets);
+    if (key === this.key) return;
+    this.key = key;
+    put(streetLightMap(cx, cz, sets), cx, cz);
+  }
+}
+
+/**
  * How many times its night colour a face under a lamp is brightened, by channel (WORLD_FS
  * uStreetGain): the lamp's light against the light the night leaves on it (the palette's lightMul ×
  * tint), so the pool is as bright by dusk as in the dead of night while the ground round it dims.

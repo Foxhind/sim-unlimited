@@ -27,7 +27,7 @@ import { buildSkyPoints, limitingMagnitude, PLANETS_OFFSET, planetPoints, skyMat
 import { moonPosition, sunPosition } from './world/sun';
 import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
-import { mapCentre, mapKey, streetGain, streetLightMap } from './world/street-light';
+import { StreetLightFeed, streetGain } from './world/street-light';
 import { CLOUD_RGB, DECK_UNDER_MEAN, cloudLayers, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
@@ -230,8 +230,8 @@ let fogEndM: number = FOG_CLEAR.end;
 let wetHere = 0;
 /** the overcast decks over the camera (clouds.ts underDecks), and what the palette in use was built for */
 let decksHere = { under: 0, light: 1 };
-/** what the street light map in the renderer was made from (street-light.ts mapKey) */
-let streetKey = '';
+/** the street lamps' light map in the renderer, kept up to date by night (street-light.ts) */
+const streetFeed = new StreetLightFeed();
 let decksLit = decksHere;
 /** rain and snow round the camera: its motion, and how far the particles have moved against it, m */
 const camMotion = new CameraMotion();
@@ -1155,15 +1155,7 @@ function frame(now: number): void {
   {
     const g = lightsOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
     renderer.streetGain = g;
-    if (lightsOn) {
-      const sets = osm.lampSets();
-      const [cx, cz] = mapCentre(camPos[0], camPos[2]);
-      const key = mapKey(cx, cz, sets);
-      if (key !== streetKey) {
-        streetKey = key;
-        renderer.setStreetLight(streetLightMap(cx, cz, sets), cx, cz);
-      }
-    }
+    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   }
   // the windows come on over about an hour either side of the lamps (palette.ts windowsOn), by
   // the sun's climb or fall now

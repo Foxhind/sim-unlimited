@@ -7,7 +7,8 @@
 import { FramePacer, inputEvents } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
-import { BASE_LAND, frameLighting, litShare, moonLightOn, paletteAt, seasonOf, snowy, solarHour, sunColour, windowsOn, WINDOWS } from '../engine/palette';
+import { autumnOf, BASE_LAND, frameLighting, litShare, moonLightOn, paletteAt, seasonOf, seasonShift, snowy, solarHour, sunColour, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
+import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
@@ -304,6 +305,11 @@ const sunInstant = (): Date => solarInstant(state, state.centre.lon) ?? new Date
  * and time the sun and the moon as the simulator has them over the view's centre (so the light
  * follows the view), otherwise a sun at the given azimuth and elevation.
  */
+/** how much of a winter of the high latitudes and of an autumn the date is at the view's centre (palette.ts winterOf, autumnOf) */
+let winter = 0;
+let autumn = 0;
+/** the street lamps' light map in the renderer, kept up to date by night (street-light.ts) */
+const streetFeed = new StreetLightFeed();
 function updateLight(): void {
   const key = state.byTime
     ? `t|${state.date}|${state.minutes}|${state.centre.lat.toFixed(2)}|${state.centre.lon.toFixed(2)}`
@@ -312,6 +318,8 @@ function updateLight(): void {
   lightKey = key;
   let morning = false;
   let moonLight = 0;
+  // the seasons go by the date: none with the sun set by hand
+  winter = autumn = 0;
   if (state.byTime) {
     const t = sunInstant();
     const sun = sunPosition(t, state.centre), moon = moonPosition(t, state.centre);
@@ -328,6 +336,8 @@ function updateLight(): void {
     if (sw + mw < 1e-3) vec3.copy(lightDir, sunDir);
     else vec3.normalize(lightDir, vec3.scaleAndAdd(lightDir, vec3.scale(lightDir, sunDir, sw), moonDir, mw));
     renderer.season = seasonOf(t);
+    winter = winterOf(t, state.centre.lat);
+    autumn = autumnOf(t, state.centre.lat);
     hourShare = litShare(solarHour(t, state.centre.lon));
     syncSun();
   } else {
@@ -339,7 +349,7 @@ function updateLight(): void {
     hourShare = WINDOWS.LIT_SHARE;
     sunRateDegH = HAND_SUN_RATE_DEG_H;
   }
-  palette = paletteAt(state.sunEl, CLEAR_SUNNY, morning);
+  palette = paletteAt(state.sunEl, CLEAR_SUNNY, morning, winter);
   ({ lut, light } = frameLighting(palette, state.sunEl, CLEAR_SUNNY, CLOUD, moonLight));
 }
 
@@ -416,7 +426,17 @@ function frame(now: number): void {
   const duskWindows = !night && windowsFade > 0;
   renderer.orthoFar = fly.on ? 0 : 2 * EYE_DISTANCE_M;
   renderer.originLat = chunks.origin.lat;
-  renderer.nightGlow = night;
+  // as in the simulator (main.ts): the faces do not glow by themselves, the street lamps light the
+  // ground and the foot of the houses from a map round the camera; the seasons on the ground's colours
+  renderer.nightGlow = false;
+  renderer.streetGain = night && osmOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
+  if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
+  renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
+  {
+    const shift = seasonShift(autumn, CLEAR_SUNNY);
+    renderer.greenShift = shift.green;
+    renderer.earthShift = shift.earth;
+  }
   // the lit windows' flicker and the water's glitter run on it
   renderer.time = now / 1000;
   // as in the simulator: sun shadows (in free flight only: the renderer casts none in the plan view)
