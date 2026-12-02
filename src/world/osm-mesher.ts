@@ -19,6 +19,7 @@ import { isSeaFace } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import { bridgeDecks, DECK_CLEAR_M, type RoadSurface } from './road-pull';
+import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
@@ -264,6 +265,8 @@ const PORTAL = {
   /** sides of the arch */
   SIDES: 10,
 };
+/** A road portal's lining projects over the start of the approach and disappears under the roof. */
+const ROAD_PORTAL = { CLEARANCE: 0.5, WALL: 0.55, SPRING: 3.6, PROJECTION: 2.4, REVEAL_STEP: 0.25, CUT_REACH: 18 };
 /**
  * a pedestrian underpass's way in: not a tube into a hill but a box over the stairs down, metres
  * (CANOPY_WALL / CANOPY_ROOF its colours)
@@ -297,6 +300,7 @@ const CANOPY_WALL = colour(176, 186, 190);
 const CANOPY_ROOF = colour(84, 104, 122);
 /** the tube's inside and its far cap: the dark of a tunnel seen from outside */
 const TUNNEL_DARK = colour(16, 16, 18);
+const TUNNEL_LINING = colour(77, 75, 71);
 /** the tube's outside when there is no imagery under it */
 const TUNNEL_EARTH = colour(112, 94, 70);
 
@@ -1615,7 +1619,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * that runs on along the tunnel's line, level with the road at the mouth, until the hill buries
    * it. `points` start at the portal and run into the tunnel.
    */
-  const buildPortal = (points: LonLat[], half: number, over: Over[]): void => {
+  const buildPortal = (points: LonLat[], half: number, over: Over[], mouth?: TunnelMouth, pavement = RAMP.ASPHALT): void => {
     const pe = points.map(([lon, lat]) => enu(lon, lat));
     const cum = [0];
     for (let i = 1; i < pe.length; i++) cum.push(cum[i - 1] + Math.hypot(pe[i][0] - pe[i - 1][0], pe[i][1] - pe[i - 1][1]));
@@ -1631,18 +1635,21 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     /** position and sideways unit vector of the tube's cross-section at `s` metres in */
     const frame = (s: number) => {
       const [x, z] = along(s);
-      const [ax, az] = along(s - PORTAL.STEP / 2), [bx, bz] = along(s + PORTAL.STEP / 2);
+      const d = Math.max(0, s);
+      const [ax, az] = along(d - PORTAL.STEP / 2), [bx, bz] = along(d + PORTAL.STEP / 2);
       const tl = Math.hypot(bx - ax, bz - az) || 1;
       const tx = (bx - ax) / tl, tz = (bz - az) / tl;
-      return { x, z, tx, tz, lx: -tz, lz: tx };
+      return { x: x + Math.min(0, s) * tx, z: z + Math.min(0, s) * tz, tx, tz, lx: -tz, lz: tx };
     };
     type Frame = ReturnType<typeof frame>;
 
-    const wi = half + PORTAL.CLEARANCE, risei = Math.min(PORTAL.RISE, wi * 0.6);
-    const wo = wi + PORTAL.WALL, riseo = risei + PORTAL.WALL;
+    const section = mouth ? ROAD_PORTAL : PORTAL;
+    const spring = section.SPRING;
+    const wi = half + section.CLEARANCE, risei = mouth ? TUNNEL_OPENING_M - spring : Math.min(PORTAL.RISE, wi * 0.6);
+    const wo = wi + section.WALL, riseo = risei + section.WALL;
     const [lon0, lat0] = points[0];
-    const floor = Math.max(sampleHeight(lon0, lat0), 0) + LINE_BIAS * biasScale;
-    const crown = floor + PORTAL.SPRING + riseo;
+    const floor = mouth ? Math.max(mouth.floor, 0) : Math.max(sampleHeight(lon0, lat0), 0) + LINE_BIAS * biasScale;
+    const crown = floor + spring + riseo;
     const heightAt = (x: number, z: number): number => {
       const ll = enuToLatLon(center, x, -z, 0);
       return sampleHeight(ll.lon, ll.lat);
@@ -1650,20 +1657,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
     // a road or railway over the tunnel is its cover (an underpass under an embankment the DEM does
     // not have): the tube stops short of it instead of rising over it
-    const reach = Math.min(PORTAL.MAX, total / 2);
+    const reach = Math.min(mouth?.cut ? ROAD_PORTAL.CUT_REACH : PORTAL.MAX, total / 2);
     let length = reach;
     for (const r of over) {
       for (let i = 0; i + 1 < pe.length; i++) {
         const t = crossAt(pe[i], pe[i + 1], r.a, r.b);
-        if (t !== undefined) length = Math.min(length, cum[i] + t * (cum[i + 1] - cum[i]) - r.half - PORTAL.WALL);
+        if (t !== undefined) length = Math.min(length, cum[i] + t * (cum[i + 1] - cum[i]) - r.half - section.WALL);
       }
     }
     /** a way over the tunnel stops the tube short */
     const covered = length < reach;
     // the mouth itself is under that road: the tunnel just goes in beneath it
-    if (length < 2) return;
+    if (length < 2 && !mouth?.cut) return;
+    if (mouth?.cut) length = Math.max(Math.min(2, reach), length);
     // rings every STEP until the hill covers the tube's crown and both its sides
-    const rings: Frame[] = [];
+    const front = mouth ? -ROAD_PORTAL.PROJECTION : 0;
+    const rings: Frame[] = mouth ? [frame(front)] : [];
     let buried = false;
     for (let s = 0; ; s += PORTAL.STEP) {
       const f = frame(Math.min(s, length));
@@ -1673,16 +1682,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     // an underpass under ways on the flat (on an embankment the DEM does not have: the East London
     // line under Thameslink's): no hill takes the tube in, so none stands on open ground before them
-    if (covered && !buried) return;
+    if (covered && !buried && !mouth?.cut) return;
 
     /** cross-section from the left foot up the wall, over the arch and down to the right foot */
     const profile = (w: number, rise: number): P2[] => {
-      const p: P2[] = [[-w, -PORTAL.FOOT], [-w, PORTAL.SPRING]];
+      const p: P2[] = [[-w, -PORTAL.FOOT], [-w, spring]];
       for (let k = 1; k < PORTAL.SIDES; k++) {
         const a = Math.PI * (1 - k / PORTAL.SIDES);
-        p.push([w * Math.cos(a), PORTAL.SPRING + rise * Math.sin(a)]);
+        p.push([w * Math.cos(a), spring + rise * Math.sin(a)]);
       }
-      p.push([w, PORTAL.SPRING], [w, -PORTAL.FOOT]);
+      p.push([w, spring], [w, -PORTAL.FOOT]);
       return p;
     };
     const inner = profile(wi, risei), outer = profile(wo, riseo);
@@ -1697,7 +1706,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     };
     /** the profile's area filled at a ring, facing along `sign` × the tunnel's direction */
     const cap = (prof: P2[], f: Frame, sign: 1 | -1, ramp: number): void => {
-      const c = at(f, [0, PORTAL.SPRING]);
+      const c = at(f, [0, spring]);
       for (let j = 0; j + 1 < prof.length; j++) tri(c, at(f, prof[j]), at(f, prof[j + 1]), [f.tx * sign, 0, f.tz * sign], ramp);
       tri(c, at(f, prof[prof.length - 1]), at(f, prof[0]), [f.tx * sign, 0, f.tz * sign], ramp);
     };
@@ -1705,7 +1714,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const last = rings[rings.length - 1];
     const lastLl = enuToLatLon(center, last.x, -last.z, 0);
     // the hillside the tube runs into, not the road cut at the mouth
-    const earth = groundColourAt(lastLl.lon, lastLl.lat);
+    const earth = mouth?.cut ? snowy(colour(155, 151, 141)) : groundColourAt(lastLl.lon, lastLl.lat);
     for (let i = 0; i + 1 < rings.length; i++) sweep(outer, rings[i], rings[i + 1], 1, earth);
     // the far end, in case the hill leaves it open
     cap(outer, last, 1, earth);
@@ -1715,9 +1724,26 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       quad(at(m, inner[j]), at(m, outer[j]), at(m, outer[j + 1]), at(m, inner[j + 1]), [-m.tx, 0, -m.tz], earth);
     }
     // the opening: a short dark reveal and the dark beyond it (the hill inside the tube stays hidden)
-    const recess = frame(Math.min(1.5, length / 2));
-    sweep(inner, m, recess, -1, TUNNEL_DARK);
+    let recessAt = Math.min(1.5, length / 2);
+    if (mouth) {
+      // Close the visible recess just before the terrain reaches the floor. The shell continues
+      // through the slope behind it, while the road surface and terrain above stay continuous.
+      for (let s = front + ROAD_PORTAL.REVEAL_STEP; s <= recessAt; s += ROAD_PORTAL.REVEAL_STEP) {
+        const f = frame(s);
+        const covered = [-half, -half / 2, 0, half / 2, half].some((u) =>
+          heightAt(f.x + u * f.lx, f.z + u * f.lz) > floor + 0.15);
+        if (!covered) continue;
+        recessAt = s - ROAD_PORTAL.REVEAL_STEP / 2;
+        break;
+      }
+    }
+    const recess = frame(recessAt);
+    sweep(inner, m, recess, -1, mouth ? TUNNEL_LINING : TUNNEL_DARK);
     cap(inner, recess, -1, TUNNEL_DARK);
+    if (mouth && recessAt > 0) {
+      const start = frame(0), roadY = 0.02;
+      quad(at(start, [-half, roadY]), at(recess, [-half, roadY]), at(recess, [half, roadY]), at(start, [half, roadY]), [0, 1, 0], pavement);
+    }
   };
 
   /** every way end of a tunnel that no other tunnel way continues from, inside this tile */
@@ -1757,7 +1783,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const canopy = CANOPY.KINDS.has(l.tags.highway ?? '');
       const mouth = (pts: LonLat[]): void => {
         const c = canopy ? buildCanopy(pts, style.width / 2, over!, siteList) : 'portal';
-        if (c === 'portal') buildPortal(pts, style.width / 2, over!);
+        if (c === 'portal') buildPortal(pts, style.width / 2, over!, opts.roads?.tunnels?.mouths.get(key(pts[0])), style.ramp);
       };
       if (atFirst) mouth(l.points);
       if (atLast) mouth([...l.points].reverse());

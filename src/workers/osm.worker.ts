@@ -305,7 +305,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // and the tombs (tomb-mesher.ts): Lycia's rock-cut fronts, sarcophagi and pillar tombs
     const tombs = buildTombs(tile, data.points, drape);
     // and the walls (wall-mesher.ts) from the whole lines: garden and field walls, retaining walls, town walls
-    const walls = buildWalls(tile, data.lines, drape);
+    const walls = buildWalls(tile, data.lines, drape, roads);
     // and the stadiums' stands (stadium-mesher.ts), along their long sides, on their level pads
     const stadiums = buildStadiums(tile, data.areas, drape);
     // and the dams and weirs (dam-mesher.ts) from the whole lines

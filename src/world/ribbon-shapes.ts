@@ -413,11 +413,19 @@ export interface LineNetwork {
 export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, lat: number) => P2, toLattice: (p: LonLat) => P2, latticePerMetre: number): LineNetwork {
   /** the drawn roads at each OSM node (the whole ways, not this tile's share): at an end or passing through */
   const roadsAtNode = new Map<string, { line: OsmLine; end: boolean; rank: number; prio: number; layer: number; half: number }[]>();
+  const tunnelEnds = new Set<string>();
   const nodeKey = (p: LonLat) => `${p[0]},${p[1]}`;
   for (const line of lines) {
-    if (!line.tags.highway || isTunnel(line.tags)) continue;
+    if (!line.tags.highway) continue;
     const style = classifyLine(line.tags);
     if (!style) continue;
+    if (isTunnel(line.tags)) {
+      if (!style.path && line.points.length >= 2) {
+        tunnelEnds.add(nodeKey(line.points[0]));
+        tunnelEnds.add(nodeKey(line.points[line.points.length - 1]));
+      }
+      continue;
+    }
     const entry = { rank: roadRank(line.tags), prio: roadPriority(line.tags, style.width), layer: roadLayer(line.tags), half: style.width / 2 };
     line.points.forEach((p, i) => {
       const k = nodeKey(p);
@@ -755,6 +763,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
   const roadEnds = (line: OsmLine): RibbonEnds => {
     const own = roadRank(line.tags), layer = roadLayer(line.tags);
     const at = (p: LonLat): { dir?: P2; cap: boolean } => {
+      if (tunnelEnds.has(nodeKey(p))) return { cap: false };
       // of its own layer only: a bridge's foot capped as it was (a mitre onto the ground road there
       // left the water of a canal under a bank road's end: Fethiye)
       const others = (roadsAtNode.get(nodeKey(p)) ?? []).filter((o) => o.line !== line && o.layer === layer);

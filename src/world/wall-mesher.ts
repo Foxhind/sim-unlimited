@@ -3,6 +3,8 @@ import { parseLength } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmLine } from './osm-types';
 import type { HeightSampler } from './terrain-source';
+import type { RoadSurface } from './road-pull';
+import { tunnelWallGrade } from './road-tunnels';
 
 /**
  * Walls (barrier=wall | retaining_wall | city_wall): a garden's or a field's wall following the
@@ -70,13 +72,14 @@ type V3 = [number, number, number];
 type XZ = [number, number];
 
 /** the walls among `lines` (the whole lines, not clipped), the pieces whose middle `tile` holds */
-export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler): WallData {
+export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface): WallData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
   const verts: number[] = [];
   const tops: number[] = [];
   const ramps: number[] = [];
+  const rampGrade = tunnelWallGrade(roads);
   const toXZ = ([lon, lat]: LonLat): XZ => {
     const [e, n] = latLonToEnu(center, lat, lon, 0);
     return [e, -n];
@@ -115,7 +118,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
 
   for (const l of lines) {
     const kind = wallKind(l.tags);
-    if (!kind || l.points.length < 2) continue;
+    if (!kind || l.points.length < 2 || l.tags.location === 'underground' || (l.tags.tunnel && l.tags.tunnel !== 'no')) continue;
     const dry = (l.tags.wall ?? l.tags.material) === 'dry_stone' || stoneFence(l.tags);
     const tagged = parseLength(l.tags.height);
     const H = (kind === 'fence' && tagged !== undefined ? Math.min(WALL.FENCE_MAX_M, tagged) : tagged) ?? (dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]);
@@ -153,6 +156,8 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       // world (x east, z south) to lon/lat offsets: z south is −lat
       const side = (s: number) => Math.max(0, sampleHeight(lon + left[i][0] * P * s * kx, lat - left[i][1] * P * s * ky));
       const high = side(1), low = side(-1);
+      const cut = rampGrade?.(lon, lat, -left[i][1], -left[i][0]);
+      if (cut) return [Math.min(low, ground[i], cut.floor) - WALL.SINK_M, Math.max(cut.rim, high) + WALL.RETAIN_OVER_M];
       return [Math.min(low, ground[i]) - WALL.SINK_M, Math.max(high + WALL.RETAIN_OVER_M, low + H)];
     });
     const corner = (i: number, s: number, y: number): V3 => [pts[i][0] + left[i][0] * s * T / 2, y, pts[i][1] + left[i][1] * s * T / 2];

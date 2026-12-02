@@ -15,6 +15,7 @@ import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
 import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
 import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, isUrbanPath, type NetWay, type RoadNet } from './road-net';
+import { lowerTunnelApproaches } from './road-tunnels';
 import { BED_MARGIN_M, BED_PLAN_TOL_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
 import { buildTerrainTin, type SurfacePlan, type TerrainTin, type TinOptions } from './terrain-tin';
 import { classifyLine, roadLayer, roadPriority, tieBreak } from './way-styles';
@@ -169,7 +170,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
         // the fall from a road to the relief: points on rows along the roads in their bands (not the
         // lattice: that made the bands square), and on the border the lattice nodes the roads pull
         // (the neighbour has the same) and where the outlines and rows cross it
-        points.push(...pull.bandPoints(MAX_BAND_POINTS), ...pull.landingPoints);
+        points.push(...pull.bandPoints(MAX_BAND_POINTS), ...pull.landingPoints, ...pull.portalPoints);
         for (let k = 0; k <= grid; k++) {
           for (const [i, j] of [[k, 0], [k, grid], [0, k], [grid, k]]) if (pull.weight(i, j) > 0) points.push({ x: i, y: j });
         }
@@ -560,7 +561,8 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
   const b = tileBounds(tile);
   const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north);
-  return { net, z, dem, over: bridgeCrossings(net, data.lines), lift, deckGroups };
+  const tunnels = lowerTunnelApproaches(net, z, dem);
+  return { net, z, dem, over: bridgeCrossings(net, data.lines), lift, deckGroups, ...(tunnels ? { tunnels } : {}) };
 }
 
 /**

@@ -65,6 +65,16 @@ describe('buildWalls', () => {
     expect(Math.max(...y)).toBeCloseTo(24 + WALL.RETAIN_OVER_M, 4);
   });
 
+  it('leaves underground walls and fences out of the surface geometry', () => {
+    const points = [at(0, 0), at(20, 0)];
+    const m = buildWalls(TILE, [
+      { tags: { barrier: 'retaining_wall', location: 'underground', layer: '-1' }, points },
+      { tags: { barrier: 'fence', tunnel: 'yes' }, points },
+    ], flat);
+    expect(m.vertices).toHaveLength(0);
+    expect(m.lines).toHaveLength(0);
+  });
+
   it('a town wall crenellated: merlons over its walk', () => {
     const m = buildWalls(TILE, [{ tags: { barrier: 'city_wall' }, points: [at(0, 0), at(40, 0)] }], flat);
     const y = col(m.vertices, 1);

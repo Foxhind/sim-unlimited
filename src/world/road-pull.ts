@@ -19,6 +19,7 @@ import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
 import { isUrbanPath, NET_STEP_M, type NetWay, type RoadNet } from './road-net';
 import { classifyLine, isBridge, isTunnel } from './way-styles';
+import type { TunnelApproaches } from './road-tunnels';
 
 /** the roads of a tile with the height of each network sample: H and the lift */
 export interface RoadSurface {
@@ -36,11 +37,14 @@ export interface RoadSurface {
    * it has one; without it, nowhere
    */
   lift?: ArrayLike<number>;
+  tunnels?: TunnelApproaches;
 }
 
 export interface RoadPull {
   /** Terrain samples across the bank ends of shared bridge decks. */
   landingPoints: Pt[];
+  /** Samples holding up the relief just past a tunnel entrance. */
+  portalPoints: Pt[];
   /** how far the ground at lattice point (x, y) is pulled to the roads: 1 on a bed, 0 beyond every band */
   weight(x: number, y: number): number;
   /**
@@ -164,6 +168,8 @@ const DECK_LOW_MIN_M = 1;
 /** A sidewalk climbing onto a shared road deck stays on its graded approach for small rises. */
 const SHARED_SIDEWALK_LIFT_M = 1.5;
 const LANDING_BLEND_M = 2;
+/** Maximum width of the side slope beyond the road bed at the bottom of a tunnel cut. */
+const CUT_BAND_M = 8;
 
 /**
  * Per way of `net` (its index), where a bridge crosses a mapped way (a road, a path, a railway or
@@ -287,6 +293,7 @@ export function bridgeDecks(tile: Tile, grid: number, roads: RoadSurface, enu: (
 
 export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, covered = false): RoadPull {
   const { net } = roads;
+  const tunnelDrop = roads.tunnels?.drop;
   /** the ways: the network's, and after them the low stretches of its bridges (covered: liftDecks) */
   // (without the covers no deck is told from a low stretch: a footbridge's approach is a way on the ground, pulling it)
   const ways: NetWay[] = covered ? [...net.ways] : net.ways.map((w) => (w.approach ? { ...w, bridge: false } : w));
@@ -309,6 +316,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const w = roadWindow(latOf(y));
     return w < MIN_WINDOW_M ? 0 : w / ROAD_WINDOW_M;
   };
+  // Near a portal the road is in a cut. Keep its side slope off the adjacent surface streets.
+  const bandAt = (band: number, drop: number): number => band + (Math.min(band, CUT_BAND_M) - band) * Math.min(1, drop / 2);
 
   // the stretches that pull: not bridges or tunnels, both ends with a height
   const segs: Seg[] = [];
@@ -541,7 +550,9 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         else topRoad = Math.max(topRoad, way.prio);
         continue;
       }
-      const u = smoothStep(1 - (d - way.half) / (way.band * scale)) * reach;
+      const band = tunnelDrop && s.j < tunnelDrop.length
+        ? bandAt(way.band, tunnelDrop[s.i] + (tunnelDrop[s.j] - tunnelDrop[s.i]) * Math.max(0, Math.min(1, pRaw))) : way.band;
+      const u = smoothStep(1 - (d - way.half) / (band * scale)) * reach;
       if (u <= 0) continue;
       // u / (1 − u) grows without bound towards a bed; capped where u rounds to 1
       const c = (u / Math.max(1e-12, 1 - u)) * alongWeight(pOver, m);
@@ -665,6 +676,31 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
   }
   const borderPoints: Pt[] = [];
+  const portalPoints: Pt[] = [];
+  const mouths = roads.tunnels?.mouths;
+  if (covered && tunnelDrop && mouths?.size) for (const w of net.ways) {
+    if (!w.tunnel || w.count < 2) continue;
+    const first = w.first, last = first + w.count - 1;
+    for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
+      const { lon, lat } = net.samples[end];
+      if (!mouths.get(`${lon},${lat}`)?.cut) continue;
+      const x = sx[end], y = sy[end], dx = sx[inside] - x, dy = sy[inside] - y;
+      const m = mpc(y), scale = Math.hypot(dx, dy) * m;
+      const tx = dx / scale, ty = dy / scale, half = w.half + CUT_BAND_M;
+      // A row on the last piece of the approach and two over the buried side keep the cut
+      // from interpolating into the undisturbed terrain through long triangulation edges.
+      for (const d of [-0.15, 1, 6]) {
+        const row: Pt[] = [], count = Math.ceil(half / 2) * 2;
+        for (let i = 0; i <= count; i++) {
+          const s = half * (2 * i / count - 1);
+          const p = { x: x + d * tx - s * ty, y: y + d * ty + s * tx };
+          if (p.x > 0 && p.x < grid && p.y > 0 && p.y < grid) portalPoints.push(p);
+          row.push(p);
+        }
+        crossBorder(row);
+      }
+    }
+  }
   /** each sample's latitude and the band scale there */
   const latAt = Float64Array.from(sy, (y) => latOf(y));
   const scaleAt = Float64Array.from(latAt, (lat) => {
@@ -701,7 +737,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return false;
   };
-  return { weight, height, surface, beds, banks, borderPoints, bandPoints, landingPoints, ways, decks, bank };
+  return { weight, height, surface, beds, banks, borderPoints, bandPoints, landingPoints, portalPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {
@@ -1187,7 +1223,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
             // the band's rows along it (only where its band reaches the tile)
             if (!reachesTile(run, way.half + BED_MARGIN_M + way.band)) continue;
             for (const f of BAND_ROWS) {
-              const row = offsetRun(run, (k) => way.half + BED_MARGIN_M + way.band * scaleAt[k] * f, side, normals);
+              const row = offsetRun(run, (k) => way.half + BED_MARGIN_M + bandAt(way.band, tunnelDrop?.[k] ?? 0) * scaleAt[k] * f, side, normals);
               crossBorder(row);
               for (const p of row) if (p.x > 0 && p.x < grid && p.y > 0 && p.y < grid) rowPoints.push(p);
             }

@@ -12,6 +12,7 @@ import { tinToWorld } from '../src/world/terrain-mesher';
 import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
+import { TUNNEL_OPENING_M } from '../src/world/road-tunnels';
 import {
   areaOf, bordersOf, fnv, GRID as COVER_GRID, lattice, osmMeshOf, polygon, road as coverRoad, TILE as COVER_TILE, townFixture, vertexOfFace,
 } from './roads-helpers';
@@ -437,6 +438,27 @@ describe('tunnels', () => {
       if (Math.abs(m.roads.vertices[i * 6 + 3]) > 0.5) { expect(m.roads.vertices[i * 6 + 3]).toBeLessThan(0); facing++; }
     }
     expect(facing).toBeGreaterThan(0);
+  });
+
+  it('lines an excavated entrance with an arch that recedes into the covered ground', () => {
+    const approach = coverRoad({ highway: 'primary' }, [[4, 32], [28, 32]]);
+    const tunnel = coverRoad({ ...approach.tags, tunnel: 'yes', layer: '-1' }, [[28, 32], [44, 32]]);
+    const { opts, cover } = osmMeshOf(data([approach, tunnel]), flat);
+    const mouth = opts.roads!.tunnels!.mouths.get(approach.points[1].join(','))!;
+    const [lon, lat] = approach.points[1];
+    const [x] = latLonToEnu(tileCenter(COVER_TILE), lat, lon, 0);
+    const { roads } = buildOsmMesh({ ...opts, cover });
+    const pointsWith = (ramp: number) => Array.from(roads.ramps).flatMap((r, i) =>
+      r === ramp ? [[roads.vertices[i * 6], roads.vertices[i * 6 + 1]]] : []);
+    const shell = pointsWith(snowy(colour(155, 151, 141)));
+    const lining = pointsWith(colour(77, 75, 71));
+    const dark = pointsWith(DARK).filter(([px]) => Math.abs(px - x) < 20);
+    expect(mouth.cut).toBe(true);
+    expect(Math.max(...shell.map(([px]) => px))).toBeGreaterThan(x + 4);
+    expect(Math.max(...lining.map(([, h]) => h))).toBeCloseTo(mouth.floor + TUNNEL_OPENING_M, 3);
+    expect(Math.min(...dark.map(([px]) => px))).toBeGreaterThan(Math.min(...lining.map(([px]) => px)) + 0.5);
+    expect(Math.max(...dark.map(([px]) => px))).toBeLessThan(x + 2);
+    expect(opts.sampleHeight(...tunnel.points[1])).toBeCloseTo(100, 3);
   });
 
   it('a tunnel split into two ways keeps two portals, none at the joint', () => {

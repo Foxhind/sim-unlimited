@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest';
 import { buildRoadNet, type RoadNet } from '../src/world/road-net';
 import { BANK_M, BED_MARGIN_M, buildRoadPull, ROAD_BED_REACH_M, ROAD_EDGE_M } from '../src/world/road-pull';
-import { GRID, M, road, TILE } from './roads-helpers';
+import { roadSurfaceOf } from '../src/world/surface-tin';
+import { buildGroundCover } from '../src/world/ground-cover';
+import { roadWindow, solveRoadHeights } from '../src/world/road-heights';
+import { tileCenter } from '../src/world/geodesy';
+import { demOf, GRID, M, road, TILE } from './roads-helpers';
 
 const flatAt = (h: number) => (net: RoadNet) => ({ net, z: new Float64Array(net.samples.length).fill(h) });
 it('is the road’s height on its bed and the base beyond its band', () => {
@@ -39,6 +43,44 @@ it('does not pull to a bridge or a tunnel, nor to a road without a height', () =
   expect(pull.weight(32, 32)).toBe(0);
   expect(pull.weight(32, 50)).toBe(0);
   expect(pull.beds.length).toBe(0);
+});
+it('cuts the approach to a vehicle tunnel, leaving the road over it at ground level', () => {
+  const approach = road({ highway: 'primary' }, [[4, 32], [28, 32]]);
+  const tunnel = road({ highway: 'primary', tunnel: 'yes', layer: '-1' }, [[28, 32], [44, 32]]);
+  const over = road({ highway: 'secondary' }, [[36, 16], [36, 49]]);
+  const side = road({ highway: 'residential' }, [[28, 32], [28, 16]]);
+  const lines = [approach, tunnel, over, side];
+  const net = buildRoadNet(lines);
+  const surface = roadSurfaceOf(TILE, { lines, areas: [] }, net, new Float64Array(net.samples.length).fill(100));
+  const pull = buildRoadPull(TILE, GRID, surface);
+  const mouth = surface.tunnels?.mouths.get(approach.points[1].join(','));
+  expect(mouth?.floor).toBeCloseTo(93.8, 6);
+  expect(mouth?.cut).toBe(true);
+  const near = pull.height(28 - 12 * M, 32, 100);
+  const far = pull.height(28 - 70 * M, 32, 100);
+  expect(near).toBeGreaterThan(mouth!.floor);
+  expect(far).toBeGreaterThan(near);
+  expect(far).toBeLessThan(100);
+  expect(pull.height(36, 32, 100)).toBeCloseTo(100, 6);
+  expect(pull.height(28, 31, 100)).toBeCloseTo(100, 6);
+  expect(pull.height(20, 32, 100)).toBeCloseTo(100, 6);
+  const cover = buildGroundCover(TILE, GRID, { lines, areas: [], points: [] }, surface);
+  expect(cover.shapes[cover.locate(28 - 2 * M, 32)]?.kind).toBe('carriageway');
+  expect(cover.shapes[cover.locate(28 + 7 * M, 32)]?.kind).toBeUndefined();
+});
+it('keeps the original road grade where the mountain supplies cover further into the tunnel', () => {
+  const approach = road({ highway: 'primary' }, [[4, 32], [28, 32]]);
+  const tunnel = road({ highway: 'primary', tunnel: 'yes', layer: '-1' }, [[28, 32], [44, 32]]);
+  const lines = [approach, tunnel], net = buildRoadNet(lines);
+  const relief = (x: number) => 100 + Math.max(0, x - 28 / M) * 0.22;
+  const dem = demOf(net, relief);
+  const original = solveRoadHeights(net, dem, roadWindow(tileCenter(TILE).lat));
+  const surface = roadSurfaceOf(TILE, { lines, areas: [] }, net, dem);
+  const mouth = surface.tunnels?.mouths.get(approach.points[1].join(','));
+  expect(mouth?.cut).toBe(false);
+  expect(surface.tunnels?.drop).toBeUndefined();
+  expect(surface.z).toEqual(original);
+  expect(mouth?.floor).toBeCloseTo(100, 6);
 });
 it('outlines each bed within 0.2 m of the road’s height along it', () => {
   const net = buildRoadNet([road({ highway: 'secondary' }, [[4, 30], [20, 34], [44, 28], [60, 33]])]);
