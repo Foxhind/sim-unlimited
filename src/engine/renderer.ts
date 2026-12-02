@@ -7,6 +7,7 @@ import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { STREET_LIGHT } from '../world/street-light';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
@@ -118,6 +119,19 @@ export class Renderer {
    */
   greenShift: ArrayLike<number> = [0, 0, 0];
   earthShift: ArrayLike<number> = [0, 0, 0];
+  /** the season on the roads' ramps (palette.ts WINTER_ROAD × winterOf), and whether drawWorld draws roads next */
+  roadShift: ArrayLike<number> = [0, 0, 0];
+  roads = false;
+  /**
+   * the street lamps' light (street-light.ts): how many times its night colour a face under a lamp
+   * is brightened, by channel (streetGain; 0 by day), and how far up what drawWorld draws next it
+   * reaches, metres (the houses: STREET_LIGHT.TOP_M; 0: not lit). The terrain and the OSM areas
+   * (speckle) are lit whatever this says.
+   */
+  streetGain: ArrayLike<number> = [0, 0, 0];
+  streetTopM = 0;
+  private streetTex!: WebGLTexture;
+  private streetAt = [0, 0, 0];
   /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
   deckSun = 0;
   /** what drawWorld draws next is a cloud deck over the camera: the sun shows through its underside */
@@ -274,7 +288,7 @@ export class Renderer {
     gl.bindVertexArray(null);
 
     const worldNames = [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -285,7 +299,7 @@ export class Renderer {
     // trees have none of the surface effects
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.treeU = uniformMap(gl, this.treeProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
@@ -347,6 +361,21 @@ export class Renderer {
     ] as [WebGLProgram, Uniforms][]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uLut, LUT_UNIT);
+    }
+
+    // the street lamps' light map on its own unit too (street-light.ts; setStreetLight fills it)
+    this.streetTex = must(gl.createTexture(), 'street light map');
+    gl.activeTexture(gl.TEXTURE0 + STREET_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, this.streetTex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }]) {
+      gl.useProgram(prog);
+      gl.uniform1i(u.uStreetMap, STREET_UNIT);
     }
 
     // sun shadows: a float depth map, compared in hardware (sampler2DShadow), on its own unit
@@ -727,6 +756,19 @@ export class Renderer {
   }
 
   /** `lut`: material ramps, sky, lights and overlay colours (buildLUT); `light`: how RGB face colours are lit (lightUniforms) */
+  /** the street lamps' light map (street-light.ts streetLightMap) round a centre at x, z in the world */
+  setStreetLight(map: Uint8Array, cx: number, cz: number): void {
+    const gl = this.gl;
+    const side = STREET_LIGHT.SIZE * STREET_LIGHT.CELL_M;
+    this.streetAt = [cx - side / 2, cz - side / 2, 1 / side];
+    gl.activeTexture(gl.TEXTURE0 + STREET_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, this.streetTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE, gl.RG, gl.UNSIGNED_BYTE, map);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   beginFrame(lut: Uint8Array, light: LightUniforms): void {
     const gl = this.gl;
     this.light = light;
@@ -874,6 +916,14 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
+    {
+      // the street lamps light the ground all over, a house up to streetTopM, nothing else
+      const top = this.speckle ? GROUND_TOP : this.streetTopM;
+      const g = this.streetGain;
+      const lit = top > 0 && g[0] + g[1] + g[2] > 0;
+      gl.uniform4f(u.uStreetGain, lit ? g[0] : 0, lit ? g[1] : 0, lit ? g[2] : 0, lit ? top : 0);
+      gl.uniform3f(u.uStreet, this.streetAt[0], this.streetAt[1], this.streetAt[2]);
+    }
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
     this.setRim(u, this.selfLit ? 0 : this.rimWeight);
@@ -1138,6 +1188,7 @@ export class Renderer {
     const zero = NO_SHIFT;
     this.gl.uniform3fv(u.uGreenShift, ground ? (this.greenShift as number[]) : zero);
     this.gl.uniform3fv(u.uEarthShift, ground ? (this.earthShift as number[]) : zero);
+    this.gl.uniform3fv(u.uRampShift, this.roads && !ground ? (this.roadShift as number[]) : zero);
     this.gl.uniform1f(u.uCloudSun, cloudSun);
     this.gl.uniform3fv(u.uLight, this.light.levels);
     this.gl.uniform3fv(u.uHaze, this.light.haze);
@@ -1232,13 +1283,17 @@ interface ClipControl {
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
-const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uCloudSun'];
+const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const NO_SHIFT = [0, 0, 0];
 
 /** texture unit the LUT stays bound to */
 const LUT_UNIT = 5;
 /** texture unit the shadow map stays bound to */
 const SHADOW_UNIT = 6;
+/** texture unit the street lamps' light map stays bound to */
+const STREET_UNIT = 7;
+/** the street light's reach up the ground's own faces (WORLD_FS uStreetGain.w): all of them, and by this the shader knows the ground from a wall */
+const GROUND_TOP = 1e9;
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
 const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
 /** shadow map texels a side */

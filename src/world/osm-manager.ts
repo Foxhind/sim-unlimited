@@ -1,5 +1,6 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
+import { STREET_LIGHT, type LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex } from '../engine/palette';
 import { RequestQueue, RetryableError, tileWorkerCount } from '../engine/queue';
 import { osmSourceMode } from './osm-source';
@@ -82,6 +83,8 @@ interface OsmChunk {
   pitchLines?: PropSet;
   /** night: lamp heads near, and far the street-lit roads' dotted line */
   lamps?: PropSet;
+  /** the same points kept for the street light map (street-light.ts): x, y, z, value a lamp, tile frame */
+  lampData?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
   /** buildings, and their far stand-in dots */
@@ -267,6 +270,13 @@ export function propLines(inst: Float32Array): ArrayBuffer {
 export class OsmManager {
   readonly chunks = new Map<string, OsmChunk>();
   renderList: OsmChunk[] = [];
+
+  /** the lamps of the tiles shown, for the street light map (street-light.ts) */
+  lampSets(): LampSet[] {
+    const out: LampSet[] = [];
+    for (const c of this.shownList) if (c.lampData) out.push({ offset: c.offset, lamps: c.lampData });
+    return out;
+  }
   /** every tile shown this frame, in view or not: the shadow casters */
   private shownList: OsmChunk[] = [];
   /** fired once per tile when its mesh first becomes ready (Q40 rebuild trigger) */
@@ -654,6 +664,7 @@ export class OsmManager {
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
     chunk.lamps = this.points(chunk, data.lamps);
+    chunk.lampData = data.lamps.byteLength > 0 ? new Float32Array(data.lamps.slice(0)) : undefined;
     if (data.lamps.byteLength > 0) {
       const lenses = lampLenses(new Float32Array(data.trees), new Float32Array(data.lamps));
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
@@ -723,6 +734,7 @@ export class OsmManager {
     chunk.signData = chunk.signs = chunk.signCam = undefined;
     chunk.rmesh = chunk.wmesh = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
+    chunk.lampData = undefined;
   }
 
   /** a structure kind is drawn */
@@ -815,7 +827,11 @@ export class OsmManager {
       const dz = camPos[2] - c.centerEnu[2];
       const slant = slantTo(c, camPos);
       if (slant < detail.houseRadiusM) {
-        if (c.rmesh && L.roads) renderer.drawWorld(c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+        if (c.rmesh && L.roads) {
+          renderer.roads = true; // the season on their ramps (renderer.roadShift)
+          renderer.drawWorld(c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          renderer.roads = false;
+        }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them
         if (c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', false, PITCH_LINE_PULL);
         const houses = this.houseParts(c, slant - c.radius * 0.71 < detail.buildingDetailM);
@@ -824,7 +840,9 @@ export class OsmManager {
           renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
           renderer.rimWeight = houseRim;
           renderer.outlined = true;
+          renderer.streetTopM = STREET_LIGHT.TOP_M; // the street lamps light the foot of a house
           for (const h of houses) renderer.drawWorld(h, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          renderer.streetTopM = 0;
           renderer.outlined = false;
           renderer.rimWeight = 0;
           renderer.windows = 'off';

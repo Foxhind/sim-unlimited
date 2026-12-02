@@ -6,7 +6,7 @@ import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
-import { autumnOf, cloudSun, seasonShift, BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
+import { autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
@@ -27,6 +27,7 @@ import { buildSkyPoints, limitingMagnitude, PLANETS_OFFSET, planetPoints, skyMat
 import { moonPosition, sunPosition } from './world/sun';
 import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
+import { mapCentre, mapKey, streetGain, streetLightMap } from './world/street-light';
 import { CLOUD_RGB, DECK_UNDER_MEAN, cloudLayers, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
@@ -229,6 +230,8 @@ let fogEndM: number = FOG_CLEAR.end;
 let wetHere = 0;
 /** the overcast decks over the camera (clouds.ts underDecks), and what the palette in use was built for */
 let decksHere = { under: 0, light: 1 };
+/** what the street light map in the renderer was made from (street-light.ts mapKey) */
+let streetKey = '';
 let decksLit = decksHere;
 /** rain and snow round the camera: its motion, and how far the particles have moved against it, m */
 const camMotion = new CameraMotion();
@@ -269,7 +272,7 @@ const sunRising = (): boolean => sunPosition(new Date(simTime.getTime() + 60000)
 const sunnyNow = () => sunniness(cloudsOverride ?? weatherInForce()?.cloudPct);
 /** day palette for the sun now and the weather in force: sunnier the clearer the sky, cool colours in the morning */
 const dayPalette = (): PaletteParams => {
-  const p = paletteAt(sun.elevationDeg, sunnyNow(), sunRising());
+  const p = paletteAt(sun.elevationDeg, sunnyNow(), sunRising(), winterOf(simTime, sunLoc.lat));
   // rain, snow and above all a thunderstorm darken the day under the clouds
   const w = weatherInForce();
   const g = w ? gloom(w) * wetHere : 0;
@@ -1145,7 +1148,23 @@ function frame(now: number): void {
   applyFlameColors(frameLut, now / 1000);
   renderer.beginFrame(flashing ? flashLut : frameLut, flashing ? FLASH_LIGHT : frameLight);
   const lightsOn = sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG;
-  renderer.nightGlow = lightsOn;
+  // the faces' own night glow (night-glow.ts: every face of a built-up place lit alike, the houses
+  // washed out) is off: the ground and the foot of the houses have the light the street lamps throw
+  // on them (street-light.ts), from a map round the camera
+  renderer.nightGlow = false;
+  {
+    const g = lightsOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
+    renderer.streetGain = g;
+    if (lightsOn) {
+      const sets = osm.lampSets();
+      const [cx, cz] = mapCentre(camPos[0], camPos[2]);
+      const key = mapKey(cx, cz, sets);
+      if (key !== streetKey) {
+        streetKey = key;
+        renderer.setStreetLight(streetLightMap(cx, cz, sets), cx, cz);
+      }
+    }
+  }
   // the windows come on over about an hour either side of the lamps (palette.ts windowsOn), by
   // the sun's climb or fall now
   const sunRateDegH = (sunPosition(new Date(simTime.getTime() + 60000), sunLoc).elevationDeg - sun.elevationDeg) * 60;
@@ -1169,6 +1188,8 @@ function frame(now: number): void {
     renderer.greenShift = shift.green;
     renderer.earthShift = shift.earth;
     renderer.deckSun = cloudSun(sunDir[1]);
+    const winter = winterOf(simTime, camLatLon.lat);
+    renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
   }
   renderer.rim = flashing ? NO_RIM : rimFrame(rim, palette, sunColour(sun.elevationDeg), sun.elevationDeg);
   profiler.stage('небо');

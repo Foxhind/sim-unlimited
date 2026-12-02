@@ -71,6 +71,17 @@ const PRESETS: Preset[] = [
     query: 'clouds=85,1700&temp=15',
     view: { sunEl: 20, camYaw: 5, camPitch: 3, camDist: 15, pitch: 0, roll: 0, hdg: 0 },
   },
+  {
+    // a winter dusk over snow from an upper floor, west over the frozen pond to the hotel towers,
+    // the lamps and windows on: the reference for the blue hour (a photograph of 6 Jan, 16:48 local,
+    // the sun 4° under the horizon)
+    id: 'izmailovo',
+    name: 'Измайлово с верхнего этажа, зимние сумерки',
+    at: { lat: 55.79427, lon: 37.77051 },
+    alt: 200,
+    query: 'clouds=15&temp=-8',
+    view: { sunEl: -4, camYaw: -40, camPitch: 8, camDist: 15, pitch: 0, roll: 0, hdg: 0 },
+  },
 ];
 
 const STORE_RIM = 'rimLab.rim';

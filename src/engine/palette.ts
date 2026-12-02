@@ -87,6 +87,26 @@ export function autumnOf(date: Date, latDeg: number): number {
   return season * zone;
 }
 
+/** winter by the season factor toward the pole (seasonOf × the hemisphere's sign) and by latitude, deg: none up to the first, in full from the second */
+const WINTER = { SEASON: [0.3, 0.7], LAT_DEG: [40, 50] } as const;
+
+/**
+ * How much of a winter of the high latitudes a moment is at a latitude, 0..1: the cold months
+ * (December to February in the north) from some 50° on, fading out toward 40° and toward spring
+ * and autumn. There the sun sets at a shallow angle into cold clear air, and the dusk is the blue
+ * hour (WINTER_DUSK) rather than the violet and pink of a warm evening.
+ */
+export function winterOf(date: Date, latDeg: number): number {
+  const step = (v: number, [a, b]: readonly [number, number]) => Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return step(seasonOf(date) * (latDeg < 0 ? -1 : 1), WINTER.SEASON) * step(Math.abs(latDeg), WINTER.LAT_DEG);
+}
+
+/**
+ * The roads of a winter in the high latitudes (winterOf 1): cleared and wet among the snow, near
+ * black beside it — the share their ramps' colours move by (SEASON_GLSL uRampShift; 0: as they are)
+ */
+export const WINTER_ROAD: RGB = [-0.5, -0.5, -0.46];
+
 /**
  * The ground under the cloud of an autumn day, matched to a photograph of Fethiye from a hill
  * (1 Dec, 11:18, broken overcast, after rain): how far the ground's own colours move, as a share of
@@ -370,6 +390,30 @@ const DAWN: PaletteParams = {
   tint: [0.82, 0.92, 1.06],
   saturation: 1.1,
 };
+/**
+ * The dusk of a winter in the high latitudes (winterOf 1), the blue hour over snow, matched to a
+ * photograph of Moscow from an upper floor (6 Jan, 16:48, the sun 5° under the horizon, a clear
+ * sky): a blue zenith, a pale blue half-way down, near white above the horizon and cream where the
+ * sun went; the light left is the sky's, strong and blue, so the snow is the brightest thing on the
+ * ground and as blue as the sky over it. The haze is a dusky blue, darker than the sky over the
+ * horizon, as DUSK's is.
+ */
+const WINTER_DUSK: PaletteParams = {
+  zenith: [44, 110, 200],
+  skyMid: [110, 180, 235],
+  skyLow: [214, 226, 236],
+  sunGlow: [255, 228, 180],
+  horizon: [120, 140, 180],
+  glow: 0.5,
+  waterSky: 0.75,
+  aureole: 0,
+  lightMul: 0.95,
+  tint: [0.62, 0.86, 1.22],
+  saturation: 1.05,
+};
+/** how the winter's dusk holds on under the horizon: the share of the dusk left is raised to this (1: as any dusk) */
+const WINTER_DUSK_HOLD = 0.5;
+
 /** daylight under a cloudy sky: the plain, even light; a faint bright patch round the sun */
 const DAY: PaletteParams = {
   ...plainSky([32, 72, 192], [168, 200, 232]),
@@ -550,12 +594,18 @@ const HAZE_EXP = 0.5;
  * sunniness) moves the day keyframe from the plain cloudy daylight to SUNNY_DAY; it fades in with
  * the sun through dusk like the rest of the day, so nights and sunsets keep their look.
  * `morning` (the sun rising): the low-sun keyframe is the cool DAWN instead of the violet DUSK.
+ * `winter` (0..1, winterOf): the evening's low-sun keyframe moves to the blue hour of a winter in
+ * the high latitudes (WINTER_DUSK), which also holds on longer under the horizon.
  */
-export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false): PaletteParams {
+export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, winter = 0): PaletteParams {
   const day = sunny > 0 ? lerpParams(DAY, SUNNY_DAY, Math.min(1, sunny)) : DAY;
-  const low = morning ? DAWN : DUSK;
+  const w = morning ? 0 : Math.max(0, Math.min(1, winter));
+  const low = morning ? DAWN : w > 0 ? lerpParams(DUSK, WINTER_DUSK, w) : DUSK;
   if (sunElevationDeg <= -8) return NIGHT;
-  if (sunElevationDeg < 0) return lerpParams(NIGHT, low, (sunElevationDeg + 8) / 8);
+  if (sunElevationDeg < 0) {
+    const k = (sunElevationDeg + 8) / 8;
+    return lerpParams(NIGHT, low, w > 0 ? lerp(k, k ** WINTER_DUSK_HOLD, w) : k);
+  }
   // the low-sun colours hold while the sun is low and give way to the day faster as it climbs
   if (sunElevationDeg < DUSK_DAY_DEG) {
     const k = sunElevationDeg / DUSK_DAY_DEG;

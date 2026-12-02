@@ -6,6 +6,7 @@
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
+import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 
@@ -56,6 +57,9 @@ const GLOW_RINGS = 4;
 const ANTISUN_DAY = 0.12;
 const ANTISUN_DUSK = 1.0;
 const ANTISUN_STEPS = 4;
+/** the far side stays dark through the dusk: in full down to the sun this far under the horizon (the sine), gone by the night (-8°) */
+const ANTISUN_FULL = 0.08;
+const ANTISUN_END = 0.14;
 const ANTISUN_TINT = 'vec3(0.42, 0.48, 0.72)';
 
 /**
@@ -171,6 +175,8 @@ vec3 vivid(vec3 c) {
 // not the ground or what grows on it): what is green by uGreenShift, the rest by uEarthShift
 uniform vec3 uGreenShift;
 uniform vec3 uEarthShift;
+// and on the material ramps of what is drawn (the roads of a winter: palette.ts WINTER_ROAD; 0: as they are)
+uniform vec3 uRampShift;
 vec3 seasonal(vec3 c) {
   float green = clamp(6.0 * (c.g - max(c.r, c.b)) / max(c.g, 1e-3), 0.0, 1.0);
   return c * (1.0 + mix(uEarthShift, uGreenShift, green));
@@ -277,8 +283,8 @@ vec3 skyAt(vec3 dir, vec3 sun) {
   // low down (the zenith stays as it is), strongest at dusk, in steps like the bands.
   vec2 dh = dir.xz, sh = sun.xz;
   if (dot(dh, dh) > 1e-8 && dot(sh, sh) > 1e-8) {
-    float away = smoothstep(0.2, 1.0, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
-    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + 0.1) / 0.1, 0.0, 1.0);
+    float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
+    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + ${ANTISUN_END.toFixed(2)}) / ${(ANTISUN_END - ANTISUN_FULL).toFixed(2)}, 0.0, 1.0);
     float d = away * pow(1.0 - t, 0.8);
     d = floor(d * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
@@ -312,8 +318,8 @@ vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
   }
   vec2 sh = sun.xz;
   if (dot(sh, sh) > 1e-8) {
-    float away = smoothstep(0.2, 1.0, 0.5 - 0.5 * dot(dh, normalize(sh)));
-    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + 0.1) / 0.1, 0.0, 1.0);
+    float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(dh, normalize(sh)));
+    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + ${ANTISUN_END.toFixed(2)}) / ${(ANTISUN_END - ANTISUN_FULL).toFixed(2)}, 0.0, 1.0);
     float d = floor(away * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
@@ -399,12 +405,12 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   vec3 rgb = rgbOf(packedRamp);
   if (lvl > 0u) litA = max(litA, ${GLOW_STEP_BASE}.0 + float(lvl));
   uint sa = uint(clamp(litA + 0.5, 0.0, 11.0));
-  vec3 la = ramped ? lutColor(ramp + sa) : shadeRgb(rgb, sa, lvl);
+  vec3 la = ramped ? lutColor(ramp + sa) * (1.0 + uRampShift) : shadeRgb(rgb, sa, lvl);
   a = min(mix(la, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintA, vec3(1.0), f)), 1.0);
   if (!both) { b = a; return; }
   if (lvl > 0u) litB = max(litB, ${GLOW_STEP_BASE}.0 + float(lvl));
   uint sb = uint(clamp(litB + 0.5, 0.0, 11.0));
-  vec3 lb = ramped ? lutColor(ramp + sb) : shadeRgb(rgb, sb, lvl);
+  vec3 lb = ramped ? lutColor(ramp + sb) * (1.0 + uRampShift) : shadeRgb(rgb, sb, lvl);
   b = min(mix(lb, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintB, vec3(1.0), f)), 1.0);
 }`;
 
@@ -1588,6 +1594,13 @@ uniform vec3 uMoon;
 uniform vec4 uDirect;
 uniform sampler2D uLut;
 vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u)), 0).rgb; }
+// the street lamps' light on the ground round the camera (street-light.ts): the map, where it lies
+// (xy its corner in the world's x and z, z 1 / its side in metres), and how it lights what is drawn
+// (rgb: times the face's own colour under a lamp, by channel; w: the height it reaches up a wall,
+// metres; all 0: none — the day, and what the lamps do not light)
+uniform sampler2D uStreetMap;
+uniform vec3 uStreet;
+uniform vec4 uStreetGain;
 out vec4 oColor;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${CLOUD_SUN_GLSL}
 void main() {
@@ -1598,6 +1611,19 @@ void main() {
   if (vCloudSun > 0.0) c = mix(c, ${glslRgb(CLOUD_SUN.RGB)}, vCloudSun * cloudSunGlow(normalize(vRay), uSun));
   // the derivative is taken on every fragment: fwidth is undefined in non-uniform control flow
   vec2 wxz = uCamPos.xz + vRay.xz;
+  if (uStreetGain.w > 0.0) {
+    // smooth over the ground (the map is read between its cells), fading out at the map's edge and
+    // up a wall (vWinUV.y: a building's face carries its height over the ground), then in steps
+    vec2 uv = (wxz - uStreet.xy) * uStreet.z;
+    vec2 edge = min(uv, 1.0 - uv);
+    vec2 lamps = textureLod(uStreetMap, uv, 0.0).rg;
+    // the ground: the pools under the lamps and a little of their wide light; a wall, which stands
+    // back from the street and faces it: the wide light
+    float street = uStreetGain.w > 1e8 ? max(lamps.r, ${STREET_LIGHT.GROUND_WIDE.toFixed(2)} * lamps.g) : lamps.g;
+    street *= clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0) * clamp(1.0 - vWinUV.y / uStreetGain.w, 0.0, 1.0);
+    street = floor(street * ${STREET_LIGHT.STEPS}.0 + 0.5) / ${STREET_LIGHT.STEPS}.0;
+    c *= 1.0 + street * uStreetGain.rgb;
+  }
   vec2 fw = fwidth(wxz);
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
   vec2 winFw = fwidth(vWinUV);
