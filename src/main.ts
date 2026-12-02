@@ -6,7 +6,7 @@ import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
-import { autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
+import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
@@ -46,6 +46,7 @@ import { FlightAudio } from './flight/audio';
 import { drawHud, type HudMode, type HudNav } from './flight/hud';
 import { loadSettings, saveSettings } from './ui/settings';
 import { Menu } from './ui/menu';
+import { MenuPanorama } from './ui/menu-panorama';
 import { AIRFIELDS, Minimap } from './ui/minimap';
 import { REPORT_URL, Telemetry, loadConsent, saveConsent } from './ui/telemetry';
 import { t } from './ui/i18n';
@@ -100,6 +101,7 @@ const renderer = new Renderer(canvas);
 const gl = renderer.gl;
 const font = new FontRenderer(gl, parseHex(unsciiHex + '\n' + uaPatchHex));
 const vectors = new VectorRenderer(gl);
+let menuPanorama: MenuPanorama | undefined;
 const input = new Input(canvas);
 const settings = loadSettings();
 const controls = new Controls();
@@ -837,7 +839,9 @@ function frame(now: number): void {
   // the middle of what is left, an off-centre projection, so the horizon and the conformal HUD sit there
   const viewShift = touchOn ? touch.layout.reserve.bottom / 2 : 0;
   proj[9] = (-2 * viewShift) / renderer.height;
-  // the menu's aircraft in the start screen's preview window (last frame's): the view's centre there
+  menu.takeScroll(input);
+  menu.layoutPreview(renderer.width / canvas.clientWidth, ATTRIBUTION);
+  // Centre the showroom camera on the aircraft's part of the panorama.
   if (state === 'menu' && menu.preview) {
     const p = menu.preview;
     proj[8] = -(((p.x + p.w / 2) / renderer.width) * 2 - 1);
@@ -1015,8 +1019,6 @@ function frame(now: number): void {
 
   let view: mat4;
   let camPos: vec3;
-  // a drag over a menu scrolls it (a long one on a short screen) rather than swinging the view
-  menu.takeScroll(input);
   if (state === 'menu') {
     // the chosen aircraft on show in the sky (SHOW), the camera turning round it
     const { model: m, radius } = shownAircraft();
@@ -1190,6 +1192,10 @@ function frame(now: number): void {
     toGlMat3(skyMatrix(simTime, sunLoc), skyMat);
     renderer.drawStars(skyMat, limitingMagnitude(sun.elevationDeg, moon.elevationDeg, moon.illumination), u);
   }
+  if (state === 'menu' && (menu.banner || menu.screen === 'consent')) {
+    menuPanorama ??= new MenuPanorama(gl);
+    menuPanorama.draw(menu.banner ?? { x: 0, y: 0, w: renderer.width, h: renderer.height }, renderer.width, renderer.height);
+  }
   renderer.rimWeight = rim.terrain;
   profiler.stage('рельеф');
   if (land) chunks.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, detail.houseRadiusM);
@@ -1208,7 +1214,7 @@ function frame(now: number): void {
     renderer.outlined = true; // the silhouette rim: buildings and aircraft only
     aircraftRenderer.draw(renderer, model, view, proj, camPos, lightDir, flight.throttle, now / 1000);
     renderer.outlined = false;
-  } else if (state === 'menu') {
+  } else if (state === 'menu' && menu.preview) {
     renderer.outlined = true;
     aircraftRenderer.draw(renderer, shownAircraft().model, view, proj, camPos, lightDir, 0, now / 1000);
     renderer.outlined = false;
@@ -1329,8 +1335,8 @@ function frame(now: number): void {
   if (menu.screen !== 'none') {
     menu.footRows = attrLines.length + (import.meta.env.DEV ? 1 : 0);
     menu.draw(renderer.width, renderer.height, u, canvas.clientWidth, canvas.clientHeight, input, spawned ? camWorld.latLon : undefined, insets, controls);
-  } else menu.hideField();
-  if (import.meta.env.DEV && rimLab.hud) {
+  }
+  if (import.meta.env.DEV && rimLab.hud && menu.screen !== 'start') {
     const st = chunks.stats;
     const os = osm.stats;
     const fs = farOsm.stats;
@@ -1340,8 +1346,9 @@ function frame(now: number): void {
       pad + insets.l, renderer.height - pad - insets.b - (16 + 18 * attrLines.length) * u, u, HUD_GREEN,
     );
   }
-  attrLines.forEach((line, i) => {
-    font.text(line, renderer.width - font.measure(line, u) - pad - insets.r, renderer.height - pad - insets.b - (16 + i * 18) * u, u, HUD_GREEN);
+  const creditColour = menu.screen === 'none' ? HUD_GREEN : MENU.muted;
+  if (menu.screen !== 'start') attrLines.forEach((line, i) => {
+    font.text(line, renderer.width - font.measure(line, u) - pad - insets.r, renderer.height - pad - insets.b - (16 + i * 18) * u, u, creditColour);
   });
   font.flush();
   vectors.flush();

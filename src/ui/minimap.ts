@@ -1,6 +1,6 @@
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE } from '../engine/font';
 import { VectorRenderer } from '../engine/vector';
-import { RAMP, rampIndex } from '../engine/palette';
+import { MENU, RAMP, rampIndex } from '../engine/palette';
 import { tileForLatLon, type LatLon, type Tile } from '../world/geodesy';
 import { demSampler, type HeightSampler } from '../world/terrain-source';
 import {
@@ -83,7 +83,9 @@ export class Minimap {
   /** UI language for place names */
   lang = 'en';
 
-  constructor(private readonly features: MapFeatureSource = defaultFeatureSource()) {}
+  constructor(private readonly features: MapFeatureSource = defaultFeatureSource(), private readonly menuChart = false) {
+    if (menuChart) this.rows = 64;
+  }
 
   setView(center: LatLon, spanM: number): void {
     if (Math.abs(center.lat - this.center.lat) < 1e-6 && Math.abs(center.lon - this.center.lon) < 1e-6 && spanM === this.spanM) return;
@@ -181,41 +183,48 @@ export class Minimap {
   }
 
   private color(h: number, shore: boolean): number {
-    if (h === MISSING) return rampIndex(RAMP.SKY, 1);
-    if (h <= 0) return rampIndex(RAMP.WATER, shore ? 11 : 7);
-    if (h < 250) return rampIndex(RAMP.GRASS, 7);
-    if (h < 800) return rampIndex(RAMP.FOREST, 8);
-    if (h < 1800) return rampIndex(RAMP.ROCK, 6);
-    if (h < 2600) return rampIndex(RAMP.ROCK, 9);
-    return rampIndex(RAMP.SNOW, 10);
+    if (h === MISSING) return this.menuChart ? MENU.control : rampIndex(RAMP.SKY, 1);
+    if (h <= 0) return this.menuChart ? (shore ? MENU.shore : MENU.water) : rampIndex(RAMP.WATER, shore ? 11 : 7);
+    if (h < 250) return this.menuChart ? MENU.plain : rampIndex(RAMP.GRASS, 7);
+    if (h < 800) return this.menuChart ? MENU.forest : rampIndex(RAMP.FOREST, 8);
+    if (h < 1800) return this.menuChart ? MENU.hill : rampIndex(RAMP.ROCK, 6);
+    if (h < 2600) return this.menuChart ? MENU.ridge : rampIndex(RAMP.ROCK, 9);
+    return this.menuChart ? MENU.summit : rampIndex(RAMP.SNOW, 10);
   }
 
   /** The map in the rect at (x, y), `size` wide and size / aspect high. */
   draw(vec: VectorRenderer, font: FontRenderer, x: number, y: number, size: number, u: number, marker?: LatLon, markerHdgDeg?: number): void {
     if (this.dirty) this.layout();
-    if (this.opaque && this.sampledVersion !== this.dataVersion) {
-      this.sample();
-      this.sampledVersion = this.dataVersion;
-    }
     const h = size / this.aspect;
     if (this.opaque) {
-      const cw = size / this.cols, ch = h / this.rows;
-      for (let row = 0; row < this.rows; row++) {
-        for (let col = 0; col < this.cols; col++) {
-          vec.fillRect(x + col * cw, y + row * ch, Math.ceil(cw), Math.ceil(ch), this.colors[row * this.cols + col]);
-        }
+      const changed = this.sampledVersion !== this.dataVersion;
+      if (changed) {
+        this.sample();
+        this.sampledVersion = this.dataVersion;
       }
+      vec.indexedGrid(this.colors, this.cols, this.rows, changed, x, y, size, h);
     }
-    vec.rect(x, y, size, h, Math.max(1, u), HUD_GREEN);
+    if (this.menuChart) {
+      const step = h / 4;
+      for (let dx = size / 2 % step; dx < size; dx += step) vec.line(x + dx, y, x + dx, y + h, u, MENU.line);
+      for (let dy = step; dy < h; dy += step) vec.line(x, y + dy, x + size, y + dy, u, MENU.line);
+    }
+    vec.rect(x, y, size, h, Math.max(1, u), this.menuChart ? MENU.line : HUD_GREEN);
     this.drawFeatures(vec, font, x, y, size, u);
     if (marker) {
       const p = this.project(marker, x, y, size);
       if (p) {
+        if (this.menuChart && markerHdgDeg === undefined) {
+          vec.circle(p[0], p[1], 8 * u, 4 * u, MENU.paper);
+          vec.circle(p[0], p[1], 8 * u, 2 * u, MENU.peach);
+          vec.fillRect(p[0] - 2 * u, p[1] - 2 * u, 4 * u, 4 * u, MENU.peach);
+          return;
+        }
         // north-up map: the triangle's nose points along the heading when one is given
         const a = ((markerHdgDeg ?? 0) * Math.PI) / 180;
         const pt = (fwd: number, side: number): [number, number] =>
           [p[0] + Math.sin(a) * fwd + Math.cos(a) * side, p[1] - Math.cos(a) * fwd + Math.sin(a) * side];
-        vec.polyline([pt(6 * u, 0), pt(-4 * u, 4 * u), pt(-4 * u, -4 * u)], Math.max(1, u), markerHdgDeg === undefined ? HUD_GREEN : HUD_WHITE, true);
+        vec.polyline([pt(6 * u, 0), pt(-4 * u, 4 * u), pt(-4 * u, -4 * u)], Math.max(1, u), this.menuChart ? MENU.peach : markerHdgDeg === undefined ? HUD_GREEN : HUD_WHITE, true);
       }
     }
   }
@@ -226,6 +235,8 @@ export class Minimap {
    * Labels go right of the symbol (left near the edge), most important first, never overlapping.
    */
   private drawFeatures(vec: VectorRenderer, font: FontRenderer, x: number, y: number, size: number, u: number): void {
+    const settlement = this.menuChart ? MENU.text : HUD_WHITE;
+    const airfield = this.menuChart ? MENU.peach : HUD_AMBER;
     const feats: MapFeature[] = this.features.features(this.featureBox, this.featureLevel)
       .slice()
       .sort((a, b) => KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind]);
@@ -260,9 +271,9 @@ export class Minimap {
     for (const af of AIRFIELDS) {
       const p = this.project(af, x, y, size);
       if (!p) continue;
-      vec.fillRect(p[0] - 2 * u, p[1] - 2 * u, 4 * u, 4 * u, HUD_AMBER);
+      vec.fillRect(p[0] - 2 * u, p[1] - 2 * u, 4 * u, 4 * u, airfield);
       taken.push({ box: [p[0] - 2 * u, p[1] - 2 * u, p[0] + 2 * u, p[1] + 2 * u], prio: KIND_PRIORITY.airport });
-      marks.push({ p, r: 2 * u, label: af.icao, index: HUD_AMBER, prio: KIND_PRIORITY.airport });
+      marks.push({ p, r: 2 * u, label: af.icao, index: airfield, prio: KIND_PRIORITY.airport });
     }
     const seen = new Set<string>();
     for (const f of feats) {
@@ -275,40 +286,40 @@ export class Minimap {
       if (!p) continue;
       const [px, py] = p;
       let r = u;
-      let index = HUD_WHITE;
+      let index = settlement;
       let label = featureName(f, this.lang).toUpperCase();
       switch (f.kind) {
         case 'city':
           r = 3 * u;
-          vec.fillRect(px - r, py - r, 2 * r, 2 * r, HUD_WHITE);
+          vec.fillRect(px - r, py - r, 2 * r, 2 * r, settlement);
           break;
         case 'town':
           r = 2 * u;
-          vec.fillRect(px - r, py - r, 2 * r, 2 * r, HUD_WHITE);
+          vec.fillRect(px - r, py - r, 2 * r, 2 * r, settlement);
           break;
         case 'village':
           r = u;
-          vec.fillRect(px - u, py - u, 2 * u, 2 * u, HUD_WHITE);
+          vec.fillRect(px - u, py - u, 2 * u, 2 * u, settlement);
           break;
         case 'airport':
           r = 4 * u;
-          index = HUD_AMBER;
-          vec.circle(px, py, r, Math.max(1, u), HUD_AMBER, 12);
-          vec.line(px - r, py + r * 0.5, px + r, py - r * 0.5, Math.max(1, u), HUD_AMBER);
+          index = airfield;
+          vec.circle(px, py, r, Math.max(1, u), airfield, 12);
+          vec.line(px - r, py + r * 0.5, px + r, py - r * 0.5, Math.max(1, u), airfield);
           label = f.code ?? label;
           break;
         case 'airfield':
           r = 3 * u;
-          index = HUD_AMBER;
-          vec.circle(px, py, r, Math.max(1, u), HUD_AMBER, 10);
+          index = airfield;
+          vec.circle(px, py, r, Math.max(1, u), airfield, 10);
           label = f.code ?? label;
           break;
         case 'heliport':
           r = 2 * u;
-          index = HUD_AMBER;
-          vec.line(px - r, py - r, px - r, py + r, Math.max(1, u), HUD_AMBER);
-          vec.line(px + r, py - r, px + r, py + r, Math.max(1, u), HUD_AMBER);
-          vec.line(px - r, py, px + r, py, Math.max(1, u), HUD_AMBER);
+          index = airfield;
+          vec.line(px - r, py - r, px - r, py + r, Math.max(1, u), airfield);
+          vec.line(px + r, py - r, px + r, py + r, Math.max(1, u), airfield);
+          vec.line(px - r, py, px + r, py, Math.max(1, u), airfield);
           label = '';
           break;
       }
@@ -323,7 +334,7 @@ export class Minimap {
     for (const l of labels) {
       for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) font.text(l.text, l.x + dx * u, l.y + dy * u, u, LABEL_SHADOW);
     }
-    for (const index of [HUD_WHITE, HUD_AMBER]) {
+    for (const index of [settlement, airfield]) {
       for (const l of labels) if (l.index === index) font.text(l.text, l.x, l.y, u, index);
     }
     font.flush();

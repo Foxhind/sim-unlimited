@@ -1,3 +1,4 @@
+import { IndexedGrid } from './indexed-grid';
 import { createProgram, must, uniformMap, type Uniforms } from './gl';
 
 const LINE_VS = `#version 300 es
@@ -31,6 +32,9 @@ export class VectorRenderer {
   private verts = new Float32Array(MAX_VERTS * 2);
   private count = 0;
   private batchIndex = -1;
+  private grid?: IndexedGrid;
+  private screenW = 1;
+  private screenH = 1;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
@@ -130,7 +134,16 @@ export class VectorRenderer {
     this.count = 0;
   }
 
+  /** Flush earlier shapes before placing the raster under the map's symbols and labels. */
+  indexedGrid(pixels: Uint8Array, cols: number, rows: number, changed: boolean, x: number, y: number, w: number, h: number): void {
+    this.flush();
+    this.grid ??= new IndexedGrid(this.gl);
+    this.grid.draw(pixels, cols, rows, changed, x * 2 / this.screenW - 1, 1 - y * 2 / this.screenH, w * 2 / this.screenW, -h * 2 / this.screenH);
+  }
+
   setScreenSize(w: number, h: number): void {
+    this.screenW = w;
+    this.screenH = h;
     const gl = this.gl;
     gl.useProgram(this.prog);
     gl.uniform2f(this.u.uScreen, w, h);

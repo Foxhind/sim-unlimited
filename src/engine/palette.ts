@@ -862,6 +862,24 @@ export function shadeColour(c: RGB, s: number, p: PaletteParams, k = 0): RGB {
   return lerpRGB(lit(LIT_STEPS - 1), p.horizon, (s - LIT_STEPS + 1) / (RAMP_STEPS - LIT_STEPS));
 }
 
+/** The brick ramp is unused by overlay geometry. Its overlay slots hold the menu inks. */
+const MENU_BASE = MAT.BRICK * RAMP_STEPS;
+export const MENU = {
+  paper: MENU_BASE, panel: MENU_BASE + 1, control: MENU_BASE + 2, line: MENU_BASE + 3,
+  selected: MENU_BASE + 4, muted: MENU_BASE + 5, text: MENU_BASE + 6,
+  peach: MENU_BASE + 7, lavender: MENU_BASE + 8,
+  water: MENU_BASE + 9, shore: MENU_BASE + 10, plain: MENU_BASE + 11, forest: MENU_BASE + 12,
+  hill: MENU_BASE + 13, ridge: MENU_BASE + 14, summit: MENU_BASE + 15,
+} as const;
+const MENU_INKS: Record<number, RGB> = {
+  [MENU.paper]: [27, 22, 37], [MENU.panel]: [39, 31, 51], [MENU.control]: [51, 42, 63],
+  [MENU.line]: [88, 71, 99], [MENU.selected]: [81, 61, 92], [MENU.muted]: [192, 173, 195],
+  [MENU.text]: [255, 241, 220], [MENU.peach]: [255, 183, 136], [MENU.lavender]: [221, 195, 230],
+  [MENU.water]: [58, 62, 97], [MENU.shore]: [83, 83, 116], [MENU.plain]: [91, 79, 104],
+  [MENU.forest]: [72, 61, 84], [MENU.hill]: [128, 102, 122], [MENU.ridge]: [169, 134, 143],
+  [MENU.summit]: [225, 193, 176],
+};
+
 /**
  * Builds the RGBA LUT: the plain palette (LUT_SIZE entries), then one street-lit copy per glow level.
  * Material ramps: steps 0..11 dark→light (lighting), 12..15 light→haze (fog).
@@ -878,6 +896,7 @@ export function buildLUT(p: PaletteParams): Uint8Array {
   const day = new Uint8Array(LUT_SIZE * 4);
   buildPlainLUT(day, DAY);
   overlay.set(day.subarray(0, MATERIALS.length * RAMP_STEPS * 4));
+  for (const [index, rgb] of Object.entries(MENU_INKS)) writeEntry(overlay, Number(index), rgb);
   return lut;
 }
 
