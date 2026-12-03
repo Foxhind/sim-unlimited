@@ -141,11 +141,21 @@ describe('roof shapes (S3DB)', () => {
     expect(computeHeights({ height: '10', 'building:min_level': '2' }).min).toBe(6);
   });
 
-  it('a canopy has no walls and no ground-level ceiling', () => {
+  it('keeps the sides of a canopy open around its pylons', () => {
     const m = mesh([{ rings: [RECT], tags: { building: 'roof', height: '5', 'roof:shape': 'gabled', 'roof:height': '1' } }]);
-    let minY = Infinity;
-    for (let i = 0; i < m.vertexCount; i++) minY = Math.min(minY, m.vertices[i * 6 + 1]);
-    expect(minY).toBeCloseTo(GROUND + 4, 3);
+    let roofMin = Infinity, pylonBase = Infinity;
+    for (let i = 0; i < m.vertices.length; i += 6) {
+      const [x, y, z, , ny] = m.vertices.subarray(i, i + 6);
+      if (ny > 0) roofMin = Math.min(roofMin, y);
+      else {
+        expect(ny).toBe(0);
+        expect(Math.abs(x)).toBeLessThan(11);
+        expect(Math.abs(z)).toBeLessThan(4.5);
+        pylonBase = Math.min(pylonBase, y);
+      }
+    }
+    expect(roofMin).toBeCloseTo(GROUND + 4, 3);
+    expect(pylonBase).toBeLessThan(GROUND);
   });
 
   it('every roof face is planar and faces up (no twisted quads across a crease)', () => {

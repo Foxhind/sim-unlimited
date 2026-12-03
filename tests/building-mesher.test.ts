@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { colour, isMaterial, rgbOf, SNOW_FLAG, WOOD_FLAG } from '../src/engine/palette';
-import { tileBounds, type Tile } from '../src/world/geodesy';
+import { enuToLatLon, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
 import {
   standingOf,
   buildBuildingMesh,
@@ -49,6 +49,14 @@ function rect(w = 0.0004, h = 0.0003): [number, number][] {
   const b = tileBounds(TILE);
   const cx = (b.west + b.east) / 2, cy = (b.south + b.north) / 2;
   return [[cx - w, cy - h], [cx + w, cy - h], [cx + w, cy + h], [cx - w, cy + h], [cx - w, cy - h]];
+}
+
+function rectM(w: number, h: number): [number, number][] {
+  const center = tileCenter(TILE);
+  return [[-w, -h], [w, -h], [w, h], [-w, h], [-w, -h]].map(([x, z]) => {
+    const { lon, lat } = enuToLatLon(center, x, -z, 0);
+    return [lon, lat];
+  });
 }
 
 function build(buildings: OsmBuilding[], sample: (lon: number, lat: number) => number = () => 100) {
@@ -589,10 +597,50 @@ describe('buildBuildingMesh', () => {
     expect(downFaces).toBeGreaterThanOrEqual(3);
   });
 
-  it('building=roof renders a canopy without ground-level walls', () => {
-    const m = build([{ rings: [rect()], tags: { building: 'roof', min_height: '4', height: '5' } }]);
-    const minY = Math.min(...ys(m));
-    expect(minY).toBeGreaterThanOrEqual(103.9);
+  it.each(['building', 'building:part'])('centres a five-metre pylon grid beneath %s=roof', (key) => {
+    const roof: OsmBuilding = { rings: [rectM(8, 5.6)], tags: { [key]: 'roof', min_height: '4', height: '5' } };
+    const mesh = build([roof]);
+    const floors: number[][] = [];
+    for (let i = 0; i < mesh.vertices.length; i += 6) {
+      if (mesh.vertices[i + 1] < 100) floors.push([mesh.vertices[i], mesh.vertices[i + 2]]);
+    }
+    const cols = [...new Set(floors.map(([x]) => Math.round(x)))].sort((a, b) => a - b);
+    const rows = [...new Set(floors.map(([, z]) => Math.sign(z) * Math.round(Math.abs(z) * 2) / 2))].sort((a, b) => a - b);
+    expect(floors).toHaveLength(6 * 12);
+    expect(cols).toEqual([-5, 0, 5]);
+    expect(rows).toEqual([-2.5, 2.5]);
+    const topY = key === 'building:part' ? 104 : 105;
+    expect(ys(mesh).filter((y) => Math.abs(y - topY) < 1e-3).length).toBeGreaterThanOrEqual(6 * 12);
+  });
+
+  it('keeps the roof and skips the grid when the whole fetch contains a column below it', () => {
+    const roof: OsmBuilding = { rings: [rectM(8, 5.6)], tags: { building: 'roof', height: '5' } };
+    const column: OsmBuilding = { rings: [rectM(0.3, 0.3)], tags: { 'building:part': 'column', height: '5' } };
+    const mesh = buildBuildingMesh({ tile: TILE, buildings: [roof], nearbyBuildings: [roof, column], sampleHeight: () => 100 });
+    expect(mesh.vertexCount).toBeGreaterThan(0);
+    expect(ys(mesh).every((y) => y === 105)).toBe(true);
+  });
+
+  it('runs the pylons from a raised platform slab to the underside of its roof', () => {
+    const rings = [rectM(8, 2)];
+    const roof: OsmBuilding = { rings, tags: { 'building:part': 'roof', min_height: '4', height: '4.5' } };
+    const platform: OsmBuilding = { rings, tags: { 'building:part': 'yes', height: '1' } };
+    const mesh = buildBuildingMesh({ tile: TILE, buildings: [roof], nearbyBuildings: [roof, platform], sampleHeight: () => 100 });
+    const heights = ys(mesh);
+    expect(Math.min(...heights)).toBeCloseTo(101, 1);
+    expect(heights.filter((y) => y < 102)).toHaveLength(3 * 12);
+    expect(Math.max(...heights)).toBeCloseTo(104.5);
+  });
+
+  it('keeps columns out of a roof courtyard', () => {
+    const roof: OsmBuilding = { rings: [rectM(8, 8), rectM(1, 1)], tags: { building: 'roof', height: '5' } };
+    const mesh = build([roof]);
+    const floors: number[][] = [];
+    for (let i = 0; i < mesh.vertices.length; i += 6) {
+      if (mesh.vertices[i + 1] < 100) floors.push([mesh.vertices[i], mesh.vertices[i + 2]]);
+    }
+    expect(floors).toHaveLength(8 * 12);
+    expect(floors.every(([x, z]) => Math.abs(x) >= 1 || Math.abs(z) >= 1)).toBe(true);
   });
 
   it.each(['flat', 'gabled', 'hipped', 'pyramidal', 'dome', 'skillion', 'half-hipped'])('roof %s rises above the walls', (shape) => {

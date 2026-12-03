@@ -4,7 +4,7 @@ import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
 import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
-import { computeHeights } from './building-mesher';
+import { computeHeights, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
 
@@ -267,14 +267,17 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     if (rel.tags?.type !== 'building') continue;
     for (const m of rel.members) if (m.type === 'relation' && m.role === 'part') groupOfPartRel.set(m.ref, rel.id);
   }
-  const memberRings = (rel: RawRelation): { rings: LonLat[][][]; partWays: RawWay[]; partRelations: number; outlineTags?: Record<string, string> } => {
+  const memberRings = (rel: RawRelation): { rings: LonLat[][][]; partWays: RawWay[]; partRelations: RawRelation[]; outlineTags?: Record<string, string> } => {
     const outer: LonLat[][] = [];
     const inner: LonLat[][] = [];
     const partWays: RawWay[] = [];
-    let partRelations = 0;
+    const partRelations: RawRelation[] = [];
     let outlineTags: Record<string, string> | undefined;
     for (const m of rel.members) {
-      if (m.type === 'relation' && m.role === 'part' && relById.has(m.ref)) partRelations++;
+      if (m.type === 'relation' && m.role === 'part') {
+        const part = relById.get(m.ref);
+        if (part) partRelations.push(part);
+      }
       if (m.type !== 'way') continue;
       const w = ways.get(m.ref);
       if (!w) continue;
@@ -312,7 +315,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
           buildings.push(part);
         }
       }
-      if (!partRelations && !partWays.some((p) => reachesBase(p.tags ?? {}, outline))) {
+      const replaces = (p: RawWay | RawRelation) => outline.building !== 'roof' || !isColumnPart(p.tags ?? {});
+      if (!partRelations.some(replaces) && !partWays.some((p) => replaces(p) && reachesBase(p.tags ?? {}, outline))) {
         delete outline.type;
         if (buildingVisible(outline)) for (const r of rings) buildings.push({ rings: r, tags: outline });
       }
@@ -604,7 +608,13 @@ const BASE_TOLERANCE_M = 0.5;
  */
 export function hideOutlinesWithParts(buildings: OsmBuilding[]): OsmBuilding[] {
   const grounded = new Set<OsmBuilding>();
-  for (const [part, outlines] of partOwners(buildings)) for (const o of outlines) if (reachesBase(part.tags, o.tags)) grounded.add(o);
+  for (const [part, outlines] of partOwners(buildings)) {
+    for (const o of outlines) {
+      // A column represents a support, so the canopy outline still supplies the roof.
+      if (o.tags.building === 'roof' && isColumnPart(part.tags)) continue;
+      if (reachesBase(part.tags, o.tags)) grounded.add(o);
+    }
+  }
   return grounded.size ? buildings.filter((b) => !grounded.has(b)) : buildings;
 }
 

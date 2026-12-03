@@ -190,7 +190,7 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('uses cache schema 127 for tree clearance at sports pitches', () => {
-    expect(OSM_MESH_SCHEMA).toBe(127);
+  it('uses cache schema 128 for unsupported roof pylons', () => {
+    expect(OSM_MESH_SCHEMA).toBe(128);
   });
 });

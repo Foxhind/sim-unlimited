@@ -75,6 +75,8 @@ export const ROOFTOP = {
 export interface BuildingMeshOptions {
   tile: Tile;
   buildings: OsmBuilding[];
+  /** The whole fetch, including existing supports owned by an adjacent tile. */
+  nearbyBuildings?: readonly OsmBuilding[];
   sampleHeight: HeightSampler;
   /** the terrain's colour at a point (its face colour): a house's plinth takes it; earth without */
   groundColour?: (lon: number, lat: number) => number | undefined;
@@ -408,9 +410,15 @@ const SHED_TYPES = new Set(['shed', 'hut']);
  * parked cars, CARPORT_M high without height or levels).
  */
 const CANOPY_TYPES = new Set(['roof', 'carport']);
+const ROOF_PYLON = { SPACING_M: 5, WIDTH_M: 0.4 } as const;
 export const CARPORT_M = 2.4;
 export function isCanopy(tags: Record<string, string>): boolean {
   return CANOPY_TYPES.has(tags.building);
+}
+
+export function isColumnPart(tags: Record<string, string>): boolean {
+  const part = tags['building:part'];
+  return part === 'column' || part === 'pillar';
 }
 /** a footprint larger than this (m²) keeps the flat default roof: a hipped roof over it would tower over the walls */
 export const HIPPED_DEFAULT_MAX_AREA_M2 = 1000;
@@ -1107,6 +1115,18 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const [e, n] = latLonToEnu(center, ll[1], ll[0], 0);
     return [e, -n];
   };
+  const roofNeighbors = (opts.nearbyBuildings ?? buildings).filter(({ tags, rings }) =>
+    tags.building !== 'roof' && tags['building:part'] !== 'roof' && !isCanopy(tags) && !isRuin(tags) && (rings[0]?.length ?? 0) >= 3);
+  const supportFootprints = new WeakMap<OsmBuilding, { rings: XZ[][]; box: ReturnType<typeof bbox> }>();
+  const supportFootprint = (b: OsmBuilding) => {
+    let projected = supportFootprints.get(b);
+    if (!projected) {
+      const rings = b.rings.map((ring) => ring.map(toXZ));
+      projected = { rings, box: bbox(rings[0]) };
+      supportFootprints.set(b, projected);
+    }
+    return projected;
+  };
   const entrances = entranceGrid((opts.points ?? []).filter((p) => p.tags.entrance !== undefined && p.tags.entrance !== 'no'), toXZ, sampleHeight);
   const boxed = (lines: LonLat[][] | undefined) => (lines ?? []).map((r) => {
     const pts = r.map(toXZ);
@@ -1258,6 +1278,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // ceiling under elevated parts (arches, bridges)
     if (h.min > 0.01 && !canopy) capRing(outer, holes, wallBase, wRamp, false);
 
+    const roofStart = verts.length;
     if (roof.kind === 'flat') {
       // a flat roof holds snow in winter
       // a parapet along the edges, the roof sunk behind it (not on a canopy or a too small building)
@@ -1293,6 +1314,17 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       planarRoof(outer, holes, wallTop, roof.field, creases, rRamp);
     }
 
+    // A roof part's lower face is at min_height. A standalone canopy has only a roof surface.
+    const roofPart = tags['building:part'] === 'roof';
+    if (!glassy && (roofPart ? h.min > 0.01 : tags.building === 'roof')) {
+      const field = roofField(roof);
+      const roofEnd = verts.length;
+      const underside = roofPart ? () => wallBase : roof.kind === 'fan' || roof.kind === 'radial'
+        ? (p: XZ) => meshHeightAt(p, roofStart, roofEnd) ?? wallTop
+        : (p: XZ) => wallTop + field(p);
+      roofPylons(roofFrame(outer, {}), outer, holes, underside, wallTop + h.roof, wRamp);
+    }
+
     // a cross or a crescent on a dome, a spire or a tent, or on the west gable of a church with neither (temples.ts)
     const fin = tags[FINIAL_TAG] as FinialKind | undefined;
     if (fin) {
@@ -1319,6 +1351,72 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // the ground the walls stand on: snow on the roof as on that ground (WORLD_VS climate at the foot)
     markFoot(core, coreStart, base);
     markFoot(small, smallStart, base);
+  }
+
+  function meshHeightAt([x, z]: XZ, start: number, end: number): number | undefined {
+    for (let i = start; i < end; i += 18) {
+      const dx = x - verts[i], dz = z - verts[i + 2];
+      const bx = verts[i + 6] - verts[i], bz = verts[i + 8] - verts[i + 2];
+      const cx = verts[i + 12] - verts[i], cz = verts[i + 14] - verts[i + 2];
+      const det = bx * cz - bz * cx;
+      if (Math.abs(det) < 1e-9) continue;
+      const b = (dx * cz - dz * cx) / det, c = (bx * dz - bz * dx) / det;
+      if (b >= 0 && c >= 0 && b + c <= 1) return (1 - b - c) * verts[i + 1] + b * verts[i + 7] + c * verts[i + 13];
+    }
+    return undefined;
+  }
+
+  function roofPylons(frame: RoofFrame, outer: XZ[], holes: XZ[][], underside: (p: XZ) => number, roofMax: number, ramp: number): void {
+    const roofBox = bbox(outer);
+    const inside = (p: XZ, rings: XZ[][]) => inRing(p, rings[0]) && !rings.some((ring, i) => i > 0 && inRing(p, ring));
+    const roofRings = [outer, ...holes];
+    const obstacles = [];
+    for (const b of roofNeighbors) {
+      const { rings, box } = supportFootprint(b);
+      if (box.minX > roofBox.maxX || box.maxX < roofBox.minX || box.minZ > roofBox.maxZ || box.maxZ < roofBox.minZ) continue;
+      const base = standingOf(b.tags, b.rings[0], sampleHeight).base;
+      const h = buildingHeights(b);
+      const bottom = base + h.min;
+      if (bottom >= roofMax) continue;
+      if (isColumnPart(b.tags)) {
+        const p = areaCentroid(rings[0]);
+        if (inside(p, roofRings) && bottom < underside(p)) return;
+      }
+      obstacles.push({ rings, bottom, top: bottom + h.wall + h.roof });
+    }
+
+    const { origin, u, v, halfU, halfV } = frame;
+    const { SPACING_M, WIDTH_M } = ROOF_PYLON;
+    const cols = Math.max(1, Math.floor(2 * halfU / SPACING_M));
+    const rows = Math.max(1, Math.floor(2 * halfV / SPACING_M));
+    const at = (a: number, b: number): XZ => [origin[0] + a * u[0] + b * v[0], origin[1] + a * u[1] + b * v[1]];
+    const r = WIDTH_M / 2;
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const a = (i - (cols - 1) / 2) * SPACING_M;
+        const b = (j - (rows - 1) / 2) * SPACING_M;
+        const p = at(a, b);
+        if (!inside(p, roofRings)) continue;
+        const corners = [at(a - r, b - r), at(a + r, b - r), at(a + r, b + r), at(a - r, b + r)];
+        if (!corners.every((c) => inside(c, roofRings))) continue;
+        const { lon, lat } = enuToLatLon(center, p[0], -p[1], 0);
+        const terrain = Math.max(0, sampleHeight(lon, lat));
+        const top = underside(p);
+        let foot = terrain;
+        // A mapped platform can be below a freestanding roof. Start on its slab.
+        for (const o of obstacles) {
+          if (o.bottom < top && o.top > foot && inside(p, o.rings)) foot = o.top;
+        }
+        if (top - foot < 0.05) continue;
+        const bottom = foot - (foot === terrain ? PLINTH_SINK_M : 0.02);
+        for (let k = 0; k < corners.length; k++) {
+          const s = corners[k], t = corners[(k + 1) % corners.length];
+          emitWallQuad([s[0], bottom, s[1]], [s[0], underside(s), s[1]],
+            [t[0], underside(t), t[1]], [t[0], bottom, t[1]], ramp, p);
+          for (let n = 0; n < 6; n++) win.push(0, 0, 0, 0, 0);
+        }
+      }
+    }
   }
 
   /**

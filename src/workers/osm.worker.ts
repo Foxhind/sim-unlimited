@@ -45,7 +45,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 125: lighthouse lantern types in the flash rows.
 // 126: sparse trees in parks outside mapped forests.
 // 127: keep trees and their crowns clear of sports pitches.
-export const OSM_MESH_SCHEMA = 127;
+// 128: centered pylon grid under unsupported roofs.
+export const OSM_MESH_SCHEMA = 128;
 
 export interface OsmRequest {
   type: 'osm';
@@ -284,7 +285,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the whole fetch's roads: a garage by the border faces a road of the next tile
     const garageRoads = data.lines.filter((l) => isCarriageway(l.tags)).map((l) => l.points);
     // and its aprons and taxiways: a hangar by the border faces the next tile's apron
-    const houses = buildBuildingMesh({ tile, buildings: own, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
+    const houses = buildBuildingMesh({ tile, buildings: own, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
     // antenna trusses are drawn with the buildings (near), as lines far away
     const masts = buildMasts(clipped.points, tile, drape);
     // bridge bodies and embankments (bridge-mesher.ts) are solid like the buildings and drawn with

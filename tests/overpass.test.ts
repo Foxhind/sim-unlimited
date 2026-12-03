@@ -213,6 +213,21 @@ describe('parseOverpass buildings', () => {
     expect(d.buildings[0].tags['building:part']).toBe('yes');
   });
 
+  it.each([false, true])('retains a canopy outline with column parts (building relation: %s)', (related) => {
+    const elements: OverpassJson['elements'] = [
+      ...square,
+      { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'roof' } },
+      { type: 'way', id: 11, nodes: [1, 2, 3, 1], tags: { 'building:part': 'column' } },
+    ];
+    if (related) elements.push({
+      type: 'relation', id: 20, tags: { type: 'building' }, members: [
+        { type: 'way', ref: 10, role: 'outline' }, { type: 'way', ref: 11, role: 'part' },
+      ],
+    });
+    const { buildings } = parseOverpass({ elements });
+    expect(buildings.map((b) => b.tags.building ?? b.tags['building:part']).sort()).toEqual(['column', 'roof']);
+  });
+
   it('hides an outline whose parts lie inside it, without a relation (S3DB)', () => {
     const d = parseOverpass({
       elements: [
