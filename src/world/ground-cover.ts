@@ -87,6 +87,8 @@ export interface GroundCover {
   signs: ReadonlyArray<RoadSign>;
   /** how far from a junction's node (`at`) its junction takes a road ending there, metres, or undefined (painted holdAt) */
   junctionHold(line: OsmLine, at: LonLat): number | undefined;
+  /** The roads and blend weight for grading a repaired multi-node junction and its kerbs. */
+  junctionGradeAt(x: number, y: number): { lines: ReadonlySet<OsmLine>; weight: number } | undefined;
 }
 
 /**
@@ -199,6 +201,8 @@ const THROUGH_MAX_COS = -0.5;
 const THROUGH_PROBE_M = 10;
 /** junction nodes closer along a way than their widest roads' halves and this are one junction, metres */
 const CLUSTER_PAD_M = 4;
+/** Distance past the junction edge over which its grade blends into the approaches and terrain. */
+const JUNCTION_GRADE_BLEND_M = 3;
 /** two roads at a junction of several nodes cross where their directions are further than this from parallel (cosine; 45°) */
 const CROSS_COS = Math.SQRT1_2;
 /** a traffic light's post stands this far off the carriageway's edge, metres */
@@ -804,6 +808,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
 
   interface Draft { shape: CoverShape; rank: number; tie: number; triSeg?: Int32Array; index: number }
   const drafts: Draft[] = [];
+  const junctionGrades: Array<{ tris: Float64Array; outline: P2[][]; lines: ReadonlySet<OsmLine>; bounds: [number, number, number, number] }> = [];
+  const gradeReach = JUNCTION_GRADE_BLEND_M * latticePerMetre;
   /** a cover's shape; its edge thinned to THIN_M, the points in `keep` kept */
   const add = (kind: CoverKind, source: CoverShape['source'], prio: number, tris: Float64Array, edge: P2[][], tie = 0, segs?: VertexAttr[], triSeg?: Int32Array, keep?: ReadonlySet<P2>): Draft | undefined => {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -1098,26 +1104,53 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
       if (j.nodes.length >= 3) out.push(hull(j.nodes));
       return out;
     };
-    const surface = (pieces: P2[][]): { tris: Float64Array; outline: P2[][]; pieces: P2[][] } => {
-      const ccw = pieces.filter((p) => p.length >= 3).map((p) => {
-        let a = 0;
-        for (let i = 0; i < p.length; i++) a += p[i][0] * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * p[i][1];
-        return a >= 0 ? p : [...p].reverse();
-      });
+    const signedArea = (ring: P2[]): number => {
+      let area = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        area += a[0] * b[1] - a[1] * b[0];
+      }
+      return area;
+    };
+    const surface = (pieces: P2[][], fillHoles = false): { tris: Float64Array; outline: P2[][]; pieces: P2[][]; filled: boolean } => {
+      const ccw = pieces.filter((p) => p.length >= 3).map((p) => signedArea(p) >= 0 ? p : [...p].reverse());
+      let outline = unionOutline(ccw);
+      const count = outline.length;
+      if (fillHoles) {
+        outline = outline.filter((ring) => {
+          if (ring.length < 4 || ring[0] !== ring[ring.length - 1] || signedArea(ring) >= 0) return true;
+          const fill = triangulate(ring.slice(0, -1).reverse());
+          ccw.push(...fill);
+          return !fill.length;
+        });
+      }
       const tris: P2[] = [];
       for (const p of ccw) for (let k = 1; k + 1 < p.length; k++) tris.push(p[0], p[k], p[k + 1]);
-      return { tris: flat(tris), outline: unionOutline(ccw), pieces: ccw };
+      return { tris: flat(tris), outline, pieces: ccw, filled: outline.length < count };
     };
     const corners = j.arms.map((a) => a.corners ?? trimCorners(a.arm, a.trim, 0));
     const lit = j.keys.some((k) => signalNodes.has(k));
     if (lit) placeSignals(j, corners);
     placeSigns(j, corners, lit);
     paintArrows(j);
-    const road = surface([...junctionPieces(j.shape, arms, corners, () => 0, latticePerMetre, triangulate), ...between()]);
+    // Enclosed gaps between kerbs in a tree of connected nodes are part of the junction.
+    // A loop of internal roads can enclose a traffic island.
+    const fillHoles = j.nodes.length > 1 && j.inner.length === j.nodes.length - 1;
+    const road = surface([...junctionPieces(j.shape, arms, corners, () => 0, latticePerMetre, triangulate), ...between()], fillHoles);
     if (!road.tris.length) return;
     const draft = add('carriageway', lead, prio, road.tris, road.outline, tieBreak(j.at));
     const token = {};
     if (draft) draft.shape.junction = token;
+    if (road.filled) {
+      const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const ring of road.outline) for (const [x, y] of ring) {
+        bounds[0] = Math.min(bounds[0], x - gradeReach);
+        bounds[1] = Math.min(bounds[1], y - gradeReach);
+        bounds[2] = Math.max(bounds[2], x + gradeReach);
+        bounds[3] = Math.max(bounds[3], y + gradeReach);
+      }
+      junctionGrades.push({ tris: road.tris, outline: road.outline, bounds, lines: new Set([...j.arms, ...j.inner].map((a) => a.line)) });
+    }
     // its shoulders round its kerbs (a band along its outline but where the arms' own shoulders run,
     // along their edges, or its outline crosses their ends), each arm's own width along it and going
     // smoothly from one to the next (shoulderAt); the band alone, its inner edge on the carriageway's
@@ -1485,5 +1518,18 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     signals,
     signs,
     junctionHold: holdAt,
+    junctionGradeAt: (x, y) => {
+      let best: { lines: ReadonlySet<OsmLine>; weight: number } | undefined;
+      for (const { tris, outline, lines, bounds: [x0, y0, x1, y1] } of junctionGrades) {
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        for (let i = 0; i < tris.length; i += 6) if (holds(tris, i, x, y)) return { lines, weight: 1 };
+        const p: P2 = [x, y];
+        let distance = gradeReach;
+        for (const ring of outline) for (let i = 1; i < ring.length; i++) distance = Math.min(distance, toSegment(p, ring[i - 1], ring[i]));
+        const t = 1 - distance / gradeReach, weight = t * t * (3 - 2 * t);
+        if (weight > (best?.weight ?? 0)) best = { lines, weight };
+      }
+      return best;
+    },
   };
 }

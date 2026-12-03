@@ -235,6 +235,21 @@ export function buildRoadLevels(
   }
   const bridges = ways.filter((w) => w.bridge);
   if (!bridges.length) return NONE;
+  // An end of a footbridge sharing a node with a ground road is a landing. This also
+  // covers stairways mapped as part of the bridge instead of as separate ways.
+  const groundRoadNodes = new Set<string>();
+  if (bridges.some((w) => w.path)) {
+    for (const w of ways) if (!w.bridge && w.net === 'road') {
+      for (const p of w.line.points) groundRoadNodes.add(key(p));
+    }
+  }
+  const landings = new Set<string>();
+  for (const w of bridges) if (w.path) {
+    for (const p of [w.line.points[0], w.line.points[w.line.points.length - 1]]) {
+      const k = key(p);
+      if (groundRoadNodes.has(k)) landings.add(k);
+    }
+  }
 
   // --- what each bridge asks for where it crosses something ---
   const cells = new Map<string, Under[]>();
@@ -368,8 +383,19 @@ export function buildRoadLevels(
   };
   /** the most asked for at a node */
   const asked = new Map<number, number>();
+  const grounded = new Set<number>();
+  const landingStations = new Map<Way, number[]>();
   ways.forEach((w, wi) => {
-    w.stops = w.line.points.map((p, i) => ({ d: w.cum[i], node: node(`${w.net}:${key(p)}`) }));
+    w.stops = w.line.points.map((p, i) => {
+      const k = key(p), d = w.cum[i], n = node(`${w.net}:${k}`);
+      if (w.path && landings.has(k)) {
+        grounded.add(n);
+        const stations = landingStations.get(w);
+        if (stations) stations.push(d);
+        else landingStations.set(w, [d]);
+      }
+      return { d, node: n };
+    });
     for (const a of w.asks) {
       const n = node(`ask:${wi}:${a.d}`);
       asked.set(n, Math.max(asked.get(n) ?? 0, a.req));
@@ -416,6 +442,7 @@ export function buildRoadLevels(
         const [neg, n] = heap.pop();
         if (-neg > dist.get(n)!) continue;
         for (const [m, len] of bridgeAdj[n]) {
+          if (grounded.has(m)) continue;
           const d = -neg + len;
           if (d > HOLD_GAP_M || d >= (dist.get(m) ?? Infinity)) continue;
           dist.set(m, d);
@@ -469,7 +496,8 @@ export function buildRoadLevels(
         const [v, n] = heap.pop();
         if (v < val[n]) continue;
         for (const [m, len, steep] of adj[n]) {
-            const next = v - Math.max(g, steep) * len;
+          if (grounded.has(m)) continue;
+          const next = v - Math.max(g, steep) * len;
           if (next > 0 && next > val[m]) {
             val[m] = next;
             heap.push([next, m]);
@@ -492,6 +520,11 @@ export function buildRoadLevels(
     if (list) list.push(w);
     else byTags.set(w.line.tags, [w]);
   }
+  const landingLimit = (w: Way, d: number): number => {
+    let limit = Infinity;
+    for (const at of landingStations.get(w) ?? []) limit = Math.min(limit, PATH_GRADE * Math.abs(d - at));
+    return limit;
+  };
   /** a way's lift d metres along it by a solution, before the forks' caps */
   const rawLift = (sol: ReturnType<typeof solve>, w: Way, d: number): number => {
     const s = w.stops;
@@ -508,7 +541,7 @@ export function buildRoadLevels(
     for (const { g, val } of sol.passes) lift = Math.max(lift, val[s[lo].node] - Math.max(g, steep) * t, val[s[hi].node] - Math.max(g, steep) * rest);
     // a held stretch of a bridge: straight between its ends
     if (t + rest > 0 && sol.held.has(edgeKey(s[lo].node, s[hi].node))) lift = Math.max(lift, (sol.nodeLift[s[lo].node] * rest + sol.nodeLift[s[hi].node] * t) / (t + rest));
-    return lift;
+    return Math.min(lift, landingLimit(w, d));
   };
 
   // --- forks: every branch starts in the plane of the others ---
@@ -670,6 +703,7 @@ export function buildRoadLevels(
     let lift = rawLift(sol, w, d);
     for (const c of floors.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.max(lift, boundAt(c, d));
     for (const c of caps.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.min(lift, boundAt(c, d));
+    lift = Math.min(lift, landingLimit(w, d));
     return lift < LIFT_EPS_M ? 0 : lift;
   };
   const maxOf = new Map<Way, number>();

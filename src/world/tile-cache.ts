@@ -4,7 +4,9 @@
 // 151: join parallel sidewalks to the carriageway deck, graded to the banks above the channel.
 // 154: line road tunnel entrances into the terrain and use cuts only where natural cover is shallow.
 // 155: narrow default residential streets and join branches that are too narrow for a fork.
-export const SCHEMA_VERSION = 155;
+// 156: fill and grade enclosed gaps between the arms of clustered junctions.
+// 157: give trail bridges road-network heights and bring pedestrian landings down to their roads.
+export const SCHEMA_VERSION = 157;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

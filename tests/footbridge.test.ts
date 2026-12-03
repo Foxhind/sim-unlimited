@@ -10,7 +10,7 @@ import type { LonLat } from '../src/world/osm-types';
 import { buildRoadNet } from '../src/world/road-net';
 import { bridgeDecks, DECK_CLEAR_M } from '../src/world/road-pull';
 import { roadSurfaceOf } from '../src/world/surface-tin';
-import { data, demOf, GRID, osmMeshOf, road, TILE } from './roads-helpers';
+import { areaOf, data, demOf, GRID, M, osmMeshOf, road, TILE } from './roads-helpers';
 
 const flat = () => 100;
 const c = tileCenter(TILE);
@@ -34,6 +34,35 @@ function fixture() {
 }
 
 describe('a footbridge and its approaches', () => {
+  it('lands a bridge mapped as two paths on a street and on the approach at the other bank', () => {
+    const at = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+    const street = road({ highway: 'residential' }, [at(-23, -18), at(-23, 0), at(-23, 18)]);
+    const tags = { highway: 'path', bridge: 'yes', layer: '1', width: '1.5' };
+    const west = road(tags, [at(-23, 0), at(-17, 5), at(-15, 0), at(0, 0)]);
+    const east = road(tags, [at(0, 0), at(14, 0)]);
+    const ramp = road({ highway: 'footway', width: '1.5' }, [at(14, 0), at(22, 0), at(32, 0)]);
+    const sidewalk = road({ highway: 'footway' }, [at(-23, 0), at(-30, 0)]);
+    const water = areaOf({ natural: 'water' }, [at(-9, -40), at(9, -40), at(9, 40), at(-9, 40)]);
+    const d = data([street, west, east, ramp, sidewalk], [water]);
+    const net = buildRoadNet(d.lines);
+    const roads = roadSurfaceOf(TILE, d, net, demOf(net, flat));
+    const firstOf = (line: typeof west) => net.ways.find((w) => w.line === line)!.first;
+    const lastOf = (line: typeof west) => {
+      const way = net.ways.find((w) => w.line === line)!;
+      return way.first + way.count - 1;
+    };
+
+    expect(roads.z[firstOf(west)]).toBeCloseTo(roads.z[firstOf(sidewalk)], 6);
+    expect(roads.z[firstOf(west)]).toBeCloseTo(100, 6);
+    expect(roads.z[lastOf(west)]).toBeGreaterThanOrEqual(103.99);
+    expect(roads.z[lastOf(west)]).toBeCloseTo(roads.z[firstOf(east)], 6);
+    expect(roads.z[lastOf(east)]).toBeCloseTo(roads.z[firstOf(ramp)], 6);
+    expect(roads.z[lastOf(ramp)]).toBeCloseTo(100, 6);
+    const decks = bridgeDecks(TILE, GRID, roads, enu);
+    expect(decks.get(ramp)?.[0]?.[0]).toBe(0);
+    expect(decks.get(ramp)?.[0]?.[1]).toBeLessThan(net.samples[lastOf(ramp)].d);
+  });
+
   it('the network: the urban paths within reach of a footbridge\'s end along the paths are its approaches, structures like it', () => {
     const f = fixture();
     const net = buildRoadNet(f.d.lines);

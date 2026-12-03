@@ -8,8 +8,8 @@
  * ballast is a bed like a carriageway's, its height smoothed along the line, the ground pulled to it.
  */
 import { EARTH_R } from './geodesy';
-import { classifyLine, isTunnel, roadClassWidth, roadPriority, waterwayWidth } from './osm-mesher';
 import type { OsmLine } from './osm-types';
+import { classifyLine, isBridge, isTunnel, roadClassWidth, roadPriority, waterwayWidth } from './way-styles';
 
 /** network samples along a way at most this far apart, metres */
 export const NET_STEP_M = 10;
@@ -65,12 +65,13 @@ export interface RoadNet {
 /**
  * The urban paths: footways, cycleways and steps take the roads' rules (heights of their own from
  * the network, a bed the ground is pulled to): a footway's bridge lifted over the drawn ground stood
- * its clearance on the banks, 6–7 m up beside the street's at 4 m (14/9517/6398). A trail (path,
- * bridleway) follows the relief, as before.
+ * its clearance on the banks, 6–7 m up beside the street's at 4 m (14/9517/6398). Bridges mapped
+ * as paths or bridleways also need that profile. Their unbridged trails follow the relief.
  */
 const URBAN_PATHS = new Set(['footway', 'cycleway', 'steps']);
 export function isUrbanPath(tags: Record<string, string>): boolean {
-  return URBAN_PATHS.has(tags.highway ?? '') && tags.area !== 'yes';
+  if (tags.area === 'yes') return false;
+  return URBAN_PATHS.has(tags.highway ?? '') || ((tags.highway === 'path' || tags.highway === 'bridleway') && isBridge(tags));
 }
 
 /** a way the OSM layer draws as a road with a carriageway (not a path, railway or area) */
@@ -153,7 +154,7 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
   // footbridge's end along the paths (one way after another: a ramp mapped in pieces). `from`: per
   // node the metres to the nearest such end
   const pathLines = lines.filter((l) => isUrbanPath(l.tags) && l.points.length >= 2);
-  const tagged = (l: OsmLine): boolean => !!l.tags.bridge && l.tags.bridge !== 'no';
+  const tagged = (l: OsmLine): boolean => isBridge(l.tags);
   const from = new Map<string, number>();
   const keyOf = (p: readonly [number, number]): string => `${p[0]},${p[1]}`;
   {
@@ -188,7 +189,8 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
   for (const line of lines) {
     const water = isWaterWay(line.tags);
     const rail = !water && isRailWay(line.tags);
-    if ((!water && !rail && !isCarriageway(line.tags) && !isUrbanPath(line.tags)) || !line.points.length) continue;
+    const path = isUrbanPath(line.tags), bridge = tagged(line);
+    if ((!water && !rail && !isCarriageway(line.tags) && !path) || !line.points.length) continue;
     const way = ways.length;
     const first = samples.length;
     let d = 0;
@@ -228,7 +230,7 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       half: style.width / 2 + (style.shoulder ?? 0),
       band: rail ? RAIL_BAND_M : bandOf(line.tags.highway),
       weight: rail ? RAIL_WEIGHT : (roadClassWidth(line.tags.highway) ?? style.width) ** 3,
-      bridge: approach || (!!line.tags.bridge && line.tags.bridge !== 'no'),
+      bridge: approach || bridge,
       ...(approach ? { approach } : {}),
       tunnel: isTunnel(line.tags),
       water: false,

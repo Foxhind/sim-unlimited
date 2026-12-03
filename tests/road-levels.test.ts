@@ -284,7 +284,7 @@ describe('a bridge over nothing that the levels know of', () => {
   it('stands at least MIN_BRIDGE_LIFT_M over the ground without a layer or on layer 0', () => {
     const cases: Array<Record<string, string>> = [{ highway: 'residential', bridge: 'yes' }, { highway: 'residential', bridge: 'yes', layer: '0' }, { highway: 'footway', bridge: 'yes' }, { railway: 'rail', bridge: 'yes' }];
     for (const tags of cases) {
-      const b = way(tags, [0, 0], [30, 0]), approach = way({ highway: 'residential' }, [-100, 0], [0, 0]);
+      const b = way(tags, [0, 0], [30, 0]), approach = way({ highway: 'residential' }, [-100, 0], [tags.highway === 'footway' ? -10 : 0, 0]);
       const l = levels([approach, b]);
       for (const d of [0, 15, 30]) expect(l.liftAt(b, d), JSON.stringify(tags)).toBeGreaterThanOrEqual(MIN_BRIDGE_LIFT_M - 1e-9);
       // the approach comes down at the grade

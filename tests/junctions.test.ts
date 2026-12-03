@@ -15,8 +15,9 @@ import { LENS_OUT, LENS_RGB, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, S
 import { junctionPieces, junctionShape, unionOutline, type JunctionArm } from '../src/world/junctions';
 import type { OsmLine, OsmPoint } from '../src/world/osm-types';
 import { lineNetwork, type P2 } from '../src/world/ribbon-shapes';
+import { tinLatticeSampler } from '../src/world/terrain-tin';
 import { classifyLine, isTunnel, roadLayer } from '../src/world/way-styles';
-import { data, GRID, M, osmMeshOf, road, TILE } from './roads-helpers';
+import { coverTin, data, GRID, M, osmMeshOf, road, TILE } from './roads-helpers';
 
 /** the cover's shape at a lattice point: its index and itself */
 const shapeAt = (c: GroundCover, x: number, y: number) => { const si = c.locate(x, y); return si < 0 ? undefined : c.shapes[si]; };
@@ -67,6 +68,30 @@ describe('a junction’s shape', () => {
 });
 
 describe('junctions in the ground cover', () => {
+  it('paves and grades the space between the two junction nodes at D400 and 190. Sokak', () => {
+    const at = (x: number, y: number): P2 => [32 + x * M, 32 + y * M];
+    const trunkNode = at(-20.71, 4.43), streetNode = at(-11.62, -0.83);
+    const trunk = { highway: 'trunk', oneway: 'yes', lanes: '2' };
+    const residential = { highway: 'residential' };
+    const roads = [
+      road(trunk, [at(71.13, 33.12), at(1.77, 11.6), trunkNode]),
+      road(trunk, [trunkNode, at(-44.63, -1.79)]),
+      road({ highway: 'trunk_link', oneway: 'yes' }, [at(-17.84, 22.61), at(-17.84, 13.51), trunkNode]),
+      road(residential, [trunkNode, streetNode]),
+      road(residential, [streetNode, at(-3.49, -2.27), at(13.25, -1.79)]),
+      road({ highway: 'unclassified' }, [streetNode, at(-14.97, -10.89), at(-19.75, -25.23)]),
+    ];
+    const relief = (x: number, y: number) => 12 + 0.004 * (x - 32 / M) + 0.08 * Math.max(0, y - 32 / M - 1);
+    const { cover, tin } = coverTin(data(roads), relief);
+    const pocket = shapeAt(cover, ...at(-13.2, 1.5));
+    expect(pocket?.kind).toBe('carriageway');
+    expect(pocket?.junction).toBeDefined();
+
+    const sample = tinLatticeSampler(tin);
+    const a = sample(...at(-7.72, 1.42)), b = sample(...at(-7.97, 1.67));
+    expect(Math.abs(a - b)).toBeLessThan(0.05);
+  });
+
   it('keeps a one-lane ramp full width where two branches merge into a narrow road', () => {
     const trunk = road({ highway: 'secondary', oneway: 'yes' }, [[32, 32], [36, 32]]);
     const through = road(trunk.tags, [[28, 32], [32, 32]]);

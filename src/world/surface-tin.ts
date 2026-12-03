@@ -209,7 +209,12 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
       };
       return {
         extraPoints: points,
-        reshape: pull ? (x, y, h) => pull.surface(x, y, h, roadAt) : (_x, _y, h) => h,
+        reshape: (x, y, h) => {
+          if (!pull) return h;
+          const base = pull.surface(x, y, h, roadAt);
+          const grade = cover?.junctionGradeAt(x, y);
+          return grade ? base + grade.weight * (pull.junctionHeight(x, y, grade.lines, base) - base) : base;
+        },
         next: (vertices) => {
           if (vertices === undefined) return pick();
           if (vertices <= maxSurfaceVerts || picked === 0 || ++attempt >= 6) return undefined;

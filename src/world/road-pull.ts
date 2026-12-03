@@ -62,6 +62,8 @@ export interface RoadPull {
    * trunk past its bed's), the ground as if no river were there: no road cover takes the water's level
    */
   surface(x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean): number;
+  /** A continuous grade from the roads that meet at a repaired junction. */
+  junctionHeight(x: number, y: number, lines: ReadonlySet<OsmLine>, base: number): number;
   /** the ground there, given the base relief's height (as if the ways in `skip` were not there) */
   height(x: number, y: number, base: number, skip?: ReadonlySet<number>): number;
   /** the bed outline of each road inside the tile (lattice), the senior first; cut out of more senior beds */
@@ -621,6 +623,20 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return h + amount * (target - h);
   };
+  const junctionHeight = (x: number, y: number, lines: ReadonlySet<OsmLine>, base: number): number => {
+    const m = mpc(y);
+    let sum = 0, total = 0;
+    for (const si of near(x, y)) {
+      const way = ways[segs[si].way];
+      if (!lines.has(way.line)) continue;
+      project(si, x, y);
+      const distance = pDist * m;
+      const weight = alongWeight(pOver, m) / (1 + distance * distance) ** 2;
+      sum += weight * zAlong(si, pRaw, m);
+      total += weight;
+    }
+    return total > 0 ? sum / total : base;
+  };
   /** per network bridge (its way's index): its lifted stretches, metres along it (the network's) */
   const decks = new Map<number, Array<[number, number]>>();
   if (covered && roads.dem) liftDecks(roads.dem);
@@ -737,7 +753,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return false;
   };
-  return { weight, height, surface, beds, banks, borderPoints, bandPoints, landingPoints, portalPoints, ways, decks, bank };
+  return { weight, height, surface, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, portalPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {
