@@ -9,6 +9,8 @@ import { enuToLatLon, frameYaw, latLonToEnu, type LatLon } from './geodesy';
 const RADIUS_M = { cumulus: 50000, deck: 64000 } as const;
 /** new tiles built per frame (a cumulus tile takes about a millisecond) */
 const BUILDS_PER_FRAME = 2;
+/** Time constant for easing to a new altitude, in seconds. */
+const ALTITUDE_RESPONSE_S = 2;
 
 interface Tile {
   layer: CloudLayer;
@@ -29,6 +31,8 @@ interface Tile {
  */
 export class CloudField {
   private layers: CloudLayer[] = [];
+  private targetLayers: CloudLayer[] = [];
+  private groundElevation: number | undefined;
   private tiles = new Map<string, Tile>();
   /** how far each layer has drifted with the wind, m east and north (by layer id: kept across weather updates) */
   private drift = new Map<CloudLayer['id'], [number, number]>();
@@ -38,18 +42,62 @@ export class CloudField {
   /** tiles drawn last frame */
   drawCalls = 0;
 
-  constructor(private readonly gl: WebGL2RenderingContext, readonly origin: LatLon) {}
+  private frameOrigin: LatLon;
+
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly groundOrigin: LatLon) {
+    this.frameOrigin = groundOrigin;
+  }
+
+  get origin(): LatLon {
+    return this.frameOrigin;
+  }
 
   get current(): readonly CloudLayer[] {
     return this.layers;
   }
 
-  /** new weather: tiles of layers that changed go (their replacements are built over the next frames) */
+  /** Ground reference for weather without an observation elevation. It stays at the cloud origin. */
+  referenceElevation(heightAt: (lon: number, lat: number) => number | undefined): number {
+    this.groundElevation ??= heightAt(this.groundOrigin.lon, this.groundOrigin.lat);
+    return Math.max(0, this.groundElevation ?? 0);
+  }
+
+  /** Recenter the horizontal grid on long flights, keeping the layers' elevations. */
+  rebase(origin: LatLon): void {
+    for (const [key, tile] of this.tiles) this.drop(key, tile);
+    this.drift.clear();
+    this.frameOrigin = origin;
+  }
+
+  /** New weather replaces meshes only when a layer changes shape. */
   setLayers(layers: CloudLayer[]): void {
-    if (layers.length === this.layers.length && layers.every((l, i) => l.key === this.layers[i].key)) return;
-    this.layers = layers;
+    if (layers.length === this.targetLayers.length && layers.every((l, i) =>
+      l.key === this.targetLayers[i].key && l.base === this.targetLayers[i].base)) return;
+    this.targetLayers = layers;
+    this.layers = layers.map((target) => {
+      const existing = this.layers.find((l) => l.id === target.id);
+      if (existing?.key === target.key) return existing;
+      const base = existing?.base ?? target.base;
+      return { ...target, base, top: base + (target.top - target.base) };
+    });
     const keys = new Set(layers.map((l) => l.key));
     for (const [k, t] of this.tiles) if (!keys.has(t.layer.key)) this.drop(k, t);
+  }
+
+  /** Ease altitude changes in real time. Returns whether another animation frame is needed. */
+  easeAltitudes(dt: number): boolean {
+    let moving = false;
+    const blend = 1 - Math.exp(-dt / ALTITUDE_RESPONSE_S);
+    for (let i = 0; i < this.layers.length; i++) {
+      const l = this.layers[i];
+      const target = this.targetLayers[i];
+      const diff = target.base - l.base;
+      if (!diff) continue;
+      l.base = Math.abs(diff) < 1 ? target.base : l.base + blend * diff;
+      l.top = l.base + (target.top - target.base);
+      moving ||= l.base !== target.base;
+    }
+    return moving;
   }
 
   /** moves the layers with the wind: `wind(alt)` gives [east, north] m/s at a height */
@@ -108,7 +156,7 @@ export class CloudField {
       const [de, dn] = this.driftOf(t.layer);
       const ll = enuToLatLon(this.origin, (t.ti + 0.5) * TILE_M + de, (t.tj + 0.5) * TILE_M + dn, 0);
       const [we, wn] = latLonToEnu(worldOrigin, ll.lat, ll.lon, 0);
-      vec4.set(t.offset, we, 0, -wn, yaw);
+      vec4.set(t.offset, we, t.layer.base, -wn, yaw);
       const thick = t.layer.top - t.layer.base;
       vec3.set(this.center, we, (t.layer.base + t.layer.top) / 2, -wn);
       t.visible = sphereInFrustum(this.planes, this.center, TILE_M * 0.75 + thick);
@@ -158,7 +206,7 @@ export class CloudField {
           const t = this.tiles.get(`${l.key}|${ti},${tj}`);
           if (!t) continue;
           const x = e - (ti + 0.5) * TILE_M, z = -(n - (tj + 0.5) * TILE_M);
-          best = Math.max(best, cloudDensity(t.puffs, x, alt, z));
+          best = Math.max(best, cloudDensity(t.puffs, x, alt - l.base, z));
         }
       }
     }
@@ -167,7 +215,8 @@ export class CloudField {
 
   private build(l: CloudLayer, ti: number, tj: number, key: string): void {
     const gl = this.gl;
-    const m = l.kind === 'deck' ? deckTile(l, ti, tj) : cumulusTile(l, ti, tj);
+    const localLayer = { ...l, base: 0, top: l.top - l.base };
+    const m = l.kind === 'deck' ? deckTile(localLayer, ti, tj) : cumulusTile(localLayer, ti, tj);
     const vao = must(gl.createVertexArray(), 'cloud VAO');
     gl.bindVertexArray(vao);
     const vbo = must(gl.createBuffer(), 'cloud vertices');

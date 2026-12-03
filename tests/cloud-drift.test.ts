@@ -27,3 +27,50 @@ describe('clouds drift with the wind', () => {
     }
   });
 });
+
+describe('cloud altitude', () => {
+  const at = { lat: 47.26, lon: 11.34 };
+
+  it('keeps the ground reference when the horizontal grid moves', () => {
+    const field = new CloudField(fakeGl, at);
+    const newOrigin = { lat: 48, lon: 14 };
+    let groundReady = false;
+    const heightAt = (lon: number, lat: number) => {
+      expect({ lat, lon }).toEqual(at);
+      return groundReady ? 600 : undefined;
+    };
+    expect(field.referenceElevation(heightAt)).toBe(0);
+    field.rebase(newOrigin);
+    groundReady = true;
+    expect(field.origin).toEqual(newOrigin);
+    expect(field.referenceElevation(heightAt)).toBe(600);
+    expect(field.referenceElevation(() => 2000)).toBe(600);
+  });
+
+  it('moves the same deck meshes smoothly as the terrain or weather elevation is refined', () => {
+    const field = new CloudField(fakeGl, at);
+    const view = mat4.lookAt(mat4.create(), [0, 1000, 0], [0, 1000, -1], [0, 1, 0]);
+    const proj = mat4.perspective(mat4.create(), 1, 1, 1, 100000);
+    const layersAt = (elevation: number) => cloudLayers({ cloudPct: 100, baseAgl: 500, elevation });
+    field.setLayers(layersAt(0));
+    field.update(at, at, view, proj);
+    const tiles = (field as unknown as { tiles: Map<string, { offset: Float32Array }> }).tiles;
+    const [key, tile] = [...tiles][0];
+    expect(tile.offset[1]).toBe(500);
+
+    field.setLayers(layersAt(600));
+    expect(field.current[0].base).toBe(500);
+    expect(field.easeAltitudes(1 / 60)).toBe(true);
+    expect(field.current[0].base).toBeGreaterThan(500);
+    expect(field.current[0].base).toBeLessThan(510);
+    field.update(at, at, view, proj);
+    expect(tiles.get(key)).toBe(tile);
+    expect(tile.offset[1]).toBeCloseTo(field.current[0].base, 3);
+
+    for (let i = 0; i < 1000; i++) field.easeAltitudes(1 / 60);
+    expect(field.easeAltitudes(1 / 60)).toBe(false);
+    expect(field.current[0]).toMatchObject({ base: 1100, top: 1700 });
+    expect(field.density(at, 1200)).toBeGreaterThan(0);
+    expect(field.density(at, 800)).toBe(0);
+  });
+});

@@ -127,6 +127,7 @@ const osm = new OsmManager(gl, start.latLon);
 const farOsm = new FarOsmManager(gl, start.latLon);
 const clouds = new CloudField(gl, start.latLon);
 const ground = new GroundProbe(() => chunks.origin);
+const cloudGroundAt = (lon: number, lat: number) => ground.heightAt(lon, lat);
 const camWorld: CameraWorld = {
   pos: model.pos, // shared reference: rebase zeroes the model position in place
   latLon: start.latLon,
@@ -181,7 +182,8 @@ function presetWeather(): Weather | undefined {
 /** what the clouds are made from: the weather's layers, or one forced layer (?clouds=) */
 function cloudInput(): CloudInput | undefined {
   const w = presetWeather();
-  const elevation = w?.elevation ?? Math.max(0, ground.heightAt(camWorld.latLon.lon, camWorld.latLon.lat) ?? 0);
+  if (!w && cloudsOverride === undefined) return undefined;
+  const elevation = w?.elevation ?? clouds.referenceElevation(cloudGroundAt);
   if (cloudsOverride !== undefined) {
     return { cloudPct: cloudsOverride, tempC: w?.tempC, dewPointC: w?.dewPointC, elevation, baseAgl: cloudBaseOverride };
   }
@@ -1034,6 +1036,7 @@ function frame(now: number): void {
 
   profiler.stage('облака: тайлы');
   clouds.setLayers(cloudLayers(cloudInput()));
+  clouds.easeAltitudes(dt);
   // the clouds drift with the wind at their height (the clock runs as fast as the sim's)
   const cloudDt = state === 'flying' && !rimLab.frozen ? dt * menu.config.timeAccel : state === 'menu' ? dt : 0;
   if (cloudDt > 0) clouds.advance(cloudDt, (alt) => air.meanWind(alt, alt - air.surfaceElevation));

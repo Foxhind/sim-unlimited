@@ -120,6 +120,7 @@ function hashFly(): { alt: number; heading: number; pitch: number } | null | und
 function flyTo(ll: LatLon, alt: number, heading: number, pitch: number): void {
   setFly(true);
   state.centre = fly.latLon = ll;
+  cloudOriginNeedsReset = true;
   fly.alt = Math.max(1, Math.min(FLY_ALT_MAX_M, alt));
   fly.yaw = heading * D2R;
   fly.pitch = Math.max(-89, Math.min(89, pitch)) * D2R;
@@ -169,6 +170,7 @@ const renderer = new Renderer(canvas);
 const chunks = new ChunkManager(renderer.gl, state.centre);
 let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
+const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
 /** the far ring round the simulator camera, as in flight: building dots by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
@@ -305,6 +307,8 @@ let appliedPreset: WeatherPreset | undefined;
 let activeWeather: Weather | undefined;
 let cloudElevation = 0;
 let cloudsBuilding = false;
+let cloudsMoving = false;
+let cloudOriginNeedsReset = false;
 let weatherFrameAt = 0;
 let weatherDt = 0;
 let aodOverride: number | undefined;
@@ -329,23 +333,28 @@ function updateWeather(now: number, groundY: number): void {
     showWeather();
   }
 
-  const elevation = Math.round((activeWeather?.elevation ?? groundY) / 50) * 50;
-  // The cloud grid is local. A pasted location can be on the other side of the Earth.
-  const moved = fly.on && !!activeWeather?.cloudPct &&
-    Math.hypot(...latLonToEnu(clouds.origin, cam.latLon.lat, cam.latLon.lon, 0)) > DEPTH_FAR;
-  if (moved) {
+  // Keep the cloud frame and its ground reference fixed during ordinary flight.
+  const reset = fly.on && cloudOriginNeedsReset;
+  if (reset) {
     clouds.setLayers([]);
     clouds = new CloudField(renderer.gl, cam.latLon);
+    cloudOriginNeedsReset = false;
+  } else if (fly.on && activeWeather?.cloudPct &&
+    Math.hypot(...latLonToEnu(clouds.origin, cam.latLon.lat, cam.latLon.lon, 0)) > DEPTH_FAR) {
+    clouds.rebase(cam.latLon);
   }
-  if (moved || weatherChanged || elevation !== cloudElevation) {
+  const elevation = activeWeather?.elevation ??
+    (fly.on && activeWeather?.cloudPct ? clouds.referenceElevation(cloudGroundAt) : 0);
+  if (reset || weatherChanged || elevation !== cloudElevation) {
     cloudElevation = elevation;
     clouds.setLayers(cloudLayers(activeWeather && { ...activeWeather, elevation }));
   }
-  const alt = fly.on ? cam.alt : elevation;
-  wetHere = activeWeather ? precipAltitudeFactor(alt, clouds.current[0]?.base, elevation) : 0;
-  decks = underDecks(alt, clouds.current);
   weatherDt = weatherFrameAt ? Math.min(0.1, (now - weatherFrameAt) / 1000) : 0;
   weatherFrameAt = now;
+  cloudsMoving = clouds.easeAltitudes(weatherDt);
+  const alt = fly.on ? cam.alt : elevation;
+  wetHere = activeWeather ? precipAltitudeFactor(alt, clouds.current[0]?.base, fly.on ? groundY : elevation) : 0;
+  decks = underDecks(alt, clouds.current);
   if (fly.on) camMotion.update(cam.pos, weatherDt);
   cloudsBuilding = false;
   if (fly.on && clouds.current.length > 0) {
@@ -453,7 +462,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     pacer.wake();
     return false;
   }
-  if (fly.on && (cloudsBuilding || activeWeather?.thunder ||
+  if (fly.on && (cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
     `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,
@@ -622,6 +631,7 @@ function setFly(on: boolean): void {
     const ll = enuToLatLon(chunks.origin, c[0] - Math.sin(fly.yaw) * back, -(c[2] + Math.cos(fly.yaw) * back), 0);
     fly.latLon = { lat: Math.max(-85, Math.min(85, ll.lat)), lon: ll.lon };
     state.centre = fly.latLon;
+    cloudOriginNeedsReset = true;
     capture();
   } else {
     if (locked()) document.exitPointerLock();
@@ -970,7 +980,10 @@ function onPaste(e: ClipboardEvent): void {
   }
   e.preventDefault();
   state.centre = { lat: p.lat, lon: p.lon };
-  if (fly.on) fly.latLon = state.centre;
+  if (fly.on) {
+    fly.latLon = state.centre;
+    cloudOriginNeedsReset = true;
+  }
   const notes: string[] = [];
   // links of the project carry more than a point: a tile, the width of a view, an altitude
   if (p.tile) {
@@ -1166,7 +1179,10 @@ function init(): void {
     if (f === null) setFly(false);
     Object.assign(state, parseHash());
     if (f) flyTo(state.centre, f.alt, f.heading, f.pitch);
-    else if (fly.on) fly.latLon = state.centre;
+    else if (fly.on) {
+      fly.latLon = state.centre;
+      cloudOriginNeedsReset = true;
+    }
     syncSun();
   });
 

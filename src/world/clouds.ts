@@ -42,7 +42,7 @@ export interface CloudLayer {
   /** puff height over the cumulus look (mid-level clouds are flatter) */
   flat: number;
   seed: number;
-  /** changes whenever the layer's geometry would */
+  /** shape of the layer's geometry, independent of its altitude */
   key: string;
 }
 
@@ -125,8 +125,8 @@ function layer(id: CloudLayer['id'], cover: number, base: number, thick: (c: num
   const c = clamp(Math.round(cover * 20) / 20, 0, 1);
   const kind: CloudKind = c >= DECK_COVER ? 'deck' : 'cumulus';
   const b = step(base, 50);
-  const top = b + step(thick(c, kind), 50);
-  return { id, kind, cover: c, base: b, top, flat, seed, key: `${id}:${kind}:${c.toFixed(2)}:${b}:${top}` };
+  const depth = step(thick(c, kind), 50);
+  return { id, kind, cover: c, base: b, top: b + depth, flat, seed, key: `${id}:${kind}:${c.toFixed(2)}:${depth}` };
 }
 
 /**
