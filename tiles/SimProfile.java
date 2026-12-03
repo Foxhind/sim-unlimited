@@ -181,7 +181,7 @@ public class SimProfile implements Profile {
       "aerodrome".equals(s(f, "aeroway")) ||
       "water".equals(s(f, "natural")) || "wood".equals(s(f, "natural")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
-      isLandZone(f) ||
+      isLandZone(f) || "park".equals(s(f, "leisure")) ||
       isCarPark(f) || "dock".equals(s(f, "waterway"));
   }
 

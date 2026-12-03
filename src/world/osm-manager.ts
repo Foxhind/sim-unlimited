@@ -286,7 +286,7 @@ export class OsmManager {
   grade: ColourGrade = NEUTRAL_GRADE;
   /** filters of the areas for tiles built from now on (area style editor; invalidate() to rebuild); undefined: the game's */
   areaStyles: AreaStyles | undefined = undefined;
-  /** trees in a wood or forest × the game's, for tiles built from now on (relief inspector; invalidate() to rebuild) */
+  /** scattered trees in woods, forests and parks × the game's density (invalidate() to rebuild) */
   treeDensity = 1;
   /** the layers drawn (relief inspector); the game draws them all */
   layers: OsmLayers = { ...ALL_OSM_LAYERS };

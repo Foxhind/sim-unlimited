@@ -1,6 +1,7 @@
+import earcut, { flatten } from 'earcut';
 import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
 import type { CoverShape } from './ground-cover';
-import type { OsmLine } from './osm-types';
+import type { OsmArea, OsmLine } from './osm-types';
 import { classifyLine, isTunnel } from './way-styles';
 
 export interface TreeRoadCover {
@@ -46,9 +47,10 @@ function distanceSq(x: number, z: number, surface: Strip | PavementTriangle): nu
 }
 
 /** The free canopy radius at an ENU point, up to the largest crown we render. */
-export function treeRoadClearance(
+export function treeClearance(
   tile: Tile,
   lines: readonly OsmLine[],
+  areas: readonly OsmArea[],
   enu: (lon: number, lat: number) => Point,
   maxRadius: number,
   cover?: TreeRoadCover,
@@ -86,6 +88,18 @@ export function treeRoadClearance(
       const b = enu(...points[i]);
       index({ a, b, half });
       a = b;
+    }
+  }
+
+  // Use whole pitches so their edges stay clear of crowns across tile borders too.
+  for (const { tags, rings } of areas) {
+    if (tags.leisure !== 'pitch' || (rings[0]?.length ?? 0) < 3) continue;
+    const { vertices, holes } = flatten(rings);
+    const triangles = earcut(vertices, holes);
+    const points = rings.flatMap((ring) => ring.map(([lon, lat]) => enu(lon, lat)));
+    for (let i = 0; i < triangles.length; i += 3) {
+      const a = points[triangles[i]], b = points[triangles[i + 1]], c = points[triangles[i + 2]];
+      if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half: 0 });
     }
   }
 

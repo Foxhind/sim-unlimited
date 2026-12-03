@@ -4,6 +4,7 @@ import { tileBounds, tileCenter, tileLattice, type Tile } from '../src/world/geo
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildProps, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
+import type { HeightSampler } from '../src/world/terrain-source';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 
@@ -27,7 +28,7 @@ function runwayLine(): [number, number][] {
 const flat = () => 100;
 const empty: OsmTileData = { areas: [], lines: [], points: [], buildings: [] };
 
-function props(data: OsmTileData, detail: 'full' | 'large' = 'full', sample = flat) {
+function props(data: OsmTileData, detail: 'full' | 'large' = 'full', sample: HeightSampler = flat) {
   return buildProps({ tile: TILE, detail, data, sampleHeight: sample });
 }
 
@@ -139,6 +140,45 @@ describe('buildProps trees (Q36)', () => {
     expect(rows(3)).toBe(rows());
   });
 
+  it('scatters park trees at a third of the forest density', () => {
+    const rings = [squareRing()];
+    const forest = props({ ...empty, areas: [{ rings, tags: { landuse: 'forest' } }] }).trees;
+    const park = props({ ...empty, areas: [{ rings, tags: { leisure: 'park' } }] }).trees;
+    expect(park.length).toBeGreaterThan(0);
+    expect(Math.abs(park.length - forest.length / 3)).toBeLessThanOrEqual(TREE_STRIDE);
+  });
+
+  it('keeps forest density when a park covers the same area', () => {
+    const rings = [squareRing()];
+    const forest = { rings, tags: { landuse: 'forest' } };
+    const park = { rings, tags: { leisure: 'park' } };
+    const expected = props({ ...empty, areas: [forest] }).trees;
+    expect(props({ ...empty, areas: [park, forest] }).trees).toEqual(expected);
+    expect(props({ ...empty, areas: [{ rings, tags: { ...forest.tags, ...park.tags } }] }).trees).toEqual(expected);
+  });
+
+  it('keeps sparse park trees outside a partially overlapping wood and in its holes', () => {
+    const ring = squareRing();
+    const { lon: mid, lat: midLat } = tileCenter(TILE);
+    const [[w, s], [e], [, n]] = ring;
+    const holeW = w + (e - w) / 8, holeE = w + (e - w) * 3 / 8;
+    const holeS = (s + midLat) / 2, holeN = (n + midLat) / 2;
+    const hole: [number, number][] = [[holeW, holeS], [holeE, holeS], [holeE, holeN], [holeW, holeN], [holeW, holeS]];
+    const park = { rings: [ring], tags: { leisure: 'park' } };
+    const wood = { rings: [[[w, s], [mid, s], [mid, n], [w, n], [w, s]], hole], tags: { natural: 'wood' } } satisfies OsmTileData['areas'][number];
+    // Encode which part of the park each tree stands in using the terrain height.
+    const height = (lon: number, lat: number) => lon >= mid ? 300 :
+      lon > holeW && lon < holeE && lat > holeS && lat < holeN ? 200 : 100;
+    const countAt = (trees: Float32Array, y: number) => trees.filter((v, i) => i % TREE_STRIDE === 1 && v === y).length;
+    const forestTrees = props({ ...empty, areas: [wood] }, 'full', height).trees;
+    const mixedTrees = props({ ...empty, areas: [park, wood] }, 'full', height).trees;
+    const parkTrees = props({ ...empty, areas: [park] }, 'full', height).trees;
+    expect(countAt(mixedTrees, 100)).toBe(countAt(forestTrees, 100));
+    expect(countAt(mixedTrees, 200)).toBeGreaterThan(0);
+    expect(countAt(mixedTrees, 300)).toBeGreaterThan(0);
+    expect(countAt(mixedTrees, 300)).toBeLessThan(countAt(parkTrees, 300) * 1.2);
+  });
+
   it('mixes types in a forest and keeps them to the climate', () => {
     const data: OsmTileData = { ...empty, areas: [{ rings: [squareRing()], tags: { landuse: 'forest' } }] };
     const types = (sample: () => number, tags: Record<string, string> = { landuse: 'forest' }) => {
@@ -212,7 +252,7 @@ describe('buildProps trees (Q36)', () => {
     for (let i = 0; i < p.trees.length; i += TREE_STRIDE) expect(treeColour(p.trees, i)).toBe(snowy(77));
   });
 
-  it('ignores non-forest areas and the large detail layer', () => {
+  it('ignores residential areas and the large detail layer', () => {
     const data: OsmTileData = { ...empty, areas: [{ rings: [squareRing()], tags: { landuse: 'residential' } }] };
     expect(props(data).trees.length).toBe(0);
     const forest: OsmTileData = { ...empty, areas: [{ rings: [squareRing()], tags: { landuse: 'forest' } }] };
@@ -221,7 +261,7 @@ describe('buildProps trees (Q36)', () => {
   });
 });
 
-describe('tree clearance at roads', () => {
+describe('tree clearance at roads and sports pitches', () => {
   const center = tileCenter(TILE);
   const lonMetre = 1 / (111320 * Math.cos(center.lat * Math.PI / 180));
   const at = (x: number, n: number): [number, number] => [center.lon + x * lonMetre, center.lat + n / 111320];
@@ -239,6 +279,20 @@ describe('tree clearance at roads', () => {
     }
     return radius * tree[3] * tree[8];
   }
+
+  it('keeps a pitch inside a park clear of scattered trees, mapped trees and their crowns', () => {
+    const ring = [at(-100, -20), at(100, -20), at(100, 20), at(-100, 20), at(-100, -20)];
+    const pitch = { rings: [ring], tags: { leisure: 'pitch', sport: 'basketball' } };
+    const park = { rings: [ring], tags: { leisure: 'park' } };
+    const points = [spruce(0, 0), spruce(0, 23), spruce(0, 30), spruce(0, 50)];
+    expect(props({ ...empty, areas: [park] }).trees.length).toBeGreaterThan(0);
+    const trees = instances(props({ ...empty, areas: [park, pitch], points }).trees).sort((a, b) => b[2] - a[2]);
+    expect(trees).toHaveLength(2);
+    expect(trees[0][2]).toBeCloseTo(-30, 1);
+    expect(trees[0][8]).toBeLessThan(2);
+    expect(trees[1][8]).toBe(2);
+    for (const tree of trees) expect(Math.abs(tree[2]) - maxCrownRadius(tree)).toBeGreaterThan(19.9);
+  });
 
   it('rejects spruces on the road, narrows nearby mapped ones and caps distant widening', () => {
     const points = [spruce(0, 0), spruce(0, 6.3), spruce(0, 12), spruce(0, 18), spruce(0, 35)];

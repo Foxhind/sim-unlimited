@@ -873,7 +873,7 @@ interface Display {
   layers: OsmLayers;
   /** structure kinds hidden, a bit per kind (structure-kinds STRUCTURE): kinds added later show */
   hiddenStructures: number;
-  /** trees in a wood or forest × the game's (props-mesher FOREST) */
+  /** scattered trees in woods, forests and parks × the game's density */
   treeDensity: number;
 }
 
@@ -949,7 +949,7 @@ function initDisplay(): void {
     for (const b of kindBoxes) b.checked = all.checked;
     apply();
   });
-  // the forest's trees are planted with the OSM meshes: a new density rebuilds them
+  // Scattered trees are planted with the OSM meshes: a new density rebuilds them.
   treeDensity.addEventListener('change', () => {
     const v = treeDensityOf(parseFloat(treeDensity.value));
     treeDensity.value = String(v);

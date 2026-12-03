@@ -1,10 +1,10 @@
 import { colourOf, GLOW_SHIFT, LIGHT, PAYLOAD_MASK, RAMP, rampIndex, selfLit, snowy, streetLampRgb } from '../engine/palette';
-import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
+import { latLonToEnu, tileBounds, tileCenter, type Tile, type TileBounds } from './geodesy';
 import { clipTileData } from './clip';
 import type { LonLat, OsmDetail, OsmLine, OsmTileData } from './osm-types';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
-import { treeRoadClearance, type TreeRoadCover } from './tree-clearance';
+import { treeClearance, type TreeRoadCover } from './tree-clearance';
 
 export interface PropsOptions {
   tile: Tile;
@@ -13,7 +13,7 @@ export interface PropsOptions {
   sampleHeight: HeightSampler;
   /** foliage ramp at a lon/lat (the land colour under the tree); default RAMP.FOREST */
   treeRamp?: (lon: number, lat: number) => number;
-  /** trees in a wood or forest × FOREST's (relief inspector; the game: 1) */
+  /** scattered trees in woods, forests and parks × the game's density */
   treeDensity?: number;
   roadCover?: TreeRoadCover;
 }
@@ -25,6 +25,8 @@ export const FOREST = {
   /** at most this many trees in one area's piece of a tile */
   MAX_TREES: 2500,
 } as const;
+
+const PARK_DENSITY = 1 / 3;
 
 export interface PropsData {
   /** tree instances (TREE_STRIDE), sorted by type */
@@ -55,6 +57,17 @@ function insideRing(lon: number, lat: number, ring: LonLat[]): boolean {
   return inside;
 }
 
+type TreeArea = TileBounds & { outer: LonLat[]; holes: LonLat[][]; tags: Record<string, string>; park: boolean };
+
+function treeAreaBounds(outer: LonLat[]): TileBounds {
+  let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+  for (const [lon, lat] of outer) {
+    west = Math.min(west, lon); east = Math.max(east, lon);
+    south = Math.min(south, lat); north = Math.max(north, lat);
+  }
+  return { west, east, south, north };
+}
+
 function ringAreaM2(ring: LonLat[], cosLat: number): number {
   let s = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -71,7 +84,7 @@ const LIGHT_TAXI = LIGHT.TAXI_BLUE;
 /**
  * Far trees are thinned: beyond NEAR_M a falling share of a tile's trees is drawn, down to KEEP at
  * FAR_M, and those left are widened by 1 / sqrt(share) (their height by its square root), so the
- * canopy covers the same ground with fewer of them. Widening stops at the road clearance.
+ * canopy covers the same ground with fewer of them. Widening is capped by the available crown clearance.
  * A tree's rank is its place in its type's shuffled run of instances. It is
  * drawn where the share at its distance exceeds its rank, growing over the last GROW of the share
  * (no popping). The shader does it per tree (shaders TREE_THIN_GLSL), the tile drawing only the
@@ -630,7 +643,7 @@ function mooredYachts(
 export function buildProps(opts: PropsOptions): PropsData {
   const { tile, data, sampleHeight } = opts;
   if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0) };
-  // trees in OSM wood/forest (no fill: Landsat colours the ground), cut at the tile border;
+  // trees in OSM woods, forests and parks, cut at the tile border;
   // lights follow whole runways but only those inside the tile are kept
   const areas = clipTileData({ ...data, lines: [], points: [], buildings: [] }, tile).areas;
   const b = tileBounds(tile);
@@ -643,36 +656,43 @@ export function buildProps(opts: PropsOptions): PropsData {
   const rng = mulberry32((tile.z * 73856093) ^ (tile.x * 19349663) ^ (tile.y * 83492791));
 
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
-  let roadRoom: ReturnType<typeof treeRoadClearance> | undefined;
+  let crownRoom: ReturnType<typeof treeClearance> | undefined;
   const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number): boolean => {
     const [x, z] = enu(lon, lat);
-    roadRoom ??= treeRoadClearance(tile, data.lines, enu, MAX_TREE_RADIUS, opts.roadCover);
-    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, roadRoom(x, z) / (height * TREE_RADII[type]));
+    crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
+    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z) / (height * TREE_RADII[type]));
     if (widthLimit < minWidth) return false;
     const packed = snowy(opts.treeRamp?.(lon, lat) ?? RAMP.FOREST);
     pushInstance(byType[type], x, y, z, height, packed, type, yawAt(x, z), widthLimit);
     return true;
   };
-  for (const area of areas) {
-    if (area.tags.landuse !== 'forest' && area.tags.natural !== 'wood') continue;
-    const outer = area.rings[0];
-    if (!outer || outer.length < 3) continue;
-    const density = Math.max(0, opts.treeDensity ?? 1);
-    const count = Math.round(Math.min(FOREST.MAX_TREES, ringAreaM2(outer, cosLat) / FOREST.M2_PER_TREE) * density);
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const [lon, lat] of outer) {
-      minX = Math.min(minX, lon); maxX = Math.max(maxX, lon);
-      minY = Math.min(minY, lat); maxY = Math.max(maxY, lat);
-    }
+  const forests: TreeArea[] = [], parks: TreeArea[] = [];
+  for (const { rings: [outer, ...holes], tags } of areas) {
+    const forest = tags.landuse === 'forest' || tags.natural === 'wood';
+    if (!forest && tags.leisure !== 'park') continue;
+    (forest ? forests : parks).push({ outer, holes, tags, park: !forest, ...treeAreaBounds(outer) });
+  }
+  const density = Math.max(0, opts.treeDensity ?? 1);
+  for (const area of [...forests, ...parks]) {
+    const { outer, holes, tags, park, west, east, south, north } = area;
+    const overlap = park ? forests.filter((f) => f.west < east && f.east > west && f.south < north && f.north > south) : [];
+    const areaM2 = ringAreaM2(outer, cosLat) - (park ? holes.reduce((sum, hole) => sum + ringAreaM2(hole, cosLat), 0) : 0);
+    const count = Math.round(Math.min(FOREST.MAX_TREES, areaM2 / FOREST.M2_PER_TREE) * density * (park ? PARK_DENSITY : 1));
     let placed = 0;
     for (let attempt = 0; attempt < count * 4 && placed < count; attempt++) {
-      const lon = minX + rng() * (maxX - minX);
-      const lat = minY + rng() * (maxY - minY);
+      const lon = west + rng() * (east - west);
+      const lat = south + rng() * (north - south);
       if (!insideRing(lon, lat, outer)) continue;
-      if (area.rings.slice(1).some((hole) => insideRing(lon, lat, hole))) continue;
+      if (holes.some((hole) => insideRing(lon, lat, hole))) continue;
+      // Count covered park slots so their trees are not redistributed to the uncovered part.
+      if (overlap.some((f) => lon >= f.west && lon <= f.east && lat >= f.south && lat <= f.north &&
+        insideRing(lon, lat, f.outer) && !f.holes.some((hole) => insideRing(lon, lat, hole)))) {
+        placed++;
+        continue;
+      }
       const y = sampleHeight(lon, lat);
       if (y <= 0) continue;
-      const type = pickType(treeWeights(climateLatitude(lat, y), area.tags), rng());
+      const type = pickType(treeWeights(climateLatitude(lat, y), tags), rng());
       const [h0, h1] = TREE_HEIGHT[type];
       if (plant(lon, lat, y, type, h0 + rng() * (h1 - h0), 1)) placed++;
     }
@@ -774,7 +794,7 @@ export function buildProps(opts: PropsOptions): PropsData {
     }
   }
 
-  // each type's trees in a random order, whatever wood or orchard they stand in: the far tiles draw
+  // each type's trees in a random order, whatever area they stand in: the far tiles draw
   // the first part of each run (TREE_THIN)
   byType.forEach((inst, type) => shuffleInstances(inst, (tile.z * 2654435761) ^ (tile.x * 40503) ^ (tile.y * 69069) ^ type));
 
