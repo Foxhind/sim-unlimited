@@ -67,6 +67,24 @@ describe('a junction’s shape', () => {
 });
 
 describe('junctions in the ground cover', () => {
+  it('keeps a one-lane ramp full width where two branches merge into a narrow road', () => {
+    const trunk = road({ highway: 'secondary', oneway: 'yes' }, [[32, 32], [36, 32]]);
+    const through = road(trunk.tags, [[28, 32], [32, 32]]);
+    const ramp = road({ highway: 'trunk_link', oneway: 'yes' }, [[30, 29], [32, 32]]);
+    const cover = buildGroundCover(TILE, GRID, data([trunk, through, ramp]));
+    const trim = cover.junctionHold(ramp, ramp.points[1]);
+    expect(trim).toBeGreaterThan(0);
+    expect(shapeAt(cover, 32, 32)?.junction).toBeDefined();
+
+    const length = Math.hypot(2, 3);
+    const d = (trim! + 2) * M;
+    for (const offset of [-1.75, 1.75]) {
+      const x = 32 + (-2 * d + 3 * offset * M) / length;
+      const y = 32 + (-3 * d - 2 * offset * M) / length;
+      expect(shapeAt(cover, x, y)).toMatchObject({ kind: 'carriageway', source: ramp });
+    }
+  });
+
   const ew = road({ highway: 'secondary' }, [[8, 32], [32, 32], [56, 32]]);
   it('a street joining a road: the street stops short, the road’s paint goes on across but for its edge line on the street’s side', () => {
     const street = road({ highway: 'tertiary' }, [[32, 32], [32, 56]]);

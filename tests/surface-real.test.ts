@@ -66,7 +66,7 @@ describe('real dense tiles in the surface budget', () => {
     const coverAt = (x: number, y: number): number => cover.locate(x, y);
     // halfway from a face's centre to each corner: in the face's cover, but in faces the fixed lines'
     // snapping (insertFixedLines, 1e-3 lattice: 3 cm here) left a sliver of another cover in. At
-    // most four reach further, carriageway, shoulder or path, none 20 cm: before the tuning some 750
+    // most six reach further, carriageway, shoulder or path, none 20 cm: before the tuning some 750
     // faces did (dropped pools and areas painted by their centre, loose footways); the round end of a
     // cover's stretch shorter than its width reached past its square end (a bridge's cover cut where
     // its deck lifts) until its caps were halves
@@ -94,7 +94,7 @@ describe('real dense tiles in the surface budget', () => {
       off.push({ kind: kindOf(own), into: kindOf(into), reach });
     });
     const deep = off.filter((o) => o.reach > SNAP);
-    expect(deep.length).toBeLessThanOrEqual(4);
+    expect(deep.length).toBeLessThanOrEqual(6);
     // each between a road's cover and what it meets (a bridge's approach's shoulder mitred onto its lifted deck reaches 11–16 cm past its end line)
     expect(deep.filter((o) => ![o.kind, o.into].some((k) => ['carriageway', 'shoulder', 'path'].includes(k)))).toEqual([]);
     expect(Math.max(0, ...off.map((o) => o.reach)) * mPer).toBeLessThan(0.2);

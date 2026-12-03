@@ -141,7 +141,7 @@ export function areaOf(tags: Record<string, string>, ...rings: [number, number][
  * street, a dead-end service road, a footway, a railway over the street at a level crossing, a river,
  * a park round a pond, a car park and a soccer pitch with its paint. Off the lattice nodes.
  */
-export function townFixture(): { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] } {
+export function townFixture(residential: Record<string, string> = { highway: 'residential' }): { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] } {
   const j: [number, number] = [31.9, 32.3];
   const pitch = [[-52.5, -34], [52.5, -34], [52.5, 34], [-52.5, 34]].map(([x, y]): [number, number] => {
     const c = Math.cos(0.3), s = Math.sin(0.3);
@@ -150,8 +150,8 @@ export function townFixture(): { lines: OsmLine[]; areas: OsmArea[]; points: Osm
   return {
     lines: [
       road({ highway: 'primary' }, [[3.3, 30.7], j, [61.1, 33.9]]),
-      road({ highway: 'residential' }, [[30.2, 3.7], j]),
-      road({ highway: 'residential' }, [j, [33.4, 60.6]]),
+      road(residential, [[30.2, 3.7], j]),
+      road(residential, [j, [33.4, 60.6]]),
       road({ highway: 'service' }, [[40.3, 34.8], [42.6, 44.1]]),
       road({ highway: 'footway' }, [[10.4, 40.2], [25.7, 52.3]]),
       rail([[2.6, 12.4], [61.4, 18.7]]),

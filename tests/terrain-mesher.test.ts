@@ -340,7 +340,7 @@ describe('buildTerrainMesh (sea, bare ground, skirts, no cover)', () => {
 
   it('without a cover the mesh is what it was before covers existed, byte for byte', () => {
     const relief = (x: number, y: number) => 40 + 30 * Math.sin(x / 60) * Math.cos(y / 80) - y / 12;
-    const town = townMesh(townFixture(), relief);
+    const town = townMesh(townFixture({ highway: 'residential', width: '7' }), relief);
     const side = GRID_TOWN + 1;
     const coarse = { n: new Float32Array(side).fill(4), w: new Float32Array(side).fill(-2) };
     const m = buildTerrainMesh({ ...town.opts, cover: undefined, borders: { ...town.opts.borders!, coarse } });

@@ -6,7 +6,7 @@
  */
 import { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
 import type { LonLat, OsmLine } from './osm-types';
-import { classifyLine, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
+import { classifyLine, isBridge, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
 
 export type P2 = [number, number];
 /**
@@ -37,6 +37,8 @@ export function capSides(half: number, tol?: number): number {
 const FORK_PROBE_M = 15;
 /** a fork's branches leave within this of the trunk's line (cosine; 60°): one turning off more makes a junction */
 const FORK_MAX_COS = Math.cos((60 * Math.PI) / 180);
+/** a branch squeezed below this at a ground-level fork needs a junction surface instead */
+const FORK_MIN_BRANCH_M = 2.75;
 /**
  * A fork's trunk too short to widen from the narrower way continuing it at its other end with its
  * sides splaying at most 1 in this (metres along per metre out) keeps that way's width all along: the
@@ -471,7 +473,9 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const w = sameRoadOn(trunk, far);
     return w !== undefined && w < own && lengthOf(trunk) < (TRUNK_SPLAY * (own - w)) / 2 ? w : undefined;
   };
-  const forkAt = (at: LonLat, layer: number): { at: LonLat; width: number; trunk: OsmLine; branches: { line: OsmLine; half: number }[] } | undefined => {
+  interface ForkBranch { line: OsmLine; half: number; cos: number }
+  interface Fork { at: LonLat; width: number; trunk: OsmLine; branches: ForkBranch[] }
+  const forkAt = (at: LonLat, layer: number): Fork | undefined => {
     const here = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.layer === layer);
     if (!here.length) return undefined;
     // roads below this neither count nor spoil the fork
@@ -492,12 +496,19 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     if (!trunk) return undefined;
     // the branches go on from the trunk: none turns off it (that is a junction of its own, junctions.ts)
     const [tx, tz] = leaving(trunk.line, at);
-    for (const o of big) {
-      if (o === trunk) continue;
-      const [bx, bz] = leaving(o.line, at);
-      if (-(tx * bx + tz * bz) < FORK_MAX_COS) return undefined;
+    const branches = big.filter((o) => o !== trunk).map(({ line, half }) => {
+      const [bx, bz] = leaving(line, at);
+      return { line, half, cos: -(tx * bx + tz * bz) };
+    });
+    if (branches.some((b) => b.cos < FORK_MAX_COS)) return undefined;
+    const fork = { at, width: trunkWidth(trunk.line, at) ?? trunk.half * 2, trunk: trunk.line, branches };
+    if (!big.some((o) => isBridge(o.line.tags))) {
+      // Test the mapped directions before shifting the branches. A junction keeps their widths
+      // and joins their edges with a single surface where they meet.
+      const widths = forkWidths(fork, (b) => b.cos);
+      if (branches.some((b) => Math.min(fork.width, widths.get(b.line)!) < Math.min(FORK_MIN_BRANCH_M, b.half * 2))) return undefined;
     }
-    return { at, width: trunkWidth(trunk.line, at) ?? trunk.half * 2, trunk: trunk.line, branches: big.filter((o) => o !== trunk).map((o) => ({ line: o.line, half: o.half })) };
+    return fork;
   };
   /**
    * The widths a fork's branches start at, where they leave or join its trunk. As they are, but where
@@ -514,10 +525,13 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const [tx, tz] = leaving(f.trunk, f.at), [bx, bz] = branchDir(f, line);
     return Math.max(FORK_MAX_COS, -(tx * bx + tz * bz));
   };
-  const forkWidths = (f: NonNullable<ReturnType<typeof forkAt>>): Map<OsmLine, number> => {
+  const forkWidths = (f: Fork, cosine = (b: ForkBranch) => slant(f, b.line)): Map<OsmLine, number> => {
     const widths = new Map(f.branches.map((b) => [b.line, b.half * 2] as [OsmLine, number]));
     // what each spans across the trunk's end
-    const spans = f.branches.map((b) => ({ line: b.line, cos: slant(f, b.line), span: (b.half * 2) / slant(f, b.line) })).sort((a, b) => a.span - b.span);
+    const spans = f.branches.map((b) => {
+      const cos = cosine(b);
+      return { line: b.line, cos, span: (b.half * 2) / cos };
+    }).sort((a, b) => a.span - b.span);
     const total = spans.reduce((a, b) => a + b.span, 0);
     if (total - f.width < spans[0].span) return widths;
     // the level each branch's span is cut down to: the narrow ones under it keep theirs

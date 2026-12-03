@@ -455,7 +455,8 @@ it('lays a dropped road over the cover under it: the park it crosses, the bare g
 it('lays a road’s bank from its cover’s edge down to the water as one steep strip of ground: no water face at the road’s height', () => {
   // flat ground at 503 m: a residential with a canal (18 m wide, its water 2.5 m down) 10 m off it,
   // and another with a stream (5 m wide, 1 m down) across it, no culvert
-  const main = road({ highway: 'residential' }, [[4, 40], [60, 40]]), side = road({ highway: 'residential' }, [[4, 12], [60, 12]]);
+  const tags = { highway: 'residential', width: '7' };
+  const main = road(tags, [[4, 40], [60, 40]]), side = road(tags, [[4, 12], [60, 12]]);
   const canal = road({ waterway: 'canal', width: '18' }, [[-4, 40 + 10 * M], [68, 40 + 10 * M]]);
   const stream = road({ waterway: 'stream', width: '5' }, [[20, 2], [20, 24]]);
   const d = data([main, side, canal, stream]), flat = () => 503, net = buildRoadNet(d.lines);

@@ -591,8 +591,8 @@ describe('tunnels', () => {
 const rolling = (x: number, y: number) => 200 + 30 * Math.sin(x / 60) * Math.cos(y / 80) - y / 30;
 
 /** the town of roads-helpers with a tertiary bridged over its river and a helipad */
-function bridgedTown() {
-  const d = townFixture();
+function bridgedTown(residential?: Record<string, string>) {
+  const d = townFixture(residential);
   d.lines.push(
     coverRoad({ highway: 'tertiary', name: 'west' }, [[4.2, 50.1], [15.9, 50.1]]),
     coverRoad({ highway: 'tertiary', bridge: 'yes', layer: '1', name: 'bridge' }, [[15.9, 50.1], [19.7, 50.1]]),
@@ -902,7 +902,7 @@ describe('roads and water as the terrain’s own faces', () => {
 
   it('without the cover the mesh is what it was, byte for byte', () => {
     // the surface under the roads alone: the input owes nothing to the covers
-    const { opts: withCover } = osmMeshOf(bridgedTown(), rolling);
+    const { opts: withCover } = osmMeshOf(bridgedTown({ highway: 'residential', width: '7' }), rolling);
     const tin = buildSurfaceTin(COVER_TILE, COVER_GRID, lattice(rolling), { borders: bordersOf(rolling), roads: withCover.roads });
     const opts = { ...withCover, tin, sampleHeight: tinSampler(tin, COVER_TILE) };
     // digests of the output of the code before Task 6 (0d4c7b7) on this input, but for its footway:
@@ -916,11 +916,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for its railway's rails: a band of their own over its ballast (2796 road vertices more)
     // and for its pieces on the ground's faces: each the face's normal, not one from its own corners
     // and for the width limit in every prop instance, including lamp posts
+    // and for the lamp colour of streets whose tags now include their explicit width
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
   7665, 4016793865, 2517069178, 21114, 258505410, 3040945093, 4095877149, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
-  275609523, 1348067417, 2585290415, 1538648268,
+  275609523, 1348067417, 502236304, 1538648268,
 ];

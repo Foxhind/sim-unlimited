@@ -3,7 +3,8 @@
 // 148: cut approaches into vehicle tunnels, square their pavement ends, and place their retaining walls on the cut.
 // 151: join parallel sidewalks to the carriageway deck, graded to the banks above the channel.
 // 154: line road tunnel entrances into the terrain and use cuts only where natural cover is shallow.
-export const SCHEMA_VERSION = 154;
+// 155: narrow default residential streets and join branches that are too narrow for a fork.
+export const SCHEMA_VERSION = 155;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

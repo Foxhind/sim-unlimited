@@ -24,7 +24,7 @@ it('takes the urban paths by the roads\' rules, not the trails', () => {
 it('gives each class its bed, band and weight', () => {
   // a two-way motorway (one carriageway of a dual one is half as wide)
   const net = buildRoadNet([road({ highway: 'motorway', oneway: 'no' }, [[4, 4], [20, 4]]), road({ highway: 'tertiary' }, [[4, 8], [20, 8]]), road({ highway: 'residential' }, [[4, 12], [20, 12]])]);
-  expect(net.ways.map((w) => [w.half, w.band, w.weight])).toEqual([[13, 45, 8000], [6, 40, 729], [4, 25, 343]]);
+  expect(net.ways.map((w) => [w.half, w.band, w.weight])).toEqual([[13, 45, 8000], [6, 40, 729], [3.625, 25, 343]]);
 });
 it('samples a way at its vertices and no further apart than 10 m', () => {
   const net = buildRoadNet([road({ highway: 'primary' }, [[4, 4], [20, 4], [20, 9]])]);

@@ -98,7 +98,7 @@ it('keeps a bed outline off the bed at a corner', () => {
       const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
       d = Math.min(d, Math.hypot(px - ax - t * dx, py - ay - t * dy));
     }
-    expect(d).toBeGreaterThan(4 - 0.05);
+    expect(d).toBeGreaterThan(net.ways[0].half - 0.05);
   }
 });
 it('has a height a hair off the bed edge', () => {

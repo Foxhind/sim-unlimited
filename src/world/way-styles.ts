@@ -231,9 +231,9 @@ export function waterwayWidth(tags: Record<string, string>): number | undefined 
 }
 
 /**
- * Roads drawn near, by highway=*: carriageway width without `width` or `lanes`, and the shoulder
- * beside it on each side (none on town streets that have kerbs instead). Footways, paths, cycleways,
- * bridleways and steps are PATH_KINDS. *_link roads take LINK_ROAD.
+ * Roads drawn near, by highway=*: nominal carriageway width and the shoulder beside it on each
+ * side (none on town streets that have kerbs instead). Footways, paths, cycleways, bridleways and
+ * steps are PATH_KINDS. *_link roads take LINK_ROAD.
  */
 const ROAD_KINDS: Record<string, { width: number; shoulder: number; minor?: boolean }> = {
   motorway: { width: 20, shoulder: 3 },
@@ -338,6 +338,8 @@ export function roadLayer(tags: Record<string, string>): number {
 
 /** one carriageway without `width` or `lanes`: at least this wide */
 const ONEWAY_MIN_WIDTH_M = 4;
+/** unmarked residential streets fit inside the edge lines of a marked two-lane carriageway */
+const DEFAULT_RESIDENTIAL_WIDTH_M = 6.25;
 /** a one-way road: oneway=yes/1/-1, a roundabout, or a motorway or link not tagged oneway=no */
 export function isOnewayRoad(tags: Record<string, string>): boolean {
   const o = tags.oneway;
@@ -378,11 +380,12 @@ export function classifyLine(tags: Record<string, string>): LineStyle | undefine
     if (!kind) return undefined;
     if (hw === 'service' && NARROW_SERVICE.has(tags.service)) kind = { width: 3, shoulder: 0, minor: true };
     const lanes = Number(tags.lanes);
+    const defaultWidth = hw === 'residential' ? DEFAULT_RESIDENTIAL_WIDTH_M : kind.width;
     const width =
       osmWidthM(tags.width) ??
       (Number.isInteger(lanes) && lanes > 0 && lanes <= 16 ? lanes * LANE_WIDTH_M : undefined) ??
       // one carriageway of a dual road: half the road's width
-      (isOnewayRoad(tags) ? Math.max(ONEWAY_MIN_WIDTH_M, kind.width / 2) : kind.width);
+      (isOnewayRoad(tags) ? Math.max(ONEWAY_MIN_WIDTH_M, defaultWidth / 2) : defaultWidth);
     const surface = tags.surface ?? (hw === 'track' ? 'unpaved' : undefined);
     const unpaved = surface !== undefined && !PAVED_SURFACES.has(surface) && (GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface));
     const ramp = !unpaved ? (hw === 'pedestrian' ? RAMP.CONCRETE : RAMP.ASPHALT)

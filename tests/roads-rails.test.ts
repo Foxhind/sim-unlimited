@@ -44,6 +44,13 @@ function band(m: { vertices: Float32Array; ramps: Uint32Array; vertexCount: numb
 }
 
 describe('road kinds', () => {
+  it('draws a default residential street narrower than the same street with two lanes', () => {
+    const tags = { highway: 'residential' };
+    expect(classifyLine(tags)?.width).toBe(6.25);
+    expect(classifyLine({ ...tags, lanes: '2' })?.width).toBe(7);
+    expect(classifyLine({ ...tags, width: '8' })?.width).toBe(8);
+  });
+
   it('draws service roads, tracks, living streets, pedestrian streets, links, footways and paths', () => {
     for (const hw of ['service', 'track', 'living_street', 'pedestrian', 'road', 'busway', 'motorway_link', 'tertiary_link',
       'footway', 'path', 'cycleway', 'bridleway', 'steps']) {
