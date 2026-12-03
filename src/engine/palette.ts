@@ -477,6 +477,28 @@ export function sunniness(cloudPct: number | undefined): number {
 }
 
 
+/** the haze under a closed deck against the grey of its sky (a photograph of Fethiye under broken overcast: 121,131,140 at the horizon) */
+const OVERCAST_HAZE = [0.8, 0.84, 0.9] as const;
+/** a palette whose sky is the grey of a closed cloud deck by `under` (0..1), each colour at its own brightness */
+export function overcastSky(p: PaletteParams, under: number): PaletteParams {
+  const grey = (c: readonly [number, number, number]): [number, number, number] => {
+    const y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    return [c[0] + (0.98 * y - c[0]) * under, c[1] + (0.99 * y - c[1]) * under, c[2] + (1.03 * y - c[2]) * under];
+  };
+  // the haze under the deck: the far ground and the cloud's far edge, darker and bluer than the cloud overhead
+  const haze = grey(p.horizon).map((v, i) => v * (1 + (OVERCAST_HAZE[i] - 1) * under)) as [number, number, number];
+  const exposure = 1 - under;
+  return {
+    ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: haze, sunGlow: grey(p.sunGlow),
+    glow: p.glow * exposure, aureole: p.aureole * exposure, winterSun: (p.winterSun ?? 0) * exposure,
+  };
+}
+/** a palette with its light and sky scaled by 1 + k (k < 0 darker) */
+export function brighter(p: PaletteParams, k: number): PaletteParams {
+  const m = (c: readonly [number, number, number]): [number, number, number] => [Math.min(255, c[0] * (1 + k)), Math.min(255, c[1] * (1 + k)), Math.min(255, c[2] * (1 + k))];
+  return { ...p, lightMul: p.lightMul * (1 + k), zenith: m(p.zenith), skyMid: m(p.skyMid), skyLow: m(p.skyLow), horizon: m(p.horizon) };
+}
+
 /** the base ground's land (renderer drawSky): a muted green-olive, the common tone of Landsat land */
 export const BASE_LAND = colour(88, 100, 64);
 

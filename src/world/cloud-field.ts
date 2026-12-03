@@ -75,9 +75,9 @@ export class CloudField {
 
   /**
    * Picks, builds and places the tiles for this frame. `worldOrigin` is the terrain's ENU origin
-   * (chunks.origin): the world the meshes are drawn in.
+   * (chunks.origin): the world the meshes are drawn in. Returns whether more tiles need building.
    */
-  update(camLatLon: LatLon, worldOrigin: LatLon, view: mat4, proj: mat4): void {
+  update(camLatLon: LatLon, worldOrigin: LatLon, view: mat4, proj: mat4): boolean {
     mat4.multiply(this.viewProj, proj, view);
     this.planes = frustumPlanes(this.viewProj);
     const [ce, cn] = this.camera(camLatLon);
@@ -113,6 +113,7 @@ export class CloudField {
       vec3.set(this.center, we, (t.layer.base + t.layer.top) / 2, -wn);
       t.visible = sphereInFrustum(this.planes, this.center, TILE_M * 0.75 + thick);
     }
+    return missing.length > BUILDS_PER_FRAME;
   }
 
   draw(r: Renderer, view: mat4, proj: mat4, camPos: vec3, lightDir: vec3, fogStart: number, fogEnd: number): void {

@@ -102,6 +102,17 @@ export function underDecks(alt: number, layers: readonly CloudLayer[]): { under:
   return { under, light };
 }
 
+/** The nearest overcast decks carry on past their tiles to the horizon. */
+export function deckHorizon(alt: number, layers: readonly CloudLayer[]) {
+  let up = 0, down = 0;
+  for (const l of layers) {
+    if (l.kind !== 'deck') continue;
+    if (l.base > alt && (up === 0 || l.base - alt < up)) up = l.base - alt;
+    if (l.top < alt && (down === 0 || alt - l.top < down)) down = alt - l.top;
+  }
+  return { up, down, colour: CLOUD_RGB, under: DECK_UNDER_MEAN };
+}
+
 /** height of the low cloud base above the ground from the temperature and dew point, m */
 export function cloudBaseAgl(tempC: number | undefined, dewPointC: number | undefined): number {
   if (tempC === undefined || dewPointC === undefined || !Number.isFinite(tempC) || !Number.isFinite(dewPointC)) return BASE_DEFAULT_AGL;

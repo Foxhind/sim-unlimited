@@ -14,10 +14,13 @@
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px/1.4 ui-monospace, Menlo, monospace; }
-      body { display: grid; grid-template-columns: 300px 1fr; }
-      aside { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding: 10px 12px; }
-      h1 { font-size: 13px; margin: 0 0 8px; color: var(--accent); }
-      h2 { font-size: 11px; margin: 14px 0 6px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+      body { display: grid; grid-template-columns: 320px minmax(0, 1fr); }
+      aside { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); padding: 14px; }
+      h1 { font-size: 15px; margin: 0 0 8px; color: var(--accent); }
+      h2 { font-size: 12px; margin: 0 0 8px; }
+      h3 { color: var(--dim); font-size: 11px; font-weight: 500; margin: 10px 0 4px; }
+      p { margin: 0; }
+      aside > section, aside > details { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
       label { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
       .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
       .row > * { flex: 1; min-width: 0; }
@@ -25,13 +28,40 @@
       input[type=date], input[type=time] { color-scheme: dark; }
       input[type=color] { background: var(--bg); border: 1px solid var(--line); padding: 1px 2px; height: 22px; width: 100%; }
       input[type=color]:disabled { opacity: .4; }
-      .sub { margin-left: 18px; }
+      summary { cursor: pointer; }
+      aside > details > summary { font-weight: 700; }
+      .tree { border-left: 1px solid var(--line); margin: 6px 0 0 5px; padding-left: 10px; }
+      .tree > details { margin: 6px 0; }
       input[type=range] { width: 100%; margin: 2px 0; accent-color: var(--accent); }
       input:disabled { color: var(--dim); }
-      button { background: #222833; color: var(--text); border: 1px solid var(--line); padding: 4px 6px; font: inherit; cursor: pointer; }
+      button { background: #222833; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; font: inherit; cursor: pointer; }
       button:hover:not(:disabled) { border-color: var(--accent); }
       button:disabled { color: var(--dim); cursor: default; }
-      pre { margin: 0; white-space: pre-wrap; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 700; }
+      button.primary:hover { background: #ffd080; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .actions { display: grid; gap: 6px; margin: 10px 0 6px; }
+      [hidden] { display: none !important; }
+      .card { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 9px; }
+      .tile-heading { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+      .tile-heading strong { color: var(--accent); font-size: 14px; }
+      dl { margin: 0; }
+      dd { margin: 0; }
+      .readings > div { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+      .readings dt, .metrics dt { color: var(--dim); }
+      .readings dd { text-align: right; overflow-wrap: anywhere; }
+      .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+      .metrics dd { font-size: 15px; font-weight: 700; }
+      .metrics dt { font-size: 10px; }
+      .loads { width: 100%; border-collapse: collapse; text-align: right; }
+      .loads th, .loads td { padding: 4px 0; }
+      .loads th:first-child { text-align: left; }
+      .loads th { color: var(--dim); font-weight: 400; }
+      .loads tbody tr { border-top: 1px solid var(--line); }
+      .cache { margin-top: 9px; }
+      .cache summary { color: var(--dim); }
+      #pasteStatus, #cacheMsg { overflow-wrap: anywhere; }
+      #pasteStatus:not(:empty), #cacheMsg:not(:empty) { margin-top: 6px; }
       .hint { color: var(--dim); }
       .err { color: #ff6b6b; }
       main { min-width: 0; min-height: 0; }
@@ -40,103 +70,148 @@
       #marks { position: absolute; inset: 0; pointer-events: none; }
       #screen { cursor: grab; }
       .overlay { position: absolute; left: 8px; bottom: 8px; white-space: pre-line; background: rgba(16,19,24,.85); padding: 6px 8px; border: 1px solid var(--line); pointer-events: none; }
+      .overlay:empty { display: none; }
       .title { position: absolute; left: 8px; top: 6px; color: var(--dim); pointer-events: none; }
       .tag { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: middle; }
-      @media (max-width: 900px) {
-        body { grid-template-columns: 1fr; grid-template-rows: auto 80vh; }
-        html, body { height: auto; }
+      @media (max-width: 720px) {
+        body { height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+        aside { max-height: 48dvh; border-right: 0; border-bottom: 1px solid var(--line); }
       }
     </style>
   </head>
   <body>
     <aside>
       <h1>Relief inspector</h1>
-      <div class="hint">Рельеф и OSM тем же кодом, что и в игре: те же тайлы, уровни детализации и шейдеры, в ортографической проекции.</div>
-
-      <h2>Место</h2>
-      <select id="preset"></select>
-      <div class="row">
-        <input id="lat" type="number" step="0.0001" title="широта" />
-        <input id="lon" type="number" step="0.0001" title="долгота" />
+      <p class="hint">Вставьте «широта, долгота» или ссылку на карту через ⌘V / Ctrl+V.</p>
+      <p id="pasteStatus" class="hint" role="status"></p>
+      <div class="actions">
+        <button id="toSim" class="primary">Открыть в симуляторе</button>
+        <button id="fly">Свободный полёт</button>
+        <button id="topDown">Сверху, на север</button>
       </div>
-      <div class="row"><span>ширина вида, км</span><input id="span" type="number" min="0.2" max="180" step="1" /></div>
-      <div class="row"><button id="go">Перейти</button></div>
-      <div id="pasteMsg" class="hint">⌘V / Ctrl+V — вставить ссылку Google Maps, Apple Maps, Яндекс Карт, OpenStreetMap, ссылку симулятора или инспекторов либо «широта, долгота».</div>
+      <p id="flyHint" class="hint" hidden>W A S D — движение, Space / Z — вверх и вниз, Shift — ускорение, колесо — скорость.</p>
 
-      <h2>Камера симулятора</h2>
-      <div class="hint">От неё выбираются уровни детализации, как в полёте.</div>
-      <div class="row"><span>высота, м</span><input id="camAlt" type="number" min="0" max="20000" step="100" /></div>
-      <label><input type="checkbox" id="follow" checked /> следует за центром вида</label>
-      <div class="row"><button id="toSim">Открыть в симуляторе</button></div>
+      <details>
+        <summary>Слои</summary>
+        <div class="tree">
+          <details>
+            <summary>Объекты OSM</summary>
+            <div class="tree">
+              <label><input type="checkbox" id="osm" checked /> Показывать OSM</label>
+              <label><input type="checkbox" data-layer="areas" checked /> Площадки и покрытия</label>
+              <label><input type="checkbox" data-layer="water" checked /> Вода</label>
+              <label><input type="checkbox" data-layer="roads" checked /> Дороги и ж/д</label>
+              <label><input type="checkbox" data-layer="trees" checked /> Деревья</label>
+              <label class="row"><span>Плотность леса ×</span><input id="treeDensity" type="number" min="0" max="8" step="0.25" title="1 — одно дерево на 450 м², как в симуляторе" /></label>
+              <label><input type="checkbox" data-layer="props" checked /> Кондиционеры и фонарные столбы</label>
+              <label><input type="checkbox" data-layer="lights" checked /> Ночные огни</label>
+              <label class="row"><span>Включение огней</span><select id="night">
+                <option value="auto">по солнцу (ниже 2°)</option><option value="on">всегда</option><option value="off">никогда</option>
+              </select></label>
+              <details>
+                <summary>Здания и конструкции</summary>
+                <div class="tree">
+                  <label><input type="checkbox" id="structAll" checked /> Все типы</label>
+                  <div id="structures"></div>
+                </div>
+              </details>
+            </div>
+          </details>
+          <details>
+            <summary>Тайлы рельефа</summary>
+            <div class="tree">
+              <label><input type="checkbox" id="stitch" checked /> Сшивка между уровнями</label>
+              <label><input type="checkbox" id="grid" checked /> <span class="tag" style="background:var(--border)"></span>Границы тайлов</label>
+              <label><input type="checkbox" id="labels" checked /> Подписи тайлов</label>
+              <label><input type="checkbox" id="coarse" checked /> <span class="tag" style="background:#ff4d6d"></span>Края, сшитые с более грубым тайлом</label>
+            </div>
+          </details>
+          <details>
+            <summary>Отрисовка</summary>
+            <div class="tree">
+              <label class="row"><span>Режим</span><select id="wire">
+                <option value="off">с освещением</option><option value="object">wireframe, цвета объектов</option><option value="mono">wireframe, один цвет</option>
+              </select></label>
+              <label class="row"><span>Цвет рёбер</span><input id="wireColor" type="color" value="#4fc3d9" /></label>
+              <label class="row"><span>Цвет заливки</span><input id="wireFill" type="color" value="#101318" /></label>
+            </div>
+          </details>
+        </div>
+      </details>
 
-      <h2>Вид</h2>
-      <div class="row"><span>камера над горизонтом, °</span><input id="elev" type="number" min="15" max="90" step="5" title="90 — вид сверху, не ниже 15" /></div>
-      <div class="row"><span>поворот, °</span><input id="yaw" type="number" min="-180" max="360" step="15" /></div>
-      <div class="row"><button data-turn="-15">↺ −15°</button><button data-turn="15">↻ +15°</button></div>
-      <div class="row"><span>превышение ×</span><input id="exag" type="number" min="1" max="20" step="1" /></div>
-      <div class="row"><button id="topDown">Сверху, на север</button></div>
-      <div class="row"><span>отрисовка</span><select id="wire" title="непрозрачный wireframe: рёбра треугольников поверх граней, залитых одним цветом; задние рёбра скрыты">
-        <option value="off">с освещением</option><option value="object">wireframe, цвета объектов</option><option value="mono">wireframe, один цвет</option>
-      </select></div>
-      <div class="row"><span>цвет рёбер</span><input id="wireColor" type="color" value="#4fc3d9" title="для режима «один цвет»" /></div>
-      <div class="row"><span>цвет заливки</span><input id="wireFill" type="color" value="#101318" /></div>
+      <section aria-labelledby="sunHeading">
+        <h2 id="sunHeading">Солнце</h2>
+        <label><input type="checkbox" id="byTime" checked /> По дате и времени</label>
+        <label class="row"><span>Дата</span><input id="sunDate" type="date" /></label>
+        <label class="row"><span>Время</span><input id="sunTime" type="time" step="60" /></label>
+        <input id="sunSlider" type="range" min="0" max="1439" step="5" aria-label="Время суток" />
+        <div class="row"><button id="sunNow">Сейчас</button><button id="sunNoon">Полдень</button></div>
+        <p class="hint">Солнечное время в центре вида. Снимите галочку, чтобы задать положение солнца вручную.</p>
+        <label class="row"><span>Азимут, °</span><input id="sunAz" type="number" min="0" max="360" step="15" /></label>
+        <label class="row"><span>Высота, °</span><input id="sunEl" type="number" min="-10" max="90" step="5" /></label>
+      </section>
 
-      <h2>Свободный полёт</h2>
-      <div class="row"><button id="fly">Свободный полёт</button></div>
-      <div class="hint">Перспективная камера: W A S D — вперёд, назад, вбок; Space / Z — вверх, вниз; Shift — быстрее; колесо — скорость. Мышь захватывается щелчком по виду, Esc её отпускает. Уровни детализации выбираются от этой камеры; превышение рельефа в полёте не применяется.</div>
+      <section aria-labelledby="weatherHeading">
+        <h2 id="weatherHeading">Погода</h2>
+        <label class="row"><span>Условия</span><select id="weatherPreset">
+          <option value="clear">Ясно</option><option value="cloudy">Облачно</option>
+          <option value="rain">Дождь</option><option value="snow">Снег</option>
+          <option value="storm">Гроза</option><option value="real">Текущая погода</option>
+        </select></label>
+        <p id="weatherSummary" class="hint" role="status"></p>
+      </section>
 
-      <h2>Слои</h2>
-      <label><input type="checkbox" id="osm" checked /> OSM: дороги, здания, деревья</label>
-      <div class="sub">
-        <label><input type="checkbox" data-layer="areas" checked /> площадные объекты и покрытия</label>
-        <label><input type="checkbox" data-layer="water" checked /> вода</label>
-        <label><input type="checkbox" data-layer="roads" checked /> дороги и ж/д</label>
-        <label><input type="checkbox" data-layer="trees" checked /> деревья</label>
-        <div class="row"><span>плотность леса ×</span><input id="treeDensity" type="number" min="0" max="8" step="0.25" title="деревьев в лесу (landuse=forest, natural=wood) относительно игры: 1 — как в игре, одно дерево на 450 м²" /></div>
-        <label><input type="checkbox" data-layer="props" checked /> кондиционеры и фонарные столбы</label>
-        <label><input type="checkbox" data-layer="lights" checked /> ночные огни</label>
-        <label><input type="checkbox" id="structAll" checked /> здания и конструкции</label>
-        <div id="structures" class="sub"></div>
-      </div>
-      <div class="row"><span>ночные огни</span><select id="night" title="как в симуляторе: огни зажигаются, когда солнце ниже 2°, окна — плавно, примерно за час до и час после">
-        <option value="auto">по солнцу (ниже 2°)</option><option value="on">всегда</option><option value="off">никогда</option>
-      </select></div>
-      <label><input type="checkbox" id="stitch" checked /> сшивка швов между уровнями</label>
-      <label><input type="checkbox" id="grid" checked /> <span class="tag" style="background:var(--border)"></span>границы тайлов</label>
-      <label><input type="checkbox" id="labels" checked /> подписи тайлов</label>
-      <label><input type="checkbox" id="coarse" checked /> <span class="tag" style="background:#ff4d6d"></span>края, сшитые с грубым соседом</label>
+      <section aria-labelledby="tileHeading">
+        <h2 id="tileHeading">Тайл</h2>
+        <p id="tileEmpty" class="hint">Щёлкните по тайлу в ортографическом виде.</p>
+        <div id="tileInfo" class="card" hidden>
+          <div class="tile-heading"><strong id="tileKey"></strong><span id="tileSize" class="hint"></span></div>
+          <dl class="readings">
+            <div><dt>Рельеф</dt><dd id="tileTerrain"></dd></div>
+            <div><dt>OSM</dt><dd id="tileOsm"></dd></div>
+            <div><dt>Треугольники</dt><dd id="tileTriangles"></dd></div>
+            <div><dt>Сшитые края</dt><dd id="tileEdges"></dd></div>
+          </dl>
+          <div class="actions">
+            <button id="openTile">Открыть инспектор тайла</button>
+            <button id="dropTile">Сбросить кэш тайла</button>
+          </div>
+        </div>
+        <details class="cache">
+          <summary>Кэш мешей</summary>
+          <div class="actions">
+            <button id="dropView">Сбросить кэш видимых тайлов</button>
+            <button id="dropAll">Сбросить весь кэш</button>
+          </div>
+        </details>
+        <p id="cacheMsg" class="hint" role="status"></p>
+      </section>
 
-      <h2>Цветокоррекция Landsat</h2>
-      <div class="hint">Применяется к снимку до размытия и квантования; изменение пересобирает тайлы рельефа и OSM. С коррекцией меши не кэшируются.</div>
-      <div class="row"><span>яркость (−1…1)</span><input id="lsBright" type="number" min="-1" max="1" step="0.05" /></div>
-      <div class="row"><span>контраст ×</span><input id="lsContrast" type="number" min="0" max="4" step="0.1" /></div>
-      <div class="row"><span>гамма</span><input id="lsGamma" type="number" min="0.2" max="5" step="0.1" title="больше 1 — светлее тени" /></div>
-      <div class="row"><span>насыщенность ×</span><input id="lsSat" type="number" min="0" max="4" step="0.1" title="0 — оттенки серого" /></div>
-      <div class="row"><button id="lsReset">Сбросить коррекцию</button></div>
-      <div id="gradeMsg" class="hint"></div>
-
-      <h2>Солнце</h2>
-      <label><input type="checkbox" id="byTime" checked /> по дате и времени</label>
-      <div class="row"><span>дата</span><input id="sunDate" type="date" /></div>
-      <div class="row"><span>время</span><input id="sunTime" type="time" step="60" /></div>
-      <input id="sunSlider" type="range" min="0" max="1439" step="5" title="время суток" />
-      <div class="row"><button id="sunNow">Сейчас</button><button id="sunNoon">Полдень</button></div>
-      <div class="hint">Местное солнечное время в центре вида: в 12:00 солнце на юге. От даты зависят снег и луна. Без галочки солнце задаётся вручную.</div>
-      <div class="row"><span>азимут, °</span><input id="sunAz" type="number" min="0" max="360" step="15" /></div>
-      <div class="row"><span>высота, °</span><input id="sunEl" type="number" min="-10" max="90" step="5" /></div>
-
-      <h2>Тайл</h2>
-      <pre id="tileInfo" class="hint">Щёлкните по тайлу на карте.</pre>
-      <div class="row"><button id="openTile" disabled>Инспектор тайла</button></div>
-      <div class="row"><button id="dropTile" disabled>Сбросить кэш тайла</button></div>
-      <div class="row"><button id="dropView">Сбросить кэш видимых</button><button id="dropAll">Сбросить весь кэш</button></div>
-      <div id="cacheMsg" class="hint"></div>
-
-      <h2>Статистика</h2>
-      <pre id="stats"></pre>
-
-      <h2>Управление</h2>
-      <div class="hint">Перетаскивание — сдвиг, колесо — масштаб, щелчок — выбрать тайл, двойной щелчок — инспектор тайла.<br />Правая кнопка или Alt+перетаскивание — поворот камеры и её высота над горизонтом (от вида сверху до 15°). Shift+щелчок — поставить камеру симулятора.</div>
+      <section aria-labelledby="statsHeading">
+        <h2 id="statsHeading">Статистика</h2>
+        <dl class="metrics card">
+          <div><dt>Кадры / с</dt><dd id="statsFps">—</dd></div>
+          <div><dt>Тайлы</dt><dd id="statsTiles">—</dd></div>
+          <div><dt>Треугольники</dt><dd id="statsTriangles">—</dd></div>
+        </dl>
+        <h3>В кадре</h3>
+        <dl class="readings">
+          <div><dt>Тайлы по уровням</dt><dd id="statsZooms">—</dd></div>
+          <div><dt>Треугольники рельефа</dt><dd id="statsTerrainTriangles">—</dd></div>
+          <div id="statsMap"><dt>Масштаб</dt><dd id="statsScale">—</dd></div>
+          <div id="statsFlightAlt" hidden><dt>Высота камеры</dt><dd id="statsAltitude">—</dd></div>
+          <div id="statsFlightSpeed" hidden><dt>Множитель скорости</dt><dd id="statsSpeed">—</dd></div>
+          <div><dt>Вывод</dt><dd id="statsOutput">—</dd></div>
+        </dl>
+        <h3 id="loadHeading">Загрузка</h3>
+        <table class="loads" aria-labelledby="loadHeading">
+          <thead><tr><th scope="col">Данные</th><th scope="col">Готово</th><th scope="col">В работе</th><th scope="col">Ошибки</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Рельеф</th><td id="statsTerrainReady">—</td><td id="statsTerrainPending">—</td><td id="statsTerrainErrors">—</td></tr>
+            <tr><th id="statsOsmLabel" scope="row">OSM</th><td id="statsOsmReady">—</td><td id="statsOsmPending">—</td><td id="statsOsmErrors">—</td></tr>
+          </tbody>
+        </table>
+      </section>
     </aside>
     <main>
       <div class="pane">

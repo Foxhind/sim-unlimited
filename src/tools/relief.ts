@@ -2,40 +2,39 @@
  * Relief inspector: the simulator's own terrain and OSM pipeline — ChunkManager, OsmManager, the
  * workers, the mesh cache and the world shaders — drawn in an orthographic projection, so seams,
  * level-of-detail boundaries and whole neighbourhoods of tiles can be looked at from above.
- * Levels of detail are chosen from a "simulator camera" (a point and an altitude), as in flight.
+ * Levels of detail are chosen from the view's centre and a reference altitude, or from the flying camera.
  */
 import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
-import { autumnOf, BASE_LAND, frameLighting, litShare, moonLightOn, paletteAt, seasonOf, seasonShift, snowy, solarHour, sunColour, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
+import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
 import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
 import { parseMapLink, RELIEF_TILES_ACROSS } from '../ui/map-links';
-import { CLOUD_RGB } from '../world/clouds';
+import { CloudField } from '../world/cloud-field';
+import { CLOUD_RGB, cloudLayers, deckHorizon, underDecks } from '../world/clouds';
 import { hazeDensity } from '../world/haze';
 import { ChunkManager, DETAIL_RADIUS_M, type CameraWorld, type Chunk } from '../world/chunks';
 import { FarElevation } from '../world/far-elevation';
 import { farOsmTiles } from '../world/far-osm';
 import { FarOsmManager } from '../world/far-osm-manager';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type LatLon, type Tile } from '../world/geodesy';
+import { Lightning } from '../world/lightning';
 import { ALL_OSM_LAYERS, HOUSE_RADIUS_M, OsmManager, type OsmLayers } from '../world/osm-manager';
 import { ALL_STRUCTURES, STRUCTURE_KINDS, STRUCTURE_LABELS, type StructureKind } from '../world/structure-kinds';
-import { FOG_CLEAR } from '../world/precipitation';
-import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
+import { CameraMotion, FOG_CLEAR, fogRange, gloom, GLOOM_LIGHT, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM } from '../world/precipitation';
 import { moonPosition, sunPosition } from '../world/sun';
 import { DEM_MAX_Z } from '../world/terrain-source';
 import { deleteCachedMeshes, isTileMeshKey } from '../world/tile-cache';
 import { solarClock, solarInstant } from '../world/time-of-day';
+import { WeatherService, type Weather } from '../world/weather';
+import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-preset';
 import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
-import { PRESETS, SOURCE } from './presets';
+import { SOURCE } from './presets';
 
-/**
- * The inspector has no weather: it is lit as the simulator lights a clear day (palette.ts
- * sunniness 1, the 'clear' preset), so what it shows is what one flies over in good weather.
- */
-const CLEAR_SUNNY = 1;
+const DEFAULT_WEATHER: WeatherPreset = 'clear';
 const CLOUD: [number, number, number] = [(CLOUD_RGB >> 16) & 255, (CLOUD_RGB >> 8) & 255, CLOUD_RGB & 255];
 /** a sun set by hand has no moon with it */
 const NO_MOON = new Float32Array([0, -1, 0]);
@@ -49,6 +48,7 @@ const EYE_DISTANCE_M = 90000;
 const MIN_ELEVATION_DEG = 15;
 const MAX_TILT_DEG = 90 - MIN_ELEVATION_DEG;
 const CAM_ALT_MAX_M = 20000;
+const SIM_START_ALT_M = 2000;
 const SPAN_MIN_M = 200;
 const SPAN_MAX_M = 180000;
 /** the lights' size in the simulator at its usual 1× HUD scale */
@@ -61,11 +61,9 @@ const LIGHTS_ON_SUN_DEG = WINDOWS.ON_ELEVATION_DEG;
  */
 const HAND_SUN_RATE_DEG_H = -10;
 const EDGE_NAMES = ['север', 'юг', 'запад', 'восток'];
-/** tile outline by zoom, coarse to fine */
-/** the colour correction is kept between visits (this browser only) */
-const GRADE_STORAGE = 'relief.landsatGrade';
 /** the drawing mode and the layers shown are kept between visits too */
 const DISPLAY_STORAGE = 'relief.display';
+/** tile outline by zoom, coarse to fine */
 const ZOOM_COLOURS = ['#7d8794', '#7d8794', '#8f7fd6', '#5b8def', '#4fc3d9', '#5fd38d', '#f0b54a'];
 
 interface State {
@@ -74,11 +72,8 @@ interface State {
   span: number;
   tilt: number;
   yaw: number;
-  exag: number;
+  /** reference altitude for orthographic LOD, also carried by older inspector links */
   camAlt: number;
-  follow: boolean;
-  /** the simulator camera when it does not follow the view */
-  pinned: LatLon;
   /** the sun and the moon stand where they do at `date`, `minutes`; otherwise the sun is at sunAz, sunEl */
   byTime: boolean;
   /** local mean solar date (YYYY-MM-DD) and minutes into it at the view's centre */
@@ -86,8 +81,7 @@ interface State {
   minutes: number;
   sunAz: number;
   sunEl: number;
-  /** Landsat colour correction */
-  grade: ColourGrade;
+  weather: WeatherPreset;
 }
 
 /**
@@ -146,26 +140,25 @@ function viewHash(): string {
 function writeHash(): void {
   const url = new URL(location.href);
   url.searchParams.delete('fly');
+  if (state.weather === DEFAULT_WEATHER) url.searchParams.delete('weather');
+  else url.searchParams.set('weather', state.weather);
   url.hash = viewHash();
   if (url.href !== location.href) history.replaceState(null, '', url);
 }
 
 const state: State = {
-  centre: { lat: PRESETS[0][1], lon: PRESETS[0][2] },
+  centre: { lat: 47.26, lon: 11.39 },
   span: 30000,
   tilt: 0,
   yaw: 0,
-  exag: 1,
   camAlt: 1500,
-  follow: true,
-  pinned: { lat: PRESETS[0][1], lon: PRESETS[0][2] },
   byTime: true,
   // today, mid-morning: a sun high enough to light the ground and low enough to model it
   date: solarClock(new Date(), 0).date,
   minutes: 10 * 60,
   sunAz: 150,
   sunEl: 30,
-  grade: NEUTRAL_GRADE,
+  weather: DEFAULT_WEATHER,
   ...parseHash(),
 };
 state.span = Math.max(SPAN_MIN_M, Math.min(SPAN_MAX_M, state.span));
@@ -174,6 +167,7 @@ const canvas = $<HTMLCanvasElement>('screen');
 const marks = $<HTMLCanvasElement>('marks');
 const renderer = new Renderer(canvas);
 const chunks = new ChunkManager(renderer.gl, state.centre);
+let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const osm = new OsmManager(renderer.gl, state.centre);
 /** the far ring round the simulator camera, as in flight: building dots by day, window lights by night */
@@ -193,8 +187,8 @@ const sunDir = vec3.create();
 const moonDir = vec3.create();
 const lightDir = vec3.create();
 const cam: CameraWorld = { pos: vec3.create(), latLon: state.centre, alt: state.camAlt, velocity: vec3.create() };
-let palette = paletteAt(state.sunEl, CLEAR_SUNNY);
-let { lut, light } = frameLighting(palette, state.sunEl, CLEAR_SUNNY, CLOUD, 0);
+let palette = paletteAt(state.sunEl, 1);
+let { lut, light } = frameLighting(palette, state.sunEl, 1, CLOUD, 0);
 /** what the light was last worked out for */
 let lightKey = '';
 /** the share of windows lit by the hour (palette.ts litShare), before the dusk ramp */
@@ -266,7 +260,6 @@ function updateMatrices(): void {
     target[2] - ahead[2] * EYE_DISTANCE_M * Math.sin(th),
   );
   mat4.lookAt(view, eye, target, ahead);
-  mat4.scale(view, view, [1, state.exag, 1]);
   const hw = state.span / 2;
   const hh = (hw * Math.max(1, canvas.clientHeight)) / Math.max(1, canvas.clientWidth);
   mat4.ortho(proj, -hw, hw, -hh, hh, 0, 2 * EYE_DISTANCE_M);
@@ -296,12 +289,93 @@ function tileAt(ll: LatLon): Chunk | undefined {
   });
 }
 
-const simCamera = () => (state.follow ? state.centre : state.pinned);
-
 // ---------- frame ----------
 
 /** the instant of the chosen solar date and time at the view's centre */
 const sunInstant = (): Date => solarInstant(state, state.centre.lon) ?? new Date();
+
+const liveWeather = new WeatherService();
+const lightning = new Lightning();
+const camMotion = new CameraMotion();
+const precipOffset = vec3.create();
+const precipStreak = vec3.create();
+const weatherWind: [number, number] = [0, 0];
+const cloudWind = () => weatherWind;
+let appliedPreset: WeatherPreset | undefined;
+let activeWeather: Weather | undefined;
+let cloudElevation = 0;
+let cloudsBuilding = false;
+let weatherFrameAt = 0;
+let weatherDt = 0;
+let aodOverride: number | undefined;
+let sunny = 1;
+let wetHere = 0;
+let decks = { under: 0, light: 1 };
+
+function updateWeather(now: number, groundY: number): void {
+  const preset = state.weather;
+  if (preset === 'real') liveWeather.update(cam.latLon, now);
+  const source = preset === 'real' ? liveWeather.current : undefined;
+  const weatherChanged = preset !== appliedPreset || (preset === 'real' && source !== activeWeather);
+  if (weatherChanged) {
+    appliedPreset = preset;
+    activeWeather = applyPreset(source, preset, cam.latLon, Date.now());
+    const wind = (activeWeather?.windFromDeg ?? 0) * D2R;
+    const speed = activeWeather?.windMs ?? 0;
+    weatherWind[0] = -speed * Math.sin(wind);
+    weatherWind[1] = -speed * Math.cos(wind);
+    sunny = sunniness(activeWeather?.cloudPct);
+    renderer.hazeDensity = hazeDensity(aodOverride === undefined ? activeWeather : { ...activeWeather, aod: aodOverride });
+    showWeather();
+  }
+
+  const elevation = Math.round((activeWeather?.elevation ?? groundY) / 50) * 50;
+  // The cloud grid is local. A pasted location can be on the other side of the Earth.
+  const moved = fly.on && !!activeWeather?.cloudPct &&
+    Math.hypot(...latLonToEnu(clouds.origin, cam.latLon.lat, cam.latLon.lon, 0)) > DEPTH_FAR;
+  if (moved) {
+    clouds.setLayers([]);
+    clouds = new CloudField(renderer.gl, cam.latLon);
+  }
+  if (moved || weatherChanged || elevation !== cloudElevation) {
+    cloudElevation = elevation;
+    clouds.setLayers(cloudLayers(activeWeather && { ...activeWeather, elevation }));
+  }
+  const alt = fly.on ? cam.alt : elevation;
+  wetHere = activeWeather ? precipAltitudeFactor(alt, clouds.current[0]?.base, elevation) : 0;
+  decks = underDecks(alt, clouds.current);
+  weatherDt = weatherFrameAt ? Math.min(0.1, (now - weatherFrameAt) / 1000) : 0;
+  weatherFrameAt = now;
+  if (fly.on) camMotion.update(cam.pos, weatherDt);
+  cloudsBuilding = false;
+  if (fly.on && clouds.current.length > 0) {
+    if (activeWeather?.windMs) clouds.advance(weatherDt, cloudWind);
+    cloudsBuilding = clouds.update(cam.latLon, chunks.origin, view, proj);
+  }
+  lightning.update(now / 1000, fly.on && activeWeather?.thunder === true);
+}
+
+function drawFlightWeather(dpr: number, fogStart: number, fogEnd: number, framePalette: typeof palette): void {
+  if (clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
+  const kind = activeWeather?.precipKind ?? 'none';
+  if (wetHere > 0 && kind !== 'none') {
+    const particles = precipParticles(kind, activeWeather?.precipMmH ?? 0);
+    const drift = precipDrift(weatherWind, particles.fall, camMotion.vel);
+    const reach = Math.min(particles.exposure, particles.box / (3 * Math.max(1e-6, Math.hypot(...drift))));
+    for (let i = 0; i < 3; i++) {
+      precipOffset[i] = ((precipOffset[i] + drift[i] * weatherDt) % particles.box + particles.box) % particles.box;
+      precipStreak[i] = drift[i] * reach;
+    }
+    const snow = kind === 'snow';
+    const rgb = shadeColour(snow ? [246, 248, 252] : [206, 220, 238], 11, framePalette).map((c) => c / 255);
+    renderer.drawPrecip(view, proj, cam.pos, {
+      count: particles.count * wetHere, box: particles.box, offset: precipOffset, streak: precipStreak,
+      widthPx: (snow ? 2 : 1) * dpr, rgb,
+    });
+  }
+  const veil = clouds.density(cam.latLon, cam.alt);
+  if (veil > 0) renderer.drawVeil(veil, shadeColour(CLOUD, 8, framePalette).map((c) => c / 255));
+}
 
 /**
  * The light for the current state, worked out again only when what it depends on changed: by date
@@ -311,16 +385,19 @@ const sunInstant = (): Date => solarInstant(state, state.centre.lon) ?? new Date
 /** how much of a winter of the high latitudes and of an autumn the date is at the view's centre (palette.ts winterOf, autumnOf) */
 let winter = 0;
 let autumn = 0;
+let moonLight = 0;
 /** the street lamps' light map in the renderer, kept up to date by night (street-light.ts) */
 const streetFeed = new StreetLightFeed();
 function updateLight(): void {
-  const key = state.byTime
+  const sunKey = state.byTime
     ? `t|${state.date}|${state.minutes}|${state.centre.lat.toFixed(2)}|${state.centre.lon.toFixed(2)}`
     : `m|${state.sunAz}|${state.sunEl}`;
+  const dim = (1 - GLOOM_LIGHT * (activeWeather ? gloom(activeWeather) * wetHere : 0)) * decks.light - 1;
+  const key = `${sunKey}|${sunny}|${dim.toFixed(2)}|${decks.under.toFixed(2)}`;
   if (key === lightKey) return;
   lightKey = key;
   let morning = false;
-  let moonLight = 0;
+  moonLight = 0;
   // the seasons go by the date: none with the sun set by hand
   winter = autumn = 0;
   if (state.byTime) {
@@ -352,8 +429,10 @@ function updateLight(): void {
     hourShare = WINDOWS.LIT_SHARE;
     sunRateDegH = HAND_SUN_RATE_DEG_H;
   }
-  palette = paletteAt(state.sunEl, CLEAR_SUNNY, morning, winter);
-  ({ lut, light } = frameLighting(palette, state.sunEl, CLEAR_SUNNY, CLOUD, moonLight));
+  palette = paletteAt(state.sunEl, sunny, morning, winter);
+  if (decks.under > 0) palette = overcastSky(palette, decks.under);
+  if (dim < 0) palette = brighter(palette, dim);
+  ({ lut, light } = frameLighting(palette, state.sunEl, sunny, CLOUD, moonLight));
 }
 
 let frames = 0;
@@ -374,10 +453,12 @@ function stillView(now: number, shadowGroundY: number): boolean {
     pacer.wake();
     return false;
   }
+  if (fly.on && (cloudsBuilding || activeWeather?.thunder ||
+    (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
     `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,
     JSON.stringify(state), fly.on, fly.latLon.lat, fly.latLon.lon, fly.alt, fly.yaw, fly.pitch,
-    JSON.stringify(chunks.stats), JSON.stringify(osm.stats), JSON.stringify(farOsm.stats), shadowGroundY,
+    JSON.stringify(chunks.stats), JSON.stringify(osm.stats), JSON.stringify(farOsm.stats), shadowGroundY, liveWeather.current?.time,
   ].join('|'));
 }
 
@@ -398,7 +479,7 @@ function frame(now: number): void {
   if (fly.on) flyFrame(now);
   else fly.last = 0;
   // in free flight the levels of detail are chosen from the flying camera itself
-  cam.latLon = fly.on ? fly.latLon : simCamera();
+  cam.latLon = fly.on ? fly.latLon : state.centre;
   cam.alt = fly.on ? fly.alt : state.camAlt;
   const place = () => {
     const [e, n] = latLonToEnu(chunks.origin, cam.latLon.lat, cam.latLon.lon, 0);
@@ -407,6 +488,7 @@ function frame(now: number): void {
   place();
   if (chunks.rebaseIfNeeded(cam)) place();
   updateMatrices();
+  updateWeather(now, shadowGroundY);
   updateLight();
 
   const osmOn = checked('osm');
@@ -436,27 +518,36 @@ function frame(now: number): void {
   if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
   {
-    const shift = seasonShift(autumn, CLEAR_SUNNY);
+    const shift = seasonShift(autumn, sunny);
     renderer.greenShift = shift.green;
     renderer.earthShift = shift.earth;
   }
+  renderer.deckSun = cloudSun(sunDir[1]);
   // the lit windows' flicker and the water's glitter run on it
   renderer.time = now / 1000;
   // Fit the shadow map to the local ground under the flying camera.
   if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir)) {
     chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
+    if (fly.on) clouds.drawShadows(renderer);
     renderer.endShadows();
   }
-  renderer.beginFrame(lut, light);
+  const flash = fly.on && activeWeather?.thunder ? lightning.flash(now / 1000) : 0;
+  const framePalette = flash > 0 ? brighter(palette, flash * (wetHere > 0.5 ? 0.9 : 0.4)) : palette;
+  const lighting = flash > 0 ? frameLighting(framePalette, state.sunEl, sunny, CLOUD, moonLight) : { lut, light };
+  renderer.beginFrame(lighting.lut, lighting.light);
   renderer.setSunMoon(sunDir, moonDir);
-  renderer.rim = rimFrame(rim, palette, sunColour(state.sunEl), state.sunEl);
-  // in free flight the sky and the clear-weather fog of the simulator; from above no fog: the view
-  // has no single distance to the ground
-  const [fogStart, fogEnd] = fly.on ? [FOG_CLEAR.start, FOG_CLEAR.end] : [1e9, 2e9];
+  renderer.rim = rimFrame(rim, framePalette, sunColour(state.sunEl), state.sunEl);
+  // Distance fog belongs to the perspective view. The map keeps its ground readable at any zoom.
+  let fogStart = 1e9, fogEnd = 2e9;
   if (fly.on) {
+    const visibility = Math.min(activeWeather?.visibilityM ?? Infinity,
+      precipVisibilityM(activeWeather?.precipKind ?? 'none', activeWeather?.precipMmH ?? 0));
+    const fog = fogRange(visibility);
+    fogStart = FOG_CLEAR.start + (fog.start - FOG_CLEAR.start) * wetHere;
+    fogEnd = FOG_CLEAR.end + (fog.end - FOG_CLEAR.end) * wetHere;
     renderer.drawSky(view, proj, cam.pos, sunDir, moonDir, {
-      y: 0, ramp: snowy(BASE_LAND), fogStart, fogEnd,
+      y: shadowGroundY, ramp: snowy(BASE_LAND), fogStart, fogEnd, deck: deckHorizon(cam.alt, clouds.current),
     });
   }
   renderer.rimWeight = rim.terrain;
@@ -467,6 +558,7 @@ function frame(now: number): void {
     osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, duskWindows, duskWindows);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
+  if (fly.on) drawFlightWeather(dpr, fogStart, fogEnd, framePalette);
   renderer.beginOverlay();
   renderer.resolve();
 
@@ -479,12 +571,6 @@ function frame(now: number): void {
     fpsSince = now;
     showStats(osmOn);
     showTile();
-    if (fly.on) {
-      for (const [id, v] of [['lat', fly.latLon.lat], ['lon', fly.latLon.lon]] as const) {
-        const el = $<HTMLInputElement>(id);
-        if (document.activeElement !== el) el.value = v.toFixed(5);
-      }
-    }
   }
   if (now - hashAt > 700) {
     hashAt = now;
@@ -499,8 +585,6 @@ function frame(now: number): void {
 function flyFrame(now: number): void {
   const dt = fly.last ? Math.min(0.1, (now - fly.last) / 1000) : 0;
   fly.last = now;
-  // a place chosen in the panel (a preset, «Перейти», a pasted link) moves the camera there
-  if (state.centre !== fly.latLon) fly.latLon = state.centre;
   if (fly.mouseDX || fly.mouseDY) {
     Object.assign(fly, look(fly.yaw, fly.pitch, fly.mouseDX, fly.mouseDY));
     fly.mouseDX = fly.mouseDY = 0;
@@ -513,7 +597,7 @@ function flyFrame(now: number): void {
     fly.latLon = { lat: Math.max(-85, Math.min(85, ll.lat)), lon: ((ll.lon + 540) % 360) - 180 };
     fly.alt = Math.max(1, Math.min(FLY_ALT_MAX_M, fly.alt + d[1]));
   }
-  // the light, the address and the panel follow the camera
+  // the light and the address follow the camera
   state.centre = fly.latLon;
   const heading = ((Math.round(fly.yaw / D2R) % 360) + 360) % 360;
   $('hover').textContent = [
@@ -546,13 +630,18 @@ function setFly(on: boolean): void {
   }
   canvas.style.cursor = on ? 'crosshair' : '';
   $('viewTitle').textContent = on ? 'Перспектива · свободный полёт' : 'Ортографическая проекция';
+  $('topDown').hidden = on;
+  $('flyHint').hidden = !on;
+  $('statsMap').hidden = on;
+  $('statsFlightAlt').hidden = !on;
+  $('statsFlightSpeed').hidden = !on;
   const b = $<HTMLButtonElement>('fly');
   b.textContent = on ? 'Вернуться к виду сверху' : 'Свободный полёт';
   // Space must not press the button again
   b.blur();
   // XDR as in the simulator, in free flight only: the plan view stays SDR
   renderer.setHdr(on);
-  syncInputs();
+  syncSun();
 }
 
 function initFly(): void {
@@ -638,8 +727,8 @@ function drawMarks(dpr: number): void {
     path(corners(selected));
   }
 
-  // the simulator camera, and the ground radius inside which it asks for detailed tiles
-  const ll = simCamera();
+  // the centre and the ground radius inside which it asks for detailed tiles
+  const ll = state.centre;
   const [cx, cy] = project(world(ll));
   g.lineWidth = 1.5;
   g.strokeStyle = '#ffffff';
@@ -667,6 +756,27 @@ const HDR_BLOCKER_TEXT: Record<HdrBlocker, string> = {
   pending: 'XDR включается',
 };
 
+const count = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+const measure = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+
+function setText(id: string, value: string): void {
+  const el = $(id);
+  if (el.textContent !== value) el.textContent = value;
+}
+
+function showWeather(): void {
+  if (!activeWeather) {
+    setText('weatherSummary', 'Данные Open-Meteo пока недоступны.');
+    return;
+  }
+  const { cloudPct, precipKind, precipMmH } = activeWeather;
+  const precip = precipKind === 'snow' ? 'Снег' : 'Дождь';
+  const conditions = [`Облачность ${count.format(cloudPct)} %`];
+  if (precipMmH && precipKind !== 'none') conditions.push(`${precip} ${measure.format(precipMmH)} мм/ч`);
+  if (state.weather === 'real') conditions.push('Open-Meteo');
+  setText('weatherSummary', conditions.join(' · '));
+}
+
 function showStats(osmOn: boolean): void {
   const st = chunks.stats;
   const byZoom = new Map<number, number>();
@@ -675,43 +785,49 @@ function showStats(osmOn: boolean): void {
     byZoom.set(c.tile.z, (byZoom.get(c.tile.z) ?? 0) + 1);
     verts += c.mesh?.vertexCount ?? 0;
   }
-  const zooms = [...byZoom].sort((a, b) => a[0] - b[0]).map(([z, n]) => `z${z}: ${n}`).join('  ');
+  const zooms = [...byZoom].sort((a, b) => a[0] - b[0]).map(([z, n]) => `z${z} × ${n}`).join(' · ');
   const os = osm.stats;
-  $('stats').textContent = [
-    `${fps} кадр/с`,
-    `тайлов в кадре ${chunks.renderList.length} (${zooms || '—'})`,
-    `треугольников в кадре ${Math.round(renderer.trianglesDrawn).toLocaleString('ru-RU')} (рельеф ${Math.round(verts / 3).toLocaleString('ru-RU')})`,
-    `рельеф: загружено ${st.chunks}, в очереди ${st.pending}`,
-    osmOn ? `OSM: загружено ${os.chunks}, в очереди ${os.pending}, ошибок ${os.errors}` : 'OSM: выключен',
-    fly.on
-      ? `скорость ×${+fly.speedFactor.toFixed(3)} (колесо), высота ${Math.round(fly.alt)} м`
-      : `масштаб ${(state.span / canvas.clientWidth).toFixed(1)} м/пкс`,
-    `вывод ${renderer.output === 'hdr' ? 'XDR' : `SDR${fly.on ? ` (${HDR_BLOCKER_TEXT[renderer.hdrBlocker ?? 'pending']})` : ''}`}`,
-  ].join('\n');
+  setText('statsFps', count.format(fps));
+  setText('statsTiles', count.format(chunks.renderList.length));
+  setText('statsTriangles', count.format(renderer.trianglesDrawn));
+  setText('statsZooms', zooms || '—');
+  setText('statsTerrainTriangles', count.format(verts / 3));
+  if (fly.on) {
+    setText('statsAltitude', `${count.format(fly.alt)} м`);
+    setText('statsSpeed', `×${measure.format(fly.speedFactor)}`);
+  } else {
+    setText('statsScale', `${measure.format(state.span / Math.max(1, canvas.clientWidth))} м/пкс`);
+  }
+  const output = renderer.output === 'hdr' ? 'XDR' : 'SDR';
+  setText('statsOutput', output === 'SDR' && fly.on ? `SDR · ${HDR_BLOCKER_TEXT[renderer.hdrBlocker ?? 'pending']}` : output);
+
+  const terrainErrors = [...chunks.chunks.values()].filter((c) => c.status === 'error').length;
+  setText('statsTerrainReady', count.format(st.chunks - st.pending - terrainErrors));
+  setText('statsTerrainPending', count.format(st.pending));
+  setText('statsTerrainErrors', count.format(terrainErrors));
+  setText('statsOsmReady', osmOn ? count.format(os.chunks - os.pending - os.errors) : '—');
+  setText('statsOsmPending', osmOn ? count.format(os.pending) : '—');
+  setText('statsOsmErrors', osmOn ? count.format(os.errors) : '—');
+  setText('statsOsmLabel', osmOn ? 'OSM' : 'OSM выкл.');
 }
 
+const TILE_STATUS = { ready: 'Готов', pending: 'Строится', error: 'Ошибка' };
+
 function showTile(): void {
-  const has = selected !== null;
-  $<HTMLButtonElement>('openTile').disabled = !has;
-  $<HTMLButtonElement>('dropTile').disabled = !has;
-  const info = $('tileInfo');
-  if (!selected) {
-    info.textContent = 'Щёлкните по тайлу на карте.';
-    return;
-  }
+  $('tileInfo').hidden = selected === null;
+  $('tileEmpty').hidden = selected !== null;
+  if (!selected) return;
   const key = `${selected.z}/${selected.x}/${selected.y}`;
   const c = chunks.chunks.get(key);
-  const status = !c ? 'не загружен' : c.status === 'ready' ? 'готов' : c.status === 'pending' ? 'строится' : 'ошибка';
   const drawn = chunks.renderList.some((d) => d.key === key);
-  const edges = c && c.coarse ? EDGE_NAMES.filter((_, e) => c.coarse & (1 << e)).join(', ') : 'нет';
+  const edges = c?.coarse ? EDGE_NAMES.filter((_, e) => c.coarse & (1 << e)).join(', ') : '—';
   const o = osm.chunks.get(key);
-  info.textContent = [
-    `тайл ${key} · ${(tileSizeMeters(selected) / 1000).toFixed(2)} км`,
-    `рельеф: ${status}${drawn ? ', в кадре' : ''}`,
-    `треугольников ${c?.mesh ? Math.round(c.mesh.vertexCount / 3) : '—'}`,
-    `сшитые края: ${edges}`,
-    `OSM: ${!o ? 'нет' : o.status === 'ready' ? 'готов' : o.status === 'pending' ? 'строится' : 'ошибка'}`,
-  ].join('\n');
+  setText('tileKey', key);
+  setText('tileSize', `${measure.format(tileSizeMeters(selected) / 1000)} км`);
+  setText('tileTerrain', c ? `${TILE_STATUS[c.status]}${drawn ? ' · в кадре' : ''}` : 'Не загружен');
+  setText('tileOsm', !checked('osm') ? 'Выключен' : o ? TILE_STATUS[o.status] : 'Не загружен');
+  setText('tileTriangles', c?.mesh ? count.format(c.mesh.vertexCount / 3) : '—');
+  setText('tileEdges', edges);
 }
 
 function cacheMsg(text: string, error = false): void {
@@ -837,49 +953,14 @@ function initDisplay(): void {
   apply();
 }
 
-function loadGrade(): ColourGrade {
-  try {
-    const g = JSON.parse(localStorage.getItem(GRADE_STORAGE) ?? 'null') as Partial<ColourGrade> | null;
-    const out = { ...NEUTRAL_GRADE };
-    for (const k of Object.keys(out) as Array<keyof ColourGrade>) if (Number.isFinite(g?.[k])) out[k] = g![k]!;
-    // the same ranges as the inputs
-    out.brightness = Math.max(-1, Math.min(1, out.brightness));
-    out.contrast = Math.max(0, Math.min(4, out.contrast));
-    out.gamma = Math.max(0.2, Math.min(5, out.gamma));
-    out.saturation = Math.max(0, Math.min(4, out.saturation));
-    return out;
-  } catch {
-    return { ...NEUTRAL_GRADE };
-  }
-}
-
-/** set the Landsat colour correction and rebuild every tile with it */
-function setGrade(g: ColourGrade, note = 'тайлы пересобираются с новой коррекцией'): void {
-  const same = (Object.keys(g) as Array<keyof ColourGrade>).every((k) => g[k] === chunks.grade[k]);
-  state.grade = g;
-  if (same) return;
-  chunks.grade = g;
-  osm.grade = g;
-  chunks.invalidate();
-  osm.invalidate();
-  try {
-    localStorage.setItem(GRADE_STORAGE, JSON.stringify(g));
-  } catch {
-    // storage unavailable: the correction lasts for this page only
-  }
-  const el = $('gradeMsg');
-  el.textContent = isNeutralGrade(g) ? 'без коррекции; тайлы пересобираются' : note;
-  el.className = 'hint';
-}
-
 function pasteMsg(text: string, error = false): void {
-  const el = $('pasteMsg');
+  const el = $('pasteStatus');
   el.textContent = text;
   el.className = error ? 'err' : 'hint';
 }
 
 function onPaste(e: ClipboardEvent): void {
-  if (e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof HTMLInputElement && ['number', 'date', 'time'].includes(e.target.type)) return;
   const text = (e.clipboardData?.getData('text/plain') ?? '').trim();
   if (!text || text.length > 4000) return;
   const p = parseMapLink(text);
@@ -889,6 +970,7 @@ function onPaste(e: ClipboardEvent): void {
   }
   e.preventDefault();
   state.centre = { lat: p.lat, lon: p.lon };
+  if (fly.on) fly.latLon = state.centre;
   const notes: string[] = [];
   // links of the project carry more than a point: a tile, the width of a view, an altitude
   if (p.tile) {
@@ -902,10 +984,9 @@ function onPaste(e: ClipboardEvent): void {
   state.span = Math.max(SPAN_MIN_M, Math.min(SPAN_MAX_M, state.span));
   if (p.alt !== undefined) {
     state.camAlt = Math.max(0, Math.min(CAM_ALT_MAX_M, p.alt));
-    notes.push(`высота камеры ${Math.round(state.camAlt)} м`);
+    notes.push(`высота для детализации ${count.format(state.camAlt)} м`);
   }
   pasteMsg([`${SOURCE[p.source]}: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`, ...notes].join(', '));
-  syncInputs();
 }
 
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
@@ -926,23 +1007,6 @@ function syncSun(): void {
   for (const id of ['sunDate', 'sunTime', 'sunSlider']) $<HTMLInputElement>(id).disabled = !state.byTime;
 }
 
-function syncInputs(): void {
-  const set = (id: string, v: number | string) => ($<HTMLInputElement>(id).value = String(v));
-  set('lat', state.centre.lat.toFixed(5));
-  set('lon', state.centre.lon.toFixed(5));
-  set('span', (state.span / 1000).toFixed(1));
-  set('camAlt', Math.round(state.camAlt));
-  set('elev', Math.round(90 - state.tilt));
-  set('yaw', Math.round(state.yaw));
-  set('exag', state.exag);
-  syncSun();
-  set('lsBright', state.grade.brightness);
-  set('lsContrast', state.grade.contrast);
-  set('lsGamma', state.grade.gamma);
-  set('lsSat', state.grade.saturation);
-  $<HTMLInputElement>('follow').checked = state.follow;
-}
-
 function openTileInspector(t: Tile): void {
   window.open(`inspector.html#${t.z}/${t.x}/${t.y}`, '_blank');
 }
@@ -952,27 +1016,18 @@ function init(): void {
   document.addEventListener('change', () => pacer.wake());
   document.addEventListener('input', () => pacer.wake());
   initDisplay();
-  const sel = $<HTMLSelectElement>('preset');
-  sel.innerHTML = '<option value="">— пресеты —</option>' + PRESETS.map((p, k) => `<option value="${k}">${p[0]}</option>`).join('');
-  sel.onchange = () => {
-    const p = PRESETS[+sel.value];
-    if (!sel.value || !p) return;
-    state.centre = { lat: p[1], lon: p[2] };
-    syncInputs();
+  const weatherSelect = $<HTMLSelectElement>('weatherPreset');
+  weatherSelect.onchange = () => {
+    state.weather = parsePreset(weatherSelect.value);
+    writeHash();
   };
-
   const num = (id: string, lo: number, hi: number, apply: (v: number) => void) => {
     $<HTMLInputElement>(id).addEventListener('change', () => {
       const v = parseFloat($<HTMLInputElement>(id).value);
       if (Number.isFinite(v)) apply(Math.max(lo, Math.min(hi, v)));
-      syncInputs();
+      syncSun();
     });
   };
-  num('span', SPAN_MIN_M / 1000, SPAN_MAX_M / 1000, (v) => (state.span = v * 1000));
-  num('camAlt', 0, CAM_ALT_MAX_M, (v) => (state.camAlt = v));
-  num('elev', MIN_ELEVATION_DEG, 90, (v) => (state.tilt = 90 - v));
-  num('yaw', -180, 360, (v) => (state.yaw = v));
-  num('exag', 1, 20, (v) => (state.exag = v));
   // a sun set by hand: the date and time no longer hold
   num('sunAz', 0, 360, (v) => { state.sunAz = v; state.byTime = false; });
   num('sunEl', -10, 90, (v) => { state.sunEl = v; state.byTime = false; });
@@ -1003,41 +1058,18 @@ function init(): void {
     state.byTime = true;
     syncSun();
   };
-  num('lsBright', -1, 1, (v) => setGrade({ ...state.grade, brightness: v }));
-  num('lsContrast', 0, 4, (v) => setGrade({ ...state.grade, contrast: v }));
-  num('lsGamma', 0.2, 5, (v) => setGrade({ ...state.grade, gamma: v }));
-  num('lsSat', 0, 4, (v) => setGrade({ ...state.grade, saturation: v }));
-  $('lsReset').onclick = () => {
-    setGrade({ ...NEUTRAL_GRADE });
-    syncInputs();
-  };
-
-  $('go').onclick = () => {
-    const lat = parseFloat($<HTMLInputElement>('lat').value), lon = parseFloat($<HTMLInputElement>('lon').value);
-    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180) state.centre = { lat, lon };
-    syncInputs();
-  };
-  $('follow').addEventListener('change', () => {
-    state.follow = checked('follow');
-    if (!state.follow) state.pinned = state.centre;
-  });
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-turn]')) {
-    b.onclick = () => {
-      state.yaw = ((state.yaw + Number(b.dataset.turn) + 540) % 360) - 180;
-      syncInputs();
-    };
-  }
   $('topDown').onclick = () => {
     state.tilt = 0;
     state.yaw = 0;
-    syncInputs();
   };
   $('toSim').onclick = () => {
-    const c = simCamera();
-    const hdg = ((Math.round(state.yaw) % 360) + 360) % 360;
-    // by date and time the simulator opens at the same moment (its 6th field), otherwise at the current clock
-    const when = state.byTime ? `,,${Math.floor(sunInstant().getTime() / 1000)}` : '';
-    window.open(`index.html#${c.lat.toFixed(5)},${c.lon.toFixed(5)},${Math.round(state.camAlt)},${hdg}${when}`, '_blank');
+    const { lat, lon } = fly.on ? fly.latLon : state.centre;
+    const alt = fly.on ? fly.alt : SIM_START_ALT_M;
+    const yaw = fly.on ? fly.yaw / D2R : state.yaw;
+    const heading = ((Math.round(yaw) % 360) + 360) % 360;
+    // The manual sun has no clock of its own, so keep the selected solar date and time.
+    const when = Math.floor(sunInstant().getTime() / 1000);
+    window.open(`index.html#${lat},${lon},${alt},${heading},,${when},,,${state.weather}`, '_blank', 'noopener');
   };
   $('openTile').onclick = () => selected && openTileInspector(selected);
   $('dropTile').onclick = () => selected && void dropCache([selected]);
@@ -1055,9 +1087,10 @@ function init(): void {
   /** move the view so that the ground point `g` comes back under the pixel */
   const pinGround = (g: LatLon, px: number, py: number) => {
     const now = groundAt(px, py);
+    const lon = state.centre.lon + g.lon - now.lon;
     state.centre = {
       lat: Math.max(-85, Math.min(85, state.centre.lat + g.lat - now.lat)),
-      lon: state.centre.lon + g.lon - now.lon,
+      lon: ((lon + 540) % 360) - 180,
     };
   };
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1083,7 +1116,6 @@ function init(): void {
       } else {
         pinGround(drag.grab, x, y);
       }
-      syncInputs();
     }
     if (e.target === canvas) {
       const ll = groundAt(x, y);
@@ -1097,15 +1129,9 @@ function init(): void {
     if (fly.on || !d || d.moved > 4 || d.rotate || e.target !== canvas) return;
     const [x, y] = at(e);
     const ll = groundAt(x, y);
-    if (e.shiftKey) {
-      state.follow = false;
-      state.pinned = ll;
-      syncInputs();
-    } else {
-      selected = tileAt(ll)?.tile ?? null;
-      showTile();
-      pacer.wake();
-    }
+    selected = tileAt(ll)?.tile ?? null;
+    showTile();
+    pacer.wake();
   });
   canvas.addEventListener('dblclick', (e) => {
     if (fly.on) return;
@@ -1126,7 +1152,6 @@ function init(): void {
     const g = groundAt(x, y);
     state.span = Math.max(SPAN_MIN_M, Math.min(SPAN_MAX_M, state.span * Math.exp(e.deltaY * 0.0015)));
     pinGround(g, x, y);
-    syncInputs();
   }, { passive: false });
 
   document.addEventListener('paste', onPaste);
@@ -1134,18 +1159,18 @@ function init(): void {
   const f = hashFly();
   if (f) flyTo(state.centre, f.alt, f.heading, f.pitch);
   startFromQuery();
+  weatherSelect.value = state.weather;
   window.addEventListener('hashchange', () => {
     const f = hashFly();
     // leaving flight first: it hands its heading to the view's yaw, which the address then sets
     if (f === null) setFly(false);
     Object.assign(state, parseHash());
     if (f) flyTo(state.centre, f.alt, f.heading, f.pitch);
-    syncInputs();
+    else if (fly.on) fly.latLon = state.centre;
+    syncSun();
   });
 
-  const grade = loadGrade();
-  if (!isNeutralGrade(grade)) setGrade(grade, 'восстановлена сохранённая коррекция');
-  syncInputs();
+  syncSun();
   requestAnimationFrame(frame);
 }
 
@@ -1153,7 +1178,7 @@ function init(): void {
  * A view given in the page's query, to set beside a photograph taken from the same place:
  * ?fly=lat,lon,alt,heading,pitch starts free flight there (degrees; metres above sea level),
  * ?at=<ISO instant> puts the sun and the moon where they stood at that moment, and ?aod=<optical
- * depth> sets the haze to that day's aerosol (haze.ts; without it the game's default).
+ * depth> sets the haze to that day's aerosol. ?weather= names the simulator weather preset.
  */
 function startFromQuery(): void {
   const q = new URLSearchParams(location.search);
@@ -1164,7 +1189,8 @@ function startFromQuery(): void {
   const at = new Date(q.get('at') ?? '');
   if (!Number.isNaN(at.getTime())) Object.assign(state, solarClock(at, state.centre.lon), { byTime: true });
   const aod = parseFloat(q.get('aod') ?? '');
-  if (Number.isFinite(aod)) renderer.hazeDensity = hazeDensity({ aod });
+  if (Number.isFinite(aod)) aodOverride = aod;
+  state.weather = parsePreset(q.get('weather') ?? DEFAULT_WEATHER);
 }
 
 init();
