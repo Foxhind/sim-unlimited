@@ -1199,6 +1199,11 @@ function frame(now: number): void {
     renderer.outlined = false;
   }
 
+  if (land && lightsOn) {
+    profiler.stage('маяки');
+    osm.drawLighthouseLights(renderer, view, proj, camPos, 3 * u, now / 1000);
+  }
+
   if (particles.count > 0 && wetHere > 0 && !flashing) {
     profiler.stage('осадки');
     const snow = falling === 'snow';

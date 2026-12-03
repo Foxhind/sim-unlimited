@@ -10,7 +10,7 @@ import { must } from '../engine/gl';
 import { CULL_MARGIN_M, curvatureDrop, frustumPlanes, heightRange, slantTo, sphereInFrustum, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
-import { FLASH_STRIDE, litFlashes } from './lighthouse-mesher';
+import { FLASH_STRIDE, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
@@ -587,10 +587,7 @@ export class OsmManager {
 
   /** the lit flashes of a chunk, written each frame (litFlashes) */
   private flashOut = new Float32Array(0);
-  private flashScratch(lights: number): Float32Array {
-    if (this.flashOut.length < lights * 4) this.flashOut = new Float32Array(lights * 4);
-    return this.flashOut;
-  }
+  private lighthouseBeamOut = new Float32Array(0);
 
   /** x, y, z and a colour value per point (palette.ts pointValue: a LUT index, or an RGB colour) */
   private points(chunk: OsmChunk, data: ArrayBuffer): PropSet | undefined {
@@ -907,19 +904,6 @@ export class OsmManager {
       if (c.beacons && lights && mastsOn) {
         renderer.drawLights(c.beacons.vao, c.beacons.count, c.offset, view, proj, camPos, pointSize, true);
       }
-      // the lighthouses' lights: those lit at this moment of their periods, larger than a beacon
-      if (c.flashes && c.flashData && lights && this.shows(STRUCTURE.LIGHTHOUSE)) {
-        // the eye in the tile's frame (WORLD_VS toWorld undone: the offset, then the frame's yaw)
-        const ex = camPos[0] - c.offset[0], ez = camPos[2] - c.offset[2], cy = Math.cos(c.offset[3]), sy = Math.sin(c.offset[3]);
-        const eye: [number, number] = [ex * cy + ez * sy, -ex * sy + ez * cy];
-        const lit = litFlashes(c.flashData, performance.now() / 1000, this.flashScratch(c.flashData.length / FLASH_STRIDE), eye);
-        if (lit > 0) {
-          const gl = this.gl;
-          gl.bindBuffer(gl.ARRAY_BUFFER, c.flashes.buffer);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.flashOut.subarray(0, lit * 4));
-          renderer.drawLights(c.flashes.vao, lit, c.offset, view, proj, camPos, pointSize * FLASH_SIZE, true);
-        }
-      }
       // power line conductors: thin, near and middle distance only (far they are less than a pixel)
       // (and the lifts' ropes)
       if (c.wires && slant - c.radius * 0.71 < detail.wireRadiusM && (this.shows(STRUCTURE.POWER) || this.shows(STRUCTURE.LIFT))) {
@@ -948,6 +932,35 @@ export class OsmManager {
     renderer.opacity = 1;
     renderer.gloss = 0;
     renderer.rimWeight = houseRim;
+  }
+
+  /** Draw after opaque scenery, including clouds, so the lights can test against its depth. */
+  drawLighthouseLights(
+    renderer: Renderer, view: mat4, proj: mat4, camPos: vec3, pointSize: number, seconds: number,
+  ): void {
+    if (!this.layers.lights || !this.shows(STRUCTURE.LIGHTHOUSE)) return;
+    for (const c of this.renderList) {
+      if (!c.flashes || !c.flashData) continue;
+      // Use the same clock and tile-local eye for the beam and its distant flash.
+      const ex = camPos[0] - c.offset[0], ez = camPos[2] - c.offset[2];
+      const cy = Math.cos(c.offset[3]), sy = Math.sin(c.offset[3]);
+      const x = ex * cy + ez * sy, z = -ex * sy + ez * cy;
+      const room = c.flashData.length / FLASH_STRIDE;
+      if (this.flashOut.length < room * 4) this.flashOut = new Float32Array(room * 4);
+      if (renderer.orthoFar === 0) {
+        const beamRoom = room * LIGHTHOUSE.MAX_FLASHES * LIGHTHOUSE_BEAM_STRIDE;
+        if (this.lighthouseBeamOut.length < beamRoom) this.lighthouseBeamOut = new Float32Array(beamRoom);
+        const beams = lighthouseBeams(c.flashData, seconds, [x, camPos[1] - c.offset[1], z], this.lighthouseBeamOut);
+        if (beams > 0) renderer.drawLighthouseBeams(this.lighthouseBeamOut, beams, c.offset, view, proj, camPos);
+      }
+      const lit = litFlashes(c.flashData, seconds, this.flashOut, [x, z]);
+      if (lit > 0) {
+        const gl = this.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, c.flashes.buffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.flashOut, 0, lit * 4);
+        renderer.drawLights(c.flashes.vao, lit, c.offset, view, proj, camPos, pointSize * FLASH_SIZE, true);
+      }
+    }
   }
 
   /**

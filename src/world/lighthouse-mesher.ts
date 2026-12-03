@@ -147,10 +147,18 @@ export function buoyLook(tags: Record<string, string>): BuoyLook | undefined {
 
 /**
  * per light: x, y, z, colour (LIGHT.SEA_*), period s, flash count, then MAX_FLASHES × (start, end) s,
- * then its sector count and MAX_SECTORS × (start°, end°, colour)
+ * then its sector count and MAX_SECTORS × (start°, end°, colour), then its lantern type
  */
-export const FLASH_STRIDE = 6 + 2 * LIGHTHOUSE.MAX_FLASHES + 1 + 3 * LIGHTHOUSE.MAX_SECTORS;
 const SECTOR_AT = 6 + 2 * LIGHTHOUSE.MAX_FLASHES;
+const LANTERN_AT = SECTOR_AT + 1 + 3 * LIGHTHOUSE.MAX_SECTORS;
+export const FLASH_STRIDE = LANTERN_AT + 1;
+const LANTERN = { NONE: 0, FIXED: 1, ROTATING: 2 } as const;
+const LANTERN_SURFACE_M = LIGHTHOUSE.LANTERN.R + 0.04;
+const TURN = 2 * Math.PI;
+/** Beam instances: x, y, z, direction x and z, LUT colour and distance fade. */
+export const LIGHTHOUSE_BEAM_STRIDE = 7;
+export const LIGHTHOUSE_BEAM_RANGE_M = 360;
+const BEAM_FULL_M = 160;
 
 export interface SeamarkLight {
   /** its LUT light colour (LIGHT.SEA_*) */
@@ -160,6 +168,8 @@ export interface SeamarkLight {
   period: number;
   /** when it is lit within its period, seconds from the period's start */
   on: [number, number][];
+  /** Flashing optics can be shown as a rotating lens with a lobe for each flash. */
+  rotating?: boolean;
   /**
    * a sectored light's sectors: its colour seen from bearings start…end (degrees true, clockwise,
    * from seaward towards the light, as the chart gives them); dark from any other
@@ -217,15 +227,23 @@ export function seamarkLight(tags: Record<string, string>): SeamarkLight | undef
   const key = tags['seamark:light:colour'] !== undefined || tags['seamark:light:character'] !== undefined ? 'seamark:light:' : tags['seamark:light:1:colour'] !== undefined ? 'seamark:light:1:' : undefined;
   if (!key) return undefined;
   const colour = colourOfName(tags[key + 'colour']);
-  const { period, on } = flashTimes(tags[key + 'character'], num(tags[key + 'period']), tags[key + 'group'], tags[key + 'sequence']);
+  const character = tags[key + 'character'];
+  const { period, on } = flashTimes(character, num(tags[key + 'period']), tags[key + 'group'], tags[key + 'sequence']);
   const sectors: { start: number; end: number; colour: number }[] = [];
   for (let k = 1; k <= 9 && sectors.length < LIGHTHOUSE.MAX_SECTORS; k++) {
     const p = `seamark:light:${k}:`, start = num(tags[p + 'sector_start']), end = num(tags[p + 'sector_end']);
     if (start === undefined || end === undefined) continue;
     sectors.push({ start: ((start % 360) + 360) % 360, end: ((end % 360) + 360) % 360, colour: colourOfName(tags[p + 'colour']) });
   }
-  return { colour, height: num(tags[key + 'height']), period, on, ...(sectors.length ? { sectors } : {}) };
+  return {
+    colour, height: num(tags[key + 'height']), period, on,
+    ...(sectors.length ? { sectors } : { rotating: /^(?:L?Fl|(?:I?V?)Q)/.test(character?.replace(/\s/g, '') ?? '') }),
+  };
 }
+
+const DEFAULT_TOWER_LIGHT: SeamarkLight = {
+  colour: LIGHT.SEA_WHITE, ...flashTimes('Fl', undefined, undefined, undefined), rotating: true,
+};
 
 /** whether bearing `b` lies in the sector clockwise from `start` to `end` (degrees) */
 export function inSector(b: number, start: number, end: number): boolean {
@@ -388,7 +406,7 @@ export function buildLighthouses(tile: Tile, points: ReadonlyArray<OsmPoint>, sa
     const x = e, z = -nn;
     const g = Math.max(0, sampleHeight(site.at[0], site.at[1]));
     const kind = siteKind(site.tags);
-    const light = seamarkLight(site.tags);
+    const light = seamarkLight(site.tags) ?? (kind === 'lighthouse' ? DEFAULT_TOWER_LIGHT : undefined);
     const tagged = parseLength(site.tags.height) ?? num(site.tags['seamark:beacon_cardinal:height']);
     const L = LIGHTHOUSE;
     // the tower up to the charted light where that stands over the ground, else its own height
@@ -433,6 +451,7 @@ export function buildLighthouses(tile: Tile, points: ReadonlyArray<OsmPoint>, sa
     light.on.forEach(([s, t], k) => { row[6 + 2 * k] = s; row[7 + 2 * k] = t; });
     row[SECTOR_AT] = light.sectors?.length ?? 0;
     light.sectors?.forEach((s, k) => { row[SECTOR_AT + 1 + 3 * k] = s.start; row[SECTOR_AT + 2 + 3 * k] = s.end; row[SECTOR_AT + 3 + 3 * k] = s.colour; });
+    row[LANTERN_AT] = kind === 'lighthouse' ? (light.rotating ? LANTERN.ROTATING : LANTERN.FIXED) : LANTERN.NONE;
     flashes.push(...row);
   }
   return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), flashes: new Float32Array(flashes) };
@@ -442,11 +461,17 @@ export function buildLighthouses(tile: Tile, points: ReadonlyArray<OsmPoint>, sa
  * The lights of `flashes` lit at `seconds` as seen from `eye` (x, z in the tile's frame: x east,
  * z south): x, y, z, colour each (the points drawLights draws). A sectored light in the colour of
  * the sector the eye's bearing to it falls in, unseen from outside them; without `eye`, its first.
+ * For a rotating lantern, the flash windows describe the view from the east. Other bearings shift
+ * those same windows with the sweep so the far point lights up when the near beam faces the eye.
  */
 export function litFlashes(flashes: Float32Array, seconds: number, out: Float32Array, eye?: [number, number]): number {
   let n = 0;
   for (let i = 0; i + FLASH_STRIDE <= flashes.length; i += FLASH_STRIDE) {
-    const period = flashes[i + 4] || 1, t = ((seconds % period) + period) % period;
+    const x = flashes[i], y = flashes[i + 1], z = flashes[i + 2], lantern = flashes[i + LANTERN_AT];
+    const azimuth = eye && lantern ? Math.atan2(eye[1] - z, eye[0] - x) : 0;
+    const period = flashes[i + 4] || 1;
+    const phase = seconds - (lantern === LANTERN.ROTATING ? azimuth * period / TURN : 0);
+    const t = ((phase % period) + period) % period;
     let lit = false;
     for (let k = 0; k < flashes[i + 5]; k++) if (t >= flashes[i + 6 + 2 * k] && t < flashes[i + 7 + 2 * k]) lit = true;
     if (!lit) continue;
@@ -465,8 +490,40 @@ export function litFlashes(flashes: Float32Array, seconds: number, out: Float32A
     } else if (sectors > 0) {
       colour = flashes[i + SECTOR_AT + 3];
     }
-    out.set([flashes[i], flashes[i + 1], flashes[i + 2], colour], n * 4);
+    // Place the point outside the opaque glass. The roof and surrounding terrain still occlude it.
+    const surface = eye && lantern ? LANTERN_SURFACE_M : 0;
+    out[n * 4] = x + surface * Math.cos(azimuth);
+    out[n * 4 + 1] = y;
+    out[n * 4 + 2] = z + surface * Math.sin(azimuth);
+    out[n * 4 + 3] = colour;
     n++;
+  }
+  return n;
+}
+
+/** One sweeping beam per charted flash, all completing a turn in the charted period. */
+export function lighthouseBeams(flashes: Float32Array, seconds: number, eye: V3, out: Float32Array): number {
+  let n = 0;
+  for (let i = 0; i + FLASH_STRIDE <= flashes.length; i += FLASH_STRIDE) {
+    if (flashes[i + LANTERN_AT] !== LANTERN.ROTATING) continue;
+    const x = flashes[i], y = flashes[i + 1], z = flashes[i + 2];
+    const d = Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
+    if (d >= LIGHTHOUSE_BEAM_RANGE_M) continue;
+    const fade = Math.min(1, (LIGHTHOUSE_BEAM_RANGE_M - d) / (LIGHTHOUSE_BEAM_RANGE_M - BEAM_FULL_M));
+    const period = flashes[i + 4] || 1, t = ((seconds % period) + period) % period;
+    for (let k = 0; k < flashes[i + 5]; k++) {
+      const middle = (flashes[i + 6 + 2 * k] + flashes[i + 7 + 2 * k]) * 0.5;
+      const angle = (t - middle) * TURN / period;
+      const dx = Math.cos(angle), dz = Math.sin(angle);
+      const at = n++ * LIGHTHOUSE_BEAM_STRIDE;
+      out[at] = x + dx * LANTERN_SURFACE_M;
+      out[at + 1] = y;
+      out[at + 2] = z + dz * LANTERN_SURFACE_M;
+      out[at + 3] = dx;
+      out[at + 4] = dz;
+      out[at + 5] = flashes[i + 3];
+      out[at + 6] = fade;
+    }
   }
   return n;
 }

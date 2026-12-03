@@ -190,7 +190,7 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('uses cache schema 124 for the wider prop instances', () => {
-    expect(OSM_MESH_SCHEMA).toBe(124);
+  it('uses cache schema 125 for the lighthouse lantern types', () => {
+    expect(OSM_MESH_SCHEMA).toBe(125);
   });
 });

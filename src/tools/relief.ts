@@ -364,8 +364,7 @@ function updateWeather(now: number, groundY: number): void {
   lightning.update(now / 1000, fly.on && activeWeather?.thunder === true);
 }
 
-function drawFlightWeather(dpr: number, fogStart: number, fogEnd: number, framePalette: typeof palette): void {
-  if (clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
+function drawFlightWeather(dpr: number, framePalette: typeof palette): void {
   const kind = activeWeather?.precipKind ?? 'none';
   if (wetHere > 0 && kind !== 'none') {
     const particles = precipParticles(kind, activeWeather?.precipMmH ?? 0);
@@ -567,7 +566,9 @@ function frame(now: number): void {
     osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, duskWindows, duskWindows);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
-  if (fly.on) drawFlightWeather(dpr, fogStart, fogEnd, framePalette);
+  if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
+  if (osmOn && night) osm.drawLighthouseLights(renderer, view, proj, cam.pos, POINT_SIZE * dpr, now / 1000);
+  if (fly.on) drawFlightWeather(dpr, framePalette);
   renderer.beginOverlay();
   renderer.resolve();
 

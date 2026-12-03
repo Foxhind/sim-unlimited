@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LIGHT as LUT_LIGHT } from '../src/engine/palette';
 import { tileCenter, type Tile } from '../src/world/geodesy';
-import { buildLighthouses, buoyLook, FLASH_STRIDE, flashTimes, inSector, LIGHTHOUSE, lightSites, litFlashes, seamarkLight } from '../src/world/lighthouse-mesher';
+import { buildLighthouses, buoyLook, FLASH_STRIDE, flashTimes, inSector, LIGHTHOUSE, LIGHTHOUSE_BEAM_RANGE_M, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, lightSites, litFlashes, seamarkLight } from '../src/world/lighthouse-mesher';
 import type { LonLat, OsmPoint } from '../src/world/osm-types';
 import { overpassQuery, parseOverpass } from '../src/world/overpass';
 
@@ -146,6 +146,56 @@ describe('litFlashes', () => {
     expect(inSector(350, 117, 16)).toBe(true);
     expect(inSector(-10, 117, 16)).toBe(true);
     expect(inSector(110, 117, 16)).toBe(false);
+  });
+});
+
+describe('lighthouse rotor', () => {
+  it('lines up with both charted flashes and repeats at the same period and bearing at a distance', () => {
+    const light = { ...LIGHT, tags: { ...LIGHT.tags, 'seamark:light:sequence': '0.5+(1)+0.5+(3)' } };
+    const { flashes } = buildLighthouses(TILE, [TOWER, light], () => 10);
+    const beams = new Float32Array(2 * LIGHTHOUSE_BEAM_STRIDE);
+    const point = new Float32Array(4);
+    const [x, y, z] = flashes;
+
+    for (const [time, lobe] of [[1.5, 0], [3, 1], [8, 1]]) {
+      expect(lighthouseBeams(flashes, time, [x, y, z + 100], beams)).toBe(2);
+      expect(beams[lobe * LIGHTHOUSE_BEAM_STRIDE + 3]).toBeCloseTo(0);
+      expect(beams[lobe * LIGHTHOUSE_BEAM_STRIDE + 4]).toBeCloseTo(1);
+      expect(litFlashes(flashes, time, point, [x, z + 100])).toBe(1);
+      expect(point[2]).toBeCloseTo(beams[lobe * LIGHTHOUSE_BEAM_STRIDE + 2]);
+      expect(point[2] - z).toBeGreaterThan(LIGHTHOUSE.LANTERN.R);
+      expect(litFlashes(flashes, time, point, [x, z + 1500])).toBe(1);
+    }
+    expect(litFlashes(flashes, 2, point, [x, z + 1500])).toBe(0);
+    const fadeDistance = LIGHTHOUSE_BEAM_RANGE_M - 20;
+    expect(lighthouseBeams(flashes, 3, [x, y + fadeDistance, z], beams)).toBe(2);
+    expect(beams[6]).toBeGreaterThan(0);
+    expect(beams[6]).toBeLessThan(0.2);
+    expect(lighthouseBeams(flashes, 3, [x, y + LIGHTHOUSE_BEAM_RANGE_M, z], beams)).toBe(0);
+  });
+
+  it('gives an uncharted tower a white flash and keeps fixed and sectored tower optics stationary', () => {
+    const beams = new Float32Array(LIGHTHOUSE_BEAM_STRIDE);
+    const point = new Float32Array(4);
+    const fallback = buildLighthouses(TILE, [TOWER], () => 0).flashes;
+    expect(lighthouseBeams(fallback, 0.25, [100, 0, 0], beams)).toBe(1);
+    expect(fallback[4]).toBe(LIGHTHOUSE.PERIOD_S);
+    expect(litFlashes(fallback, 0.25, point, [100, 0])).toBe(1);
+    expect(point[3]).toBe(LUT_LIGHT.SEA_WHITE);
+
+    const fixed = buildLighthouses(TILE, [{ ...TOWER, tags: { ...TOWER.tags, 'seamark:light:character': 'F' } }], () => 0).flashes;
+    expect(lighthouseBeams(fixed, 42, [100, 0, 0], beams)).toBe(0);
+    expect(litFlashes(fixed, 42, point, [100, 0])).toBe(1);
+    expect(point[0] - fixed[0]).toBeGreaterThan(LIGHTHOUSE.LANTERN.R);
+
+    const sectored = buildLighthouses(TILE, [{ ...TOWER, tags: {
+      ...TOWER.tags, 'seamark:light:1:character': 'Fl', 'seamark:light:1:colour': 'red',
+      'seamark:light:1:sector_start': '350', 'seamark:light:1:sector_end': '10',
+    } }], () => 0).flashes;
+    expect(lighthouseBeams(sectored, 0.25, [0, 0, 100], beams)).toBe(0);
+    expect(litFlashes(sectored, 0.25, point, [0, 100])).toBe(1);
+    expect(point[3]).toBe(LUT_LIGHT.SEA_RED);
+    expect(litFlashes(sectored, 0.25, point, [0, -100])).toBe(0);
   });
 });
 

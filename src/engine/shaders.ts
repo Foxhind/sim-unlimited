@@ -1975,6 +1975,76 @@ void main() {
 }
 `;
 
+/** A soft shaft and a lens halo, both depth-tested against the lantern and scenery. */
+export const LIGHTHOUSE_BEAM_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aLens;
+layout(location=1) in vec2 aDirection;
+layout(location=2) in vec2 aColourFade;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec4 uOffset;
+uniform vec3 uCamPos;
+uniform float uEmit;
+${PLACE_VS}${ORTHO_VS}${COLOUR_GLSL}
+out vec2 vUv;
+out float vLogW;
+flat out vec3 vColour;
+flat out int vHalo;
+const vec2 corners[6] = vec2[6](
+  vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(-1.0, 1.0),
+  vec2(-1.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0)
+);
+void main() {
+  vec3 lens = toWorld(aLens);
+  vec3 direction = toWorldDir(vec3(aDirection.x, 0.0, aDirection.y));
+  vUv = corners[gl_VertexID % 6];
+  vHalo = gl_VertexID / 6;
+  vec3 wp;
+  float strength;
+  if (vHalo == 1) {
+    vec3 right = vec3(uView[0].x, uView[1].x, uView[2].x);
+    vec3 up = vec3(uView[0].y, uView[1].y, uView[2].y);
+    wp = lens + 0.85 * (right * vUv.x + up * (vUv.y * 2.0 - 1.0));
+    vec2 toEye = uCamPos.xz - lens.xz;
+    float facing = dot(direction.xz, toEye) / max(length(toEye), 1e-3);
+    strength = mix(0.45, 0.95, smoothstep(0.0, 1.0, facing));
+  } else {
+    vec3 across = cross(direction, uCamPos - lens);
+    vec3 side = length(across) > 1e-3 ? normalize(across) : vec3(0.0, 1.0, 0.0);
+    wp = lens + direction * (85.0 * vUv.y) + side * (vUv.x * mix(0.5, 4.0, vUv.y));
+    strength = 0.27;
+  }
+  vColour = emitLight(lutColor(uint(aColourFade.x)), uEmit) * (aColourFade.y * strength);
+  vec2 delta = wp.xz - uCamPos.xz;
+  wp.y -= dot(delta, delta) / (2.0 * ${EARTH_R.toFixed(1)});
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+}
+`;
+
+export const LIGHTHOUSE_BEAM_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+flat in vec3 vColour;
+flat in int vHalo;
+out vec4 oColor;
+${LOG_DEPTH_FS}
+void main() {
+  float glow;
+  if (vHalo == 1) {
+    vec2 p = vec2(vUv.x, vUv.y * 2.0 - 1.0);
+    float r = length(p);
+    glow = 0.65 * (1.0 - smoothstep(0.0, 0.45, r)) + 0.35 * (1.0 - smoothstep(0.0, 1.0, r));
+  } else {
+    glow = (1.0 - smoothstep(0.0, 1.0, abs(vUv.x))) * (1.0 - smoothstep(0.06, 1.0, vUv.y));
+  }
+  writeLogDepth();
+  oColor = vec4(vColour * glow, 0.0);
+}
+`;
+
 /**
  * Rain and snow (Q48, precipitation.ts): one instanced quad a particle. A particle is a fixed
  * random point of a cube of side uBox round the camera, moved by uOffset and wrapped into the
