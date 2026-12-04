@@ -153,7 +153,7 @@ const SECTOR_AT = 6 + 2 * LIGHTHOUSE.MAX_FLASHES;
 const LANTERN_AT = SECTOR_AT + 1 + 3 * LIGHTHOUSE.MAX_SECTORS;
 export const FLASH_STRIDE = LANTERN_AT + 1;
 const LANTERN = { NONE: 0, FIXED: 1, ROTATING: 2 } as const;
-const LANTERN_SURFACE_M = LIGHTHOUSE.LANTERN.R + 0.04;
+export const LANTERN_SURFACE_M = LIGHTHOUSE.LANTERN.R + 0.04;
 const TURN = 2 * Math.PI;
 /** Beam instances: x, y, z, direction x and z, LUT colour and distance fade. */
 export const LIGHTHOUSE_BEAM_STRIDE = 7;

@@ -505,7 +505,7 @@ function frame(now: number): void {
   // without OSM a detailed tile has nothing to wait for
   chunks.update(cam, view, proj, now, osmOn ? (key) => osm.ready(key) : () => true);
   if (osmOn) {
-    osm.update(cam, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail);
+    osm.update(cam, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, POINT_SIZE * dpr);
     const detailKeys = new Set(chunks.detailTiles.map((t) => `${t.z}/${t.x}/${t.y}`));
     farOsm.update(cam, view, proj, now, chunks.origin, farOsmTiles(cam.latLon, cam.alt, detailKeys), chunks.shownDetail);
   }

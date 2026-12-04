@@ -1975,6 +1975,11 @@ void main() {
 }
 `;
 
+const LIGHTHOUSE_BEAM_LENGTH_M = 85;
+const LIGHTHOUSE_BEAM_HALF_WIDTH_M = 4;
+export const LIGHTHOUSE_BEAM_RADIUS_M = Math.hypot(LIGHTHOUSE_BEAM_LENGTH_M, LIGHTHOUSE_BEAM_HALF_WIDTH_M);
+export const LIGHTHOUSE_HALO_RADIUS_M = 0.85;
+
 /** A soft shaft and a lens halo, both depth-tested against the lantern and scenery. */
 export const LIGHTHOUSE_BEAM_VS = `#version 300 es
 precision highp float;
@@ -2005,14 +2010,14 @@ void main() {
   if (vHalo == 1) {
     vec3 right = vec3(uView[0].x, uView[1].x, uView[2].x);
     vec3 up = vec3(uView[0].y, uView[1].y, uView[2].y);
-    wp = lens + 0.85 * (right * vUv.x + up * (vUv.y * 2.0 - 1.0));
+    wp = lens + ${LIGHTHOUSE_HALO_RADIUS_M.toFixed(2)} * (right * vUv.x + up * (vUv.y * 2.0 - 1.0));
     vec2 toEye = uCamPos.xz - lens.xz;
     float facing = dot(direction.xz, toEye) / max(length(toEye), 1e-3);
     strength = mix(0.45, 0.95, smoothstep(0.0, 1.0, facing));
   } else {
     vec3 across = cross(direction, uCamPos - lens);
     vec3 side = length(across) > 1e-3 ? normalize(across) : vec3(0.0, 1.0, 0.0);
-    wp = lens + direction * (85.0 * vUv.y) + side * (vUv.x * mix(0.5, 4.0, vUv.y));
+    wp = lens + direction * (${LIGHTHOUSE_BEAM_LENGTH_M.toFixed(1)} * vUv.y) + side * (vUv.x * mix(0.5, ${LIGHTHOUSE_BEAM_HALF_WIDTH_M.toFixed(1)}, vUv.y));
     strength = 0.27;
   }
   vColour = emitLight(lutColor(uint(aColourFade.x)), uEmit) * (aColourFade.y * strength);

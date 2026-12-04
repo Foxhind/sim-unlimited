@@ -7,13 +7,15 @@ import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
-import { CULL_MARGIN_M, curvatureDrop, frustumPlanes, heightRange, slantTo, sphereInFrustum, type CameraWorld } from './chunks';
+import { curvatureDrop, frustumPlanes, heightRange, slantTo, type CameraWorld } from './chunks';
+import { GeometryBounds } from './geometry-bounds';
+import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
-import { FLASH_STRIDE, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
-import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_STRIDE, signFaces } from './road-signs';
-import { LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
-import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
+import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
+import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
+import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import type { AreaStyles } from './area-styles';
 import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
@@ -46,6 +48,15 @@ const FLASH_SIZE = 2;
 const PROP_DETAIL_M: Partial<Record<number, number>> ={ [INSTANCE.AC]: 1000, [INSTANCE.LAMP]: 1500, [INSTANCE.SIGNAL]: 1000 };
 const UNLOAD_DELAY_MS = 15000;
 const RETRY_DELAY_MS = 5000;
+const PROP_BOUNDS = TREE_MESHES.map(({ first, count }) => {
+  let radius = 0, below = 0, above = 0;
+  for (let i = first * TREE_VERTEX_FLOATS; i < (first + count) * TREE_VERTEX_FLOATS; i += TREE_VERTEX_FLOATS) {
+    radius = Math.max(radius, Math.hypot(TREE_GEOMETRY[i], TREE_GEOMETRY[i + 2]));
+    below = Math.max(below, -TREE_GEOMETRY[i + 1]);
+    above = Math.max(above, TREE_GEOMETRY[i + 1]);
+  }
+  return { radius, below, above };
+});
 
 interface PropSet {
   vao: WebGLVertexArrayObject;
@@ -135,6 +146,7 @@ interface OsmChunk {
   offset: vec4;
   centerEnu: vec3;
   radius: number;
+  bounds?: GeometryBounds;
   /** the lowest foot and the highest top of its buildings, trees and props, m (the tile's frame); none: nothing casts a shadow */
   yMin?: number;
   yMax?: number;
@@ -375,13 +387,15 @@ export class OsmManager {
   }
 
   /** `tiles`: the detailed tiles the terrain wants; `shown`: those it draws this frame */
-  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shown: Set<string>): void {
+  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shown: Set<string>, pointSize: number, eye = cam.pos): void {
     if (origin !== this.origin) {
       this.origin = origin;
       for (const c of this.chunks.values()) this.refreshOffset(c);
     }
     mat4.multiply(this.vp, proj, view);
-    this.planes = frustumPlanes(this.vp);
+    // The roof dot may be shifted upwards by its stack height in framebuffer pixels.
+    this.planes = frustumPlanes(this.vp, 2 * farLightSize(pointSize) / Math.max(1, this.gl.drawingBufferHeight));
+    const orthographic = proj[15] === 1;
 
     const needed = new Set<string>();
     for (const tile of tiles) {
@@ -418,7 +432,8 @@ export class OsmManager {
       if (!c || c.status !== 'ready') continue;
       c.lastUsed = now;
       this.shownList.push(c);
-      if (sphereInFrustum(this.planes, c.centerEnu, c.radius + CULL_MARGIN_M)) this.renderList.push(c);
+      const pull = orthographic && c.pitchLines ? PITCH_LINE_PULL : undefined;
+      if (c.bounds?.intersects(this.planes, c.offset, eye, pull)) this.renderList.push(c);
     }
 
     for (const [key, c] of this.chunks) {
@@ -458,6 +473,7 @@ export class OsmManager {
    */
   private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer): Mesh | undefined {
     if (ramps.byteLength === 0) return undefined;
+    chunk.bounds?.includeVertices(vertices, 6);
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'osm VAO');
     gl.bindVertexArray(vao);
@@ -590,8 +606,9 @@ export class OsmManager {
   private lighthouseBeamOut = new Float32Array(0);
 
   /** x, y, z and a colour value per point (palette.ts pointValue: a LUT index, or an RGB colour) */
-  private points(chunk: OsmChunk, data: ArrayBuffer): PropSet | undefined {
+  private points(chunk: OsmChunk, data: ArrayBuffer, dynamic = false): PropSet | undefined {
     if (data.byteLength === 0) return undefined;
+    if (!dynamic) chunk.bounds?.includeVertices(data, 4);
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'point VAO');
     gl.bindVertexArray(vao);
@@ -612,14 +629,19 @@ export class OsmManager {
     if (this.chunks.get(chunk.key) !== chunk) return; // unloaded (or replaced) while in flight
     this.dispose(chunk);
     const gl = this.gl;
+    const bounds = chunk.bounds = new GeometryBounds();
+    const inst = new Float32Array(data.trees);
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index);
     // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
     {
       let [lo, hi] = data.bVertices.byteLength > 0 ? heightRange(data.bVertices) : [Infinity, -Infinity];
-      const inst = new Float32Array(data.trees);
       for (let i = 0; i + TREE_STRIDE <= inst.length; i += TREE_STRIDE) {
         lo = Math.min(lo, inst[i + 1]);
         hi = Math.max(hi, inst[i + 1] + Math.max(inst[i + 3] * 1.4, PROP_TOP_M));
+        const type = inst[i + 5], scale = inst[i + 3];
+        const prop = PROP_BOUNDS[Math.min(PROP_BOUNDS.length - 1, Math.max(0, type | 0))];
+        const width = Math.max(0, Math.min(inst[i + 8], type < TREE_TYPES ? 1 / Math.sqrt(TREE_THIN.KEEP) : 1));
+        bounds.include(inst[i], inst[i + 1], inst[i + 2], prop.radius * scale * width, prop.below * scale, prop.above * scale);
       }
       chunk.yMin = lo <= hi ? lo : undefined;
       chunk.yMax = lo <= hi ? hi : undefined;
@@ -636,15 +658,25 @@ export class OsmManager {
     chunk.beacons = this.points(chunk, data.beacons);
     chunk.mastLines = this.points(chunk, data.mastLines);
     chunk.poleLines = this.points(chunk, data.poleLines);
-    chunk.propLines = this.points(chunk, propLines(new Float32Array(data.trees)));
+    chunk.propLines = this.points(chunk, propLines(inst));
     chunk.wires = this.points(chunk, data.wires);
     if (data.flashes.byteLength > 0) {
       chunk.flashData = new Float32Array(data.flashes);
       // room for every light at once; litFlashes writes the lit ones each frame
-      chunk.flashes = this.points(chunk, new ArrayBuffer((chunk.flashData.length / FLASH_STRIDE) * 16));
+      chunk.flashes = this.points(chunk, new ArrayBuffer((chunk.flashData.length / FLASH_STRIDE) * 16), true);
+      const radius = LANTERN_SURFACE_M + LIGHTHOUSE_BEAM_RADIUS_M;
+      const halo = LIGHTHOUSE_HALO_RADIUS_M * Math.SQRT2;
+      for (let i = 0; i < chunk.flashData.length; i += FLASH_STRIDE) {
+        bounds.include(chunk.flashData[i], chunk.flashData[i + 1], chunk.flashData[i + 2], radius, halo, halo);
+      }
     }
     if (data.signals.byteLength > 0) {
       chunk.signalData = new Float32Array(data.signals);
+      const radius = Math.hypot(SIGNAL_SHAPE.HEAD_FRONT + LENS_OUT.LIT, SIGNAL_SHAPE.LENS_HALF);
+      for (let i = 0; i < chunk.signalData.length; i += SIGNAL_STRIDE) {
+        bounds.include(chunk.signalData[i], chunk.signalData[i + 1], chunk.signalData[i + 2],
+          radius, 0, SIGNAL_SHAPE.HEAD_TOP + SIGNAL_SHAPE.LENS_HALF);
+      }
       const lights = chunk.signalData.length / SIGNAL_STRIDE;
       // none written yet: the first frame writes them all
       chunk.signalLit = new Uint8Array(lights).fill(255);
@@ -653,6 +685,10 @@ export class OsmManager {
     }
     if (data.signs.byteLength > 0) {
       chunk.signData = new Float32Array(data.signs);
+      // Every sign plate and its artwork fit within 0.6 m of the plate centre.
+      for (let i = 0; i < chunk.signData.length; i += SIGN_STRIDE) {
+        bounds.include(chunk.signData[i], chunk.signData[i + 1], chunk.signData[i + 2], 0.6, 0, SIGN_SHAPE.CENTRE_Y + 0.6);
+      }
       chunk.signCam = undefined;
       chunk.signs = this.dynamicWorldMesh(chunk, (chunk.signData.length / SIGN_STRIDE) * SIGN_MAX_VERTICES);
     }
@@ -663,12 +699,11 @@ export class OsmManager {
     chunk.lamps = this.points(chunk, data.lamps);
     chunk.lampData = data.lamps.byteLength > 0 ? new Float32Array(data.lamps.slice(0)) : undefined;
     if (data.lamps.byteLength > 0) {
-      const lenses = lampLenses(new Float32Array(data.trees), new Float32Array(data.lamps));
+      const lenses = lampLenses(inst, new Float32Array(data.lamps));
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
     }
     if (data.trees.byteLength > 0) {
       // instances come sorted by type: one VAO per type, its instance attributes starting at the type's run
-      const inst = new Float32Array(data.trees);
       const total = inst.length / TREE_STRIDE;
       const ib = must(gl.createBuffer(), 'tree instances');
       gl.bindBuffer(gl.ARRAY_BUFFER, ib);
@@ -735,6 +770,7 @@ export class OsmManager {
     chunk.rmesh = chunk.wmesh = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
     chunk.lampData = undefined;
+    chunk.bounds = undefined;
   }
 
   /** a structure kind is drawn */

@@ -1028,8 +1028,8 @@ function frame(now: number): void {
   // the menu's backdrop has no land: no tiles are asked for it
   const land = state !== 'menu';
   if (land) {
-    chunks.update(camWorld, view, proj, now, (key) => osm.ready(key) || forcedDetail.has(key));
-    osm.update(camWorld, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail);
+    chunks.update(camWorld, view, proj, now, (key) => osm.ready(key) || forcedDetail.has(key), camPos);
+    osm.update(camWorld, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, 3 * u, camPos);
     const detailKeys = new Set(chunks.detailTiles.map((t) => `${t.z}/${t.x}/${t.y}`));
     farOsm.update(camWorld, view, proj, now, chunks.origin, farOsmTiles(camWorld.latLon, camWorld.alt, detailKeys), chunks.shownDetail);
   }

@@ -163,7 +163,7 @@ function frame(now: number): void {
 
   const osmOn = $<HTMLInputElement>('osm').checked;
   chunks.update(cam, view, proj, now, osmOn ? (key) => osm.ready(key) : () => true);
-  if (osmOn) osm.update(cam, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail);
+  if (osmOn) osm.update(cam, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, POINT_SIZE * dpr);
 
   renderer.orthoFar = 2 * EYE_DISTANCE_M;
   renderer.originLat = chunks.origin.lat;

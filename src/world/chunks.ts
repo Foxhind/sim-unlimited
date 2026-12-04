@@ -8,6 +8,7 @@ import type { AreaStyles } from './area-styles';
 import type { TerrainTileBuffers } from './terrain-mesher';
 import type { ErrorResponse, MeshResponse } from '../workers/terrain.worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
+import { GeometryBounds } from './geometry-bounds';
 import {
   enuToLatLon,
   frameYaw,
@@ -142,13 +143,14 @@ export function coarseEdges(t: Tile, drawn: (key: string) => boolean): number {
 }
 
 /** Six frustum planes from a view-projection matrix (Gribble–Hartmann). */
-export function frustumPlanes(vp: mat4): Float32Array[] {
+export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {
   const m = vp;
+  const bottom = 1 + lowerNdcMargin;
   const planes: Float32Array[] = [];
   const rows = [
     [m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12]],
     [m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12]],
-    [m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13]],
+    [bottom * m[3] + m[1], bottom * m[7] + m[5], bottom * m[11] + m[9], bottom * m[15] + m[13]],
     [m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13]],
     [m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]],
     [m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]],
@@ -186,6 +188,7 @@ export interface Chunk {
   lodFirst?: number;
   lodCount?: number;
   shadowMesh?: Mesh;
+  bounds?: GeometryBounds;
   buffers: WebGLBuffer[];
   vao?: WebGLVertexArrayObject;
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -212,14 +215,6 @@ export interface Chunk {
   awaitingDetail?: boolean;
 }
 
-/**
- * a tile is drawn while a sphere this much wider than its own is in the frustum, metres: the terrain
- * and what lies on its faces (osm-manager) by the one margin, or a tile at the screen's edge showed
- * its ground without its roads and water
- */
-export const CULL_MARGIN_M = 2500;
-
-/** the slant distance from the camera to a tile's centre (at sea level), metres: what the near and far draws of a tile are told apart by */
 /** the lowest and highest y of a mesh's vertices (pos + normal, 24 bytes each); [0, 0] of an empty one */
 export function heightRange(vertices: ArrayBuffer): [number, number] {
   const v = new Float32Array(vertices);
@@ -352,7 +347,7 @@ export class ChunkManager {
    * with all its data; until then its coarse ancestor stands in, and a tile shown whole is never
    * drawn together with parts of itself.
    */
-  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, detailReady: (key: string) => boolean = () => true): void {
+  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, detailReady: (key: string) => boolean = () => true, eye = cam.pos): void {
     mat4.multiply(this.vp, proj, view);
     this.planes = frustumPlanes(this.vp);
 
@@ -431,10 +426,8 @@ export class ChunkManager {
     for (const c of list) c.coarse = coarseEdges(c.tile, (k) => drawnKeys.has(k));
     this.shownDetail = new Set(list.filter((c) => c.tile.z === DETAIL_Z).map((c) => c.key));
 
-    // planes come from proj*view where view is a full lookAt (translation included): they live in
-    // the same world frame as centerEnu, so the sphere centre must NOT be made camera-relative
     this.shownList = list;
-    this.renderList = list.filter((c) => sphereInFrustum(this.planes, c.centerEnu, c.radius + CULL_MARGIN_M));
+    this.renderList = list.filter((c) => c.bounds?.intersects(this.planes, c.offset, eye) ?? true);
 
     for (const [key, c] of this.chunks) {
       if (!needed.has(key) && !seen.has(key) && now - c.lastUsed > UNLOAD_DELAY_MS) {
@@ -501,6 +494,9 @@ export class ChunkManager {
     gl.bindVertexArray(null);
     chunk.vao = vao;
     [chunk.yMin, chunk.yMax] = heightRange(data.vertices);
+    const bounds = new GeometryBounds();
+    bounds.includeVertices(data.vertices, 6, data.morph);
+    chunk.bounds = bounds;
     // The full mesh comes first, then the optional far and shadow runs of the same index.
     const shadowCount = data.shadowCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
@@ -520,6 +516,7 @@ export class ChunkManager {
     chunk.buffers = [];
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;
+    chunk.bounds = undefined;
     chunk.vao = undefined;
   }
 

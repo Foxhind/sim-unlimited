@@ -16,6 +16,7 @@ import {
   sphereInFrustum,
 } from '../src/world/chunks';
 import { tileCenter, tileForLatLon, type Tile } from '../src/world/geodesy';
+import { GeometryBounds } from '../src/world/geometry-bounds';
 
 const INNSBRUCK = { lat: 47.26, lon: 11.35 };
 
@@ -25,6 +26,41 @@ function distKm(a: Tile, lat: number, lon: number): number {
   const dLon = (c.lon - lon) * 111.32 * Math.cos((lat * Math.PI) / 180);
   return Math.hypot(dLat, dLon);
 }
+
+describe('geometry bounds at the edge of the view', () => {
+  const proj = mat4.ortho(mat4.create(), -10, 10, -10, 10, 0, 200000);
+  const planes = frustumPlanes(proj);
+  const eye = vec3.create();
+  const offset = vec4.create();
+
+  it('keeps overhanging geometry when the tile centre is outside the view and its frame is rotated', () => {
+    const bounds = new GeometryBounds();
+    bounds.includeVertices(new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 13, 0, 1, 0]).buffer, 6);
+    expect(bounds.intersects(planes, vec4.fromValues(22, 0, -100, 0), eye)).toBe(false);
+    expect(bounds.intersects(planes, vec4.fromValues(22, 0, -100, Math.PI / 2), eye)).toBe(true);
+  });
+
+  it('includes both the original and stitched heights, and the curvature drop', () => {
+    const vertex = new Float32Array([0, -11, -50, 0, 1, 0]);
+    const bounds = new GeometryBounds();
+    bounds.includeVertices(vertex.buffer, 6);
+    expect(bounds.intersects(planes, offset, eye)).toBe(false);
+    bounds.includeVertices(vertex.buffer, 6, new Float32Array([2, 1]).buffer);
+    expect(bounds.intersects(planes, offset, eye)).toBe(true);
+
+    const hill = new GeometryBounds();
+    hill.include(0, 17, -10000);
+    expect(hill.intersects(planes, offset, eye)).toBe(true);
+  });
+
+  it('accounts for a screen-space roof dot and conservatively includes orthographic pitch-marking pull', () => {
+    const dot = new GeometryBounds();
+    dot.include(0, -10.1, -20);
+    expect(dot.intersects(planes, offset, eye)).toBe(false);
+    expect(dot.intersects(frustumPlanes(proj, 0.02), offset, eye)).toBe(true);
+    expect(dot.intersects(planes, offset, eye, [0.2, 0])).toBe(true);
+  });
+});
 
 describe('selectLeaves', () => {
   it('produces a bounded quadtree LOD set with z14 under the camera', () => {
