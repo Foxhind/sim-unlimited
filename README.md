@@ -65,6 +65,7 @@ JAVA=/path/to/jdk21/bin/java PLANETILER=/path/to/planetiler.jar tiles/build.sh
 ```
 
 Output goes to `tiles/data/out/` (git-ignored), which `npm run dev` serves at `/tiles`.
+Rebuild archives made before subway and tram support to include those tracks.
 
 ### Publishing tiles
 

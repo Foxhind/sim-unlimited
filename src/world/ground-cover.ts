@@ -858,6 +858,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
   const buildLine = (line: OsmLine): void => {
     const style = classifyLine(line.tags);
     if (!style || line.points.length < 2 || isTunnel(line.tags)) return;
+    // Tram rails lie over the ground faces without making a ballast cover of their own.
+    if (style.rail && line.tags.railway === 'tram') return;
     const road = !!line.tags.highway;
     const e = line.points.map((ll) => enu(ll[0], ll[1]));
     const pts = drawnPts(line);

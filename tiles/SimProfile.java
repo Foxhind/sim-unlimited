@@ -65,7 +65,7 @@ public class SimProfile implements Profile {
 
   /** overpass.ts ROAD_SELECTOR: the drawn roads and paths */
   static final Pattern HIGHWAY = Pattern.compile("^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$");
-  static final Pattern RAILWAY = Pattern.compile("^(rail|narrow_gauge|light_rail)$");
+  static final Pattern RAILWAY = Pattern.compile("^(rail|narrow_gauge|light_rail|subway|tram)$");
   static final Pattern AEROWAY = Pattern.compile("runway|taxiway|apron|helipad");
   static final Pattern NATURAL_WAY = Pattern.compile("water|wood|scrub|beach|bare_rock");
   static final Pattern WATERWAY = Pattern.compile("^(river|riverbank|canal|stream|brook|ditch|drain)$");

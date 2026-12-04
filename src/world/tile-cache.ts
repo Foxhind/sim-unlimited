@@ -6,7 +6,8 @@
 // 155: narrow default residential streets and join branches that are too narrow for a fork.
 // 156: fill and grade enclosed gaps between the arms of clustered junctions.
 // 157: give trail bridges road-network heights and bring pedestrian landings down to their roads.
-export const SCHEMA_VERSION = 157;
+// 158: grade the beds and decks of the newly drawn urban railways.
+export const SCHEMA_VERSION = 158;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

@@ -48,7 +48,7 @@ export function underbridges(lines: OsmLine[]): OsmLine[] {
   const spans = new Map<OsmLine, { at: number; reach: number }[]>();
   const opened = new Set<OsmLine>();
   for (const tunnel of lines) {
-    if (!carried(tunnel) || !isTunnel(tunnel.tags) || tunnel.points.length < 2) continue;
+    if (tunnel.tags.location === 'underground' || !carried(tunnel) || !isTunnel(tunnel.tags) || tunnel.points.length < 2) continue;
     const kind = tunnel.tags.railway ? 'r' : 'h';
     const first = tunnel.points[0], last = tunnel.points[tunnel.points.length - 1];
     if (!groundEnds.has(`${kind}|${key(first)}`) || !groundEnds.has(`${kind}|${key(last)}`)) continue;

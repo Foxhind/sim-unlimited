@@ -198,8 +198,10 @@ describe('lifted roads in the mesh', () => {
   });
 
   it('rails rise too', () => {
-    const rail: OsmLine = { tags: { railway: 'rail', bridge: 'yes', layer: '1' }, points: [at(-400, 0), at(400, 0)] };
-    expect(Math.max(...heights(meshOf([rail, under]).roads, -3, 3, -4, 4))).toBeGreaterThanOrEqual(LEVEL_M + 1.4);
+    for (const railway of ['rail', 'subway', 'tram']) {
+      const rail: OsmLine = { tags: { railway, bridge: 'yes', layer: '1' }, points: [at(-400, 0), at(400, 0)] };
+      expect(Math.max(...heights(meshOf([rail, under]).roads, -3, 3, -4, 4)), railway).toBeGreaterThanOrEqual(LEVEL_M + 1.4);
+    }
   });
 
   it('the far tiles are not lifted', () => {

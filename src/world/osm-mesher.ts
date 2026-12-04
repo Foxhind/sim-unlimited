@@ -998,6 +998,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const style = classifyLine(line.tags);
     if (!style || line.points.length < 2 || isTunnel(line.tags)) return undefined;
     const road = !!line.tags.highway;
+    const tram = line.tags.railway === 'tram';
     const lit = road && isLitRoad(line.tags);
     const bridge = isBridge(line.tags);
     return {
@@ -1005,6 +1006,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       road,
       lit,
       rail: !!style.rail,
+      tram,
+      bridge,
       minor: !!style.minor,
       path: !!style.path,
       marks: style.marks ?? 0,
@@ -1013,7 +1016,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       prio: road && !style.path ? roadPriority(line.tags, style.width) : 0,
       tie: road && !style.path ? tieBreak(line.points[0]) : 0,
       // the right-of-way strip: not on a bridge (it would paint the river under it)
-      zone: style.rail && !bridge ? RAIL_ZONE_M : 0,
+      zone: style.rail && !bridge && !tram ? RAIL_ZONE_M : 0,
       out: road || style.rail ? roads : style.ramp === RAMP.WATER ? water : main,
       // runways and taxiways lie on the flat aerodrome pad: just above its asphalt areas, not a
       // ribbon raised over bumps (the aircraft stands on the pad, it sank into a 1.4 m ribbon)
@@ -1119,11 +1122,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const g = tin.grid, r = (look.half + look.shoulder + look.zone) * latticePerMetre;
     if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > g + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > g + r)) return;
     if (asCover) {
-      // the rails over the cover's ballast where it is on the ground (the lifted stretches' are liftedRibbons')
-      if (look.rail) {
+      // The rails over the ground faces, including the pavement shared with a tramway.
+      if (look.rail || look.tram) {
         const { runs, len } = groundRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!), cum = cumulative(c), segs = trackSegs(pts, true);
         for (const [d0, d1] of runs) {
-          const part = runPart(c, cum, RAIL_BAND_M, ROUND_ENDS, d0, d1, len);
+          const part = runPart(c, cum, RAIL_BAND_M, ends, d0, d1, len);
           if (part.c.length >= 2) groundRails(part.c, look.ramp, segs.slice(part.first), part.ends);
         }
       }
@@ -1148,6 +1151,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (p?.c.length) draw('shoulder', p.c, p.half.map((h) => h + look.shoulder), lit(SHOULDER_RAMP), SHOULDER_BIAS, roads, undefined, ends, lift);
       else draw('shoulder', c, look.half + look.shoulder, lit(SHOULDER_RAMP), SHOULDER_BIAS, roads, undefined, ends, lift);
     }
+    if (look.tram) {
+      // On the legacy drape, clear the highest at-grade carriageway bias as well as its paint.
+      const bias = Math.max(look.bias, LINE_BIAS + 10 * ROAD_RANK_STEP_M + ROAD_TIE_M);
+      groundRails(c, look.ramp, trackSegs(pts, true), ends, lift, bias);
+    }
     if (!look.rail) {
       if (!p) {
         draw(kind, c, look.half, look.ramp, look.bias, look.out, undefined, ends, lift);
@@ -1157,8 +1165,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       return;
     }
     // the track: each segment's vertices carry u along the line and v across it; its rails over it
+    if (look.tram && !look.bridge) return;
     draw('ballast', c, look.half, look.ramp, RAIL_BIAS, roads, trackSegs(pts), ROUND_ENDS, lift);
-    groundRails(c, look.ramp, trackSegs(pts, true), ROUND_ENDS, lift);
+    if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, true), ROUND_ENDS, lift);
   };
 
   /**
@@ -1221,9 +1230,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * its ballast; with it on the faces, a depth level over every ribbon there (RAIL_KEY: over a road
    * at a level crossing too)
    */
-  const groundRails = (c: P2[], ramp: number, segs: VertexAttr[], ends: RibbonEnds, lift?: Lift): void => {
+  const groundRails = (c: P2[], ramp: number, segs: VertexAttr[], ends: RibbonEnds, lift?: Lift, bias = RAIL_BIAS): void => {
     if (!cover) {
-      ribbon(c, RAIL_BAND_M, ramp, RAIL_BIAS + RAIL_TOP_M, roads, segs, ends, lift);
+      ribbon(c, RAIL_BAND_M, ramp, bias + RAIL_TOP_M, roads, segs, ends, lift);
       return;
     }
     const part = partOf(roads);
@@ -1333,8 +1342,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const { runs, len } = liftedRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!);
     if (!runs.length) return;
     let cl = pts.map((p) => p.c), half: number | number[] = look.half, segs: VertexAttr[] | undefined;
-    let rails: VertexAttr[] | undefined;
-    if (look.rail) [segs, rails] = [trackSegs(pts), trackSegs(pts, true)];
+    if (look.rail) segs = trackSegs(pts);
     else if (look.marks) {
       const p = painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold);
       if (!p.c.length) return;
@@ -1343,6 +1351,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       segs = p.segs;
     }
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
+    const rails = look.rail || look.tram ? trackSegs(pts, true) : undefined;
+    const track = look.rail ? cl : look.tram ? pts.map((p) => p.c) : [];
+    const trackCum = look.rail ? cum : cumulative(track);
     const tie = look.rail ? tieBreak(line.points[0]) * ROAD_TIE_M : 0;
     /** a lift `by` more where there is one (none where there is none: what lies on the face stays on it), and what it leaves out as it was */
     const raisedBy = (l: Lift | undefined, by: number): Lift | undefined => (l && by ? (p) => { const v = l(p); return v > 0 ? v + by : 0; } : l);
@@ -1368,7 +1379,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, raisedBy(overPaths, tie), shared ? undefined : raisedOut(leftOut, tie), floor);
       onGround(part.c, part.half, look.bias, out, low);
       if (!rails) continue;
-      const band = runPart(cl, cum, RAIL_BAND_M, ends, d0, d1, len);
+      const band = runPart(track, trackCum, RAIL_BAND_M, ends, d0, d1, len);
       if (band.c.length < 2) continue;
       const bandLow = partOf(out);
       const bandFloor = floor ? { clear: floor.clear, low: (si: number) => (floor.low(si) ? bandLow : undefined) } : undefined;
@@ -1400,8 +1411,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
     if (tin) {
       // far lines: roads but the minor ones, and railways
-      if (!(road && !look.minor) && !look.rail) return;
-      const index = look.rail ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
+      if (!(road && !look.minor) && !look.rail && !look.tram) return;
+      const index = look.rail || look.tram ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
       const c = line.points.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
       for (let i = 0; i < c.length - 1; i++) {
         // a lifted line in pieces of LIFT_STEP_M, each end at its own height
@@ -1439,27 +1450,29 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const base = Math.max(sampleHeight(lon, lat), 0);
       return { lon, lat, x, z, y: base + bias * biasScale };
     });
-    const left: Pt[] = [];
-    const right: Pt[] = [];
-    for (let i = 0; i < centers.length; i++) {
-      const prev = centers[Math.max(0, i - 1)];
-      const next = centers[Math.min(centers.length - 1, i + 1)];
-      let dx = next.x - prev.x;
-      let dz = next.z - prev.z;
-      const dl = Math.hypot(dx, dz) || 1;
-      dx /= dl; dz /= dl;
-      const px = -dz * half;
-      const pz = dx * half;
-      const c = centers[i];
-      left.push({ lon: c.lon, lat: c.lat, x: c.x + px, z: c.z + pz, y: c.y });
-      right.push({ lon: c.lon, lat: c.lat, x: c.x - px, z: c.z - pz, y: c.y });
-    }
-    for (let i = 0; i < centers.length - 1; i++) {
-      emitTri(left[i], right[i], left[i + 1], ramp, out);
-      emitTri(right[i], right[i + 1], left[i + 1], ramp, out);
-      if (road) {
+    const drape = (width: number, raise: number, attrs?: VertexAttr[]) => {
+      const sides = centers.map((c, i) => {
+        const prev = centers[Math.max(0, i - 1)];
+        const next = centers[Math.min(centers.length - 1, i + 1)];
+        const dx = next.x - prev.x, dz = next.z - prev.z;
+        const scale = width / (Math.hypot(dx, dz) || 1);
+        const x = -dz * scale, z = dx * scale, y = c.y + raise * biasScale;
+        return [{ ...c, x: c.x + x, z: c.z + z, y }, { ...c, x: c.x - x, z: c.z - z, y }];
+      });
+      for (let i = 0; i < sides.length - 1; i++) {
+        const [left, right] = sides[i], [nextLeft, nextRight] = sides[i + 1];
+        emitTri(left, right, nextLeft, ramp, out, attrs?.[i]);
+        emitTri(right, nextRight, nextLeft, ramp, out, attrs?.[i]);
+      }
+    };
+    const track = look.rail || look.tram ? centers.map(({ x, z }) => ({ e: [x, z] as P2 })) : undefined;
+    if (!look.tram || road || look.bridge) drape(half, 0, look.rail && track ? trackSegs(track) : undefined);
+    if (track) drape(RAIL_BAND_M, RAIL_TOP_M, trackSegs(track, true));
+    if (road || track) {
+      const index = track ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
+      for (let i = 0; i < centers.length - 1; i++) {
         const a = centers[i], b = centers[i + 1];
-        roadLines.push(a.x, a.y, a.z, ROAD_LINE_INDEX, b.x, b.y, b.z, ROAD_LINE_INDEX);
+        roadLines.push(a.x, a.y, a.z, index, b.x, b.y, b.z, index);
       }
     }
   };
@@ -1751,6 +1764,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const tunnels = opts.data.lines.filter((l) => l.points.length >= 2 && isTunnel(l.tags));
     if (!tunnels.length) return;
     const key = (p: LonLat): string => `${p[0]},${p[1]}`;
+    const urbanRail = (tags: OsmLine['tags']): boolean => tags.railway === 'subway' || tags.railway === 'tram';
+    const surfaceTracks = new Set<string>();
+    if (tunnels.some((l) => urbanRail(l.tags))) for (const l of opts.data.lines) {
+      if (!urbanRail(l.tags) || l.points.length < 2 || isTunnel(l.tags)) continue;
+      for (const p of l.points) surfaceTracks.add(`${l.tags.railway}|${key(p)}`);
+    }
     const ends = new Map<string, number>();
     for (const l of tunnels) for (const e of [l.points[0], l.points[l.points.length - 1]]) ends.set(key(e), (ends.get(key(e)) ?? 0) + 1);
     const b = tileBounds(tile);
@@ -1769,7 +1788,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const style = classifyLine(l.tags);
       if (!style) continue;
       const first = l.points[0], lastPt = l.points[l.points.length - 1];
-      const atFirst = inTile(first) && ends.get(key(first)) === 1, atLast = inTile(lastPt) && ends.get(key(lastPt)) === 1;
+      // Underground switches and dead ends are not tunnel mouths.
+      const atMouth = (p: LonLat) => inTile(p) && ends.get(key(p)) === 1
+        && (!urbanRail(l.tags) || surfaceTracks.has(`${l.tags.railway}|${key(p)}`));
+      const atFirst = atMouth(first), atLast = atMouth(lastPt);
       if (!atFirst && !atLast) continue;
       over ??= opts.data.lines.flatMap((r) => {
         if ((!r.tags.highway && !r.tags.railway) || isTunnel(r.tags)) return [];

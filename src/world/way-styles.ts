@@ -283,8 +283,8 @@ const DIRT_SURFACES = new Set(['dirt', 'earth', 'ground', 'grass', 'mud', 'sand'
 const PAVED_SURFACES = new Set(['paved', 'asphalt', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'sett', 'cobblestone']);
 /** railway ballast (the track on it is WORLD_FS trackAt): grey-brown crushed stone, cleared of snow */
 export const BALLAST_RAMP = colour(104, 98, 90);
-/** railway=* drawn: main lines, sidings and yards (service=*), narrow gauge and light rail */
-export const RAIL_KINDS = new Set(['rail', 'narrow_gauge', 'light_rail']);
+/** Active railway ways drawn by the detailed OSM layer. */
+export const RAIL_KINDS = new Set(['rail', 'narrow_gauge', 'light_rail', 'subway', 'tram']);
 /** width of the ballast bed, metres (sleepers 2.7 m in the middle) */
 export const BALLAST_WIDTH_M = 6;
 /** the right-of-way strip beside the ballast on each side (cleared, mown), metres */
@@ -416,6 +416,7 @@ export function isBridge(tags: Record<string, string>): boolean {
  * `building_passage` runs under a building and is open to the sky on both sides of it.
  */
 export function isTunnel(tags: Record<string, string>): boolean {
+  if (tags.railway && tags.location === 'underground') return true;
   const t = tags.tunnel;
   return !!t && t !== 'no' && t !== 'building_passage' && (tags.highway !== undefined || tags.railway !== undefined);
 }

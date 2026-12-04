@@ -94,7 +94,7 @@ describe('road kinds', () => {
       'footway', 'path', 'cycleway', 'bridleway', 'steps']) expect(fetched(hw), hw).toBe(true);
     for (const hw of ['services', 'corridor', 'footway_link', 'proposed']) expect(fetched(hw), hw).toBe(false);
     const rail = (v: string) => sel.some((s) => s.clauses.some((c) => c.key === 'railway' && c.re?.test(v)));
-    expect(rail('rail') && rail('narrow_gauge') && rail('light_rail')).toBe(true);
+    for (const kind of ['rail', 'narrow_gauge', 'light_rail', 'subway', 'tram']) expect(rail(kind), kind).toBe(true);
     expect(rail('abandoned')).toBe(false);
   });
 });
@@ -115,6 +115,37 @@ describe('shoulders', () => {
 });
 
 describe('railways', () => {
+  const trackModes = (m: ReturnType<typeof buildOsmMesh>) => new Set(
+    Array.from({ length: m.roads.vertexCount }, (_, i) => i * WINDOW_ATTR_FLOATS)
+      .filter((i) => m.roadAttrs[i + 2] === TRACK_EDGE)
+      .map((i) => m.roadAttrs[i + 3]),
+  );
+
+  it('renders outdoor metro tracks at both detail levels and hides underground tracks', () => {
+    const surface = meshOf({ railway: 'subway' });
+    expect(trackModes(surface)).toEqual(new Set([0, 1]));
+    expect(surface.roadLines.length).toBeGreaterThan(0);
+    const undergroundTags: Record<string, string>[] = [{ tunnel: 'yes' }, { location: 'underground' }];
+    for (const tags of undergroundTags) {
+      const underground = meshOf({ railway: 'subway', ...tags });
+      expect(underground.roads.vertexCount).toBe(0);
+      expect(underground.roadLines.length).toBe(0);
+    }
+  });
+
+  it('draws tram rails over the road pavement with no ground ballast bed', () => {
+    for (const sharedWay of [true, false]) {
+      const street = road({ highway: 'secondary', ...(sharedWay ? { railway: 'tram' } : {}) }, [[8, 32], [56, 32]]);
+      const lines = sharedWay ? [street] : [street, rail([[10, 32], [54, 32]], { railway: 'tram' })];
+      const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, () => GROUND);
+      expect(cover.shapes.some((s) => s.kind === 'carriageway')).toBe(true);
+      expect(cover.shapes.some((s) => s.kind === 'ballast' || s.kind === 'railZone')).toBe(false);
+      const mesh = buildOsmMesh({ ...opts, cover });
+      expect(trackModes(mesh)).toEqual(new Set([1]));
+      expect(mesh.roadLines.length).toBeGreaterThan(0);
+    }
+  });
+
   it('ballast with the track coordinates, over a right-of-way strip', () => {
     const m = meshOf({ railway: 'rail' });
     const ballast = band(m.roads, BALLAST_RAMP);

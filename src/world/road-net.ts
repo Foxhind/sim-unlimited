@@ -82,12 +82,12 @@ export function isCarriageway(tags: Record<string, string>): boolean {
 }
 
 /**
- * A railway the OSM layer draws (railway=rail, narrow_gauge, light_rail): by the roads' rules, its
+ * A railway with a bed or a deck of its own: by the roads' rules, its
  * ballast a bed with a height of its own. Left on the raw DEM it took every bump of it, and the
  * ground beside a road bridge's approach climbed over the tracks (55.80917, 37.94793).
  */
 export function isRailWay(tags: Record<string, string>): boolean {
-  return !tags.highway && !!classifyLine(tags)?.rail;
+  return !tags.highway && (tags.railway !== 'tram' || isBridge(tags)) && !!classifyLine(tags)?.rail;
 }
 /** a railway's band: an embankment's or a cutting's slopes */
 const RAIL_BAND_M = 40;

@@ -7,9 +7,11 @@ import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLa
 import { computeHeights, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
+import { RAIL_KINDS } from './way-styles';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
+const RAIL_SELECTOR = `way["railway"~"^(${[...RAIL_KINDS].join('|')})$"]`;
 /**
  * A near tile also gets the drawn roads this far round it: how a road's ribbon starts or ends
  * (a fork's branches shifted onto the trunk over FORK_TAPER_M, a lane tapering over ROAD_TAPER_M,
@@ -27,7 +29,7 @@ export const REACH_SELECTORS = [
   ROAD_SELECTOR,
   'way["building"="stadium"]',
   'relation["building"="stadium"]["type"="multipolygon"]',
-  'way["railway"~"^(rail|narrow_gauge|light_rail)$"]',
+  RAIL_SELECTOR,
   'way["waterway"~"^(river|riverbank|canal|stream|brook|ditch|drain)$"]',
   'way["natural"="water"]',
   'relation["natural"="water"]',
@@ -76,7 +78,7 @@ const FULL_FILTER = `
   way["building:part"]; relation["building:part"]["type"="multipolygon"];
   relation["type"="building"];
   ${ROAD_SELECTOR};
-  way["railway"~"^(rail|narrow_gauge|light_rail)$"];
+  ${RAIL_SELECTOR};
   way["aeroway"~"runway|taxiway|apron|helipad"]; node["aeroway"="helipad"];
   way["aeroway"="aerodrome"]; relation["aeroway"="aerodrome"];
   way["natural"~"water|wood|scrub|beach|bare_rock"]; relation["natural"="water"];
