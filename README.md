@@ -166,10 +166,9 @@ shown in the app.
 - Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the
   [ODbL](https://opendatacommons.org/licenses/odbl/). The test fixtures in `tests/fixtures/` are extracts
   of OSM data under the same licence.
-- Elevation: [Mapterhorn](https://mapterhorn.com) planet layer (z0–z12, Terrarium WebP), built from open
-  DEMs whose licences are listed at [mapterhorn.com/attribution](https://mapterhorn.com/attribution);
-  [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS stand in where a Mapterhorn tile is
-  missing or unreachable.
+- Elevation comes from the [Mapterhorn](https://mapterhorn.com) planet layer (z0–z12, Terrarium WebP).
+  In z12 tiles with less than 100 m of relief, the simulator scales deviations from the tile mean by
+  0.1 and blends back to the source heights at the borders. [Source licences](https://mapterhorn.com/attribution).
 - Distant map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org).
 - Weather: [Open-Meteo.com](https://open-meteo.com), CC BY 4.0.
 - Star catalog: generated from [d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD-3-Clause),

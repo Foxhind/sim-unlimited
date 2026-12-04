@@ -1,11 +1,11 @@
 import { tileForLatLon, type Tile } from './geodesy';
-import { demSampler, type HeightSampler } from './terrain-source';
+import { DEM_MAX_Z, demSampler, type HeightSampler } from './terrain-source';
 
 const MAX_TILES = 48;
 const RETRY_MS = 10000;
 
 /**
- * Coarse terrain height anywhere, from DEM tiles loaded on demand (z11 at 512 px: ~38 m cells at the equator).
+ * Terrain heights beyond the ground probe, from the same on-demand z12 DEM as the detailed terrain.
  * The ground probe only knows the few kilometres around the aircraft; the autopilot needs the
  * runway threshold and the terrain ahead from much further out. Undefined until a tile arrives.
  */
@@ -15,7 +15,7 @@ export class FarElevation {
   private readonly failedAt = new Map<string, number>();
 
   constructor(
-    private readonly zoom = 11,
+    private readonly zoom = DEM_MAX_Z,
     private readonly load: (t: Tile) => Promise<HeightSampler> = demSampler,
     private readonly clock: () => number = () => Date.now(),
   ) {}

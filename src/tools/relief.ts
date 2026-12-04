@@ -141,6 +141,7 @@ function viewHash(): string {
 function writeHash(): void {
   const url = new URL(location.href);
   url.searchParams.delete('fly');
+  url.searchParams.delete('dem');
   if (state.weather === DEFAULT_WEATHER) url.searchParams.delete('weather');
   else url.searchParams.set('weather', state.weather);
   url.hash = viewHash();

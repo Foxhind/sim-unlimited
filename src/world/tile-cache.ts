@@ -7,7 +7,8 @@
 // 156: fill and grade enclosed gaps between the arms of clustered junctions.
 // 157: give trail bridges road-network heights and bring pedestrian landings down to their roads.
 // 158: grade the beds and decks of the newly drawn urban railways.
-export const SCHEMA_VERSION = 158;
+// 159: use Mapterhorn with low relief scaled about the z12 tile mean.
+export const SCHEMA_VERSION = 159;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

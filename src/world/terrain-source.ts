@@ -4,42 +4,29 @@ import { decodeTerrarium, type Tile } from './geodesy';
 /**
  * Elevation comes from Mapterhorn's planet layer (https://mapterhorn.com/data-access/): Terrarium
  * in lossless WebP, 512 px, z0–z12 worldwide. Only the planet zooms are read; a tile above
- * DEM_MAX_Z takes its part of the z12 ancestor (the higher-zoom regional archives are not used).
- * AWS Terrain Tiles (Terrarium PNG, 256 px) stand in when a Mapterhorn tile cannot be had for
- * good (missing or unreachable); a temporary refusal (429, 5xx) stays retryable.
+ * DEM_MAX_Z takes its part of the z12 ancestor after scaling its relief.
  */
 export const DEM_MAX_Z = 12;
 export const MAPTERHORN_URL = (t: Tile) => `https://tiles.mapterhorn.com/${t.z}/${t.x}/${t.y}.webp`;
-export const TERRARIUM_URL = (t: Tile) =>
-  `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${t.z}/${t.x}/${t.y}.png`;
-
 const MAPTERHORN_CACHE = 'mapterhorn-planet-v1';
-const PNG_CACHE = 'terrarium-v1';
+const RELIEF_LIMIT_M = 100;
+const RELIEF_SCALE = 0.1;
+const RELIEF_EDGE_PIXELS = 24;
 
 /** raw tiles live in the Cache API; responses are immutable DEM data */
-async function fetchCached(url: string, cacheName: string, type: string, what: string): Promise<ArrayBuffer> {
-  const cache = await caches.open(cacheName);
+async function fetchDemImage(tile: Tile): Promise<Blob> {
+  const url = MAPTERHORN_URL(tile);
+  const cache = await caches.open(MAPTERHORN_CACHE);
   const hit = await cache.match(url);
-  if (hit) return hit.arrayBuffer();
+  if (hit) return hit.blob();
   const res = await fetch(url);
   if (res.status === 429 || res.status === 504 || res.status === 503 || res.status === 502) {
-    throw new RetryableError(0, `${what} ${res.status}`);
+    throw new RetryableError(0, `mapterhorn ${res.status}`);
   }
-  if (!res.ok) throw new Error(`${what} fetch failed: ${res.status}`);
-  const buf = await res.arrayBuffer();
-  await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': type } }));
-  return buf;
-}
-
-/** one encoded DEM tile, z ≤ DEM_MAX_Z: Mapterhorn, else AWS Terrarium */
-async function fetchDemImage(t: Tile): Promise<Blob> {
-  if (t.z > DEM_MAX_Z) throw new Error(`DEM tile above z${DEM_MAX_Z}: ${t.z}`);
-  try {
-    return new Blob([await fetchCached(MAPTERHORN_URL(t), MAPTERHORN_CACHE, 'image/webp', 'mapterhorn')], { type: 'image/webp' });
-  } catch (err) {
-    if (err instanceof RetryableError) throw err;
-    return new Blob([await fetchCached(TERRARIUM_URL(t), PNG_CACHE, 'image/png', 'terrarium')], { type: 'image/png' });
-  }
+  if (!res.ok) throw new Error(`mapterhorn fetch failed: ${res.status}`);
+  const image = await res.blob();
+  await cache.put(url, new Response(image));
+  return image;
 }
 
 async function decodeElev(img: Blob): Promise<Float32Array> {
@@ -54,6 +41,28 @@ async function decodeElev(img: Blob): Promise<Float32Array> {
   const elev = new Float32Array(width * height);
   for (let k = 0; k < elev.length; k++) elev[k] = decodeTerrarium(data[k * 4], data[k * 4 + 1], data[k * 4 + 2]);
   return elev;
+}
+
+/** Scale relief around the mean elevation, keeping the original edge for neighbouring tiles. */
+function scaleRelief(heights: Float32Array): Float32Array {
+  let low = Infinity, high = -Infinity, sum = 0;
+  for (const height of heights) {
+    low = Math.min(low, height);
+    high = Math.max(high, height);
+    if (high - low >= RELIEF_LIMIT_M) return heights;
+    sum += height;
+  }
+  if (low === high) return heights;
+  const level = sum / heights.length;
+  const size = Math.sqrt(heights.length);
+  const last = size - 1;
+  return heights.map((height, i) => {
+    const x = i % size, y = Math.floor(i / size);
+    const edge = Math.min(x, y, last - x, last - y);
+    const scaled = level + (height - level) * RELIEF_SCALE;
+    const blend = Math.min(1, edge / RELIEF_EDGE_PIXELS);
+    return height + (scaled - height) * blend * blend * (3 - 2 * blend);
+  });
 }
 
 /**
@@ -190,8 +199,8 @@ export function demTileElev(t: Tile): Promise<Float32Array> {
     const dz = t.z - DEM_MAX_Z;
     hit = dz > 0
       ? demTileElev({ z: DEM_MAX_Z, x: t.x >> dz, y: t.y >> dz }).then((elev) => cropDem(elev, t, dz))
-      : fetchDemImage(t).then(decodeElev);
-    hit.catch(() => elevCache.delete(key));
+      : fetchDemImage(t).then(decodeElev).then((elev) => t.z === DEM_MAX_Z ? scaleRelief(elev) : elev);
+    hit.catch(() => { if (elevCache.get(key) === hit) elevCache.delete(key); });
   }
   elevCache.set(key, hit);
   if (elevCache.size > ELEV_CACHE_MAX) elevCache.delete(elevCache.keys().next().value!);
