@@ -434,8 +434,8 @@ export class Renderer {
    * square of the ground whatever the sun's height (a box seen from a low sun covered a strip of it
    * 1 / sin(elevation) longer than wide, its texels as long, and took every caster along the strip),
    * with square texels on level ground. The square's half-width grows with the camera's height over
-   * that ground, in steps (so the shadows do not crawl as it changes), and its centre snaps to whole
-   * texels. Returns false (and the world takes no shadows this frame) when shadows are off or the
+   * that ground, in steps, and its centre snaps to whole texels in light space.
+   * Returns false (and the world takes no shadows this frame) when shadows are off or the
    * sun is down.
    */
   beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3): boolean {
@@ -452,19 +452,20 @@ export class Renderer {
     const fl = Math.hypot(fx, fz);
     const ahead = fl > 1e-3 ? (SHADOW_AHEAD * r) / fl : 0;
     const ground = vec3.set(this.shadowGround, camPos[0] + fx * ahead, groundY, camPos[2] + fz * ahead);
-    // along the sun's rays onto the ground's plane: x − (y − g)·kx, z − (y − g)·kz; the centre snapped there
+    // Snap in light space (x − y·kx, z − y·kz), so changes in ground height cannot slide the texel grid.
     const kx = sunDir[0] / sunDir[1], kz = sunDir[2] / sunDir[1], g = groundY, H = SHADOW_DEPTH_M;
     const texel = (2 * r) / SHADOW_SIZE;
-    const cx = Math.round(ground[0] / texel) * texel, cz = Math.round(ground[2] / texel) * texel;
+    const cx = Math.round((ground[0] - kx * g) / texel) * texel;
+    const cz = Math.round((ground[2] - kz * g) / texel) * texel;
     this.shadowSlant = [kx, kz];
-    this.shadowCentre = [cx, cz];
+    this.shadowCentre = [cx + kx * g, cz + kz * g];
     this.shadowSunY = sunDir[1];
     // clip x, y: the plane's x and z within the square; z: −(y − g) / H, the higher the nearer the sun
     mat4.set(this.shadowMat,
       1 / r, 0, 0, 0,
       -kx / r, -kz / r, -1 / H, 0,
       0, 1 / r, 0, 0,
-      (kx * g - cx) / r, (kz * g - cz) / r, g / H, 1);
+      -cx / r, -cz / r, g / H, 1);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
