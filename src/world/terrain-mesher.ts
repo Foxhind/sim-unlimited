@@ -1,5 +1,5 @@
 import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
-import { thinFaces } from './far-lod';
+import { SHADOW_TERRAIN_TOL_M, thinFaces } from './far-lod';
 import { weld } from './weld';
 import { DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { coverRamp, type GroundCover } from './ground-cover';
@@ -9,6 +9,9 @@ import { isSeaFace, type TerrainTin, type TinOptions } from './terrain-tin';
 import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-tin';
 import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
+
+/** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
+const SHADOW_TERRAIN_MAX_EDGE_M = 160;
 
 export interface TerrainMeshData {
   vertices: Float32Array; // interleaved pos.xyz + normal.xyz
@@ -33,6 +36,22 @@ export interface TerrainMeshData {
    */
   lodFirst?: number;
   lodCount?: number;
+  /** The shadow faces as references to corners of the full mesh. */
+  shadowCorners?: Uint32Array;
+}
+
+export interface TerrainTileBuffers {
+  vertices: ArrayBuffer;
+  ramps: ArrayBuffer;
+  /** The triangle list into the welded vertices; absent for an older, unwelded mesh. */
+  index?: ArrayBuffer;
+  morph?: ArrayBuffer;
+  nearCount?: number;
+  farCount?: number;
+  lodFirst?: number;
+  lodCount?: number;
+  /** The shadow faces are the last run of the index. */
+  shadowCount?: number;
 }
 
 export interface TerrainMeshOptions {
@@ -164,22 +183,31 @@ function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceColor?: Fa
  * A terrain mesh as it is cached and sent: its buffers, and the near and far vertex counts with a
  * cover (without one the whole mesh is drawn at any distance, as ever)
  */
-export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): { vertices: ArrayBuffer; ramps: ArrayBuffer; index: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number; lodFirst?: number; lodCount?: number } {
+export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): TerrainTileBuffers & { index: ArrayBuffer } {
   // welded (weld.ts): the near and far counts, ranges of the triangle list, are the same of the index
   const w = weld(mesh.vertexCount, [
     { data: mesh.vertices, size: 6, normal: true },
     { data: mesh.ramps, size: 1 },
     ...(mesh.morph ? [{ data: mesh.morph, size: 2 }] : []),
   ]);
+  let index = w.index;
+  if (mesh.shadowCorners) {
+    index = new Uint32Array(w.index.length + mesh.shadowCorners.length);
+    index.set(w.index);
+    for (let i = 0; i < mesh.shadowCorners.length; i++) {
+      index[w.index.length + i] = w.index[mesh.shadowCorners[i]];
+    }
+  }
   return {
     vertices: w.streams[0].buffer as ArrayBuffer,
     ramps: w.streams[1].buffer as ArrayBuffer,
-    index: w.index.buffer as ArrayBuffer,
+    index: index.buffer as ArrayBuffer,
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
     nearCount: covered ? mesh.nearCount : undefined,
     farCount: covered ? mesh.farCount : undefined,
     lodFirst: covered ? mesh.lodFirst : undefined,
     lodCount: covered ? mesh.lodCount : undefined,
+    shadowCount: mesh.shadowCorners?.length,
   };
 }
 
@@ -267,12 +295,16 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     edgeInfo.set(ekey(t.b, t.c), info);
     edgeInfo.set(ekey(t.c, t.a), info);
   }
+  const shadowCorner = new Uint32Array(vx.length);
   const pushFaces = (group: number) => {
     for (let ti = 0; ti < tris.length; ti++) {
       const f = faces[ti];
       if (f.group !== group) continue;
       const t = tris[ti];
-      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k);
+      for (const k of [t.a, t.b, t.c]) {
+        if (group !== WATER) shadowCorner[k] = ri;
+        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k);
+      }
     }
   };
   pushFaces(GROUND);
@@ -295,12 +327,38 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     }
   }
   };
+  const skirtFirst = ri;
   pushSkirts();
   const nearCount = ri;
   pushFaces(ROAD);
   const farCount = ri;
   pushFaces(WATER);
-  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri };
+
+  // The shadow shader uses only positions and stitching. Collapse across cover and road paint,
+  // keeping the original skirts, water cutouts and faces moved by the neighbour's stitch.
+  const shadowLocked = new Uint8Array(vx.length);
+  const shadowFaces: number[] = [];
+  for (let ti = 0; ti < tris.length; ti++) {
+    const { a, b, c } = tris[ti];
+    if (faces[ti].group === WATER) continue;
+    if (coarse && (coarse.edges[a] || coarse.edges[b] || coarse.edges[c])) {
+      shadowLocked[a] = shadowLocked[b] = shadowLocked[c] = 1;
+    }
+    shadowFaces.push(a, b, c);
+  }
+  const shadow = thinFaces({
+    x: wx, y: vyH, z: wz, faces: shadowFaces,
+    colour: new Uint8Array(shadowFaces.length / 3),
+    locked: (v) => shadowLocked[v] === 1 || vx[v] === 0 || vx[v] === grid || vy[v] === 0 || vy[v] === grid,
+  }, SHADOW_TERRAIN_TOL_M, SHADOW_TERRAIN_MAX_EDGE_M).faces;
+  let shadowCorners: Uint32Array | undefined;
+  if (shadow.length < shadowFaces.length) {
+    shadowCorners = new Uint32Array(shadow.length + nearCount - skirtFirst);
+    for (let i = 0; i < shadow.length; i++) shadowCorners[i] = shadowCorner[shadow[i]];
+    for (let i = skirtFirst; i < nearCount; i++) shadowCorners[shadow.length + i - skirtFirst] = i;
+  }
+
+  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners };
 
   // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
   // night glow level is its patch (the glow goes face by face; each face left keeps its own); the
@@ -331,5 +389,5 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     pushSkirts();
   }
 
-  return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount, lodFirst, lodCount: ri - lodFirst };
+  return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners };
 }

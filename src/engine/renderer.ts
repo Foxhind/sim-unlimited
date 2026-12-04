@@ -488,6 +488,12 @@ export class Renderer {
   /** the shadow map's texel this frame, m (0: no shadows) */
   get shadowTexel(): number { return this.shadowR > 0 ? (2 * this.shadowR) / SHADOW_SIZE : 0; }
 
+  /** Height error in metres that projects to at most one shadow texel at the current sun angle. */
+  get shadowHeightTolerance(): number {
+    const slant = Math.hypot(this.shadowSlant[0], this.shadowSlant[1]);
+    return this.shadowTexel / Math.max(slant, 1);
+  }
+
   /**
    * A caster may shade the shadow map's square this frame: an upright cylinder `radius` round
    * world (x, z) from height `lo` to `hi` (m, world). Its shadow on the ground's plane is the

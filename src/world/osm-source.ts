@@ -76,7 +76,8 @@ export function osmRawKey(tile: Tile, detail: OsmDetail = 'full', mode: OsmSourc
  * OSM worker writes the z14 terrain mesh it builds on its own surface (osm.worker), so both must agree.
  */
 export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSourceMode = osmSourceMode()): string {
-  return tileKey('dem', tile, SCHEMA_VERSION) + (raw ? `${mode === 'pmtiles' ? '/op' : '/o'}@${raw.ts}` : '');
+  // Terrain-only revision for the shadow index, independent of the OSM mesh cache.
+  return tileKey('dem', tile, SCHEMA_VERSION) + '/1' + (raw ? `${mode === 'pmtiles' ? '/op' : '/o'}@${raw.ts}` : '');
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */

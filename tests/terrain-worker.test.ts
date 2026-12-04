@@ -60,11 +60,12 @@ describe('the terrain worker with the covers', () => {
     expect(m.farCount).toBeGreaterThan(m.nearCount);
     expect(m.farCount).toBeLessThanOrEqual(vertexCount);
     expect(putCachedMesh).toHaveBeenCalledTimes(1);
-    const cached = putCachedMesh.mock.calls[0][0] as { nearCount?: number; farCount?: number };
-    expect([cached.nearCount, cached.farCount]).toEqual([m.nearCount, m.farCount]);
+    expect(m.shadowCount).toBeGreaterThan(0);
+    const cached = putCachedMesh.mock.calls[0][0] as { nearCount?: number; farCount?: number; shadowCount?: number };
+    expect([cached.nearCount, cached.farCount, cached.shadowCount]).toEqual([m.nearCount, m.farCount, m.shadowCount]);
     // a second request is the cached mesh with the same counts
     const again = await ask({});
-    expect([again.nearCount, again.farCount]).toEqual([m.nearCount, m.farCount]);
+    expect([again.nearCount, again.farCount, again.shadowCount]).toEqual([m.nearCount, m.farCount, m.shadowCount]);
     expect(putCachedMesh).toHaveBeenCalledTimes(1);
   });
 

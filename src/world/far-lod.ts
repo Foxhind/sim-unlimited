@@ -16,6 +16,8 @@
 
 /** the ground may move this far up or down under a vertex taken out, in all (m) */
 export const TOL_H_M = 1;
+/** Height tolerance used when collapsing edges for the shadow map, metres. */
+export const SHADOW_TERRAIN_TOL_M = 0.08;
 /** a line between two colours may move this far sideways (m) */
 export const TOL_LINE_M = 1;
 /** a face keeps its normal within this of what it was (cosine; 8°): its light stays the same step or the next */
@@ -40,7 +42,7 @@ export interface LodInput {
  * The faces left, three vertices each (the input's own vertices), and for each the face of the
  * input it was: its colour, and whatever else the caller keeps by the face.
  */
-export function thinFaces(input: LodInput): { faces: Int32Array; from: Int32Array } {
+export function thinFaces(input: LodInput, heightTolerance = TOL_H_M, maxEdgeM = Infinity): { faces: Int32Array; from: Int32Array } {
   const { x, y, z, colour } = input;
   const nv = x.length, nf = input.faces.length / 3;
   const f = Int32Array.from(input.faces as ArrayLike<number>);
@@ -71,6 +73,8 @@ export function thinFaces(input: LodInput): { faces: Int32Array; from: Int32Arra
     out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
   };
   const n0 = [0, 0, 0], n1 = [0, 0, 0];
+  const maxEdge2 = maxEdgeM * maxEdgeM;
+  const edgeTooLong = (a: number, b: number): boolean => (x[a] - x[b]) ** 2 + (z[a] - z[b]) ** 2 > maxEdge2;
   // the vertices round a fan and, of each, its faces there (one or two) — scratch, a fan at a time
   const ring: number[] = [], ringA: number[] = [], ringB: number[] = [];
   const spokes = (v: number): boolean => {
@@ -104,7 +108,7 @@ export function thinFaces(input: LodInput): { faces: Int32Array; from: Int32Arra
   };
   /**
    * v onto u, where the faces round v allow it: none turns over or tilts, and the ground stays
-   * within TOL_H_M of where it was — under v and under the middle of each edge that went with it
+   * within the height tolerance of where it was — under v and under the middle of each edge that went with it
    * (between them the old faces and the new are both flat)
    */
   const tryCollapse = (v: number, u: number): boolean => {
@@ -118,6 +122,7 @@ export function thinFaces(input: LodInput): { faces: Int32Array; from: Int32Arra
       // it keeps its side up and some area
       if (!(before > 0 ? after > 1e-6 : after < -1e-6)) return false;
       const na = a === v ? u : a, nb = b === v ? u : b, nc = c === v ? u : c;
+      if (maxEdgeM < Infinity && (edgeTooLong(u, na) || edgeTooLong(u, nb) || edgeTooLong(u, nc))) return false;
       normal(a, b, c, n0);
       normal(na, nb, nc, n1);
       if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < TILT_COS) return false;
@@ -134,7 +139,7 @@ export function thinFaces(input: LodInput): { faces: Int32Array; from: Int32Arra
       if (Number.isNaN(h)) return false;
       worst = Math.max(worst, Math.abs(h - (y[v] + y[w]) / 2));
     }
-    if (worst + under > TOL_H_M) return false;
+    if (worst + under > heightTolerance) return false;
     // done: the two faces on the edge go, the rest stand on u
     const total = worst + under;
     for (const i of fan[v]) {

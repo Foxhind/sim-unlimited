@@ -60,6 +60,8 @@ export interface CachedMesh {
   /** terrain tiles with a cover: the far ring's thinned faces, a run of the index (TerrainMeshData.lodFirst, lodCount) */
   lodFirst?: number;
   lodCount?: number;
+  /** Terrain tiles: the simplified shadow faces at the end of the index. */
+  shadowCount?: number;
   trees?: ArrayBuffer;
   lights?: ArrayBuffer;
   /** OSM tiles: building mesh (vertices, ramps, facade window attributes) and far building dots */

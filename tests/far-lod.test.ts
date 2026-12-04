@@ -9,7 +9,7 @@ import { coastlineWays } from '../src/world/coast';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { buildRoadNet } from '../src/world/road-net';
 import { roadSurfaceOf } from '../src/world/surface-tin';
-import { buildTerrainMesh } from '../src/world/terrain-mesher';
+import { buildTerrainMesh, terrainMeshBuffers } from '../src/world/terrain-mesher';
 
 /** a square lattice n × n cells, `cell` metres each, two triangles a cell; heights and colours by callbacks */
 function lattice(n: number, cell: number, height: (i: number, j: number) => number, colourOf: (ci: number, cj: number) => number) {
@@ -102,5 +102,15 @@ describe('a real tile’s far faces', () => {
     // and every colour of theirs is one the full faces have (glow levels and all)
     const ramps = new Set(t.ramps.subarray(0, t.farCount!));
     for (let v = t.lodFirst!; v < t.vertexCount; v++) expect(ramps.has(t.ramps[v])).toBe(true);
+
+    const shadowCorners = t.shadowCorners!;
+    expect(shadowCorners.length).toBeGreaterThan(0);
+    expect(shadowCorners.length).toBeLessThan(t.farCount!);
+    expect(shadowCorners.every((v) => v < t.farCount!)).toBe(true);
+    const packed = terrainMeshBuffers(t, true);
+    const index = new Uint32Array(packed.index);
+    expect(packed.shadowCount).toBe(shadowCorners.length);
+    expect(index.length).toBe(t.vertexCount + shadowCorners.length);
+    expect(index.subarray(t.vertexCount)).toEqual(shadowCorners.map((corner) => index[corner]));
   });
 });

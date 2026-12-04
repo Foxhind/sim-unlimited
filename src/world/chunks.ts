@@ -5,6 +5,9 @@ import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import type { AreaStyles } from './area-styles';
+import type { TerrainTileBuffers } from './terrain-mesher';
+import type { ErrorResponse, MeshResponse } from '../workers/terrain.worker';
+import { SHADOW_TERRAIN_TOL_M } from './far-lod';
 import {
   enuToLatLon,
   frameYaw,
@@ -182,6 +185,7 @@ export interface Chunk {
   /** the far ring's thinned faces (far-lod.ts): a run of the index after the mesh's own, drawn far in place of the first farCount */
   lodFirst?: number;
   lodCount?: number;
+  shadowMesh?: Mesh;
   buffers: WebGLBuffer[];
   vao?: WebGLVertexArrayObject;
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -263,22 +267,10 @@ export interface CameraWorld {
   velocity: vec3;
 }
 
-interface TileBuffers {
-  vertices: ArrayBuffer;
-  ramps: ArrayBuffer;
-  /** the triangle list into the welded vertices (weld.ts); absent or empty: the vertices are the list */
-  index?: ArrayBuffer;
-  morph?: ArrayBuffer;
-  nearCount?: number;
-  farCount?: number;
-  lodFirst?: number;
-  lodCount?: number;
-}
-
 interface WorkerSlot {
   worker: Worker;
   nextId: number;
-  waiting: Map<number, { resolve: (m: TileBuffers) => void; reject: (e: unknown) => void }>;
+  waiting: Map<number, { resolve: (m: TerrainTileBuffers) => void; reject: (e: unknown) => void }>;
 }
 
 export class ChunkManager {
@@ -311,11 +303,11 @@ export class ChunkManager {
       const worker = new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), { type: 'module' });
       const slot: WorkerSlot = { worker, nextId: 1, waiting: new Map() };
       worker.onmessage = (e) => {
-        const msg = e.data as { type: string; id: number; vertices?: ArrayBuffer; ramps?: ArrayBuffer; index?: ArrayBuffer; morph?: ArrayBuffer; nearCount?: number; farCount?: number; lodFirst?: number; lodCount?: number; retryable?: boolean; message?: string };
+        const msg = e.data as MeshResponse | ErrorResponse;
         const w = slot.waiting.get(msg.id);
         if (!w) return;
         slot.waiting.delete(msg.id);
-        if (msg.type === 'mesh') w.resolve({ vertices: msg.vertices!, ramps: msg.ramps!, index: msg.index, morph: msg.morph, nearCount: msg.nearCount, farCount: msg.farCount, lodFirst: msg.lodFirst, lodCount: msg.lodCount });
+        if (msg.type === 'mesh') w.resolve(msg);
         else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
         else w.reject(new Error(msg.message));
       };
@@ -469,7 +461,7 @@ export class ChunkManager {
       });
   }
 
-  private buildInWorker(chunk: Chunk): Promise<TileBuffers> {
+  private buildInWorker(chunk: Chunk): Promise<TerrainTileBuffers> {
     const slot = this.workers[this.rr++ % this.workers.length];
     const id = slot.nextId++;
     return new Promise((resolve, reject) => {
@@ -478,7 +470,7 @@ export class ChunkManager {
     });
   }
 
-  private upload(chunk: Chunk, data: TileBuffers): void {
+  private upload(chunk: Chunk, data: TerrainTileBuffers): void {
     if (this.chunks.get(chunk.key) !== chunk) return; // unloaded (or replaced) while in flight
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'chunk VAO');
@@ -509,8 +501,11 @@ export class ChunkManager {
     gl.bindVertexArray(null);
     chunk.vao = vao;
     [chunk.yMin, chunk.yMax] = heightRange(data.vertices);
-    // the mesh's own faces: the far ring's thinned ones come after them, a run of their own
-    chunk.mesh = { vao, vertexCount: data.lodFirst ?? (ib ? data.index! : data.ramps).byteLength / 4 };
+    // The full mesh comes first, then the optional far and shadow runs of the same index.
+    const shadowCount = data.shadowCount ?? 0;
+    const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
+    chunk.mesh = { vao, vertexCount: data.lodFirst ?? shadowFirst };
+    chunk.shadowMesh = shadowCount > 0 ? { vao, first: shadowFirst, vertexCount: shadowCount } : undefined;
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
     chunk.lodFirst = data.lodCount ? data.lodFirst : undefined;
@@ -524,6 +519,7 @@ export class ChunkManager {
     if (chunk.vao) gl.deleteVertexArray(chunk.vao);
     chunk.buffers = [];
     chunk.mesh = undefined;
+    chunk.shadowMesh = undefined;
     chunk.vao = undefined;
   }
 
@@ -547,12 +543,14 @@ export class ChunkManager {
    * between its lowest and highest vertex, may shade the map's square, in view or not
    */
   drawShadows(renderer: Renderer, camPos: vec3): void {
+    const simplify = renderer.shadowHeightTolerance >= SHADOW_TERRAIN_TOL_M;
     for (const c of this.shownList) {
       if (!c.mesh || c.yMin === undefined || c.yMax === undefined) continue;
       const drop = curvatureDrop(c, camPos);
       if (renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius, c.yMin - SHADOW_HEIGHT_PAD_M - drop, c.yMax + SHADOW_HEIGHT_PAD_M)) {
-        // what the ground shows near: the faces as they are (not the thinned ones: a shadow is cast near), the water's never drawn left out
-        renderer.shadowMesh(c.farCount === undefined ? c.mesh : { vao: c.mesh.vao, vertexCount: c.farCount }, c.offset, this.stitch ? c.coarse : 0);
+        const mesh = (simplify ? c.shadowMesh : undefined)
+          ?? (c.farCount === undefined ? c.mesh : { vao: c.mesh.vao, vertexCount: c.farCount });
+        renderer.shadowMesh(mesh, c.offset, this.stitch ? c.coarse : 0);
       }
     }
   }

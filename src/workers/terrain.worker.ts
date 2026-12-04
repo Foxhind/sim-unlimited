@@ -1,7 +1,7 @@
 import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import type { Tile } from '../world/geodesy';
-import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
+import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
 import { loadTileDem } from '../world/terrain-source';
 import { osmRawKey, terrainMeshKey } from '../world/osm-source';
 import { parseOverpass } from '../world/overpass';
@@ -30,20 +30,9 @@ export interface TileRequest {
   areaStyles?: AreaStyles;
 }
 
-export interface MeshResponse {
+export interface MeshResponse extends TerrainTileBuffers {
   type: 'mesh';
   id: number;
-  vertices: ArrayBuffer;
-  ramps: ArrayBuffer;
-  morph?: ArrayBuffer;
-  /** the triangle list into the welded vertices (weld.ts); absent: the vertices are the list (a mesh cached before) */
-  index?: ArrayBuffer;
-  /** vertices drawn near (ground and skirts) and far (also the road, rail and runway faces); undefined: all */
-  nearCount?: number;
-  farCount?: number;
-  /** the far ring's thinned faces: a run of the index (TerrainMeshData.lodFirst, lodCount); undefined: none */
-  lodFirst?: number;
-  lodCount?: number;
 }
 
 export interface ErrorResponse {
@@ -78,7 +67,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     const key = terrainMeshKey(tile, osmRaw);
     const cached = useCache ? await getCachedMesh(key) : undefined;
     if (cached) {
-      const res: MeshResponse = { type: 'mesh', id, vertices: cached.vertices, ramps: cached.ramps, index: cached.index, morph: cached.morph, nearCount: cached.nearCount, farCount: cached.farCount, lodFirst: cached.lodFirst, lodCount: cached.lodCount };
+      const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
+      const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount };
       ctx.postMessage(res, [res.vertices, res.ramps, ...(res.index ? [res.index] : []), ...(res.morph ? [res.morph] : [])]);
       return;
     }
@@ -124,10 +114,11 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       areaStyles,
       glow,
     });
-    const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount } = terrainMeshBuffers(mesh, cover !== undefined);
+    const buffers = terrainMeshBuffers(mesh, cover !== undefined);
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
-    if (useCache) await putCachedMesh({ key, ts: Date.now(), vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
-    const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount };
+    if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
+    const res: MeshResponse = { type: 'mesh', id, ...buffers };
+    const { vertices, ramps, index, morph } = buffers;
     ctx.postMessage(res, [vertices, ramps, index, ...(morph ? [morph] : [])]);
   } catch (err) {
     const res: ErrorResponse = {

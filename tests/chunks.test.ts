@@ -184,6 +184,27 @@ describe('ChunkManager.draw (the terrain near the camera without its road faces)
     expect(drawnCount(c, vec3.fromValues(0, 100, 0), 3500)).toBe(600); // hypot(3400, 100) < 3500
     expect(drawnCount(c, vec3.fromValues(0, 900, 0), 3500)).toBe(800); // hypot(3400, 900) > 3500
   });
+
+  it('uses the simplified shadow run when the shadow texels allow it, otherwise the full land run', () => {
+    const c = tile(1, 600, 800);
+    c.yMin = 0;
+    c.yMax = 100;
+    c.coarse = 4;
+    c.shadowMesh = { vao: c.mesh!.vao, first: 1600, vertexCount: 240 };
+    const mgr = Object.assign(Object.create(ChunkManager.prototype), { shownList: [c], stitch: true }) as ChunkManager;
+    const runs: Array<[number, number, number]> = [];
+    const renderer = {
+      shadowHeightTolerance: 0.2,
+      shadowSees: () => true,
+      shadowMesh: (mesh: NonNullable<Chunk['mesh']>, _offset: vec4, coarse: number) => {
+        runs.push([mesh.first ?? 0, mesh.vertexCount, coarse]);
+      },
+    };
+    mgr.drawShadows(renderer as never, vec3.create());
+    renderer.shadowHeightTolerance = 0.02;
+    mgr.drawShadows(renderer as never, vec3.create());
+    expect(runs).toEqual([[1600, 240, 4], [0, 800, 4]]);
+  });
 });
 
 describe('ChunkManager.update: a z14 tile built once its OSM is ready', () => {
