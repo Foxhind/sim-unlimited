@@ -56,7 +56,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 136: bridge-mounted railway supports at the joints with their approaches.
 // 137: shorter trackside railway signals.
 // 138: keep street lamps and catenary supports clear of overhead slabs.
-export const OSM_MESH_SCHEMA = 138;
+// 139: infer railway signals at the outer approaches of a turnout throat.
+export const OSM_MESH_SCHEMA = 139;
 
 export interface OsmRequest {
   type: 'osm';

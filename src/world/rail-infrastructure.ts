@@ -6,6 +6,7 @@ import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileBounds, tileCent
 import { pushPrism } from './mast-mesher';
 import type { LonLat, OsmLine, OsmPoint } from './osm-types';
 import { roadReachBounds } from './overpass';
+import { metresBetween } from './road-net';
 import type { P2 } from './ribbon-shapes';
 import { LENS_RGB } from './traffic-signals';
 import { isBridge, isTunnel, RAIL_KINDS, roadLayer } from './way-styles';
@@ -23,6 +24,8 @@ const TRAM_SPACING = 55;
 const CELL_M = 20;
 const APPROACH_M = 45;
 const SIGNAL_REACH_M = 100;
+// A link this short has no room for two independent setbacks. Treat both turnouts as one throat.
+const THROAT_LINK_M = 2 * APPROACH_M;
 const MAPPED_REACH_M = 6;
 /** Height of the bottom of a standard trackside signal head above the rail. */
 const SIGNAL_POST_M = 1.8;
@@ -46,7 +49,7 @@ interface TrackNode {
   ll: LonLat;
   p: P2;
   legs: Leg[];
-  switch?: boolean;
+  switchLayer?: number;
 }
 
 interface Segment {
@@ -70,7 +73,8 @@ interface Site {
   t: number;
 }
 
-type SignalKind = 'main' | 'distant' | 'shunting';
+type SignalKind = 'main' | 'repeater' | 'distant' | 'shunting';
+type SignalNetwork = 'RU' | 'DE' | 'FR' | 'GB' | 'PL';
 interface Signal extends Site {
   facing: 1 | -1;
   side?: string;
@@ -79,6 +83,14 @@ interface Signal extends Site {
   height?: number;
   inactive?: boolean;
   mapped?: boolean;
+  network?: SignalNetwork;
+}
+
+interface MappedSignal {
+  t: number;
+  facing: Signal['facing'];
+  main: boolean;
+  network?: SignalNetwork;
 }
 
 export interface RailInfrastructure {
@@ -96,14 +108,15 @@ function hiddenTrack(tags: OsmLine['tags']): boolean {
   return isTunnel(tags) || tags.location === 'underwater' || tags.indoor === 'yes' || Number(tags.layer) < 0;
 }
 
+const SIGNAL_ROLES = ['combined', 'main', 'main_repeated', 'distant', 'shunting', 'minor', 'crossing'] as const;
+
 function signalType(tags: OsmPoint['tags']): Pick<Signal, 'kind' | 'dwarf' | 'height' | 'inactive'> | undefined {
-  const roles = ['combined', 'main', 'main_repeated', 'distant', 'shunting', 'minor', 'crossing'] as const;
-  for (const role of roles) {
+  for (const role of SIGNAL_ROLES) {
     const key = 'railway:signal:' + role;
     if (!tags[key] || tags[key] === 'no') continue;
     if (['semaphore', 'sign'].includes(tags[key + ':form'])) continue;
     const h = tags[key + ':height'], metres = parseLength(h);
-    const kind: SignalKind = role === 'main' || role === 'combined' || role === 'main_repeated' ? 'main'
+    const kind: SignalKind = role === 'main' || role === 'combined' ? 'main' : role === 'main_repeated' ? 'repeater'
       : role === 'minor' || role === 'shunting' ? 'shunting' : 'distant';
     return {
       kind, dwarf: h === 'dwarf',
@@ -114,6 +127,18 @@ function signalType(tags: OsmPoint['tags']): Pick<Signal, 'kind' | 'dwarf' | 'he
   // A bare signal node carries no information about the head. Explicit board-only nodes do.
   if (!Object.keys(tags).some((k) => k.startsWith('railway:signal:') &&
     !['railway:signal:position', 'railway:signal:direction'].includes(k))) return { kind: 'main' };
+}
+
+function signalNetwork(tags: OsmPoint['tags']): SignalNetwork | undefined {
+  // Use explicit railway signalling codes as local evidence for the network's conventions.
+  for (const role of SIGNAL_ROLES) {
+    const code = tags[`railway:signal:${role}`]?.split(':', 1)[0].toUpperCase();
+    if (code === 'RU' || code === 'RU-RZD') return 'RU';
+    if (code === 'DE-ESO') return 'DE';
+    if (code === 'FR') return 'FR';
+    if (code === 'GB-NR') return 'GB';
+    if (code === 'PL-PKP') return 'PL';
+  }
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -138,29 +163,72 @@ function inferredTrack({ line, hidden, bridge }: Track): boolean {
     (!usage || usage === 'main' || usage === 'branch');
 }
 
-/** Walk an approach through ordinary way splits and bends, stopping at the next junction. */
-function walkApproach(first: Leg, mapped: ReadonlyMap<Segment, Signal[]>): Signal | undefined {
+function findTurnouts(nodes: Iterable<TrackNode>): Map<TrackNode, Map<number, Leg[]>> {
+  const turnouts = new Map<TrackNode, Map<number, Leg[]>>();
+  for (const node of nodes) {
+    if (node.legs.length < (node.switchLayer === undefined ? 3 : 2)) continue;
+    const byLayer = new Map<number, Leg[]>();
+    for (const leg of node.legs) {
+      const { layer, hidden, bridge } = leg.seg.track;
+      if (hidden || bridge) continue;
+      const legs = byLayer.get(layer);
+      if (legs) legs.push(leg);
+      else byLayer.set(layer, [leg]);
+    }
+    for (const [layer, legs] of byLayer) {
+      if (node.switchLayer === layer && legs.length >= 2) continue;
+      // Two nearly straight paths can cross even at a shallow angle without forming a turnout.
+      const directions = legs.map(along);
+      const [first, ...others] = directions;
+      const opposite = ([x, z]: P2, [ox, oz]: P2) => x * ox + z * oz < -0.98;
+      const diamond = legs.length === 4 && others.some((direction, i) =>
+        opposite(first, direction) && opposite(others[(i + 1) % 3], others[(i + 2) % 3]));
+      const branches = directions.some(([x, z], i) => directions.slice(i + 1).some(([ox, oz]) => x * ox + z * oz > 0.7));
+      if (legs.length < 3 || diamond || !branches) byLayer.delete(layer);
+    }
+    if (byLayer.size) turnouts.set(node, byLayer);
+  }
+  return turnouts;
+}
+
+/** Find a free external approach. Short links work transitively without tracing the whole throat. */
+function walkApproach(
+  first: Leg, turnouts: ReadonlyMap<TrackNode, ReadonlyMap<number, Leg[]>>,
+  mapped: ReadonlyMap<Segment, MappedSignal[]>,
+): Signal | undefined {
   let leg = first;
   let walked = 0;
-  let site: Signal | undefined;
+  let signal: Signal | undefined;
+  const networks = new Set<SignalNetwork>();
   while (walked < SIGNAL_REACH_M) {
     const { forward, seg } = leg;
+    const { layer, hidden, bridge } = seg.track;
+    if (hidden || bridge) break;
+    // Use the same track distances in every tile that sees this approach.
+    const length = metresBetween(...seg.a.ll, ...seg.b.ll);
     const facing = forward ? -1 : 1;
-    if (seg.track.hidden || seg.track.bridge) break;
-    if (mapped.get(seg)?.some((signal) => signal.kind === 'main' && signal.facing === facing &&
-      walked + seg.length * (forward ? signal.t : 1 - signal.t) <= SIGNAL_REACH_M)) return;
-    const end = walked + seg.length;
-    if (!site && end >= APPROACH_M) {
-      const f = (APPROACH_M - walked) / seg.length;
-      site = { seg, t: forward ? f : 1 - f, facing, kind: 'main' };
+    for (const item of mapped.get(seg) ?? []) {
+      if (walked + length * (forward ? item.t : 1 - item.t) > SIGNAL_REACH_M) continue;
+      if (item.main && item.facing === facing) return;
+      if (item.network) networks.add(item.network);
+    }
+    walked += length;
+    if (!signal && walked >= APPROACH_M) {
+      const t = (walked - APPROACH_M) / length;
+      signal = { seg, t: forward ? 1 - t : t, facing, kind: 'main' };
     }
     const node = forward ? seg.b : seg.a;
-    const legs = node.legs.filter((l) => l.seg.track.layer === seg.track.layer);
+    if (turnouts.get(node)?.has(layer)) {
+      if (walked <= THROAT_LINK_M) return;
+      break;
+    }
+    if (walked >= SIGNAL_REACH_M) break;
+    const legs = node.legs.filter((l) => l.seg.track.layer === layer);
     if (legs.length !== 2) break;
     leg = legs.find((l) => l.seg !== seg)!;
-    walked = end;
   }
-  return site;
+  if (signal && networks.size === 1) signal.network = networks.values().next().value;
+  return signal;
 }
 
 export function buildRailInfrastructure(
@@ -358,18 +426,21 @@ export function buildRailInfrastructure(
     }
   }
 
-  const mapped = new Map<Segment, Signal[]>();
+  const mapped = new Map<Segment, MappedSignal[]>();
   const signals: Signal[] = [];
   for (const point of points) {
     const { at, tags } = point;
     if (tags.railway === 'switch') {
       const node = nodes.get(at.join(','));
-      if (node) node.switch = true;
+      if (node && !hiddenTrack(tags)) node.switchLayer = roadLayer(tags);
       continue;
     }
     if (tags.railway !== 'signal' || hiddenTrack(tags)) continue;
     const type = signalType(tags);
-    if (!type) continue;
+    // Mapped main boards and semaphores still mark a controlled approach even without a light head.
+    const isMain = type?.kind === 'main' || ['railway:signal:main', 'railway:signal:combined'].some((key) => tags[key] && tags[key] !== 'no');
+    const network = signalNetwork(tags);
+    if (!type && !isMain && !network) continue;
     const [x, z] = project(at);
     let site: Site | undefined;
     let distance = MAPPED_REACH_M;
@@ -385,49 +456,71 @@ export function buildRailInfrastructure(
     const side = tags['railway:signal:position'];
     const faces: (1 | -1)[] = direction === 'both' ? [1, -1] : [direction === 'backward' ? -1 : 1];
     for (const facing of faces) {
-      const signal = { ...site, ...type, facing, side, mapped: true };
-      const list = mapped.get(site.seg);
-      if (list) list.push(signal);
-      else mapped.set(site.seg, [signal]);
-      if (owns(at)) signals.push(signal);
+      if (isMain || network) {
+        const entry = { t: site.t, facing, main: isMain, network };
+        const list = mapped.get(site.seg);
+        if (list) list.push(entry);
+        else mapped.set(site.seg, [entry]);
+      }
+      if (type && owns(at)) signals.push({ ...site, ...type, facing, side, mapped: true, network });
     }
   }
 
-  for (const node of nodes.values()) {
-    if (node.legs.length < (node.switch ? 2 : 3)) continue;
-    for (const leg of node.legs) {
-      if (!inferredTrack(leg.seg.track)) continue;
-      const legs = node.legs.filter((l) => !l.seg.track.hidden && l.seg.track.layer === leg.seg.track.layer);
-      // A diamond crossing has no pair of diverging legs in the same general direction.
-      const turnout = legs.length >= 3 && legs.some((a, i) => {
-        const [ax, az] = along(a);
-        return legs.slice(i + 1).some((b) => { const [bx, bz] = along(b); return ax * bx + az * bz > 0.7; });
-      });
-      if (!turnout && !node.switch) continue;
-      const signal = walkApproach(leg, mapped);
-      if (signal && owns(pointAt(signal.seg, signal.t))) signals.push(signal);
+  const turnouts = findTurnouts(nodes.values());
+  for (const byLayer of turnouts.values()) {
+    for (const legs of byLayer.values()) {
+      for (const leg of legs) {
+        if (!inferredTrack(leg.seg.track)) continue;
+        const signal = walkApproach(leg, turnouts, mapped);
+        if (signal && owns(pointAt(signal.seg, signal.t))) signals.push(signal);
+      }
     }
   }
 
   // Faces point towards an approaching train. A head over the track hangs from a short bracket.
   const drawnPoles = new Set<string>();
   for (const signal of signals) {
-    const { seg, t, facing, side, kind } = signal;
+    const { seg, t, facing, side, kind, network } = signal;
     const [x, z] = projectedAt(seg, t);
     const nx = -seg.dz, nz = seg.dx;
     const overhead = side === 'overhead' || side === 'bridge' || side === 'catenary';
     const inTrack = side === 'in_track';
     const offset = seg.track.bridge ? 2.55 : 2.85;
-    const sides = side === 'left' ? [-offset] : side === 'right' ? [offset] : [offset * facing, -offset * facing];
-    const clear = sides.find((s) => clearOfTracks(x + nx * s, z + nz * s, seg.track.layer));
+    const deck = heightAt(seg, t);
+    const base = deck + (signal.height ?? (overhead ? 7.15 : signal.dwarf || inTrack ? 0.65 : SIGNAL_POST_M));
+    const count = kind === 'main' || kind === 'repeater' ? 3 : 2;
+    const top = base + 0.36 * count;
+    let lateral = facing;
+    const preferred = seg.track.line.tags['railway:preferred_direction'];
+    if (network === 'FR' || network === 'GB' || (network === 'DE' && preferred === (facing === 1 ? 'backward' : 'forward'))) {
+      lateral = facing === 1 ? -1 : 1;
+    } else if (network === 'PL') {
+      let neighbours = 0;
+      for (const other of nearby(x, z)) {
+        if (other === seg || other.track.hidden || other.track.layer !== seg.track.layer ||
+          Math.abs(other.dx * seg.dx + other.dz * seg.dz) < 0.98) continue;
+        const { t: u, distance } = nearestOn(other, x, z);
+        if (distance < 2 || distance > 10) continue;
+        const [ox, oz] = projectedAt(other, u);
+        neighbours |= nx * (ox - x) + nz * (oz - z) > 0 ? 1 : 2;
+      }
+      if (neighbours === 1) lateral = -1;
+      if (neighbours === 2) lateral = 1;
+    }
+    const sides = side === 'left' ? [-offset] : side === 'right' ? [offset] :
+      network && !signal.mapped ? [offset * lateral] : [offset * lateral, -offset * lateral];
+    const clear = sides.find((s) => {
+      const px = x + nx * s, pz = z + nz * s;
+      if (!clearOfTracks(px, pz, seg.track.layer)) return false;
+      if (signal.mapped || !blocks) return true;
+      const ground = groundHeight(unproject(px, pz));
+      return !blocks([px, ground, pz], [px, top, pz], 0.3, ground, seg.track.line.tags);
+    });
     if (clear === undefined && !signal.mapped) continue;
     const s = inTrack ? 0 : clear ?? sides[0];
     const px = x + nx * s, pz = z + nz * s;
-    const deck = heightAt(seg, t), y0 = seg.track.bridge || inTrack ? deck : groundHeight(unproject(px, pz));
-    const base = deck + (signal.height ?? (overhead ? 7.15 : signal.dwarf || inTrack ? 0.65 : SIGNAL_POST_M));
+    const y0 = seg.track.bridge || inTrack ? deck : groundHeight(unproject(px, pz));
     const hx = overhead ? x : px, hz = overhead ? z : pz;
-    const count = kind === 'main' ? 3 : 2;
-    const top = base + 0.36 * count;
     const poleKey = `${px.toFixed(2)},${pz.toFixed(2)},${top.toFixed(2)}`;
     if (!drawnPoles.has(poleKey)) {
       drawnPoles.add(poleKey);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { colour, SELF_LIT_FLAG } from '../src/engine/palette';
-import { enuToLatLon, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
+import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
 import type { LonLat, OsmLine, OsmPoint } from '../src/world/osm-types';
 import { buildRailInfrastructure } from '../src/world/rail-infrastructure';
 
@@ -80,6 +80,15 @@ describe('overhead railway wires', () => {
 
 describe('railway signals', () => {
   const main = { railway: 'signal', 'railway:signal:main': 'yes', 'railway:signal:main:form': 'light' };
+  const crossovers = () => {
+    const west = point(-65), east = point(20);
+    const westParallel = point(-20, 5), eastParallel = point(65, 5);
+    return [
+      rail([point(-180), west, point(-40), east, point(180)]),
+      rail([point(-180, 5), westParallel, eastParallel, point(180, 5)]),
+      rail([west, westParallel]), rail([east, eastParallel]),
+    ];
+  };
 
   it('lowers a standard signal and uses the mapped height when present', () => {
     const line = rail([point(-80), point(80)]);
@@ -125,10 +134,113 @@ describe('railway signals', () => {
     expect(withMapped.some(([x]) => x < -44 && x > -46)).toBe(false);
   });
 
+  it('protects the four outer approaches of successive crossovers and leaves their links clear', () => {
+    const faces = lightFaces(build(crossovers()));
+    expect(faces).toHaveLength(4 * 24);
+    for (const [x, facing] of [[-110, -1], [-65, -1], [65, 1], [110, 1]]) {
+      expect(faces.filter(([px, , , nx]) => Math.abs(px - x) < 1 && nx * facing > 0.99)).toHaveLength(24);
+    }
+  });
+
+  it('leaves enough room for independently protected turnouts on a longer connecting track', () => {
+    const west = point(-75), east = point(75);
+    const faces = lightFaces(build([
+      rail([point(-180), west, point(0), east, point(180)]),
+      rail([west, point(-10, 12)], { service: 'siding' }),
+      rail([east, point(140, 12)], { service: 'siding' }),
+    ]));
+    expect(faces).toHaveLength(4 * 24);
+    for (const x of [-120, -30, 30, 120]) {
+      expect(faces.filter(([px]) => Math.abs(px - x) < 1)).toHaveLength(24);
+    }
+  });
+
+  it('keeps mapped signals throughout a throat and only replaces the matching approach and direction', () => {
+    const faces = lightFaces(build(crossovers(), [
+      { at: point(-140), tags: { ...main, 'railway:signal:direction': 'forward' } },
+      { at: point(-95, 5), tags: { ...main, 'railway:signal:direction': 'backward' } },
+      { at: point(0), tags: { ...main, 'railway:signal:direction': 'forward' } },
+    ]));
+    expect(faces).toHaveLength(6 * 24);
+    expect(faces.filter(([x]) => Math.abs(x + 110) < 1)).toHaveLength(0);
+    expect(faces.filter(([x, , , nx]) => Math.abs(x + 65) < 1 && nx < -0.99)).toHaveLength(24);
+    for (const x of [-140, -95, 0]) {
+      expect(faces.filter(([px]) => Math.abs(px - x) < 1)).toHaveLength(24);
+    }
+  });
+
+  it('respects mapped main semaphores and keeps repeaters alongside the inferred main signal', () => {
+    const lines = crossovers();
+    const semaphore = lightFaces(build(lines, [{ at: point(-140), tags: { ...main, 'railway:signal:main:form': 'semaphore' } }]));
+    expect(semaphore).toHaveLength(3 * 24);
+    expect(semaphore.some(([x]) => Math.abs(x + 110) < 1)).toBe(false);
+
+    const repeater = lightFaces(build(lines, [{ at: point(-140), tags: {
+      railway: 'signal', 'railway:signal:main_repeated': 'yes', 'railway:signal:main_repeated:form': 'light',
+    } }]));
+    expect(repeater).toHaveLength(5 * 24);
+    expect(repeater.some(([x]) => Math.abs(x + 110) < 1)).toBe(true);
+  });
+
+  it.each(['FR:C', 'GB-NR:main', 'DE-ESO:ks'])('uses the approach network %s and preserves the explicit OSM side', (code) => {
+    const lines = crossovers();
+    lines[0].tags['railway:preferred_direction'] = 'backward';
+    const faces = lightFaces(build(lines, [{ at: point(-140), tags: {
+      ...main, 'railway:signal:main': code, 'railway:signal:direction': 'backward', 'railway:signal:position': 'right',
+    } }]));
+    expect(faces.filter(([x, , z]) => Math.abs(x + 110) < 1 && z < -2)).toHaveLength(24);
+    expect(faces.filter(([x, , z]) => Math.abs(x + 140) < 1 && z > 2)).toHaveLength(24);
+  });
+
+  it('prefers the outside of a double track on a known Polish approach', () => {
+    const faces = lightFaces(build(crossovers(), [-140, -90].map((x, i) => ({ at: point(x, i * 5), tags: {
+      ...main, 'railway:signal:main': 'PL-PKP:semafor', 'railway:signal:direction': 'backward',
+    } }))));
+    expect(faces.filter(([x, , z]) => Math.abs(x + 110) < 1 && z < -2)).toHaveLength(24);
+    expect(faces.filter(([x, , z]) => Math.abs(x + 65) < 1 && z > 7)).toHaveLength(24);
+  });
+
+  it('skips a synthetic signal under a low slab while keeping a mapped head at its recorded site', () => {
+    const lines = crossovers();
+    const points = [{ at: point(-140), tags: { ...main, 'railway:signal:position': 'right' } }];
+    const blocked = () => true;
+    expect(lightFaces(buildRailInfrastructure(tile, lines, [], () => 100, () => 100, blocked))).toHaveLength(0);
+    const faces = lightFaces(buildRailInfrastructure(tile, lines, points, () => 100, () => 100, blocked));
+    expect(faces).toHaveLength(24);
+    expect(faces.every(([x]) => Math.abs(x + 140) < 1)).toBe(true);
+  });
+
+  it('places each external signal once when a throat crosses the tile boundary', () => {
+    const { east } = tileBounds(tile);
+    const other = { ...tile, x: tile.x + 1 };
+    const seamPoint = (x: number, z = 0): LonLat => {
+      const p = enuToLatLon({ lon: east, lat: center.lat }, x, -z, 0);
+      return [p.lon, p.lat];
+    };
+    const west = seamPoint(20), eastSwitch = seamPoint(100);
+    const buildAt = (t: Tile, start: number, end: number, points: OsmPoint[] = []) => buildRailInfrastructure(t, [
+      rail([seamPoint(start), west, seamPoint(40), eastSwitch, seamPoint(end)]),
+      rail([west, seamPoint(50, 14)], { service: 'siding' }),
+      rail([eastSwitch, seamPoint(130, 14)], { service: 'siding' }),
+    ], points, () => 100, () => 100);
+    const offset = (t: Tile) => latLonToEnu(tileCenter(t), center.lat, east, 0)[0];
+    const westFaces = lightFaces(buildAt(tile, -180, 160)), eastFaces = lightFaces(buildAt(other, -140, 220));
+    expect(westFaces).toHaveLength(24);
+    expect(eastFaces).toHaveLength(24);
+    expect(westFaces.every(([x]) => Math.abs(x - offset(tile) + 25) < 1)).toBe(true);
+    expect(eastFaces.every(([x]) => Math.abs(x - offset(other) - 145) < 1)).toBe(true);
+    const mapped = [{ at: seamPoint(5), tags: { ...main, 'railway:signal:direction': 'forward' } }];
+    expect(lightFaces(buildAt(tile, -180, 160, mapped))).toHaveLength(0);
+    const eastWithMapped = lightFaces(buildAt(other, -140, 220, mapped));
+    expect(eastWithMapped).toHaveLength(48);
+    expect(eastWithMapped.filter(([x]) => Math.abs(x - offset(other) - 5) < 1)).toHaveLength(24);
+  });
+
   it('does not infer signals where different layers or a diamond crossing meet', () => {
     const x = rail([point(-120), point(0), point(120)]);
     const across = [point(0, -120), point(0), point(0, 120)];
     expect(build([x, rail(across)]).ramps).toHaveLength(0);
+    expect(build([x, rail([point(-120, -30), point(0), point(120, 30)])]).ramps).toHaveLength(0);
     expect(build([x, rail(across.slice(1), { layer: '1', bridge: 'yes' })]).ramps).toHaveLength(0);
   });
 });

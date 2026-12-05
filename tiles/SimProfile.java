@@ -105,7 +105,7 @@ public class SimProfile implements Profile {
     "service", "tracktype", "amenity", "parking", "junction", "sport", "shop", "healthcare", "trees", "ele", "religion", "power", "voltage", "indoor", "historic", "ruins", "aerialway", "tomb", "barrier", "material", "wall", "genus", "species", "taxon", "fence_type",
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
     "crossing", "footway", "cycleway",
-    "electrified", "electrified:contact_line", "usage",
+    "electrified", "electrified:contact_line", "usage", "railway:preferred_direction",
     // the lanes' arrows at the junctions (road-signs.ts taggedTurns)
     "turn", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:forward", "turn:backward",
     // a place of worship's denomination: an Orthodox or a Western church (temples.ts faithOf)
