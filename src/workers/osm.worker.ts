@@ -48,7 +48,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 127: keep trees and their crowns clear of sports pitches.
 // 128: centered pylon grid under unsupported roofs.
 // 129: place traffic lights at the outer entrances of divided-road junctions.
-export const OSM_MESH_SCHEMA = 129;
+// 130: omit trees rooted in water areas.
+export const OSM_MESH_SCHEMA = 130;
 
 export interface OsmRequest {
   type: 'osm';

@@ -204,7 +204,7 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('uses cache schema 129 for traffic lights at divided-road junctions', () => {
-    expect(OSM_MESH_SCHEMA).toBe(129);
+  it('uses cache schema 130 for meshes with trees excluded from water areas', () => {
+    expect(OSM_MESH_SCHEMA).toBe(130);
   });
 });

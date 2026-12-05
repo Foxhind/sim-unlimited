@@ -280,6 +280,33 @@ describe('tree clearance at roads and sports pitches', () => {
     return radius * tree[3] * tree[8];
   }
 
+  it('leaves an elevated lake clear of trees while keeping them on its island and shore', () => {
+    const rectangle = (w: number, e: number, s: number, n: number) => [at(w, s), at(e, s), at(e, n), at(w, n), at(w, s)];
+    const lake = { rings: [rectangle(-100, 100, -100, 100), rectangle(-30, 30, -30, 30)], tags: { natural: 'water' } };
+    const land = [rectangle(-160, 160, -160, 160)];
+    const height: HeightSampler = (lon, lat) => {
+      const [[west, south], , [east, north]] = lake.rings[0];
+      const [[islandWest, islandSouth], , [islandEast, islandNorth]] = lake.rings[1];
+      const inLake = lon > west && lon < east && lat > south && lat < north;
+      const onIsland = lon > islandWest && lon < islandEast && lat > islandSouth && lat < islandNorth;
+      return inLake && !onIsland ? 150 : 100;
+    };
+    const positions = (trees: Float32Array[]) => trees.map((tree) => [tree[0], tree[2]].join(',')).sort();
+    const treeTags: Record<string, string>[] = [{ landuse: 'forest' }, { leisure: 'park' }, { landuse: 'orchard' }];
+    for (const tags of treeTags) {
+      const data = { ...empty, areas: [{ rings: land, tags }] };
+      const before = props(data, 'full', height).trees;
+      const dryTrees = instances(before).filter((tree) => tree[1] === 100);
+      expect(dryTrees.length).toBeLessThan(before.length / TREE_STRIDE);
+      const trees = instances(props({ ...data, areas: [...data.areas, lake] }, 'full', height).trees);
+      expect(positions(trees)).toEqual(positions(dryTrees));
+    }
+    const points = [spruce(0, 0), spruce(50, 0), spruce(120, 0)];
+    const row = { points: [at(-85, 0), at(-45, 0)], tags: { natural: 'tree_row' } };
+    const trees = instances(props({ ...empty, areas: [lake], lines: [row], points }).trees);
+    expect(trees.map((tree) => Math.round(tree[0])).sort((a, b) => a - b)).toEqual([0, 120]);
+  });
+
   it('keeps a pitch inside a park clear of scattered trees, mapped trees and their crowns', () => {
     const ring = [at(-100, -20), at(100, -20), at(100, 20), at(-100, 20), at(-100, -20)];
     const pitch = { rings: [ring], tags: { leisure: 'pitch', sport: 'basketball' } };

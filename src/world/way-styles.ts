@@ -94,6 +94,12 @@ export function isWetDock(tags: Record<string, string>): boolean {
   return k === 'wet' || k === 'floating';
 }
 
+/** Area tags that make the surface open water. */
+export function isWaterArea(tags: Record<string, string>): boolean {
+  const { natural, waterway } = tags;
+  return natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' || isWetDock(tags);
+}
+
 /** a dry dock's floor: wet dark concrete (dock-mesher stands its coping and keel blocks on it) */
 export const DRY_DOCK_RGB: RGB = [96, 98, 100];
 export const DRY_DOCK_BIAS = 0.7;
@@ -105,8 +111,7 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   const landuse = tags.landuse;
   const leisure = tags.leisure;
   const aeroway = tags.aeroway;
-  const waterway = tags.waterway;
-  if (natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' || isWetDock(tags)) {
+  if (isWaterArea(tags)) {
     return { ramp: RAMP.WATER, bias: 0.3, water: true };
   }
   if (dockKind(tags) === 'dry') return { ramp: colourOf(DRY_DOCK_RGB), bias: DRY_DOCK_BIAS, water: false };

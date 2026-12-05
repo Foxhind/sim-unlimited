@@ -5,6 +5,7 @@ import type { LonLat, OsmDetail, OsmLine, OsmTileData } from './osm-types';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
 import { treeClearance, type TreeRoadCover } from './tree-clearance';
+import { isWaterArea } from './way-styles';
 
 export interface PropsOptions {
   tile: Tile;
@@ -57,7 +58,8 @@ function insideRing(lon: number, lat: number, ring: LonLat[]): boolean {
   return inside;
 }
 
-type TreeArea = TileBounds & { outer: LonLat[]; holes: LonLat[][]; tags: Record<string, string>; park: boolean };
+type BoundedArea = TileBounds & { outer: LonLat[]; holes: LonLat[][] };
+type TreeArea = BoundedArea & { tags: Record<string, string>; park: boolean };
 
 function treeAreaBounds(outer: LonLat[]): TileBounds {
   let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
@@ -66,6 +68,11 @@ function treeAreaBounds(outer: LonLat[]): TileBounds {
     south = Math.min(south, lat); north = Math.max(north, lat);
   }
   return { west, east, south, north };
+}
+
+function containsPoint(area: BoundedArea, lon: number, lat: number): boolean {
+  return lon >= area.west && lon <= area.east && lat >= area.south && lat <= area.north &&
+    insideRing(lon, lat, area.outer) && !area.holes.some((hole) => insideRing(lon, lat, hole));
 }
 
 function ringAreaM2(ring: LonLat[], cosLat: number): number {
@@ -655,6 +662,14 @@ export function buildProps(opts: PropsOptions): PropsData {
   };
   const rng = mulberry32((tile.z * 73856093) ^ (tile.x * 19349663) ^ (tile.y * 83492791));
 
+  const forests: TreeArea[] = [], parks: TreeArea[] = [], water: BoundedArea[] = [];
+  for (const { rings: [outer, ...holes], tags } of areas) {
+    const forest = tags.landuse === 'forest' || tags.natural === 'wood';
+    if (isWaterArea(tags)) water.push({ outer, holes, ...treeAreaBounds(outer) });
+    else if (forest || tags.leisure === 'park') {
+      (forest ? forests : parks).push({ outer, holes, tags, park: !forest, ...treeAreaBounds(outer) });
+    }
+  }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
   let crownRoom: ReturnType<typeof treeClearance> | undefined;
   const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number): boolean => {
@@ -662,16 +677,12 @@ export function buildProps(opts: PropsOptions): PropsData {
     crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
     const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z) / (height * TREE_RADII[type]));
     if (widthLimit < minWidth) return false;
+    // A submerged slot still counts toward the scatter budget so the shore keeps its density.
+    if (water.some((area) => containsPoint(area, lon, lat))) return true;
     const packed = snowy(opts.treeRamp?.(lon, lat) ?? RAMP.FOREST);
     pushInstance(byType[type], x, y, z, height, packed, type, yawAt(x, z), widthLimit);
     return true;
   };
-  const forests: TreeArea[] = [], parks: TreeArea[] = [];
-  for (const { rings: [outer, ...holes], tags } of areas) {
-    const forest = tags.landuse === 'forest' || tags.natural === 'wood';
-    if (!forest && tags.leisure !== 'park') continue;
-    (forest ? forests : parks).push({ outer, holes, tags, park: !forest, ...treeAreaBounds(outer) });
-  }
   const density = Math.max(0, opts.treeDensity ?? 1);
   for (const area of [...forests, ...parks]) {
     const { outer, holes, tags, park, west, east, south, north } = area;
@@ -685,8 +696,7 @@ export function buildProps(opts: PropsOptions): PropsData {
       if (!insideRing(lon, lat, outer)) continue;
       if (holes.some((hole) => insideRing(lon, lat, hole))) continue;
       // Count covered park slots so their trees are not redistributed to the uncovered part.
-      if (overlap.some((f) => lon >= f.west && lon <= f.east && lat >= f.south && lat <= f.north &&
-        insideRing(lon, lat, f.outer) && !f.holes.some((hole) => insideRing(lon, lat, hole)))) {
+      if (overlap.some((f) => containsPoint(f, lon, lat))) {
         placed++;
         continue;
       }
