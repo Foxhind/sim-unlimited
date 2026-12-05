@@ -29,7 +29,7 @@ export interface NetWay {
   weight: number;
   bridge: boolean;
   /**
-   * an urban path (not tagged a bridge) from a footbridge's end, its ramp or steps: a structure like
+   * an urban path (not tagged a bridge) connected to a footbridge, its link, ramp or steps: a structure like
    * the bridge (`bridge` set too): where it lies over the ground a deck on walls, the ground under
    * it left as it was (pulled up to it, a wall 6 m high in a heightfield was a ragged bank). Only
    * where the bridge's lift holds it over the ground is it a deck (road-pull liftDecks): the rest
@@ -117,7 +117,7 @@ export const WATER_DEPTH_M: Readonly<Record<string, number>> = { river: 2.5, can
 const WATER_PRIO = -1;
 
 /**
- * a footbridge's approaches: the urban paths this near its ends along the paths, metres (no lift
+ * a footbridge's approaches: the urban paths this near its nodes along the paths, metres (no lift
  * reaches further along the ways: road-levels LIFT_REACH_M)
  */
 export const APPROACH_REACH_M = 90;
@@ -138,6 +138,27 @@ export function metresBetween(lon0: number, lat0: number, lon1: number, lat1: nu
   return Math.hypot((lon1 - lon0) * k, lat1 - lat0) * D2R * EARTH_R;
 }
 
+/** Stations of the network samples in the projected polyline used by the cover and deck meshes. */
+export function projectedStations(net: RoadNet, way: NetWay, project: (p: OsmLine['points'][number]) => [number, number]): number[] {
+  const { first, count, line } = way;
+  const stations = [0];
+  let i = first, distance = 0;
+  for (let j = 1; j < line.points.length; j++) {
+    const a = line.points[j - 1], b = line.points[j];
+    if (a[0] === b[0] && a[1] === b[1]) continue;
+    const [ax, ay] = project(a), [bx, by] = project(b);
+    const length = Math.hypot(bx - ax, by - ay);
+    const start = i;
+    do i++;
+    while (i + 1 < first + count && (net.samples[i].lon !== b[0] || net.samples[i].lat !== b[1]));
+    const startD = net.samples[start].d, endD = net.samples[i].d;
+    for (let k = start + 1; k < i; k++) stations.push(distance + length * ((net.samples[k].d - startD) / (endD - startD)));
+    distance += length;
+    stations.push(distance);
+  }
+  return stations;
+}
+
 export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
   const ways: NetWay[] = [];
   const samples: NetSample[] = [];
@@ -151,8 +172,8 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     next[j].push([i, m]);
   };
   // The approaches to the urban paths' bridges: the urban paths within APPROACH_REACH_M of a
-  // footbridge's end along the paths (one way after another: a ramp mapped in pieces). `from`: per
-  // node the metres to the nearest such end
+  // footbridge's nodes along the paths, including side links that join midway along the deck.
+  // `from` records the distance to the nearest such node.
   const pathLines = lines.filter((l) => isUrbanPath(l.tags) && l.points.length >= 2);
   const tagged = (l: OsmLine): boolean => isBridge(l.tags);
   const from = new Map<string, number>();
@@ -161,7 +182,7 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     const adj = new Map<string, Array<[string, number]>>();
     for (const l of pathLines) {
       if (tagged(l)) {
-        for (const p of [l.points[0], l.points[l.points.length - 1]]) from.set(keyOf(p), 0);
+        for (const p of l.points) from.set(keyOf(p), 0);
         continue;
       }
       if (isTunnel(l.tags)) continue;
@@ -173,7 +194,7 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       }
     }
     // few nodes within reach of a bridge: a plain scan for the nearest
-    const open = new Set(from.keys());
+    const open = new Set([...from.keys()].filter((k) => adj.has(k)));
     while (open.size) {
       let k = '', best = Infinity;
       for (const o of open) if (from.get(o)! < best) { best = from.get(o)!; k = o; }

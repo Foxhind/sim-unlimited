@@ -33,6 +33,8 @@ export const MITRE_LIMIT = 2.5;
 const JOINT_STEP = Math.PI / 8;
 /** the cap over a swept corner, and a structure's own top, lie this far under the deck (its ribbon) */
 const CAP_M = 0.03;
+/** Leave an opening between the parapets even on narrow mapped stairs. */
+const edgeInset = (half: number, inset: number): number => Math.min(inset, half * 0.4);
 /** an embankment's slope: this far out for a metre down */
 export const SLOPE = 1.5;
 
@@ -139,19 +141,25 @@ export function deckJoint(node: [number, number], legs: ReadonlyArray<JointLeg>,
   };
   /** the corner of leg a's edge on `side` (1 left, −1 right) with leg b's edge facing it */
   const corner = (a: JointLeg, b: JointLeg | undefined, side: 1 | -1): [number, number] => {
-    const na = left(a.dir), ha = Math.max(0, a.half - inset);
+    const na = left(a.dir), ha = a.half - edgeInset(a.half, inset);
     const own: [number, number] = [node[0] + na[0] * ha * side, node[1] + na[1] * ha * side];
     if (!b) return own;
-    const nb = left(b.dir), hb = Math.max(0, b.half - inset);
+    const nb = left(b.dir), hb = b.half - edgeInset(b.half, inset);
     const den = a.dir[0] * b.dir[1] - a.dir[1] * b.dir[0];
-    // straight on (or back along itself): its own edge, square
-    if (Math.abs(den) < 1e-3) return own;
+    const opposite = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] < 0;
+    const mid: [number, number] = [node[0] + (na[0] * ha - nb[0] * hb) * side / 2, node[1] + (na[1] * ha - nb[1] * hb) * side / 2];
+    if (Math.abs(den) < 1e-3) return opposite ? mid : own;
     // a's edge: node + na·ha·side + t·a.dir; b's, on its other side: node − nb·hb·side + u·b.dir
     const ex = -nb[0] * hb * side - na[0] * ha * side, ez = -nb[1] * hb * side - na[1] * ha * side;
     const t = (ex * b.dir[1] - ez * b.dir[0]) / den;
     let x = na[0] * ha * side + a.dir[0] * t, z = na[1] * ha * side + a.dir[1] * t;
     const len = Math.hypot(x, z), max = MITRE_LIMIT * Math.max(ha, hb);
-    if (len > max && len > 0) { x *= max / len; z *= max / len; }
+    if (len > max && len > 0) {
+      // A nearly straight joint between unequal widths can have an intersection far along the deck.
+      if (opposite) return mid;
+      x *= max / len;
+      z *= max / len;
+    }
     return [node[0] + x, node[1] + z];
   };
   return legs.map((a) => {
@@ -200,7 +208,7 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
     /** the deck's edge at station s on `side`, or the parapet's inner edge there, at height y */
     const edge = (s: DeckStation, side: 1 | -1, y: number, inner = false): V3 => {
       const p = inner ? (side === 1 ? s.li : s.ri) : side === 1 ? s.l : s.r;
-      return p ? [p[0], y, p[1]] : at(s, (s.half - (inner ? PARAPET_THICK_M : 0)) * side, y);
+      return p ? [p[0], y, p[1]] : at(s, (s.half - (inner ? edgeInset(s.half, PARAPET_THICK_M) : 0)) * side, y);
     };
     /** the ground under that edge, FOOT_M into it: a wall's foot */
     const footAt = (s: DeckStation, side: 1 | -1): number => {

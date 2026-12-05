@@ -17,7 +17,7 @@ import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
-import { isCarriageway, isUrbanPath, NET_STEP_M, type NetWay, type RoadNet } from './road-net';
+import { isCarriageway, isUrbanPath, NET_STEP_M, projectedStations, type NetWay, type RoadNet } from './road-net';
 import { classifyLine, isBridge, isTunnel } from './way-styles';
 import type { TunnelApproaches } from './road-tunnels';
 
@@ -272,23 +272,14 @@ export function bridgeDecks(tile: Tile, grid: number, roads: RoadSurface, enu: (
   const { net } = roads;
   if (!roads.dem || !net.ways.some((w) => w.bridge)) return out;
   for (const [wi, runs] of roadPullOf(tile, grid, roads, true).decks) {
-    const w = net.ways[wi], pts = w.line.points;
-    // metres along its points in ENU, and the network's metres at each point (its samples there)
-    const along = [0], at = [0];
-    let k = w.first;
-    for (let i = 1; i < pts.length; i++) {
-      const [ax, az] = enu(pts[i - 1]), [bx, bz] = enu(pts[i]);
-      along.push(along[i - 1] + Math.hypot(bx - ax, bz - az));
-      if (pts[i][0] !== pts[i - 1][0] || pts[i][1] !== pts[i - 1][1]) {
-        do k++;
-        while (k + 1 < w.first + w.count && (net.samples[k].lon !== pts[i][0] || net.samples[k].lat !== pts[i][1]));
-      }
-      at.push(net.samples[k].d - net.samples[w.first].d);
-    }
+    const w = net.ways[wi], along = projectedStations(net, w, enu);
+    const last = w.count - 1;
     const enuAt = (nd: number): number => {
+      if (nd >= net.samples[w.first + last].d) return along[last];
       let i = 0;
-      while (i + 2 < at.length && at[i + 1] < nd) i++;
-      const t = at[i + 1] > at[i] ? Math.max(0, Math.min(1, (nd - at[i]) / (at[i + 1] - at[i]))) : 0;
+      while (i + 1 < last && net.samples[w.first + i + 1].d < nd) i++;
+      const a = net.samples[w.first + i].d, b = net.samples[w.first + i + 1].d;
+      const t = Math.max(0, Math.min(1, (nd - a) / (b - a)));
       return along[i] + (along[i + 1] - along[i]) * t;
     };
     out.set(w.line, runs.map(([a, b]): [number, number] => [enuAt(a), enuAt(b)]));

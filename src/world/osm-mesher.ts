@@ -19,6 +19,7 @@ import { isSeaFace } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
+import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 
@@ -922,15 +923,28 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (l) l.push(k);
       else byTags.set(w.line.tags, [k]);
     });
-    /** the centre line of way k at d metres: lon, lat and height */
+    const byStation = new Map<number, number[]>();
+    function stations(k: number): number[] {
+      let along = byStation.get(k);
+      if (!along) {
+        const w = net.ways[k];
+        // Approach lifts are gated by the cover's runs, whose endpoints are measured in ENU.
+        along = w.approach && coverLift
+          ? projectedStations(net, w, ([lon, lat]) => enu(lon, lat))
+          : Array.from({ length: w.count }, (_, i) => net.samples[w.first + i].d);
+        byStation.set(k, along);
+      }
+      return along;
+    }
+    /** the centre line of way k at station d: lon, lat and height */
     const axis = (k: number, d: number): [number, number, number] => {
       const w = net.ways[k];
-      let i = w.first;
-      const last = w.first + w.count - 1;
-      while (i < last && net.samples[i + 1].d < d) i++;
-      const a = net.samples[i], b = net.samples[Math.min(last, i + 1)];
-      const t = b.d > a.d ? Math.max(0, Math.min(1, (d - a.d) / (b.d - a.d))) : 0;
-      const za = z[i], zb = z[Math.min(last, i + 1)];
+      const along = stations(k), last = w.count - 1;
+      let i = 0;
+      while (i < last && along[i + 1] < d) i++;
+      const j = Math.min(last, i + 1), a = net.samples[w.first + i], b = net.samples[w.first + j];
+      const t = along[j] > along[i] ? Math.max(0, Math.min(1, (d - along[i]) / (along[j] - along[i]))) : 0;
+      const za = z[w.first + i], zb = z[w.first + j];
       return [a.lon + (b.lon - a.lon) * t, a.lat + (b.lat - a.lat) * t, za + (zb - za) * t];
     };
     const liftOf = (k: number, d: number): number => {
@@ -947,7 +961,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (m === undefined) {
         m = 0;
         const w = net.ways[k];
-        for (let i = w.first; i < w.first + w.count; i++) m = Math.max(m, liftOf(k, net.samples[i].d));
+        if (w.bridge) for (const d of stations(k)) m = Math.max(m, liftOf(k, d));
         maxOf.set(k, m);
       }
       return m;
@@ -967,6 +981,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         let best = Infinity, lift = 0;
         for (const k of byTags.get(tags) ?? []) {
           const w = net.ways[k];
+          const along = w.bridge ? stations(k) : undefined;
           for (let i = w.first; i + 1 < w.first + w.count; i++) {
             const [ax, az] = enu(net.samples[i].lon, net.samples[i].lat), [bx, bz] = enu(net.samples[i + 1].lon, net.samples[i + 1].lat);
             const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
@@ -974,7 +989,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             const dist = (x - ax - dx * t) ** 2 + (zz - az - dz * t) ** 2;
             if (dist < best) {
               best = dist;
-              lift = liftOf(k, net.samples[i].d + (net.samples[i + 1].d - net.samples[i].d) * t);
+              const j = i - w.first;
+              lift = along ? liftOf(k, along[j] + (along[j + 1] - along[j]) * t) : 0;
             }
           }
         }
@@ -1968,8 +1984,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           runs.push({
             stations, bridge, blocked, level: levelDeck(w.line), groundAt, layer: roadLayer(w.line.tags), group, cut: [cutFrom, cutTo],
             earth: groundColourAt(ll.lon, ll.lat),
-            // a path's ramp or steps to a footbridge: built like it, on walls
-            ...(path ? { solid: !isBridge(w.line.tags), cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
+            // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.
+            ...(path ? { solid: !isBridge(w.line.tags) && roadLayer(w.line.tags) <= 0, cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
           });
         }
         cur = [];

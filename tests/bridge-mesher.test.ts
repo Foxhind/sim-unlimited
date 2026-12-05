@@ -125,8 +125,24 @@ describe('bridge bodies and embankments', () => {
     expect(ei.l[0]).toBeCloseTo(8 + PARAPET_THICK_M, 9);
     expect(ei.l[1]).toBeCloseTo(18 + PARAPET_THICK_M, 9);
     // straight on, and a leg alone: square
-    expect(deckJoint([0, 0], [{ dir: [1, 0], half: 2 }, { dir: [-1, 0], half: 3 }])[0]).toEqual({ l: [0, -2], r: [0, 2] });
+    const [narrow, wide] = deckJoint([0, 0], [{ dir: [1, 0], half: 2 }, { dir: [-1, 0], half: 3 }]);
+    expect(narrow).toEqual({ l: [0, -2.5], r: [0, 2.5] });
+    expect(wide).toEqual({ l: narrow.r, r: narrow.l });
     expect(deckJoint([0, 0], [{ dir: [1, 0], half: 2 }])[0]).toEqual({ l: [0, -2], r: [0, 2] });
+  });
+
+  it('keeps a shallow joint with narrow stairs wide enough for an opening between the parapets', () => {
+    const angle = Math.PI / 60;
+    const legs = [{ dir: [1, 0] as [number, number], half: 1 }, { dir: [-Math.cos(angle), Math.sin(angle)] as [number, number], half: 0.25 }];
+    const [deck, stairs] = deckJoint([0, 0], legs);
+    expect(deck.l).toEqual(stairs.r);
+    expect(deck.r).toEqual(stairs.l);
+    for (const [x, z] of [deck.l, deck.r]) {
+      expect(Math.abs(x)).toBeLessThan(0.1);
+      expect(Math.abs(z)).toBeGreaterThan(0.5);
+    }
+    const [inside] = deckJoint([0, 0], [legs[1]], PARAPET_THICK_M);
+    expect(Math.hypot(...inside.l)).toBeCloseTo(0.15);
   });
 
   it('deckJoint: three decks: each corner the two neighbours\'; a sharp turn\'s mitre cut short', () => {

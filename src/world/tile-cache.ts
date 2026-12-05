@@ -10,7 +10,8 @@
 // 159: use Mapterhorn with low relief scaled about the z12 tile mean.
 // 160: pin the terrain across bridge ends wherever the deck meets a ground approach.
 // 161: taper bridge deck clearance at raised approaches.
-export const SCHEMA_VERSION = 161;
+// 165: keep footbridge side links elevated and join stairs to the deck using projected stations.
+export const SCHEMA_VERSION = 165;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

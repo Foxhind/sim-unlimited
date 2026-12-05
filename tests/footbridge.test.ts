@@ -10,7 +10,7 @@ import type { LonLat } from '../src/world/osm-types';
 import { buildRoadNet } from '../src/world/road-net';
 import { bridgeDecks, DECK_CLEAR_M } from '../src/world/road-pull';
 import { roadSurfaceOf } from '../src/world/surface-tin';
-import { areaOf, data, demOf, GRID, M, osmMeshOf, road, TILE } from './roads-helpers';
+import { areaOf, data, demOf, GRID, M, osmMeshOf, rail, road, TILE } from './roads-helpers';
 
 const flat = () => 100;
 const c = tileCenter(TILE);
@@ -34,6 +34,40 @@ function fixture() {
 }
 
 describe('a footbridge and its approaches', () => {
+  it('keeps a side link at an interior deck node above the terrain', () => {
+    const bridge = road({ highway: 'footway', bridge: 'yes', layer: '1' }, [[30, 31], [31, 31], [32, 31]]);
+    const link = road({ highway: 'footway', layer: '1' }, [[31, 31], [31, 31 + 4 * M]]);
+    const track = rail([[30.5, 28], [30.5, 34]]);
+    const { opts } = osmMeshOf(data([track, bridge, link]), flat);
+    const roads = opts.roads!;
+    const joint = bridge.points[1];
+    expect(roads.net.ways.find((w) => w.line === link)?.approach).toBe(true);
+    expect(bridgeDecks(TILE, GRID, roads, enu).get(link)?.[0][0]).toBe(0);
+    expect(opts.sampleHeight(...joint)).toBeCloseTo(100, 2);
+  });
+
+  it('meshes a short set of steps mapped from the ground up to the deck', () => {
+    const at = (x: number, y: number): [number, number] => [44 + x * M, 48 + y * M];
+    const bridge = road({ highway: 'footway', bridge: 'yes', layer: '1' }, [at(0, 0), at(0, 17)]);
+    const steps = road({ highway: 'steps' }, [at(0, 26), at(0, 17)]);
+    const path = road({ highway: 'footway' }, [at(0, 26), at(0, 32)]);
+    const track = rail([at(-30, 12), at(30, 12)]);
+    const { opts, cover } = osmMeshOf(data([track, bridge, steps, path]), flat);
+    const roads = opts.roads!, stairway = roads.net.ways.find((w) => w.line === steps)!;
+    expect(stairway.count).toBe(2);
+    expect(roads.lift![stairway.first]).toBe(0);
+    expect(bridgeDecks(TILE, GRID, roads, enu).get(steps)![0][1]).toBeLessThan(roads.net.samples[stairway.first + 1].d);
+
+    const mesh = buildOsmMesh({ ...opts, cover }).bridges;
+    const [x, z] = enu(steps.points[0]);
+    const landing: number[] = [];
+    for (let i = 0; i < mesh.vertices.length; i += 6) {
+      if (Math.hypot(mesh.vertices[i] - x, mesh.vertices[i + 2] - z) < 1.1) landing.push(mesh.vertices[i + 1]);
+    }
+    expect(Math.min(...landing)).toBeLessThan(100);
+    expect(Math.max(...landing)).toBeCloseTo(100 + PARAPET_M, 2);
+  });
+
   it('lands a bridge mapped as two paths on a street and on the approach at the other bank', () => {
     const at = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
     const street = road({ highway: 'residential' }, [at(-23, -18), at(-23, 0), at(-23, 18)]);
