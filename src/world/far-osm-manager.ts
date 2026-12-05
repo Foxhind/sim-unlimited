@@ -86,6 +86,10 @@ export class FarOsmManager {
     return { chunks: this.chunks.size, ready, pending, errors };
   }
 
+  get visibleTiles(): Tile[] {
+    return this.renderList.map((chunk) => chunk.tile);
+  }
+
   private refreshOffset(c: FarChunk): void {
     const center = tileCenter(c.tile);
     const [e, n] = latLonToEnu(this.origin, center.lat, center.lon, 0);
@@ -215,6 +219,16 @@ export class FarOsmManager {
   /** draw calls this frame (HUD) */
   get drawCalls(): number {
     return this.renderList.reduce((n, c) => n + (c.dots ? 1 : 0) + (c.roadLines ? 1 : 0), 0);
+  }
+
+  /** Drop the GPU mesh so the next update requests it again. */
+  invalidate(tile?: Tile): void {
+    for (const [key, chunk] of this.chunks) {
+      if (tile && key !== `${tile.z}/${tile.x}/${tile.y}`) continue;
+      this.queue.cancel(key);
+      this.dispose(chunk);
+      this.chunks.delete(key);
+    }
   }
 
   disposeAll(): void {

@@ -237,26 +237,42 @@ export async function putCachedMesh(mesh: CachedMesh): Promise<void> {
   }
 }
 
-/** Drops the cached meshes whose key matches (tools: rebuild a tile from its sources); returns how many. */
-export async function deleteCachedMeshes(match: (key: string) => boolean): Promise<number> {
-  const keys = (await tx<IDBValidKey[]>('readonly', (s) => s.getAllKeys())).map(String).filter(match);
-  if (!keys.length) return 0;
+/** Drops cached meshes and their metadata together. With no filter, clears both mesh stores. */
+export async function deleteCachedMeshes(match?: (key: string) => boolean): Promise<number> {
   const db = await openDB();
-  await new Promise<void>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const t = db.transaction([STORE, META], 'readwrite');
-    for (const key of keys) {
-      t.objectStore(STORE).delete(key);
-      t.objectStore(META).delete(key);
+    const meshes = t.objectStore(STORE);
+    const metadata = t.objectStore(META);
+    let removed = 0;
+    if (match) {
+      const keys = meshes.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) {
+          if (!match(String(key))) continue;
+          meshes.delete(key);
+          metadata.delete(key);
+          removed++;
+        }
+      };
+    } else {
+      const count = meshes.count();
+      count.onsuccess = () => { removed = count.result; };
+      meshes.clear();
+      metadata.clear();
     }
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => resolve(removed);
     t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
   });
-  return keys.length;
 }
 
-/** every cached mesh of a tile: terrain (with and without runway flattening) and OSM */
-export function isTileMeshKey(key: string, t: { z: number; x: number; y: number }): boolean {
-  return key.startsWith(`dem/${t.z}/${t.x}/${t.y}/`) || key.startsWith(`osmmesh/${t.z}/${t.x}/${t.y}/`);
+const MESH_TILE_PREFIXES = ['dem', 'osmmesh', 'osmmesh-pm', 'farosm'];
+
+/** The tile of a cached terrain or OSM mesh, across sources and versions. */
+export function cachedMeshTileKey(key: string): string | undefined {
+  const [kind, z, x, y, version] = key.split('/', 5);
+  return version && MESH_TILE_PREFIXES.includes(kind) ? `${z}/${x}/${y}` : undefined;
 }
 
 export interface CachedOsmRaw {

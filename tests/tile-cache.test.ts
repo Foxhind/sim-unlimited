@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cacheBudget, CACHE_BYTES, meshBytes, pickEvictions } from '../src/world/tile-cache';
+import { cacheBudget, CACHE_BYTES, cachedMeshTileKey, meshBytes, pickEvictions } from '../src/world/tile-cache';
 
 const entries = [
   { key: 'a', ts: 300, bytes: 400 },
@@ -28,6 +28,23 @@ describe('meshBytes', () => {
     const buf = (n: number) => new ArrayBuffer(n);
     const old = { vertices: buf(8), ramps: buf(4), rVertices: buf(16), glowVertices: buf(100), glowRamps: buf(50) };
     expect(meshBytes(old)).toBe(28);
+  });
+});
+
+describe('cachedMeshTileKey', () => {
+  it('matches terrain, PMTiles and other OSM meshes for the selected tile', () => {
+    for (const key of [
+      'dem/14/9910/5119/167/1/op@17',
+      'osmmesh/14/9910/5119/130/t167/full@17',
+      'osmmesh-pm/14/9910/5119/131/t167/full@19',
+      'farosm/14/9910/5119/7',
+    ]) expect(cachedMeshTileKey(key)).toBe('14/9910/5119');
+  });
+
+  it('leaves neighbouring meshes and raw sources outside the reset', () => {
+    expect(cachedMeshTileKey('osmmesh-pm/14/9911/5119/131/t167/full@19')).toBe('14/9911/5119');
+    expect(cachedMeshTileKey('dem/14/9910/51190/167/1/op@17')).toBe('14/9910/51190');
+    expect(cachedMeshTileKey('osm-pm/14/9910/5119/45/full')).toBeUndefined();
   });
 });
 

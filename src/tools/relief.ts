@@ -27,7 +27,7 @@ import { ALL_STRUCTURES, STRUCTURE_KINDS, STRUCTURE_LABELS, type StructureKind }
 import { CameraMotion, FOG_CLEAR, fogRange, gloom, GLOOM_LIGHT, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM } from '../world/precipitation';
 import { moonPosition, sunPosition } from '../world/sun';
 import { DEM_MAX_Z } from '../world/terrain-source';
-import { deleteCachedMeshes, isTileMeshKey } from '../world/tile-cache';
+import { cachedMeshTileKey, deleteCachedMeshes } from '../world/tile-cache';
 import { solarClock, solarInstant } from '../world/time-of-day';
 import { WeatherService, type Weather } from '../world/weather';
 import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-preset';
@@ -850,22 +850,41 @@ function cacheMsg(text: string, error = false): void {
   el.className = error ? 'err' : 'hint';
 }
 
+let cacheResetPending = false;
+
 /** forget the cached meshes of `tiles` (all when omitted) and rebuild them from their sources */
 async function dropCache(tiles?: Tile[]): Promise<void> {
+  if (cacheResetPending) return;
+  if (tiles?.length === 0) {
+    cacheMsg('В кадре пока нет загруженных тайлов.');
+    return;
+  }
+  cacheResetPending = true;
+  cacheMsg('Очищается кэш мешей…');
   try {
-    const n = await deleteCachedMeshes((key) => !tiles || tiles.some((t) => isTileMeshKey(key, t)));
+    const targets = tiles && new Set(tiles.map((t) => `${t.z}/${t.x}/${t.y}`));
+    const n = await deleteCachedMeshes(targets && ((key) => {
+      const tileKey = cachedMeshTileKey(key);
+      return tileKey !== undefined && targets.has(tileKey);
+    }));
     if (tiles) {
       for (const t of tiles) {
         chunks.invalidate(t);
         osm.invalidate(t);
+        farOsm.invalidate(t);
       }
     } else {
       chunks.invalidate();
       osm.invalidate();
+      farOsm.invalidate();
     }
-    cacheMsg(`удалено записей кэша: ${n}; ${tiles ? `тайлов пересобирается: ${tiles.length}` : 'пересобирается всё'}`);
+    showTile();
+    pacer.wake();
+    cacheMsg(`Удалено записей кэша — ${n}. Меши загружаются заново.`);
   } catch (err) {
-    cacheMsg(`кэш не сброшен: ${(err as Error).message}`, true);
+    cacheMsg(`Ошибка сброса кэша — ${(err as Error).message}`, true);
+  } finally {
+    cacheResetPending = false;
   }
 }
 
@@ -1090,9 +1109,14 @@ function init(): void {
   };
   $('openTile').onclick = () => selected && openTileInspector(selected);
   $('dropTile').onclick = () => selected && void dropCache([selected]);
-  $('dropView').onclick = () => void dropCache(chunks.renderList.map((c) => c.tile));
+  $('dropView').onclick = () => {
+    const visible = chunks.renderList.map((c) => c.tile);
+    if (checked('osm')) visible.push(...osm.renderList.map((c) => c.tile), ...farOsm.visibleTiles);
+    const unique = new Map(visible.map((tile) => [`${tile.z}/${tile.x}/${tile.y}`, tile]));
+    void dropCache([...unique.values()]);
+  };
   $('dropAll').onclick = () => {
-    if (confirm('Удалить все кэшированные меши рельефа и OSM? Они будут собраны заново из исходных данных.')) void dropCache();
+    if (!cacheResetPending && confirm('Удалить все кэшированные меши рельефа и OSM? Они будут собраны заново из исходных данных.')) void dropCache();
   };
 
   // mouse: drag pans, right button or Alt rotates and tilts, wheel zooms about the cursor
