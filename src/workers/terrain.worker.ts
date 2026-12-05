@@ -2,22 +2,10 @@ import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import type { Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
-import { loadTileDem } from '../world/terrain-source';
 import { osmRawKey, terrainMeshKey } from '../world/osm-source';
-import { parseOverpass } from '../world/overpass';
-import { coastlineWays } from '../world/coast';
-import type { LonLat } from '../world/osm-types';
-import { applyPads, loadPads, type Pad } from '../world/aerodrome';
-import { applyPeaks, groundPeaks, peaksOf } from '../world/peaks';
-import { fetchRoadSurface, type RoadSurface, type SurfaceTin } from '../world/surface-tin';
-import { DETAIL_Z } from '../world/chunks';
-import { buildGroundCover, type GroundCover } from '../world/ground-cover';
-import { clipTileData } from '../world/clip';
-import { tinLocator } from '../world/terrain-tin';
-import { buildingCoverage, glowLevels } from '../world/night-glow';
+import { loadTerrainInputs } from '../world/terrain-inputs';
 import { isDefaultAreaStyles, type AreaStyles } from '../world/area-styles';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
-import { climateFaceColor } from '../world/climate-colour';
 
 export interface TileRequest {
   type: 'tile';
@@ -72,49 +60,9 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       ctx.postMessage(res, [res.vertices, res.ramps, ...(res.index ? [res.index] : []), ...(res.morph ? [res.morph] : [])]);
       return;
     }
-    const dem = await loadTileDem(tile, grid);
-    const { heights, borders } = dem;
-    let coast: LonLat[][] | undefined;
-    let pads: Pad[] = [];
-    let roads: RoadSurface | undefined;
-    let cover: GroundCover | undefined;
-    let glow: ((tin: SurfaceTin) => Uint8Array) | undefined;
-    if (osmRaw) {
-      let data: ReturnType<typeof parseOverpass> | undefined;
-      try {
-        data = parseOverpass(JSON.parse(osmRaw.json));
-      } catch {
-        // corrupt raw cache: fall back to unflattened relief and the DEM's shoreline
-      }
-      if (data) {
-        // aerodromes on their pads (a DEM outage fails the tile as retryable, like its own DEM)
-        pads = await loadPads(data);
-        applyPads(dem, tile, grid, pads);
-        // mapped summits up to their height (peaks.ts)
-        applyPeaks(dem, tile, grid, await groundPeaks(peaksOf(data.points), tile.z));
-        coast = coastlineWays(data.lines);
-        // the roads with their heights (z14): the surface is built under them
-        roads = await fetchRoadSurface(tile, data, pads);
-        if (tile.z === DETAIL_Z) {
-          // z14 with its OSM, roads or not: every ground cover in the surface, the faces coloured by their cover
-          const raw = data;
-          cover = buildGroundCover(tile, grid, raw, roads);
-          glow = (tin) => glowLevels(buildingCoverage(tin, tile, clipTileData(raw, tile).buildings, tinLocator(tin, tile)));
-        }
-      }
-    }
-    // experimental: faces coloured by height × temperature at that height (climate-colour.ts), no imagery
-    const mesh = buildTerrainMesh({
-      tile, grid, heights, borders,
-      faceColor: climateFaceColor(tile, grid, heights),
-      coast,
-      pads,
-      roads,
-      cover,
-      areaStyles,
-      glow,
-    });
-    const buffers = terrainMeshBuffers(mesh, cover !== undefined);
+    const inputs = await loadTerrainInputs(tile, grid, osmRaw);
+    const mesh = buildTerrainMesh({ ...inputs, areaStyles });
+    const buffers = terrainMeshBuffers(mesh, inputs.cover !== undefined);
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
     if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
     const res: MeshResponse = { type: 'mesh', id, ...buffers };

@@ -88,6 +88,8 @@ export interface TerrainMeshOptions {
    * heights, borders, coast, pads, roads and cover above and no step, eps or colour lines): read, not built again
    */
   surface?: SurfaceTin;
+  /** Optional inspector output in surface triangle order, before sorting into draw ranges. */
+  faceRamps?: Uint32Array;
 }
 
 function faceRamp(avgH: number, ny: number): number {
@@ -289,6 +291,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) ramp = coverRamp(opts.cover.shapes[shape], styles, imagery);
     }
     if (levels) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
+    if (opts.faceRamps) opts.faceRamps[ti] = ramp;
     const info = { n: [ax, ay, az] as [number, number, number], ramp, group };
     faces.push(info);
     edgeInfo.set(ekey(t.a, t.b), info);

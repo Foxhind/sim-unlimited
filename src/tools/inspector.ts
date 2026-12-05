@@ -1,17 +1,19 @@
-/**
- * Dev tool (inspector.html): one terrain tile from the source DEM to the rendered TIN.
- * Uses the game's own pipeline — demTileElev → loadTileDem(gridForZoom) →
- * buildTerrainTin(borders) — so what you see here is what the sim meshes.
- */
-import { gridForZoom, MAX_Z, MIN_Z } from '../world/chunks';
+/** Inspect the game surface of one tile or experiment with its DEM and Landsat imagery. */
+import { DETAIL_Z, gridForZoom, MAX_Z, MIN_Z } from '../world/chunks';
 import { gridLatLon, tileCenter, tileForLatLon, tileSizeMeters, type Tile } from '../world/geodesy';
 import { PRESETS, SOURCE } from './presets';
 import { loadTileDem, demTileElev, type TileBorders } from '../world/terrain-source';
-import { beltStepForZoom, buildTerrainTin, EPS_START, isSeaFace, type TerrainTin, type TinDebug } from '../world/terrain-tin';
+import { beltStepForZoom, buildTerrainTin, EPS_START, isSeaFace, latticeLocator, type TerrainTin, type TinDebug } from '../world/terrain-tin';
 import { parseMapLink } from '../ui/map-links';
-import { isMaterial, LAND_PALETTE, nearestLand, rgbOf } from '../engine/palette';
+import { buildLUT, isMaterial, LAND_PALETTE, LIT_STEPS, nearestLand, paletteAt, rampIndex, rgbOf, type RGB } from '../engine/palette';
 import { fetchLandsatTile, landsatSource, type RgbaImage } from '../world/landsat';
 import { cleanLabels, colourBoundaries, faceColorByMode, LANDSAT_TUNING, neighbourTiles, processLandsat, stitch3x3, type ColourLine, type ProcessedLandsat } from '../world/landsat-process';
+import { buildSurfaceTin, Z14_RELIEF } from '../world/surface-tin';
+import { loadTerrainInputs } from '../world/terrain-inputs';
+import { buildTerrainMesh, type TerrainMeshData } from '../world/terrain-mesher';
+import { OsmSource, osmRawKey } from '../world/osm-source';
+import { getOsmRaw } from '../world/tile-cache';
+import type { OsmMeshResponse, OsmErrorResponse, OsmRequest } from '../workers/osm.worker';
 
 // ---------- data ----------
 
@@ -27,6 +29,8 @@ interface Built {
   tin: TerrainTin;
   dbg: TinDebug;
   ms: number;
+  mesh?: TerrainMeshData;
+  ramps?: Uint32Array;
   /** TIN height (water clamped) at every DEM pixel */
   atPx: Float32Array;
   locate: (u: number, v: number) => { tri: number; h: number } | null;
@@ -58,6 +62,17 @@ let lsFace: Int16Array | null = null;
 let lsLines: ColourLine[] = [];
 /** point from a pasted map link, marked on the map while its tile (or a neighbour) is shown */
 let pin: { lat: number; lon: number } | null = null;
+
+let inputs: Awaited<ReturnType<typeof loadTerrainInputs>> | null = null;
+let revision = 0;
+const osmSource = new OsmSource();
+const gameMode = () => $<HTMLSelectElement>('mode').value === 'game';
+const daylight = buildLUT(paletteAt(60));
+function displayRgb(ramp: number): RGB {
+  if (!isMaterial(ramp)) return rgbOf(ramp);
+  const i = rampIndex(ramp, LIT_STEPS - 1) * 4;
+  return [daylight[i], daylight[i + 1], daylight[i + 2]];
+}
 
 /** lattice coords of a lon/lat in the current tile (may fall outside [0, grid]) */
 function toUV(lat: number, lon: number): [number, number] {
@@ -118,7 +133,7 @@ function build(): void {
   if (!lattice || !dem) return;
   const dbg: TinDebug = {};
   const t0 = performance.now();
-  const tin = buildTerrainTin(tile, grid, lattice, {
+  const tin = inputs ? buildSurfaceTin(tile, grid, lattice, { ...inputs, debug: dbg }) : buildTerrainTin(tile, grid, lattice, {
     step: num('step'),
     eps: num('eps'),
     inscribed: $<HTMLInputElement>('inscribed').checked,
@@ -131,6 +146,8 @@ function build(): void {
       ? { lines: lsLines, maxVerts: num('lsMaxVerts') }
       : undefined,
   });
+  const ramps = inputs ? new Uint32Array(tin.tris.length) : undefined;
+  const mesh = inputs ? buildTerrainMesh({ ...inputs, surface: tin, faceRamps: ramps }) : undefined;
   const ms = performance.now() - t0;
   const hv = tin.vh.map((h) => Math.max(h, 0));
   const flat = new Uint8Array(tin.tris.length);
@@ -140,38 +157,30 @@ function build(): void {
   // TIN raster at DEM pixel centres
   const d = dem;
   const atPx = new Float32Array(d.w * d.h).fill(NaN);
-  const sx = (d.w - 1) / grid, sy = (d.h - 1) / grid;
+  const sx = d.w / grid, sy = d.h / grid;
   tin.tris.forEach((t, ti) => {
     const xs = [tin.vx[t.a], tin.vx[t.b], tin.vx[t.c]], ys = [tin.vy[t.a], tin.vy[t.b], tin.vy[t.c]];
     const x0 = Math.max(0, Math.floor(Math.min(...xs) * sx)), x1 = Math.min(d.w - 1, Math.ceil(Math.max(...xs) * sx));
     const y0 = Math.max(0, Math.floor(Math.min(...ys) * sy)), y1 = Math.min(d.h - 1, Math.ceil(Math.max(...ys) * sy));
     for (let py = y0; py <= y1; py++) {
       for (let px = x0; px <= x1; px++) {
-        const w = bary(tin, ti, px / sx, py / sy);
+        const w = bary(tin, ti, (px + 0.5) / sx, (py + 0.5) / sy);
         if (!w || w[0] < -1e-9 || w[1] < -1e-9 || w[2] < -1e-9) continue;
         atPx[py * d.w + px] = hv[t.a] * w[0] + hv[t.b] * w[1] + hv[t.c] * w[2];
       }
     }
   });
 
+  const find = latticeLocator(tin, grid);
   const locate = (u: number, v: number) => {
-    let best = -1, bm = -Infinity, bw: [number, number, number] = [0, 0, 0];
-    for (let ti = 0; ti < tin.tris.length; ti++) {
-      const w = bary(tin, ti, u, v);
-      if (!w) continue;
-      const m = Math.min(...w);
-      if (m > bm) {
-        bm = m;
-        best = ti;
-        bw = w;
-      }
-    }
-    if (best < 0 || bm < -0.05) return null;
-    const t = tin.tris[best];
-    return { tri: best, h: hv[t.a] * bw[0] + hv[t.b] * bw[1] + hv[t.c] * bw[2] };
+    const hit = find(u, v);
+    if (!hit) return null;
+    const { tri, w } = hit;
+    const t = tin.tris[tri];
+    return { tri, h: hv[t.a] * w[0] + hv[t.b] * w[1] + hv[t.c] * w[2] };
   };
 
-  built = { tin, dbg, ms, atPx, locate, flat };
+  built = { tin, dbg, ms, atPx, locate, flat, mesh, ramps };
   errImg = makeErrImage();
   colourFaces();
   renderStats();
@@ -200,7 +209,7 @@ function hyps(h: number): [number, number, number] {
   }
   return STOPS[STOPS.length - 1][1];
 }
-const rgb = (c: [number, number, number], k = 1) => `rgb(${(c[0] * k) | 0},${(c[1] * k) | 0},${(c[2] * k) | 0})`;
+const rgb = (c: RGB, k = 1) => `rgb(${(c[0] * k) | 0},${(c[1] * k) | 0},${(c[2] * k) | 0})`;
 /** Lambert shade for a surface normal (nx, ny up, nz), light from the north-west */
 function shade(nx: number, ny: number, nz: number): number {
   const l = [-0.5, 0.75, -0.43];
@@ -215,7 +224,7 @@ function makeDemImage(): HTMLCanvasElement {
   c.height = d.h;
   const ctx = c.getContext('2d')!;
   const img = ctx.createImageData(d.w, d.h);
-  const pm = tileSizeMeters(tile) / (d.w - 1);
+  const pm = tileSizeMeters(tile) / d.w;
   const e = (x: number, y: number) => Math.max(0, d.elev[Math.max(0, Math.min(d.h - 1, y)) * d.w + Math.max(0, Math.min(d.w - 1, x))]);
   for (let y = 0; y < d.h; y++) {
     for (let x = 0; x < d.w; x++) {
@@ -286,18 +295,18 @@ function renderStats(): void {
   const rawPts = (b.dbg.raw ?? []).reduce((s, l) => s + l.pts.length, 0);
   const levels = new Set((b.dbg.raw ?? []).map((l) => l.level)).size;
   const flats = b.flat.reduce((s, v) => s + v, 0);
-  const base = beltStepForZoom(tile.z);
+  const base = num('step');
   const f = (x: number) => x.toFixed(1);
   $('stats').innerHTML = [
-    `DEM ${d.w}×${d.h} px, ${f(tileSizeMeters(tile) / (d.w - 1))} м/px`,
+    `DEM ${d.w}×${d.h} px, ${f(tileSizeMeters(tile) / d.w)} м/px`,
     `высоты ${f(d.min)} … ${f(d.max)} м`,
     `решётка ${grid}×${grid}, ${f(tileSizeMeters(tile) / grid)} м/ячейка`,
     ``,
-    `шаг пояса ${b.dbg.step} м${b.dbg.step !== (num('step') ?? base) ? ' (поднят бюджетом)' : ''}`,
+    `шаг пояса ${b.dbg.step} м${b.dbg.step !== base ? ' (поднят бюджетом)' : ''}`,
     `eps ${f(b.dbg.eps ?? 0)} ячеек, уровней ${levels}`,
+    ...(inputs && tile.z === DETAIL_Z ? [`допуск базового рельефа ${Z14_RELIEF.reliefTol} м, границы ${Z14_RELIEF.borderTol} м`] : []),
     `изолиний ${(b.dbg.raw ?? []).length}, сырых точек ${rawPts}`,
-    `вершин ${tin.vx.length}: граница ${b.dbg.borderVerts}, изолинии ${tin.vx.length - (b.dbg.borderVerts ?? 0) - (b.dbg.colourVerts ?? 0) - (b.dbg.colourCrossings ?? 0)}` +
-      (b.dbg.colourVerts ? `, границы цветов ${b.dbg.colourVerts} + пересечения ${b.dbg.colourCrossings}` : ''),
+    `вершин ${tin.vx.length}, на границе ${b.dbg.borderVerts ?? 0}`,
     ...(b.dbg.inscribedMoved !== undefined
       ? [`внутрь грунта: сдвинуто вершин ${b.dbg.inscribedMoved}, возвращено ${b.dbg.inscribedReverted} (сдвиг пересекал соседей)`]
       : []),
@@ -354,11 +363,8 @@ function drawMap(): void {
     ctx.closePath();
   };
   const pxImage = (img: HTMLCanvasElement) => {
-    // pixel k is centred on u = k / (w − 1) · grid
-    const cell = (grid / (dem!.w - 1)) * view.s;
-    const [x, y] = toScr(0, 0);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, x - cell / 2, y - cell / 2, cell * dem!.w, cell * dem!.h);
+    ctx.drawImage(img, ...toScr(0, 0), grid * view.s, grid * view.s);
   };
 
   if (fill === 'dem' && demImg) pxImage(demImg);
@@ -367,9 +373,10 @@ function drawMap(): void {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(lsImgs[fill], ...toScr(0, 0), grid * view.s, grid * view.s);
   }
-  if (fill === 'ls-faces' && lsFace) {
+  if ((fill === 'game' && built.ramps) || (fill === 'ls-faces' && lsFace)) {
+    const ramps = built.ramps;
     tin.tris.forEach((_, ti) => {
-      ctx.fillStyle = faceRgb(ti);
+      ctx.fillStyle = fill === 'game' && ramps ? rgb(displayRgb(ramps[ti])) : faceRgb(ti);
       tri(ti);
       ctx.fill();
       ctx.strokeStyle = ctx.fillStyle;
@@ -629,6 +636,64 @@ function drawProfile(): void {
 
 const cam = { yaw: -0.6, pitch: 0.75, zoom: 1 };
 
+interface IndexedSurface {
+  vertices: Float32Array;
+  ramps: Uint32Array;
+  index: Uint32Array;
+  medium: Uint32Array;
+}
+let osmMeshes: IndexedSurface[] | null = null;
+let osmWorker: Worker | null = null;
+
+function clearOsmMesh(): void {
+  osmWorker?.terminate();
+  osmWorker = null;
+  osmMeshes = null;
+}
+
+function updateMeshOptions(): void {
+  const select = $<HTMLSelectElement>('surf3d');
+  for (const option of select.options) {
+    option.disabled = (['shadow', 'far'].includes(option.value) && !gameMode()) ||
+      (option.value.startsWith('osm-') && !inputs?.cover);
+  }
+  if (select.selectedOptions[0].disabled) select.value = 'tin';
+}
+
+/** Ask the same worker as the simulator for the uploaded indices, including its full-index fallback. */
+function selectMesh(): void {
+  const surf = $<HTMLSelectElement>('surf3d').value;
+  $('meshInfo').textContent = '';
+  if (surf.startsWith('osm-') && !osmMeshes && !osmWorker && inputs?.cover) {
+    const worker = new Worker(new URL('../workers/osm.worker.ts', import.meta.url), { type: 'module' });
+    osmWorker = worker;
+    $('meshInfo').textContent = 'Загрузка сетки OSM…';
+    const finish = (error?: string) => {
+      worker.terminate();
+      if (osmWorker !== worker) return;
+      osmWorker = null;
+      if ($<HTMLSelectElement>('surf3d').value.startsWith('osm-')) $('meshInfo').textContent = error ?? '';
+      redraw(drawView3d);
+    };
+    worker.onerror = (e) => finish(e.message);
+    type SurfaceReply = OsmMeshResponse & { midIndex?: ArrayBuffer; rMidIndex?: ArrayBuffer };
+    worker.onmessage = (e: MessageEvent<SurfaceReply | OsmErrorResponse>) => {
+      if (osmWorker !== worker) return;
+      const m = e.data;
+      if (m.type === 'error') return finish(m.message);
+      const surface = (verts: ArrayBuffer, ramps: ArrayBuffer, index: ArrayBuffer, mid?: ArrayBuffer): IndexedSurface => ({
+        vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), index: new Uint32Array(index),
+        medium: mid ? new Uint32Array(mid) : new Uint32Array(),
+      });
+      osmMeshes = [surface(m.vertices, m.ramps, m.index, m.midIndex),
+        surface(m.rVertices, m.rRamps, m.rIndex, m.rMidIndex), surface(m.wVertices, m.wRamps, m.wIndex)];
+      finish();
+    };
+    worker.postMessage({ type: 'osm', tile, detail: 'full', id: 1 } satisfies OsmRequest);
+  }
+  redraw(drawView3d);
+}
+
 function drawView3d(): void {
   const c = $<HTMLCanvasElement>('view3d');
   const ctx = fitCanvas(c);
@@ -643,7 +708,34 @@ function drawView3d(): void {
   // surface as (u, v, h) triangles
   const tris: Array<[number, number, number][]> = [];
   const surf = $<HTMLSelectElement>('surf3d').value;
-  if (surf === 'tin') {
+  const colours: number[] = [];
+  const append = (vertices: Float32Array, ramps: Uint32Array, first: number, count: number, index?: Uint32Array) => {
+    for (let i = first; i < first + count; i += 3) {
+      const face: [number, number, number][] = [];
+      for (let j = i; j < i + 3; j++) {
+        const k = index ? index[j] : j;
+        face.push([(vertices[k * 6] / size + 0.5) * grid, (vertices[k * 6 + 2] / size + 0.5) * grid, vertices[k * 6 + 1]]);
+      }
+      tris.push(face);
+      colours.push(ramps[index ? index[i + 2] : i + 2]);
+    }
+  };
+  if (surf.startsWith('osm-')) {
+    if (!osmMeshes) return;
+    const medium = surf === 'osm-mid';
+    for (const m of osmMeshes) {
+      const indices = medium && m.medium.length ? m.medium : m.index;
+      append(m.vertices, m.ramps, 0, indices.length, indices);
+    }
+    $('meshInfo').textContent = medium && !osmMeshes.some(m => m.medium.length)
+      ? 'Средний индекс отсутствует · показана полная сетка' : '';
+  } else if (built.mesh && (surf === 'shadow' || surf === 'far')) {
+    const m = built.mesh;
+    const shadow = surf === 'shadow' ? m.shadowCorners : undefined;
+    const far = surf === 'far' && !!m.lodCount;
+    append(m.vertices, m.ramps, far ? m.lodFirst! : 0, shadow?.length ?? (far ? m.lodCount! : m.farCount ?? m.vertexCount), shadow);
+    $('meshInfo').textContent = shadow || far ? '' : 'Отдельного упрощённого набора нет · полная сетка';
+  } else if (surf === 'tin') {
     const t = built.tin;
     for (const q of t.tris) tris.push([q.a, q.b, q.c].map((k) => [t.vx[k], t.vy[k], Math.max(0, t.vh[k])] as [number, number, number]));
   } else {
@@ -667,21 +759,23 @@ function drawView3d(): void {
     const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
     return [r.width / 2 + x1 * scale, r.height / 2 - y2 * scale, z2] as const;
   };
-  let items0 = 0;
-  const items = tris.map((t) => {
+  const landsat = surf === 'tin' && lsFace && $<HTMLSelectElement>('fill').value.startsWith('ls');
+  const tinRamps = surf === 'tin' ? built.ramps : undefined;
+  const items = tris.map((t, ti) => {
     const p = t.map(proj);
     const e1 = [(t[1][0] - t[0][0]) * size / grid, (t[1][2] - t[0][2]) * exag, (t[1][1] - t[0][1]) * size / grid];
     const e2 = [(t[2][0] - t[0][0]) * size / grid, (t[2][2] - t[0][2]) * exag, (t[2][1] - t[0][1]) * size / grid];
     let nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0];
     if (ny < 0) [nx, ny, nz] = [-nx, -ny, -nz];
     const avg = (t[0][2] + t[1][2] + t[2][2]) / 3;
-    const ti = items0++;
-    const ls = surf === 'tin' && lsFace && $<HTMLSelectElement>('fill').value.startsWith('ls');
-    return { p, depth: (p[0][2] + p[1][2] + p[2][2]) / 3, col: ls ? faceRgb(ti, shade(nx, ny, nz)) : rgb(hyps(avg), shade(nx, ny, nz)) };
+    const ramp = tinRamps?.[ti] ?? colours[ti];
+    const light = shade(nx, ny, nz);
+    const col = landsat ? faceRgb(ti, light) : rgb(ramp === undefined ? hyps(avg) : displayRgb(ramp), light);
+    return { p, depth: (p[0][2] + p[1][2] + p[2][2]) / 3, col };
   });
   // painter: far (larger z2 is towards the viewer after the pitch) first
   items.sort((a, b) => a.depth - b.depth);
-  const wire = surf === 'tin';
+  const wire = surf !== 'dem' && surf !== 'lattice';
   for (const it of items) {
     ctx.beginPath();
     for (const q of it.p) ctx.lineTo(q[0], q[1]);
@@ -718,24 +812,67 @@ function drawAll(): void {
 // ---------- loading ----------
 
 async function loadTile(t: Tile): Promise<void> {
+  const current = ++revision;
+  const game = gameMode();
+  const previousGrid = grid;
   tile = t;
+  inputs = lattice = borders = dem = built = null;
+  lsMosaic = lsProc = lsImgs = lsFace = null;
+  lsLines = [];
+  clearOsmMesh();
+  $('stats').textContent = $('lsInfo').textContent = $('meshInfo').textContent = '';
+  $('landsat').hidden = game;
+  document.querySelector<HTMLInputElement>('[data-layer=lsLines]')!.parentElement!.hidden = game;
+  for (const id of ['grid', 'step', 'eps', 'inscribed']) $<HTMLInputElement>(id).disabled = game;
+  const fill = $<HTMLSelectElement>('fill');
+  for (const option of fill.options) {
+    option.disabled = option.value.startsWith('ls-') ? game : option.value === 'game' && !game;
+  }
+  if (fill.selectedOptions[0].disabled) fill.value = game ? 'game' : 'dem';
+  updateMeshOptions();
+  drawAll();
   location.hash = `${t.z}/${t.x}/${t.y}`;
   const center = tileCenter(t);
   $<HTMLInputElement>('lat').value = center.lat.toFixed(5);
   $<HTMLInputElement>('lon').value = center.lon.toFixed(5);
   $<HTMLInputElement>('z').value = String(t.z);
-  $('tileInfo').textContent = `тайл ${t.z}/${t.x}/${t.y} · ${(tileSizeMeters(t) / 1000).toFixed(2)} км · загрузка…`;
+  const info = `тайл ${t.z}/${t.x}/${t.y} · ${(tileSizeMeters(t) / 1000).toFixed(2)} км`;
+  $('tileInfo').textContent = info + ' · загрузка…';
+  $('sourceInfo').textContent = game ? 'Загрузка игровой поверхности…' : 'Экспериментальная сетка по DEM';
+  applyGameDefaults(game);
+  const g = Math.max(4, Math.min(256, Math.round(num('grid') ?? gridForZoom(t.z))));
+  $<HTMLInputElement>('grid').value = String(g);
   try {
-    const elev = await demTileElev(t);
-    if (tile !== t) return;
-    applyGameDefaults(false);
-    grid = num('grid') ?? gridForZoom(t.z);
+    let raw, osmError = '';
+    if (game && t.z >= 12) {
+      try {
+        const key = osmRawKey(t);
+        raw = await getOsmRaw(key);
+        if (!raw && t.z === DETAIL_Z && current === revision) {
+          await osmSource.fetch(t, 'full');
+          raw = await getOsmRaw(key);
+        }
+      } catch (err) {
+        osmError = ` · OSM недоступен: ${String(err)}`;
+      }
+    }
+    if (current !== revision) return;
+    const [elev, gameInputs, experimentDem] = await Promise.all([
+      demTileElev(t), game ? loadTerrainInputs(t, g, raw) : null, game ? null : loadTileDem(t, g),
+    ]);
+    if (current !== revision) return;
+    inputs = gameInputs;
+    const lt = gameInputs ?? experimentDem!;
+    grid = g;
+    if (profileLine && previousGrid !== g) {
+      profileLine = profileLine.map(([u, v]) => [u * g / previousGrid, v * g / previousGrid]) as typeof profileLine;
+    }
     dem = demOf(elev);
-    const lt = await loadTileDem(t, grid);
     lattice = lt.heights;
     borders = lt.borders;
+    if (game) $('sourceInfo').textContent = inputs?.coast ? 'DEM + OSM' : 'DEM без OSM' + osmError;
     demImg = makeDemImage();
-    $('tileInfo').textContent = `тайл ${t.z}/${t.x}/${t.y} · ${(tileSizeMeters(t) / 1000).toFixed(2)} км`;
+    $('tileInfo').textContent = info;
     const pu = pinUV();
     profileLine = profileLine ?? [[0, pu ? pu[1] : grid / 2], [grid, pu ? pu[1] : grid / 2]];
     if (pu) {
@@ -744,21 +881,24 @@ async function loadTile(t: Tile): Promise<void> {
     }
     fitView();
     build();
-    void loadLandsat(t);
+    updateMeshOptions();
+    if (!game) void loadLandsat(t, current);
   } catch (e) {
-    $('tileInfo').innerHTML = `<span class="err">ошибка: ${(e as Error).message}</span>`;
+    if (current !== revision) return;
+    $('sourceInfo').textContent = '';
+    $('tileInfo').textContent = info + ' · ошибка: ' + String(e);
   }
 }
 
 // ---------- Landsat ----------
 
-async function loadLandsat(t: Tile): Promise<void> {
+async function loadLandsat(t: Tile, current: number): Promise<void> {
   lsMosaic = lsProc = lsImgs = null;
   lsFace = null;
   $('lsInfo').textContent = 'Landsat: загрузка 3×3 тайлов…';
   const src = landsatSource(t).tile;
   const imgs = await Promise.all(neighbourTiles(src).map((n) => (n ? fetchLandsatTile(n).catch(() => null) : Promise.resolve(null))));
-  if (tile !== t) return;
+  if (current !== revision) return;
   if (!imgs[4]) {
     $('lsInfo').innerHTML = '<span class="err">Landsat: снимок тайла не загрузился</span>';
     return;
@@ -847,24 +987,21 @@ function applyGameDefaults(force: boolean): void {
       el.dataset.user = '';
     }
   };
+  const detail = gameMode() && tile.z === DETAIL_Z ? Z14_RELIEF : undefined;
   set('grid', gridForZoom(tile.z));
-  set('step', beltStepForZoom(tile.z));
-  set('eps', EPS_START);
-  if (force) $<HTMLInputElement>('inscribed').checked = true; // the game's isolines are inscribed
+  set('step', detail?.step ?? beltStepForZoom(tile.z));
+  set('eps', detail?.eps ?? EPS_START);
+  if (force) $<HTMLInputElement>('inscribed').checked = detail?.inscribed ?? true;
 }
 
 async function relattice(): Promise<void> {
-  const g = num('grid') ?? gridForZoom(tile.z);
-  if (g !== grid && dem) {
-    const old = grid;
-    grid = Math.max(4, Math.round(g));
-    const lt = await loadTileDem(tile, grid);
-    lattice = lt.heights;
-    borders = lt.borders;
-    if (profileLine) profileLine = profileLine.map(([u, v]) => [(u / old) * grid, (v / old) * grid]) as typeof profileLine;
-    fitView();
+  if (!dem || !lattice || gameMode()) return;
+  const g = Math.max(4, Math.min(256, Math.round(num('grid') ?? gridForZoom(tile.z))));
+  if (g !== grid) {
+    await loadTile(tile);
+  } else {
+    build();
   }
-  build();
 }
 
 // ---------- pasted map links ----------
@@ -900,6 +1037,10 @@ async function onPaste(e: ClipboardEvent): Promise<void> {
 
 function init(): void {
   const T = LANDSAT_TUNING;
+  $('mode').onchange = () => {
+    $<HTMLSelectElement>('fill').value = gameMode() ? 'game' : 'dem';
+    void loadTile(tile);
+  };
   for (const [id, v] of [['lsBlur', T.blurM], ['lsColours', T.colours], ['lsMinArea', T.minAreaCells], ['lsEps', T.eps], ['lsMaxVerts', T.maxVerts]] as const) {
     $<HTMLInputElement>(id).value = String(v);
   }
@@ -946,8 +1087,10 @@ function init(): void {
   }
   $('inscribed').onchange = build;
   $('asGame').onclick = () => {
-    applyGameDefaults(true);
-    void relattice();
+    $<HTMLSelectElement>('mode').value = 'game';
+    $<HTMLSelectElement>('fill').value = 'game';
+    $<HTMLSelectElement>('surf3d').value = 'tin';
+    void loadTile(tile);
   };
   $('fill').onchange = () => redraw(drawMap, drawView3d);
   $('lsBlur').onchange = processLs;
@@ -963,7 +1106,7 @@ function init(): void {
   };
   for (const id of ['lsMinArea', 'lsEps', 'lsMaxVerts']) $(id).onchange = processLs;
   $('lsColours').onchange = processLs;
-  $('surf3d').onchange = () => redraw(drawView3d);
+  $('surf3d').onchange = selectMesh;
   $('exag').oninput = () => redraw(drawView3d);
   document.querySelectorAll('[data-layer]').forEach((el) => el.addEventListener('change', () => redraw(drawMap)));
 

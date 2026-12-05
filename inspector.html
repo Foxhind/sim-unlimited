@@ -12,6 +12,7 @@
         --bg: #101318; --panel: #171b22; --line: #2a303a; --text: #d6dbe2; --dim: #8a93a0;
         --accent: #f0b54a; --border: #4fc3d9;
       }
+      [hidden] { display: none !important; }
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px/1.4 ui-monospace, Menlo, monospace; }
       body { display: grid; grid-template-columns: 300px 1fr; }
@@ -46,7 +47,7 @@
   <body>
     <aside>
       <h1>Terrain inspector</h1>
-      <div class="hint">Mapterhorn · перепад ×0,1 при перепаде меньше 100 м · тот же рельеф, что в игре.</div>
+      <div class="hint">Mapterhorn · на z12 перепад меньше 100 м сжат ×0,1 с плавным переходом у края. На z13–14 используется фрагмент родительского z12.</div>
 
       <h2>Место</h2>
       <select id="preset"></select>
@@ -64,6 +65,12 @@
       <div id="tileInfo" class="hint"></div>
       <div id="pasteMsg" class="hint">⌘V / Ctrl+V — вставить ссылку Google Maps, Apple Maps, Яндекс Карт, OpenStreetMap, ссылку симулятора или инспекторов либо «широта, долгота».</div>
 
+      <h2>Поверхность тайла</h2>
+      <select id="mode" aria-label="Режим построения">
+        <option value="game">Как в игре</option>
+        <option value="experiment">Эксперимент · DEM / Landsat</option>
+      </select>
+      <div id="sourceInfo" class="hint" role="status"></div>
       <h2>Параметры TIN</h2>
       <div class="row"><span>решётка</span><input id="grid" type="number" min="4" max="256" step="1" /></div>
       <div class="row"><span>шаг пояса, м</span><input id="step" type="number" min="1" step="1" /></div>
@@ -73,6 +80,7 @@
 
       <h2>Карта</h2>
       <label>Фон <select id="fill">
+        <option value="game">TIN: климат и покрытия OSM</option>
         <option value="dem">DEM: высоты + отмывка</option>
         <option value="tinshade">TIN: отмывка</option>
         <option value="belts">TIN: пояса</option>
@@ -91,7 +99,8 @@
       <label><input type="checkbox" data-layer="verts" /> вершины</label>
       <label><input type="checkbox" data-layer="lsLines" checked /> <span class="tag" style="background:#ff8c1a"></span>границы цветов Landsat</label>
 
-      <h2>Landsat</h2>
+      <section id="landsat" hidden>
+      <h2>Landsat · эксперимент</h2>
       <div class="hint">Снимок склеивается с 8 соседями, размывается и квантуется в палитру рельефа (240 цв.); грань берёт самый частый цвет под собой.</div>
       <div class="row"><span>размытие σ, м</span><input id="lsBlur" type="number" min="0" step="10" value="150" /></div>
       <div class="row"><span>цветов (0 = вся палитра)</span><input id="lsColours" type="number" min="0" max="240" step="1" value="0" /></div>
@@ -103,12 +112,18 @@
       <div class="row"><span>вершин на границы, макс.</span><input id="lsMaxVerts" type="number" min="0" step="10" value="80" /></div>
       <div id="lsInfo" class="hint"></div>
 
+      </section>
       <h2>3D</h2>
       <label>Поверхность <select id="surf3d">
-        <option value="tin">TIN</option>
+        <option value="tin">TIN поверхности</option>
+        <option value="far">Рельеф · дальний LOD</option>
+        <option value="shadow">Рельеф · сетка для теней</option>
+        <option value="osm-full">Покрытия и дороги OSM · полная сетка</option>
+        <option value="osm-mid">Покрытия и дороги OSM · средний LOD</option>
         <option value="dem">DEM (64×64)</option>
         <option value="lattice">решётка</option>
       </select></label>
+      <div id="meshInfo" class="hint" role="status"></div>
       <div class="row"><span>превышение ×</span><input id="exag" type="number" min="0.5" max="10" step="0.5" value="1.5" /></div>
 
       <h2>Статистика</h2>

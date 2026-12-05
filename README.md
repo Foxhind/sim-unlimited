@@ -52,7 +52,9 @@ Then open http://localhost:5173.
 The public Overpass and OSM API servers are shared community resources with usage limits. Use them
 for light development only, and point `OVERPASS_TARGET` at your own Overpass instance for anything heavier.
 
-`VITE_PMTILES_URL` overrides the PMTiles manifest URL.
+`VITE_PMTILES_URL` accepts a manifest URL or a comma-separated list of archive URLs. For example,
+with a local `austria.pmtiles` and its aerodrome index, run
+`VITE_PMTILES_URL=/tiles/austria.pmtiles npm run dev` to inspect Innsbruck.
 
 ### Building your own tiles
 
@@ -99,8 +101,23 @@ rule that allows `GET` with the `Range` header from the site's origin.
 | `npm run typecheck` | TypeScript check only |
 | `npm test` | Vitest suite; the time budgets (`tests/perf.test.ts`) run on their own after the rest |
 
-Dev-only pages: `relief.html` (relief inspector), `inspector.html` (terrain inspector), `areas.html`
-(area styles), `rim.html` (rim light lab).
+### Inspecting terrain
+
+Open [the tile inspector](inspector.html) in the dev server. A link such as
+`inspector.html#14/8710/5744` opens a detail tile in Innsbruck. The default game mode uses the
+terrain worker’s inputs, surface builder and face colours. On the map, Shift-drag a line to compare
+the source DEM, prepared lattice and final surface along the same profile.
+
+The source label shows whether OSM contributed to the tile. At z14 the inspector requests detail
+data from the configured source on a cache miss. At z12–13 it uses locally cached OSM when available.
+The 3D selector shows the far terrain mesh, the shadow mesh and, on detail tiles with OSM, the full
+and medium OSM surface indices. The triangle count belongs to the selected 3D mesh. The profile
+continues to sample the full terrain surface. Switch to the DEM / Landsat experiment to edit contour
+settings or fit a mesh to imagery.
+
+Use [the relief inspector](relief.html) to see neighbouring tiles with the simulator’s renderer,
+lighting and distance-based LOD. Other dev tools include `areas.html` (area styles) and `rim.html`
+(rim lighting).
 
 ## Controls
 

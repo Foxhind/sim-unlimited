@@ -1700,7 +1700,7 @@ export function tinLatticeSampler(tin: TerrainTin): (x: number, y: number) => nu
 }
 
 /** the triangle under a point in lattice coordinates (clamped into the tile) and its barycentric weights */
-function latticeLocator(
+export function latticeLocator(
   tin: { vx: number[]; vy: number[]; tris: Tri[] },
   grid: number,
 ): (x: number, y: number) => { tri: number; w: [number, number, number] } | null {
