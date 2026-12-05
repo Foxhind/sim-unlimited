@@ -51,7 +51,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 130: omit trees rooted in water areas.
 // 131: rebuild cached meshes with separate sleeper ribbons for each track at turnouts.
 // 133: merge overlapping tunnel portals and keep bridge rails on the ballast mesh.
-export const OSM_MESH_SCHEMA = 133;
+// 134: reserve the technical storey below exposed flat roofs, including mapped building parts.
+export const OSM_MESH_SCHEMA = 134;
 
 export interface OsmRequest {
   type: 'osm';

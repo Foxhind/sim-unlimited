@@ -4,7 +4,7 @@ import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
 import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
-import { computeHeights, isColumnPart } from './building-mesher';
+import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
 import { RAIL_KINDS } from './way-styles';
@@ -424,25 +424,34 @@ export const SHARED_STYLE_KEYS = [
   ['religion', 'denomination'],
 ] as const;
 
+/** Earcut returns counterclockwise triangles covering the footprint outside its holes. */
+function footprintTriangles(rings: LonLat[][]): LonLat[][] {
+  const vertices: LonLat[] = [];
+  const holes: number[] = [];
+  for (const ring of rings) {
+    if (vertices.length) holes.push(vertices.length);
+    for (const vertex of ring) vertices.push(vertex);
+  }
+  const indices = earcut(vertices.flat(), holes);
+  const triangles: LonLat[][] = [];
+  for (let i = 0; i < indices.length; i += 3) {
+    triangles.push([vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]]]);
+  }
+  return triangles;
+}
+
 /** A point on the part's actual footprint, including when its centre falls in a courtyard. */
-function probeOf([ring, ...holes]: LonLat[][]): LonLat | undefined {
+function probeOf(rings: LonLat[][]): LonLat | undefined {
+  const [ring, ...holes] = rings;
   const n = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring.length - 1 : ring.length;
   let lon = 0, lat = 0;
   for (let i = 0; i < n; i++) { lon += ring[i][0]; lat += ring[i][1]; }
   const probe: LonLat = [lon / n, lat / n];
   if (pointInRing(probe, ring) && !holes.some((h) => pointInRing(probe, h))) return probe;
 
-  const vertices = ring.slice(0, n);
-  const holeStarts: number[] = [];
-  for (const hole of holes) {
-    holeStarts.push(vertices.length);
-    vertices.push(...hole);
-  }
-  const triangles = earcut(vertices.flat(), holeStarts);
   let bestArea = 0;
   let inside: LonLat | undefined;
-  for (let i = 0; i < triangles.length; i += 3) {
-    const a = vertices[triangles[i]], b = vertices[triangles[i + 1]], c = vertices[triangles[i + 2]];
+  for (const [a, b, c] of footprintTriangles(rings)) {
     const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
     if (area <= bestArea) continue;
     bestArea = area;
@@ -512,6 +521,48 @@ function massCentre(rings: LonLat[][]): LonLat {
   return w > 0 ? [cx / w, cy / w] : [mx / n, my / n];
 }
 
+/** An edge separating the triangles also excludes adjacent parts sharing just a wall. */
+function separated(a: LonLat[], b: LonLat[]): boolean {
+  return a.some(([x, y], i) => {
+    const [u, v] = a[(i + 1) % 3];
+    return b.every(([px, py]) => (u - x) * (py - y) <= (v - y) * (px - x));
+  });
+}
+
+/** Stacked parts keep their shared level. Test before tile ownership splits up their footprints. */
+function partsUnderStoreys(parts: OsmBuilding[]): Set<OsmBuilding> {
+  const covered = new Set<OsmBuilding>();
+  if (!parts.some(({ tags }) => tags.min_height || tags['building:min_level'])) return covered;
+  const spans = parts.map(part => {
+    const { min, wall, roof } = computeHeights(part.tags);
+    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+    for (const [lon, lat] of part.rings[0]) {
+      west = Math.min(west, lon); east = Math.max(east, lon);
+      south = Math.min(south, lat); north = Math.max(north, lat);
+    }
+    return { part, min, top: min + wall + roof, west, east, south, north };
+  }).sort((a, b) => a.west - b.west);
+  const triangles = new Map<OsmBuilding, LonLat[][]>();
+  const footprint = (part: OsmBuilding) => {
+    let tris = triangles.get(part);
+    if (!tris) { tris = footprintTriangles(part.rings); triangles.set(part, tris); }
+    return tris;
+  };
+  for (const upper of spans) {
+    if (upper.min <= 0) continue;
+    for (const lower of spans) {
+      if (lower.west >= upper.east) break;
+      if (lower.east <= upper.west || lower.south >= upper.north || lower.north <= upper.south
+        || upper.min <= lower.min || upper.top <= lower.top || upper.min >= lower.top + FLAT_ROOF_BAND_M
+        || covered.has(lower.part)) continue;
+      if (footprint(lower.part).some(a => footprint(upper.part).some(b => !separated(a, b) && !separated(b, a)))) {
+        covered.add(lower.part);
+      }
+    }
+  }
+  return covered;
+}
+
 /**
  * The parts of one building look alike: a part takes each style tag it lacks (SHARED_STYLE_KEYS: wall
  * and roof colours and materials) from its building's outline, and all of them draw the defaults for
@@ -533,6 +584,7 @@ export function shareStyleInParts(
 ): OsmBuilding[] {
   const parts = buildings.filter((b) => isPart(b) && b.rings[0]?.length);
   if (!parts.length) return buildings;
+  const covered = partsUnderStoreys(parts);
   const owners = partOwners(buildings);
   // union-find over the parts: one relation, one outline, or a shared vertex
   const parent = parts.map((_, i) => i);
@@ -584,6 +636,7 @@ export function shareStyleInParts(
     for (const i of idx) {
       const p = parts[i];
       const tags: Record<string, string> = { ...p.tags, [STYLE_AT_TAG]: `${at![0]},${at![1]}`, [STYLE_TYPE_TAG]: type };
+      if (!covered.has(p)) tags[EXPOSED_PART_TAG] = 'yes';
       for (const family of SHARED_STYLE_KEYS) {
         if (family.some((k) => p.tags[k] !== undefined)) continue;
         for (const k of family) if (source[k] !== undefined) tags[k] = source[k];

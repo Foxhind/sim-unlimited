@@ -239,13 +239,14 @@ export function isBuildingPart(tags: Record<string, string>): boolean {
   return tags['building:part'] !== undefined && tags['building:part'] !== 'no';
 }
 
-/**
- * The technical floor goes under a flat roof of a zoned building, not of a building:part: parts stack
- * (building:min_level of one is building:levels of another), and an extra 1.5 m on top of each part
- * would push it into the part above.
- */
+/** A mapped part with room for a technical floor above its last occupied level. */
+export const EXPOSED_PART_TAG = 'sim:exposed_part';
+/** The roof surface is below the parapet, so only the space below that surface counts. */
+export const FLAT_ROOF_BAND_M = FACADE_ZONES.TECH_FLOOR_M + PARAPET.HEIGHT_M;
+
 function hasTechFloor(tags: Record<string, string>, shape: string): boolean {
-  return shape === 'flat' && hasFacadeZones(tags) && !isBuildingPart(tags) && !isCarPark(tags) && SMALL_WALL_M[tags.building] === undefined;
+  return shape === 'flat' && hasFacadeZones(tags) && (!isBuildingPart(tags) || tags[EXPOSED_PART_TAG] === 'yes')
+    && !isCarPark(tags) && SMALL_WALL_M[tags.building] === undefined;
 }
 
 /** a multi-storey car park: open decks (FACADE.OPEN_DECKS) from the ground up, no plinth nor technical floor */
@@ -291,8 +292,7 @@ const DEFAULT_PITCH_DEG = 30;
  * the facade zones added (hasFacadeZones): the plinth on the ground and, under a flat roof, the
  * technical floor, else a styled building's frieze (friezeHeight), so the levels keep their full 3 m. A building:part counts its levels from the ground
  * like the parts around it, so every part lifts its levels by the plinth (its top always, its bottom
- * when building:min_level is above the ground) and none gets the technical floor (hasTechFloor): the
- * parts keep stacking without gaps or overlaps.
+ * when building:min_level is above the ground). Only exposed parts add the roof band.
  */
 export function computeHeights(tags: Record<string, string>, run?: number): { min: number; wall: number; roof: number } {
   const shape = roofShape(tags);
@@ -320,13 +320,9 @@ export function computeHeights(tags: Record<string, string>, run?: number): { mi
     const footprintWall = parseLength(tags[FOOTPRINT_WALL_TAG]);
     if (footprintWall !== undefined && levels === undefined) height = footprintWall + roof + flatRoofLevels;
     else {
-      const zones = isCarPark(tags)
-        ? 0
-        : part
-        ? FACADE_ZONES.PLINTH_M
-        : hasFacadeZones(tags)
-          ? (min < 0.5 ? FACADE_ZONES.PLINTH_M : 0) + (hasTechFloor(tags, shape) ? FACADE_ZONES.TECH_FLOOR_M : friezeHeight(tags, shape))
-          : 0;
+      const plinth = part || (hasFacadeZones(tags) && min < 0.5) ? FACADE_ZONES.PLINTH_M : 0;
+      const crown = hasTechFloor(tags, shape) ? FLAT_ROOF_BAND_M : friezeHeight(tags, shape);
+      const zones = isCarPark(tags) ? 0 : plinth + crown;
       height = (levels ?? DEFAULT_LEVELS) * LEVEL_M + zones + roof + flatRoofLevels;
     }
   }
@@ -1203,7 +1199,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const winBase = wallBase + (zoned && h.min < 0.5 && !carPark ? FACADE_ZONES.PLINTH_M : 0);
     const tech = roof.kind === 'flat' && hasTechFloor(tags, shape);
     // in steps a float32 keeps under a style's profile (FACADE_PROFILE_M): the shader counts the same floors
-    let winH = Math.round((wallTop - winBase - (tech ? FACADE_ZONES.TECH_FLOOR_M : 0)) * 1024) / 1024;
+    let winH = Math.round((wallTop - winBase - (tech ? FLAT_ROOF_BAND_M : 0)) * 1024) / 1024;
     // an architectural style: its windows and wall paint (the profile rides on the wall height), its cornice and belts
     const arch = archProfile(tags);
     const profile = arch?.id ?? 0;
@@ -2177,7 +2173,7 @@ export function buildingNightLights(
     const tags = buildingTags(b);
     if (lit && cellM > 0 && hasFacadeZones(tags)) {
       const winBase = wallBase + (h.min < 0.5 ? FACADE_ZONES.PLINTH_M : 0);
-      const winTop = wallBase + h.wall - (hasTechFloor(tags, roofShape(tags)) ? FACADE_ZONES.TECH_FLOOR_M : 0);
+      const winTop = wallBase + h.wall - (hasTechFloor(tags, roofShape(tags)) ? FLAT_ROOF_BAND_M : 0);
       const index = isAllNight(tags) ? LIGHT.WINDOW_WHITE : LIGHT.WINDOW_YELLOW;
       if (winTop - winBase >= WINDOWS.MIN_WALL_M) {
         const rows = Math.max(1, Math.round((winTop - winBase) / (cellM * FAR_WINDOWS.CELL_ASPECT)));

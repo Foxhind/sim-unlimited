@@ -38,6 +38,7 @@ import {
   SMALL_WALL_M,
 } from '../src/world/building-mesher';
 import type { OsmBuilding } from '../src/world/osm-types';
+import { shareStyleInParts } from '../src/world/overpass';
 import { FOOTING_TAG } from '../src/world/temples';
 import { roundProfile } from '../src/world/roof-shapes';
 import { AC_SIZE, INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
@@ -103,8 +104,8 @@ describe('default height and roof', () => {
   });
 
   it('other types without height/levels: 2 floors (plus the plinth and the technical floor), whatever the footprint', () => {
-    // flat roofs: 1 m plinth + 2 × 3 m + 1.5 m technical floor; a service building has no facade zones
-    for (const [building, wall] of [['yes', 8.5], ['house', 8.5], ['industrial', 8.5], ['service', 6]] as const) {
+    // flat roofs: 1 m plinth + 2 × 3 m + 1.5 m technical floor + 0.5 m parapet; a service building has no facade zones
+    for (const [building, wall] of [['yes', 9], ['house', 9], ['industrial', 9], ['service', 6]] as const) {
       const b: OsmBuilding = { rings: [rect()], tags: { building } };
       expect(buildingTags(b)['sim:footprint_wall']).toBeUndefined();
       expect(buildingHeights(b).wall).toBe(wall);
@@ -318,8 +319,41 @@ describe('facade zones', () => {
       // v counts from the plinth top (ground 100 + 1 m)
       expect(y - v).toBeCloseTo(100 + FACADE_ZONES.PLINTH_M, 3);
     }
-    // the wall reaches past the windows by the technical floor
-    expect(edgeTop(m)).toBeCloseTo(100 + FACADE_ZONES.PLINTH_M + 15 + FACADE_ZONES.TECH_FLOOR_M, 3);
+    // the parapet stands above the technical floor
+    expect(edgeTop(m)).toBeCloseTo(100 + FACADE_ZONES.PLINTH_M + 15 + FACADE_ZONES.TECH_FLOOR_M + PARAPET.HEIGHT_M, 3);
+  });
+
+  it('keeps all 13 window rows and a 1.5 m technical floor below the roof surface of an exposed part', () => {
+    const [part] = shareStyleInParts([{ rings: [rect()], tags: { 'building:part': 'yes', 'building:levels': '13' } }]);
+    for (const height of [undefined, '42.5']) {
+      const tags = height ? { ...part.tags, height } : part.tags;
+      const wallTop = 100 + (height ? Number(height) : 42);
+      const mesh = build([{ ...part, tags }]);
+      const walls = facade(mesh);
+      expect(walls.length).toBeGreaterThan(0);
+      for (const { a: [, , , winH] } of walls) {
+        expect(Math.floor(winH / WINDOWS.FLOOR_M)).toBe(13);
+        expect(wallTop - PARAPET.HEIGHT_M - (101 + winH)).toBe(1.5);
+      }
+      // The actual roof cap is in the core mesh, below the parapet and above the last occupied ceiling.
+      const roofY = wallTop - PARAPET.HEIGHT_M;
+      const hasRoof = Array.from({ length: mesh.coreVertexCount }, (_, i) => i)
+        .some(i => mesh.vertices[i * 6 + 4] > 0.99 && Math.abs(mesh.vertices[i * 6 + 1] - roofY) < 0.001);
+      expect(hasRoof).toBe(true);
+      expect(edgeTop(mesh)).toBeCloseTo(wallTop, 3);
+    }
+  });
+
+  it('adds the roof band to the exposed wing and crown, keeping the storeys below the crown flush', () => {
+    const ring = rectM(8, 6);
+    const wing = ring.map(([x, y]): [number, number] => [x + ring[1][0] - ring[0][0], y]);
+    const part = (ring: OsmBuilding['rings'][number], levels: string, min = '0') => ({
+      rings: [ring], tags: { 'building:part': 'yes', 'building:levels': levels, 'building:min_level': min },
+    });
+    const [ground, crown, next] = shareStyleInParts([part(ring, '2'), part(rectM(6, 4), '4', '2'), part(wing, '2')]);
+    expect(buildingHeights(ground).wall).toBe(7);
+    expect(buildingHeights(crown)).toEqual({ min: 7, wall: 8, roof: 0 });
+    expect(buildingHeights(next).wall).toBe(9);
   });
 
   it('a pitched roof: no technical floor; a booth: no windows and no zones at all', () => {
@@ -396,13 +430,13 @@ describe('parseLength', () => {
 describe('computeHeights', () => {
   it('prefers height, then levels, then 2 floors; counted levels get the plinth and the technical floor', () => {
     expect(computeHeights({ height: '20', building: 'house' })).toEqual({ min: 0, wall: 20, roof: 0 });
-    expect(computeHeights({ 'building:levels': '4', building: 'house' }).wall).toBe(14.5);
-    expect(computeHeights({ building: 'house' }).wall).toBe(8.5);
+    expect(computeHeights({ 'building:levels': '4', building: 'house' }).wall).toBe(15);
+    expect(computeHeights({ building: 'house' }).wall).toBe(9);
     expect(computeHeights({ building: 'garage' }).wall).toBe(6);
-    expect(computeHeights({ building: 'apartments' }).wall).toBe(8.5);
+    expect(computeHeights({ building: 'apartments' }).wall).toBe(9);
     expect(computeHeights({ building: 'apartments', 'roof:shape': 'gabled', 'roof:height': '3' }).wall).toBe(7);
     expect(computeHeights({ building: 'apartments', 'sim:booth': 'yes' }).wall).toBe(6);
-    expect(computeHeights({}).wall).toBe(8.5);
+    expect(computeHeights({}).wall).toBe(9);
   });
 
   it('splits roof height off pitched roofs and honors min_height', () => {
@@ -410,7 +444,7 @@ describe('computeHeights', () => {
     expect(h.min).toBe(3);
     expect(h.roof).toBe(4);
     expect(h.wall).toBe(8);
-    expect(computeHeights({ 'building:levels': '3', 'roof:levels': '1', 'roof:shape': 'flat' }).wall).toBe(14.5);
+    expect(computeHeights({ 'building:levels': '3', 'roof:levels': '1', 'roof:shape': 'flat' }).wall).toBe(15);
   });
 
   it('stacks building:part levels without overlaps: each part lifted by the plinth, no technical floor', () => {

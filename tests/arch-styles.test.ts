@@ -72,11 +72,11 @@ describe('architectural styles', () => {
     const plain = build(tags);
     const neo = build({ ...tags, 'building:architecture': 'neo-renaissance' });
     const ys = smallYs(neo);
-    // 5 levels × 3 m over the 1 m plinth, under the 1.5 m technical floor: a 17.5 m wall
+    // 5 levels × 3 m over the 1 m plinth, under the 1.5 m technical floor and 0.5 m parapet
     // the cornice: its top 0.9 m, its cove ending 0.45 of the way up
-    expect(ys.has(17.5)).toBe(true);
-    expect(ys.has(16.6)).toBe(true);
-    expect([...ys].some((y) => Math.abs(y - (16.6 + 0.45 * 0.9)) < 0.011)).toBe(true);
+    expect(ys.has(18)).toBe(true);
+    expect(ys.has(17.1)).toBe(true);
+    expect([...ys].some((y) => Math.abs(y - (17.1 + 0.45 * 0.9)) < 0.011)).toBe(true);
     // belts at every floor line of the 5 floors (the windows from the plinth, 1 m, up)
     const floorH = 3;
     for (let k = 1; k < 5; k++) expect(ys.has(Math.round((1 + k * floorH - BELT.BELOW) * 100) / 100), `belt ${k}`).toBe(true);
@@ -182,7 +182,7 @@ describe('a crowning cornice clear of the top floor\'s windows', () => {
     const tags = { building: 'apartments', 'building:levels': '3', 'building:architecture': 'eclectic' };
     const m = build(tags);
     for (const { winH } of facade(m)) expect(winH).toBeCloseTo(9, 3);
-    expect(buildingHeights({ rings: [rect()], tags }).wall).toBeCloseTo(1 + 9 + 1.5, 6);
+    expect(buildingHeights({ rings: [rect()], tags }).wall).toBeCloseTo(1 + 9 + 1.5 + 0.5, 6);
   });
 });
 
