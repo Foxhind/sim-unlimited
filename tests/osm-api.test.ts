@@ -107,6 +107,20 @@ describe('fetchOsmApiMap', () => {
 
 describe('roads round a near tile', () => {
   const B = { west: 29, south: 36, east: 29.02, north: 36.02 };
+  it('retains railway signal and switch tags from the buffer on existing track nodes', async () => {
+    const track = way(20, [1, 2, 3], { railway: 'rail', electrified: 'contact_line' });
+    const signal = node(2, 29.01, 36.0201, { railway: 'signal', 'railway:signal:direction': 'backward' });
+    const turnout = node(3, 29.01, 36.0202, { railway: 'switch' });
+    let requests = 0;
+    const fetcher = (async () => new Response(JSON.stringify({ elements: ++requests === 1
+      ? [node(1, 29.01, 36.01), node(2, signal.lon, signal.lat), node(3, turnout.lon, turnout.lat), track]
+      : [signal, turnout, track],
+    }))) as typeof fetch;
+    const parsed = parseOverpass(await fetchOsmApiTile(B, 'full', fetcher));
+    expect(parsed.lines[0].tags.electrified).toBe('contact_line');
+    expect(parsed.points.map((p) => p.tags)).toEqual([signal.tags, turnout.tags]);
+  });
+
   it('the OSM API adds the drawn roads of the strips round the tile, bare nodes only', async () => {
     const urls: string[] = [];
     const f = (async (u: string) => {

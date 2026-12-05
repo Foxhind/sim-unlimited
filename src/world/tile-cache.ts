@@ -105,10 +105,12 @@ export interface CachedMesh {
   roadLines?: ArrayBuffer;
   /** OSM tiles: pitch markings (near 1 px lines) */
   pitchLines?: ArrayBuffer;
-  /** OSM tiles, night: lamp heads (near, and far as the street-lit roads' dotted line) */
+  /** OSM tiles: visible lamp points followed by illumination-only points under bridges. */
   lamps?: ArrayBuffer;
   /** OSM tiles: power line conductors (1 px lines, near and far) */
   wires?: ArrayBuffer;
+  /** OSM tiles: overhead railway wires and droppers (1 px lines). */
+  railWires?: ArrayBuffer;
   /** OSM tiles, night: lighthouses' flashes (lighthouse-mesher FLASH_STRIDE) */
   flashes?: ArrayBuffer;
   /** OSM tiles: traffic lights (traffic-signals SIGNAL_STRIDE) */
@@ -117,7 +119,7 @@ export interface CachedMesh {
   signs?: ArrayBuffer;
 }
 
-type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bKinds' | 'gVertices' | 'gRamps' | 'dots' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'flashes' | 'signals' | 'signs';
+type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bKinds' | 'gVertices' | 'gRamps' | 'dots' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs';
 export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
     (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) + (m.railGround?.byteLength ?? 0) +
@@ -127,7 +129,7 @@ export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pi
     (m.roofLights?.byteLength ?? 0) + (m.nightDots?.byteLength ?? 0) + (m.mastLines?.byteLength ?? 0) + (m.poleLines?.byteLength ?? 0) + (m.beacons?.byteLength ?? 0) +
     (m.rVertices?.byteLength ?? 0) + (m.rRamps?.byteLength ?? 0) + (m.rAttrs?.byteLength ?? 0) + (m.roadLines?.byteLength ?? 0) + (m.pitchLines?.byteLength ?? 0) +
     (m.wVertices?.byteLength ?? 0) + (m.wRamps?.byteLength ?? 0) +
-    (m.gVertices?.byteLength ?? 0) + (m.gRamps?.byteLength ?? 0) + (m.wires?.byteLength ?? 0) + (m.flashes?.byteLength ?? 0) + (m.signals?.byteLength ?? 0) + (m.signs?.byteLength ?? 0) +
+    (m.gVertices?.byteLength ?? 0) + (m.gRamps?.byteLength ?? 0) + (m.wires?.byteLength ?? 0) + (m.railWires?.byteLength ?? 0) + (m.flashes?.byteLength ?? 0) + (m.signals?.byteLength ?? 0) + (m.signs?.byteLength ?? 0) +
     (m.lamps?.byteLength ?? 0);
 }
 

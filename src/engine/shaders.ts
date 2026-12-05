@@ -1544,6 +1544,7 @@ out vec2 vWinUV;
 flat out vec3 vWinEdge;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
 flat out float vWood;
+flat out float vSelfLit;
 // buildings with windows: a near-white RGB face shaded in this face's light (glow level kept), for
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
@@ -1562,6 +1563,7 @@ void main() {
   vWinUV = aWinUV;
   vWinEdge = aWinEdge;
   vWood = (aRamp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
+  vSelfLit = (aRamp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
@@ -1590,7 +1592,7 @@ void main() {
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
   shadeColours(aRamp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
-  vColor = min(lit + rimLight(n, wp, fog), 1.0);
+  vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
   // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
   // pixel (WORLD_FS); less through the haze
@@ -1662,6 +1664,7 @@ in vec3 vRay;
 in vec2 vWinUV;
 flat in vec3 vWinEdge;
 flat in float vWood;
+flat in float vSelfLit;
 flat in vec3 vRef;
 flat in float vCloudSun;
 #ifdef CLOUD_GLOW
@@ -1680,7 +1683,7 @@ uniform float uLitShare;
 // how far the windows are on round dusk and dawn (renderer.litFade, palette.ts windowsOn): the
 // all-night buildings and the grow lamps come on with it
 uniform float uLitFade;
-// 1: self-lit (flame, aircraft lights): alpha 0 tells the silhouette rim pass to leave it alone
+// 1: the whole draw is self-lit (such as an exhaust flame).
 uniform float uSelfLit;
 // 1: the silhouette rim pass may light this (renderer.outlined: buildings and aircraft); 0: alpha 0, no rim
 uniform float uOutlined;
@@ -1774,7 +1777,8 @@ void main() {
     }
   }
 #endif
-  float alpha = vDirectSun * uOutlined * (1.0 - uSelfLit);
+  float selfLit = max(uSelfLit, vSelfLit);
+  float alpha = vDirectSun * uOutlined * (1.0 - selfLit);
 #ifndef NO_ROADS
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
@@ -1799,7 +1803,7 @@ void main() {
     if (windowAt(c, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;
   }
 #endif
-  if (uSelfLit > 0.5) c = emitLight(c, uEmit);
+  if (selfLit > 0.5) c = emitLight(c, uEmit);
   // see-through: the blend's source alpha (the target's own alpha is kept, renderer.drawWorld)
   if (uClear > 0.0) alpha = 1.0 - uClear;
   if (uGloss.w > 0.0) {
@@ -1856,6 +1860,7 @@ out vec3 vRay;
 out vec2 vWinUV;
 flat out vec3 vWinEdge;
 flat out float vWood;
+flat out float vSelfLit;
 flat out vec3 vRef;
 flat out float vCloudSun;
 out float vDirectSun;
@@ -1873,6 +1878,7 @@ void main() {
   vWinUV = vec2(0.0);
   vWinEdge = vec3(0.0);
   vWood = 0.0;
+  vSelfLit = 0.0;
   vRef = vec3(0.0);
   float cy = cos(aInstYaw), sy = sin(aInstYaw);
   vec3 lp = vec3(cy * aPos.x - sy * aPos.z, aPos.y, sy * aPos.x + cy * aPos.z) * thin.xyx;
@@ -2470,7 +2476,7 @@ vec3 outline(ivec2 p) {
 }
 vec3 px(ivec2 q) {
   vec4 t = texelFetch(uWorldTex, q, 0);
-  // alpha 0: not a building or an aircraft (renderer.outlined), or a self-lit face (WORLD_FS uSelfLit): no rim on it
+  // Alpha 0 leaves unoutlined geometry and self-lit faces out of the silhouette pass.
   // (the clamp to white keeps what an XDR light source already has above it)
   if (uOutline.x > 0.0 && t.a > 0.0) return max(t.rgb, min(t.rgb + t.a * outline(q), 1.0));
   return t.rgb;

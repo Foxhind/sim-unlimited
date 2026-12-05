@@ -67,7 +67,10 @@ JAVA=/path/to/jdk21/bin/java PLANETILER=/path/to/planetiler.jar tiles/build.sh
 ```
 
 Output goes to `tiles/data/out/` (git-ignored), which `npm run dev` serves at `/tiles`.
-Rebuild archives made before subway and tram support to include those tracks.
+Rebuild older archives with the current profile to include subway and tram tracks, railway
+electrification, and mapped railway signals and switches. With older archives the simulator can
+still place inferred signals at turnouts visible in the track geometry. The Overpass and OSM API
+sources use the infrastructure tags directly.
 Rebuilding also generates `<region>.water.json` with the complete shorelines of eligible lakes, ponds
 and reservoirs. The simulator uses this index to flatten their surface across detail tiles and at z13.
 The same build writes `<region>.footings.json` with IDs and complete outlines for eligible large

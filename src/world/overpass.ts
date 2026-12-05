@@ -12,6 +12,7 @@ import { RAIL_KINDS } from './way-styles';
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
 const RAIL_SELECTOR = `way["railway"~"^(${[...RAIL_KINDS].join('|')})$"]`;
+const RAIL_POINT_SELECTOR = 'node["railway"~"^(signal|switch)$"]';
 /**
  * A near tile also gets the drawn roads this far round it: how a road's ribbon starts or ends
  * (a fork's branches shifted onto the trunk over FORK_TAPER_M, a lane tapering over ROAD_TAPER_M,
@@ -30,6 +31,7 @@ export const REACH_SELECTORS = [
   'way["building"="stadium"]',
   'relation["building"="stadium"]["type"="multipolygon"]',
   RAIL_SELECTOR,
+  RAIL_POINT_SELECTOR,
   'way["waterway"~"^(river|riverbank|canal|stream|brook|ditch|drain)$"]',
   'way["natural"="water"]',
   'relation["natural"="water"]',
@@ -79,6 +81,7 @@ const FULL_FILTER = `
   relation["type"="building"];
   ${ROAD_SELECTOR};
   ${RAIL_SELECTOR};
+  ${RAIL_POINT_SELECTOR};
   way["aeroway"~"runway|taxiway|apron|helipad"]; node["aeroway"="helipad"];
   way["aeroway"="aerodrome"]; relation["aeroway"="aerodrome"];
   way["natural"~"water|wood|scrub|beach|bare_rock"]; relation["natural"="water"];
@@ -235,7 +238,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way')) {
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch')) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);

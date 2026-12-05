@@ -4,6 +4,7 @@
  * below and beside it, built from the deck's centre line.
  */
 import { RAMP } from '../engine/palette';
+import type { OsmLine } from './osm-types';
 
 /** the slab under the deck */
 export const SLAB_THICK_M = 1;
@@ -33,6 +34,8 @@ export const MITRE_LIMIT = 2.5;
 const JOINT_STEP = Math.PI / 8;
 /** the cap over a swept corner, and a structure's own top, lie this far under the deck (its ribbon) */
 const CAP_M = 0.03;
+/** A pole or cantilever owned by this tile can reach past its edge. */
+const SOFFIT_REACH_M = 7;
 /** Leave an opening between the parapets even on narrow mapped stairs. */
 const edgeInset = (half: number, inset: number): number => Math.min(inset, half * 0.4);
 /** an embankment's slope: this far out for a metre down */
@@ -65,6 +68,8 @@ export interface DeckStation {
 
 export interface DeckRun {
   stations: DeckStation[];
+  /** Source way tags, shared with its props. */
+  owner?: OsmLine['tags'];
   /** a bridge: slab, parapets and piers; else an embankment */
   bridge: boolean;
   /**
@@ -96,6 +101,8 @@ export interface DeckRun {
    * tile builds the rest): a deck beside it is decked over to it a little past there too
    */
   cut?: [boolean, boolean];
+  /** Metres of the cut stretches continuing outside the tile, for clearance checks. */
+  overhang?: [number, number];
   /**
    * a deck level across (a way with a height of its own, a straight bridge: osm-mesher levelDeck):
    * its ribbon is at the centre line's height edge to edge, and so are the slab and the parapets
@@ -175,7 +182,7 @@ export function deckJoint(node: [number, number], legs: ReadonlyArray<JointLeg>,
 }
 
 /** pos + normal (6 floats a vertex) and a face colour a vertex, like every world mesh */
-export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Uint32Array } {
+export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, owner?: OsmLine['tags']) => void): { vertices: Float32Array; ramps: Uint32Array } {
   const verts: number[] = [];
   const ramps: number[] = [];
   /** a flat-shaded triangle; its normal turned towards `out` */
@@ -222,6 +229,14 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
 
     if (run.bridge) {
       const c = RAMP.CONCRETE;
+      const soffit = (a: V3, b: V3, c0: V3, d?: V3) => {
+        tri(a, b, c0, [0, -1, 0], c);
+        onSoffit?.(a, b, c0, run.owner);
+        if (d) {
+          tri(a, c0, d, [0, -1, 0], c);
+          onSoffit?.(a, c0, d, run.owner);
+        }
+      };
       /** the bottom of the deck's side at station s: its slab's, or a wall's foot in the ground */
       const under = (s: DeckStation, side: 1 | -1): number => (run.solid ? footAt(s, side) : edgeY(s, side) - SLAB_THICK_M);
       for (let i = 0; i + 1 < st.length; i++) {
@@ -259,10 +274,10 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
             const top = ring.map(([p, y]): V3 => [p[0], y - CAP_M, p[2]]), bottom = ring.map(([p, y]): V3 => [p[0], y - SLAB_THICK_M, p[2]]);
             if (top.length === 4) {
               quad(top[0], top[1], top[2], top[3], [0, 1, 0], c);
-              quad(bottom[0], bottom[1], bottom[2], bottom[3], [0, -1, 0], c);
+              soffit(bottom[0], bottom[1], bottom[2], bottom[3]);
             } else {
               tri(top[0], top[1], top[2], [0, 1, 0], c);
-              tri(bottom[0], bottom[1], bottom[2], [0, -1, 0], c);
+              soffit(bottom[0], bottom[1], bottom[2]);
             }
           }
           // the pieces alike in spans
@@ -282,7 +297,7 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
           }
         }
         // the slab's underside
-        if (!run.solid) quad(edge(a, 1, under(a, 1)), edge(b, 1, under(b, 1)), edge(b, -1, under(b, -1)), edge(a, -1, under(a, -1)), [0, -1, 0], c);
+        if (!run.solid) soffit(edge(a, 1, under(a, 1)), edge(b, 1, under(b, 1)), edge(b, -1, under(b, -1)), edge(a, -1, under(a, -1)));
         // its own top, just under the ribbon
         if (run.cap) quad(edge(a, 1, edgeY(a, 1) - CAP_M), edge(b, 1, edgeY(b, 1) - CAP_M), edge(b, -1, edgeY(b, -1) - CAP_M), edge(a, -1, edgeY(a, -1) - CAP_M), [0, 1, 0], c);
       }
@@ -299,8 +314,19 @@ export function buildDecks(runs: DeckRun[]): { vertices: Float32Array; ramps: Ui
             const foot = Math.min(footAt(s, 1), footAt(s, -1));
             quad(edge(s, 1, foot), node(foot), node(s.y - CAP_M), edge(s, 1, l[1] - CAP_M), out, c);
             quad(node(foot), edge(s, -1, foot), edge(s, -1, r[1] - CAP_M), node(s.y - CAP_M), out, c);
-          } else tri(edge(s, 1, under(s, 1)), node(s.y - SLAB_THICK_M), edge(s, -1, under(s, -1)), [0, -1, 0], c);
+          } else soffit(edge(s, 1, under(s, 1)), node(s.y - SLAB_THICK_M), edge(s, -1, under(s, -1)));
           continue;
+        }
+        const overhang = run.overhang?.[k] ?? 0;
+        if (onSoffit && !run.solid && overhang > 0) {
+          const reach = Math.min(SOFFIT_REACH_M, overhang) / Math.max(1e-6, Math.hypot(s.x - o.x, s.z - o.z));
+          const past = (a: V3, b: V3): V3 => [
+            a[0] + (a[0] - b[0]) * reach, a[1] + (a[1] - b[1]) * reach, a[2] + (a[2] - b[2]) * reach,
+          ];
+          const a = edge(s, 1, under(s, 1)), b = edge(s, -1, under(s, -1));
+          const c0 = past(a, edge(o, 1, under(o, 1))), d = past(b, edge(o, -1, under(o, -1)));
+          onSoffit(a, b, d, run.owner);
+          onSoffit(a, d, c0, run.owner);
         }
         // a cut end: the slab's (a wall's) face
         quad(l, r, edge(s, -1, under(s, -1)), edge(s, 1, under(s, 1)), out, c);

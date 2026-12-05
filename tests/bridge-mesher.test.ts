@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RAMP } from '../src/engine/palette';
 import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SHARED_DECK, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
+import { DeckClearance } from '../src/world/deck-clearance';
 
 const GROUND = 100;
 const EARTH = 12345;
@@ -20,6 +21,19 @@ function points(m: { vertices: Float32Array; ramps: Uint32Array }) {
 const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
 
 describe('bridge bodies and embankments', () => {
+  it('tests poles and arms against solid slabs, including the filled gap and a cut end', () => {
+    const index = new DeckClearance();
+    const a = { ...run(106, true), layer: 1, overhang: [3, 0] as [number, number] };
+    const b = { ...run(106, true), layer: 1, stations: a.stations.map((s) => ({ ...s, z: s.z + 13 })) };
+    buildDecks([a, b], (p, q, r, owner) => index.add(p, q, r, owner));
+    expect(index.blocks([20, 100, 6.5], [20, 108, 6.5], 0.1, 100, {})).toBe(true);
+    expect(index.blocks([20, 100, 6.5], [20, 104, 6.5], 0.1, 100, {})).toBe(false);
+    expect(index.blocks([20, 106, 5], [20, 113, 5], 0.1, 106, {})).toBe(false);
+    expect(index.blocks([20, 105.4, -7], [20, 105.9, -4], 0.1, 100, {})).toBe(true);
+    expect(index.blocks([-2, 100, 3], [-2, 108, 3], 0.1, 100, {})).toBe(true);
+    expect(index.blocks([-5, 100, 3], [-5, 108, 3], 0.1, 100, {})).toBe(false);
+  });
+
   it('a bridge run has slab sides, a parapet and piers', () => {
     const m = buildDecks([run(106, true)]);
     const p = points(m);

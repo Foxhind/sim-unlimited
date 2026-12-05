@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RAMP, withGlow } from '../src/engine/palette';
+import { colour, RAMP, withGlow } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import type { LonLat, OsmLine, OsmTileData } from '../src/world/osm-types';
@@ -7,6 +7,8 @@ import { LEVEL_M, LIFT_GRADE } from '../src/world/road-levels';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin } from '../src/world/surface-tin';
+import { TREE_STRIDE, lampHead } from '../src/world/props-mesher';
+import { streetLightMap } from '../src/world/street-light';
 import { GRID as COVER_GRID, osmMeshOf, road, seeded, TILE as COVER_TILE } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
@@ -188,6 +190,33 @@ describe('lifted roads in the mesh', () => {
       hi = Math.max(hi, lamps[i + 1]);
     }
     expect(hi - lo).toBeGreaterThan(5);
+  });
+
+  it('hides a street lamp that intersects a slab and still lights the road', () => {
+    const street: OsmLine = { ...under, tags: { ...under.tags, lit: 'yes' }, points: [at(0, -17.5), at(0, 100)] };
+    const open = meshOf([street]), covered = meshOf([street, bridge({ highway: 'tertiary' })]);
+    expect(covered.lampPosts.length).toBe(open.lampPosts.length - TREE_STRIDE);
+    expect(covered.lamps.length).toBe(open.lamps.length);
+    const [x, y, z, , , , , yaw] = covered.lampPosts;
+    const head = lampHead(x, y, z, yaw);
+    expect(covered.lamps[0]).toBeCloseTo(head.x);
+    expect(covered.lamps[1]).toBeCloseTo(head.y);
+    expect(covered.lamps[2]).toBeCloseTo(head.z);
+    const lightMap = (lamps: Float32Array) => streetLightMap(0, 0, [{ lamps, offset: [0, 0, 0] }]);
+    const expected = lightMap(open.lamps);
+    expect(lightMap(covered.lamps).every((v, i) => v === expected[i])).toBe(true);
+  });
+
+  it('skips catenary supports through a slab while retaining the wires and clear supports', () => {
+    const track: OsmLine = { tags: { railway: 'rail', electrified: 'contact_line' }, points: [at(0, 0), at(0, 120)] };
+    const infrastructure = (lines: OsmLine[]) => meshOf(lines).railInfrastructure!;
+    const open = infrastructure([track]), covered = infrastructure([track, bridge()]);
+    const concrete = colour(159, 158, 149);
+    const mastsUnderCrossing = (m: typeof open) => m.ramps.filter((r, i) => r === concrete && Math.abs(m.vertices[i * 6 + 2]) < 3);
+    expect(mastsUnderCrossing(open)).toHaveLength(24);
+    expect(mastsUnderCrossing(covered)).toHaveLength(0);
+    expect(covered.ramps).toContain(concrete);
+    expect(covered.wires).toEqual(open.wires);
   });
 
   it('far road lines rise with the deck', () => {

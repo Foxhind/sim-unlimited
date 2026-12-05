@@ -44,9 +44,11 @@ export const STRUCTURE = {
   CRANE: 18,
   /** dry and floating docks (dock-mesher) */
   DOCK: 19,
+  /** railway catenary and signals (rail-infrastructure.ts) */
+  RAIL_INFRASTRUCTURE: 20,
 } as const;
 export type StructureKind = (typeof STRUCTURE)[keyof typeof STRUCTURE];
-export const STRUCTURE_KINDS = 20;
+export const STRUCTURE_KINDS = 21;
 /** every kind shown */
 export const ALL_STRUCTURES = (1 << STRUCTURE_KINDS) - 1;
 
@@ -71,6 +73,7 @@ export const STRUCTURE_LABELS: Record<StructureKind, string> = {
   [STRUCTURE.DAM]: 'плотины и водосливы',
   [STRUCTURE.CRANE]: 'краны (crane)',
   [STRUCTURE.DOCK]: 'сухие и плавучие доки',
+  [STRUCTURE.RAIL_INFRASTRUCTURE]: 'железнодорожная контактная сеть и светофоры',
 };
 
 const TOWERS = new Set(['tower', 'water_tower', 'cooling_tower', 'transformer_tower']);

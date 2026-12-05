@@ -255,6 +255,11 @@ function placeLamp(p: V3, x: number, y: number, z: number, yaw: number): { x: nu
 export function lampHead(x: number, y: number, z: number, yaw: number): { x: number; y: number; z: number } {
   return placeLamp(LAMP_LENS_CENTRE, x, y, z, yaw);
 }
+/** The outer end of the lamp arm, on its axis. */
+export function lampArmTip(x: number, y: number, z: number, yaw: number): V3 {
+  const p = placeLamp(lampArm(LAMP_SHAPE.ARM, 0, 0), x, y, z, yaw);
+  return [p.x, p.y, p.z];
+}
 /** the four corners of that lamp's lens, in order round it */
 export function lampLens(x: number, y: number, z: number, yaw: number): { x: number; y: number; z: number }[] {
   return LAMP_LENS.map((p) => placeLamp(p, x, y, z, yaw));

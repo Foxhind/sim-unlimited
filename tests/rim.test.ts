@@ -68,8 +68,10 @@ describe('rim light', () => {
     expect(WORLD_POST_FS).toContain('exp2(d * LOG_FAR) - 1.0');
   });
 
-  it('leaves self-lit faces (exhaust flame, aircraft lights) and all but buildings and aircraft without the silhouette rim', () => {
-    expect(WORLD_FS).toContain('float alpha = vDirectSun * uOutlined * (1.0 - uSelfLit);');
+  it('keeps self-lit faces out of the silhouette rim, including lights in mixed meshes', () => {
+    expect(WORLD_FS).toContain('float selfLit = max(uSelfLit, vSelfLit);');
+    expect(WORLD_FS).toContain('float alpha = vDirectSun * uOutlined * (1.0 - selfLit);');
+    expect(WORLD_FS).toContain('if (selfLit > 0.5) c = emitLight(c, uEmit);');
     expect(WORLD_FS).toContain('if (windowAt(c, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;');
     expect(WORLD_FS).toContain('oColor = vec4(c, alpha);');
     expect(WORLD_POST_FS).toContain('if (uOutline.x > 0.0 && t.a > 0.0) return max(t.rgb, min(t.rgb + t.a * outline(q), 1.0));');

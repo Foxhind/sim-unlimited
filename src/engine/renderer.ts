@@ -1030,7 +1030,8 @@ export class Renderer {
     gl.uniform1i(u.uTwoSided, this.selfLit ? 0 : 1);
     gl.uniform1f(u.uSelfLit, this.selfLit ? 1 : 0);
     gl.uniform1f(u.uOutlined, this.outlined ? 1 : 0);
-    gl.uniform1f(u.uEmit, this.selfLit ? this.selfLitGain : 1);
+    // Mixed world meshes carry their signal lenses as self-lit faces.
+    gl.uniform1f(u.uEmit, this.selfLit ? this.selfLitGain : this.emission('trafficLights'));
     const blend = this.additive || this.opacity < 1 || blendCoverage;
     gl.uniform1f(u.uClear, this.additive ? 0 : 1 - this.opacity);
     if (this.gloss > 0) {
@@ -1381,7 +1382,7 @@ export const HDR_EMISSION = {
   sun: 128,
   /** window, street, beacon and runway lights (drawLights points and lines in the fixed LIGHT colours; lit windows on the walls) */
   cityLights: CITY_LIGHTS_EMIT,
-  /** the traffic lights' lit lenses (osm-manager lightSignals): saturated colours, as the navigation lights */
+  /** Lit lenses of road and railway signals. */
   trafficLights: 64,
   /** the sun's glints off a turning propeller */
   glint: 64,

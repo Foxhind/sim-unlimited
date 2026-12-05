@@ -52,7 +52,11 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 131: rebuild cached meshes with separate sleeper ribbons for each track at turnouts.
 // 133: merge overlapping tunnel portals and keep bridge rails on the ballast mesh.
 // 134: reserve the technical storey below exposed flat roofs, including mapped building parts.
-export const OSM_MESH_SCHEMA = 134;
+// 135: overhead railway wires, their supports and railway signals.
+// 136: bridge-mounted railway supports at the joints with their approaches.
+// 137: shorter trackside railway signals.
+// 138: keep street lamps and catenary supports clear of overhead slabs.
+export const OSM_MESH_SCHEMA = 138;
 
 export interface OsmRequest {
   type: 'osm';
@@ -125,10 +129,11 @@ export interface OsmMeshResponse {
   roadLines: ArrayBuffer;
   /** pitch markings: near 1 px GL lines (x, y, z, palette index) */
   pitchLines: ArrayBuffer;
-  /** night: lamp heads (x, y, z, palette index); far, the street-lit roads' dotted line */
+  /** Night light points, with the illumination-only points under bridges at the end. */
   lamps: ArrayBuffer;
   /** power line conductors: 1 px GL lines (x, y, z, palette index), near and far (power-mesher.ts) */
   wires: ArrayBuffer;
+  railWires: ArrayBuffer;
   /** lighthouses' and sea lights' flashes (lighthouse-mesher FLASH_STRIDE) */
   flashes: ArrayBuffer;
   /** traffic lights, their lenses lit each frame (traffic-signals SIGNAL_STRIDE) */
@@ -222,7 +227,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     ctx.postMessage(res, [
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
-      res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.flashes, res.signals, res.signs,
+      res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
     ]);
   };
   const empty = () => new ArrayBuffer(0);
@@ -258,7 +263,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         rVertices: cached.rVertices ?? empty(), rRamps: cached.rRamps ?? empty(), rAttrs: cached.rAttrs ?? empty(), roadLines: cached.roadLines ?? empty(), pitchLines: cached.pitchLines ?? empty(),
         railGround: cached.railGround ?? empty(),
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
-        lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
+        lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), railWires: cached.railWires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
         ...(detail === 'full' ? await cachedTerrainFlags(tile) : { runways: 0, coast: false }),
         roads: false,
       });
@@ -373,11 +378,17 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     applyGlowByRuns(houses.ramps, houses.footprints, tile, locate, levels);
     applyGlow(solid.vertices, solid.ramps, tile, locate, levels);
     applyGlow(masts.vertices, masts.ramps, tile, locate, levels);
+    const railway = mesh.railInfrastructure;
+    if (railway) applyGlow(railway.vertices, railway.ramps, tile, locate, levels);
+    const small = railway?.ramps.length ? {
+      vertices: concatF32(masts.vertices, railway.vertices),
+      ramps: concatU32(masts.ramps, railway.ramps),
+    } : masts;
     const bmesh = {
-      vertices: concatF32(insertAt(houses.vertices, solid.vertices, core * 6), masts.vertices),
-      ramps: concatU32(insertAt(houses.ramps, solid.ramps, core), masts.ramps),
-      // masts and bridges have no windows
-      windows: concatF32(insertAt(houses.windows, new Float32Array(decks * WINDOW_ATTR_FLOATS), core * WINDOW_ATTR_FLOATS), new Float32Array(masts.ramps.length * WINDOW_ATTR_FLOATS)),
+      vertices: concatF32(insertAt(houses.vertices, solid.vertices, core * 6), small.vertices),
+      ramps: concatU32(insertAt(houses.ramps, solid.ramps, core), small.ramps),
+      // The added structures have no windows.
+      windows: concatF32(insertAt(houses.windows, new Float32Array(decks * WINDOW_ATTR_FLOATS), core * WINDOW_ATTR_FLOATS), new Float32Array(small.ramps.length * WINDOW_ATTR_FLOATS)),
     };
     // the same order: the houses' core, the solids, the houses' small parts, the masts
     const kinds = new KindRuns();
@@ -397,6 +408,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       if (end > core) kinds.mark(Math.max(first, core) + decks, houses.kinds[i + 1]);
     }
     kinds.mark(houses.vertexCount + decks, STRUCTURE.MAST);
+    if (railway?.ramps.length) kinds.mark(houses.vertexCount + decks + masts.ramps.length, STRUCTURE.RAIL_INFRASTRUCTURE);
     const dotData = buildingDots(own, tile, drape);
     // the far window dots: beyond the buildings' radius a tile's buildings are dots by night as by day (OsmManager.draw)
     const night = buildingNightLights(own, tile, drape);
@@ -445,6 +457,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       pitchLines: mesh.pitchLines.slice().buffer,
       lamps: mesh.lamps.slice().buffer,
       wires: [power.wires, lifts.ropes, walls.lines].reduce(concatF32).slice().buffer,
+      railWires: railway ? railway.wires.buffer as ArrayBuffer : empty(),
       flashes: lighthouses.flashes.slice().buffer,
       signals: mesh.signals.slice().buffer,
       signs: mesh.signs.slice().buffer,

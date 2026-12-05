@@ -103,7 +103,7 @@ interface OsmChunk {
   pitchLines?: PropSet;
   /** night: lamp heads near, and far the street-lit roads' dotted line */
   lamps?: PropSet;
-  /** the same points kept for the street light map (street-light.ts): x, y, z, value a lamp, tile frame */
+  /** All street lighting points, including covered lamps (street-light.ts). */
   lampData?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
@@ -132,6 +132,7 @@ interface OsmChunk {
   propLines?: PropSet;
   /** power line conductors: 1 px GL lines within detail.wireRadiusM (detail.ts) */
   wires?: PropSet;
+  railWires?: PropSet;
   /** night: the lighthouses' lights (lighthouse-mesher FLASH_STRIDE), and the points of those lit now, written each frame */
   flashData?: Float32Array;
   flashes?: PropSet;
@@ -194,6 +195,7 @@ interface MeshPayload {
   mastLines: ArrayBuffer;
   poleLines: ArrayBuffer;
   wires: ArrayBuffer;
+  railWires: ArrayBuffer;
   flashes: ArrayBuffer;
   signals: ArrayBuffer;
   signs: ArrayBuffer;
@@ -355,7 +357,7 @@ export class OsmManager {
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
             trees: buf(msg.trees), lights: buf(msg.lights),
             roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
-            beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
+            beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
             rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
             railGround: buf(msg.railGround),
             wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
@@ -383,7 +385,7 @@ export class OsmManager {
     for (const c of this.renderList) {
       draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.dots ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
         (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
-        (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
+        (c.railWires ? 1 : 0) + (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
     }
     return { chunks: this.chunks.size, pending, drawCalls: draws, errors };
   }
@@ -710,6 +712,7 @@ export class OsmManager {
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex);
+    let lampCount = 0;
     // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
     {
       let [lo, hi] = data.bVertices.byteLength > 0 ? heightRange(data.bVertices) : [Infinity, -Infinity];
@@ -717,6 +720,7 @@ export class OsmManager {
         lo = Math.min(lo, inst[i + 1]);
         hi = Math.max(hi, inst[i + 1] + Math.max(inst[i + 3] * 1.4, PROP_TOP_M));
         const type = inst[i + 5], scale = inst[i + 3];
+        if (type === INSTANCE.LAMP) lampCount++;
         const prop = PROP_BOUNDS[Math.min(PROP_BOUNDS.length - 1, Math.max(0, type | 0))];
         const width = Math.max(0, Math.min(inst[i + 8], type < TREE_TYPES ? 1 / Math.sqrt(TREE_THIN.KEEP) : 1));
         bounds.include(inst[i], inst[i + 1], inst[i + 2], prop.radius * scale * width, prop.below * scale, prop.above * scale);
@@ -738,6 +742,7 @@ export class OsmManager {
     chunk.poleLines = this.points(chunk, data.poleLines);
     chunk.propLines = this.points(chunk, propLines(inst));
     chunk.wires = this.points(chunk, data.wires);
+    chunk.railWires = this.points(chunk, data.railWires);
     if (data.flashes.byteLength > 0) {
       chunk.flashData = new Float32Array(data.flashes);
       // room for every light at once; litFlashes writes the lit ones each frame
@@ -775,10 +780,12 @@ export class OsmManager {
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
-    chunk.lamps = this.points(chunk, data.lamps);
-    chunk.lampData = data.lamps.byteLength > 0 ? new Float32Array(data.lamps.slice(0)) : undefined;
-    if (data.lamps.byteLength > 0) {
-      const lenses = lampLenses(inst, new Float32Array(data.lamps));
+    // Only the points with physical fixtures get drawn. The full list lights the streets.
+    const visibleLampBytes = lampCount * 16;
+    chunk.lamps = this.points(chunk, visibleLampBytes < data.lamps.byteLength ? data.lamps.slice(0, visibleLampBytes) : data.lamps);
+    chunk.lampData = data.lamps.byteLength > 0 ? new Float32Array(data.lamps) : undefined;
+    if (chunk.lamps && chunk.lampData) {
+      const lenses = lampLenses(inst, chunk.lampData);
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
     }
     if (data.trees.byteLength > 0) {
@@ -844,6 +851,7 @@ export class OsmManager {
     chunk.bKinds = chunk.bParts = undefined;
     chunk.dots = chunk.trees = chunk.lights = undefined;
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
+    chunk.railWires = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
     chunk.signData = chunk.signs = chunk.signCam = undefined;
     chunk.rmesh = chunk.wmesh = chunk.railGround = chunk.sleepers = chunk.rails = undefined;
@@ -863,7 +871,8 @@ export class OsmManager {
     const mesh = near ? c.bmesh : c.bcore;
     if (!mesh) return [];
     // simple props (detail.ts): the masts and the power supports are drawn as lines instead
-    const mask = detail.simpleProps ? this.structures & ~((1 << STRUCTURE.MAST) | (1 << STRUCTURE.POWER)) : this.structures;
+    let mask = detail.simpleProps ? this.structures & ~((1 << STRUCTURE.MAST) | (1 << STRUCTURE.POWER)) : this.structures;
+    if (!this.layers.roads) mask &= ~(1 << STRUCTURE.RAIL_INFRASTRUCTURE);
     if (mask === ALL_STRUCTURES) return [mesh];
     if (c.bParts?.mask !== mask) {
       const cut = (m: Mesh | undefined): Mesh[] =>
@@ -927,14 +936,7 @@ export class OsmManager {
       // the traffic lights' lit lenses over their dark ones in the drape, as the drape draws them
       if (c.mesh && c.lenses) {
         this.lightSignals(c);
-        if (c.lenses.mesh.vertexCount > 0) {
-          // light sources: above white on XDR (renderer HDR_EMISSION.trafficLights)
-          renderer.selfLit = true;
-          renderer.selfLitGain = renderer.emission('trafficLights');
-          renderer.drawWorld(c.lenses.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
-          renderer.selfLit = false;
-          renderer.selfLitGain = 1;
-        }
+        if (c.lenses.mesh.vertexCount > 0) renderer.drawWorld(c.lenses.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
       }
       renderer.speckle = false;
     }
@@ -961,7 +963,8 @@ export class OsmManager {
         }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them
         if (c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', false, PITCH_LINE_PULL);
-        const houses = this.houseParts(c, slant - c.radius * 0.71 < detail.buildingDetailM);
+        const near = slant - c.radius * 0.71 < detail.buildingDetailM;
+        const houses = this.houseParts(c, near);
         if (houses.length) {
           // windows on the facades: glass by day, about a third of them lit at night (no window points near)
           renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
@@ -973,6 +976,9 @@ export class OsmManager {
           renderer.outlined = false;
           renderer.rimWeight = 0;
           renderer.windows = 'off';
+        }
+        if (c.railWires && near && L.roads && this.shows(STRUCTURE.RAIL_INFRASTRUCTURE)) {
+          renderer.drawLights(c.railWires.vao, c.railWires.count, c.offset, view, proj, camPos, 1, true, 'lines');
         }
         if (c.lamps && lights) {
           // the lenses under the lamp heads; their points only where a lens is smaller (POINTS_VS)

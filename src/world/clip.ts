@@ -8,6 +8,23 @@
 import { tileBounds, type Tile, type TileBounds } from './geodesy';
 import type { LonLat, OsmTileData } from './osm-types';
 
+/** The parameter interval of a segment inside the box (Liang–Barsky). */
+export function clipSegment(a: LonLat, c: LonLat, b: TileBounds): [number, number] | undefined {
+  const [x, y] = a;
+  const dx = c[0] - x, dy = c[1] - y;
+  let t0 = 0, t1 = 1;
+  for (const [p, q] of [[-dx, x - b.west], [dx, b.east - x], [-dy, y - b.south], [dy, b.north - y]]) {
+    if (p === 0) {
+      if (q < 0) return;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) t0 = Math.max(t0, r);
+    else t1 = Math.min(t1, r);
+  }
+  if (t0 <= t1) return [t0, t1];
+}
+
 /** pieces of a polyline inside the box (Liang–Barsky per segment); touching runs are joined */
 export function clipPolyline(points: LonLat[], b: TileBounds): LonLat[][] {
   const out: LonLat[][] = [];
@@ -17,26 +34,17 @@ export function clipPolyline(points: LonLat[], b: TileBounds): LonLat[][] {
     run = [];
   };
   for (let i = 0; i + 1 < points.length; i++) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[i + 1];
-    const dx = x1 - x0, dy = y1 - y0;
-    let t0 = 0, t1 = 1;
-    let inside = true;
-    for (const [p, q] of [[-dx, x0 - b.west], [dx, b.east - x0], [-dy, y0 - b.south], [dy, b.north - y0]]) {
-      if (p === 0) {
-        if (q < 0) inside = false;
-        continue;
-      }
-      const r = q / p;
-      if (p < 0) t0 = Math.max(t0, r);
-      else t1 = Math.min(t1, r);
-    }
-    if (!inside || t0 > t1) {
+    const start = points[i], end = points[i + 1];
+    const cut = clipSegment(start, end, b);
+    if (!cut) {
       flush();
       continue;
     }
-    const a: LonLat = t0 === 0 ? points[i] : [x0 + dx * t0, y0 + dy * t0];
-    const c: LonLat = t1 === 1 ? points[i + 1] : [x0 + dx * t1, y0 + dy * t1];
+    const [t0, t1] = cut;
+    const [x0, y0] = start;
+    const dx = end[0] - x0, dy = end[1] - y0;
+    const a: LonLat = t0 === 0 ? start : [x0 + dx * t0, y0 + dy * t0];
+    const c: LonLat = t1 === 1 ? end : [x0 + dx * t1, y0 + dy * t1];
     if (t0 > 0) flush(); // entered from outside
     if (!run.length) run.push(a);
     run.push(c);

@@ -5,7 +5,7 @@ import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import { buildBuildingMesh, hangarTargets } from './building-mesher';
 import { clipTileData } from './clip';
-import { INSTANCE, LAMP_SHAPE, lampHead, pushInstance } from './props-mesher';
+import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './props-mesher';
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
 import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
@@ -19,6 +19,8 @@ import { isSeaFace } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
+import { buildRailInfrastructure, type RailInfrastructure } from './rail-infrastructure';
+import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
@@ -172,13 +174,16 @@ export interface OsmMeshData extends TerrainMeshData {
    * embankments of their approaches; solid like the buildings, and drawn with them
    */
   bridges: TerrainMeshData;
+  /** Catenary and railway signals on the same height profile as their tracks. */
+  railInfrastructure?: RailInfrastructure;
   /** far stand-in for the roads: GL line vertex pairs (x, y, z, palette index) on the terrain */
   roadLines: Float32Array;
   /** pitch markings, drawn near: 1 px GL line vertex pairs (x, y, z, palette index) on the terrain */
   pitchLines: Float32Array;
-  /** night: lamp lenses' centres under the lamp heads (x, y, z, palette.ts streetLampValue), one per
-   *  INSTANCE.LAMP of lampPosts in the same order; far, the same points stand in for the street-lit
-   *  roads as a dotted line */
+  /**
+   * Night: lamp light points (x, y, z, palette.ts streetLampValue). The visible ones come first,
+   * in INSTANCE.LAMP order. The tail lights the street under bridges without drawing fixtures.
+   */
   lamps: Float32Array;
   /**
    * per vertex of the drape, the roads and the water: its depth level (WORLD_VS aDepthLevel, 0 for
@@ -337,7 +342,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const roadLines: number[] = [];
   const pitchLines: number[] = [];
   const lamps: number[] = [];
+  const coveredLamps: number[] = [];
   const lampPosts: number[] = [];
+  const deckClearance = new DeckClearance();
   const signals: number[] = [];
   const signs: number[] = [];
   const { verts, ramps } = main;
@@ -686,9 +693,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0) + (lift ? lift({ x: ax + dx * t, z: az + dz * t }) : 0);
         // the post, its arm turned back over the road
         const yaw = Math.atan2(-nz, -nx);
-        pushInstance(lampPosts, fx, y0, fz, 1, LAMP_RAMP, INSTANCE.LAMP, yaw);
         const h = lampHead(fx, y0, fz, yaw);
-        lamps.push(h.x, h.y, h.z, value);
+        const covered = deckClearance.blocks([fx, y0, fz], [fx, y0 + LAMP_SHAPE.HEIGHT, fz], LAMP_SHAPE.POLE_HALF * Math.SQRT2, y0, tags) ||
+          deckClearance.blocks([fx, y0 + LAMP_SHAPE.HEIGHT - LAMP_SHAPE.POLE_HALF, fz],
+            lampArmTip(fx, y0, fz, yaw), Math.hypot(LAMP_SHAPE.HEAD_HALF, LAMP_SHAPE.POLE_HALF + LAMP_SHAPE.HEAD_DROP), y0, tags);
+        if (covered) coveredLamps.push(h.x, h.y, h.z, value);
+        else {
+          pushInstance(lampPosts, fx, y0, fz, 1, LAMP_RAMP, INSTANCE.LAMP, yaw);
+          lamps.push(h.x, h.y, h.z, value);
+        }
         if (!fixedSide) side = -side;
         next += LAMP_SPACING_M;
       }
@@ -2076,9 +2089,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         return Math.hypot(x - o.a[0] - dx * t, z - o.a[1] - dz * t) < o.reach;
       });
       let cur: Raw[] = [];
-      /** whether the run under way starts where the tile's edge cuts the way */
-      let cutFrom = false;
-      const flush = (cutTo = false): void => {
+      let overhangFrom = 0;
+      const flush = (overhangTo = 0): void => {
         if (cur.length >= 2) {
           const raw = cur;
           const stations = raw.map((p, i): DeckStation => {
@@ -2096,7 +2108,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           });
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);
           runs.push({
-            stations, bridge, blocked, level: levelDeck(w.line), groundAt, layer: roadLayer(w.line.tags), group, cut: [cutFrom, cutTo],
+            stations, bridge, blocked, owner: w.line.tags, level: levelDeck(w.line), groundAt, layer: roadLayer(w.line.tags), group,
+            cut: [overhangFrom > 0, overhangTo > 0], overhang: [overhangFrom, overhangTo],
             earth: groundColourAt(ll.lon, ll.lat),
             // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.
             ...(path ? { solid: !isBridge(w.line.tags) && roadLayer(w.line.tags) <= 0, cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
@@ -2124,16 +2137,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           edges: !path ? undefined : t === 0 ? edgesAt(w, i, i + 1) : t === 1 ? edgesAt(w, i + 1, i) : undefined,
         });
         const from = at(t0);
+        const length = Math.hypot(b.e[0] - a.e[0], b.e[1] - a.e[1]);
         // more than two stretches meet at this vertex: each a run of its own, ended at the node
         if (t0 > 0 || (from.edges?.legs ?? 0) > 2) flush();
-        if (!cur.length) { cur.push(from); cutFrom = t0 > 0; }
+        if (!cur.length) { cur.push(from); overhangFrom = t0 * length; }
         const to = at(t1);
         cur.push(to);
-        if (t1 < 1 || (to.edges?.legs ?? 0) > 2) flush(t1 < 1);
+        if (t1 < 1 || (to.edges?.legs ?? 0) > 2) flush((1 - t1) * length);
       }
       flush();
     }
-    return buildDecks(runs);
+    return buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
   };
 
   const railGroundHidden: LeftOut = (si, _lifts, f) => {
@@ -2230,14 +2244,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   };
   placeSigns();
   for (const area of data.areas) buildArea(area);
+  if (!tin) for (const line of data.lines) buildLine(line);
   if (tin) for (const area of opts.data.areas) if (area.tags.leisure === 'pitch') buildPitch(area);
-  for (const line of data.lines) buildLine(line);
   if (tin) for (const line of opts.data.lines) buildRibbon(line);
   buildLooseShapes();
   flushLoose();
   for (const p of data.points) buildPoint(p);
   buildPortals();
   const bridges = buildBridges();
+  if (tin) for (const line of data.lines) buildLine(line);
+  const railInfrastructure = opts.detail === 'full'
+    ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, (line, [lon, lat], d) => {
+      const lift = levels?.liftAt(line, d) ?? 0;
+      const bias = cover ? (lift >= JUNCTION_LIFT_M ? DECK_OVER_PATH_M : 0) : tin && !line.tags.highway ? RAIL_BIAS : LINE_BIAS;
+      return groundY(lon, lat, bias) + lift;
+    }, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks)
+    : undefined;
 
   if (opts.buildings !== false && data.buildings.length) {
     // the roads a garage's doors face: road-net isCarriageway (that module imports this one)
@@ -2267,9 +2289,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     roadAttrs: new Float32Array(roads.attrs!),
     water: { vertices: new Float32Array(water.verts), ramps: new Uint32Array(water.ramps), vertexCount: water.ramps.length },
     bridges: { ...bridges, vertexCount: bridges.ramps.length },
+    railInfrastructure,
     roadLines: new Float32Array(roadLines),
     pitchLines: new Float32Array(pitchLines),
-    lamps: new Float32Array(lamps),
+    lamps: new Float32Array(lamps.concat(coveredLamps)),
     lampPosts: new Float32Array(lampPosts),
     signals: new Float32Array(signals),
     signs: new Float32Array(signs),

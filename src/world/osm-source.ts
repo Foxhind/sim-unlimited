@@ -14,7 +14,8 @@ import { STANDING_WATER_TAG, type BuildingFootprint, type OsmArea, type OsmDetai
 // 43: whole foundation outlines for eligible large buildings.
 // 44: restore foundation attributes from the vector tile.
 // 45: limit outline loading to the relevant spatial shards.
-export const OSM_SCHEMA_VERSION = 45;
+// 46: railway electrification, signals and switches.
+export const OSM_SCHEMA_VERSION = 46;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
