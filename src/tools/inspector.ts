@@ -14,6 +14,7 @@ import { buildTerrainMesh, type TerrainMeshData } from '../world/terrain-mesher'
 import { OsmSource, osmRawKey } from '../world/osm-source';
 import { getOsmRaw } from '../world/tile-cache';
 import type { OsmMeshResponse, OsmErrorResponse, OsmRequest } from '../workers/osm.worker';
+import { FLOATS_PER_CORNER, Inspector3d, type InspectorMesh } from './inspector-3d';
 
 // ---------- data ----------
 
@@ -322,7 +323,7 @@ function renderStats(): void {
 
 // ---------- canvases ----------
 
-function fitCanvas(c: HTMLCanvasElement): CanvasRenderingContext2D {
+function resizeCanvas(c: HTMLCanvasElement): number {
   const r = c.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
@@ -330,6 +331,11 @@ function fitCanvas(c: HTMLCanvasElement): CanvasRenderingContext2D {
     c.width = w;
     c.height = h;
   }
+  return dpr;
+}
+
+function fitCanvas(c: HTMLCanvasElement): CanvasRenderingContext2D {
+  const dpr = resizeCanvas(c);
   const ctx = c.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return ctx;
@@ -376,7 +382,7 @@ function drawMap(): void {
   if ((fill === 'game' && built.ramps) || (fill === 'ls-faces' && lsFace)) {
     const ramps = built.ramps;
     tin.tris.forEach((_, ti) => {
-      ctx.fillStyle = fill === 'game' && ramps ? rgb(displayRgb(ramps[ti])) : faceRgb(ti);
+      ctx.fillStyle = fill === 'game' && ramps ? rgb(displayRgb(ramps[ti])) : rgb(landsatColour(lsFace![ti]));
       tri(ti);
       ctx.fill();
       ctx.strokeStyle = ctx.fillStyle;
@@ -644,6 +650,8 @@ interface IndexedSurface {
 }
 let osmMeshes: IndexedSurface[] | null = null;
 let osmWorker: Worker | null = null;
+let view3d: Inspector3d | null = null;
+let uploaded: { surface: string; source: Built | IndexedSurface[] | null; landsat: Int16Array | null; faces: number } | null = null;
 
 function clearOsmMesh(): void {
   osmWorker?.terminate();
@@ -694,101 +702,133 @@ function selectMesh(): void {
   redraw(drawView3d);
 }
 
-function drawView3d(): void {
-  const c = $<HTMLCanvasElement>('view3d');
-  const ctx = fitCanvas(c);
-  const r = c.getBoundingClientRect();
-  ctx.fillStyle = '#0c0e12';
-  ctx.fillRect(0, 0, r.width, r.height);
-  if (!built || !dem) return;
+function prepareViewMesh(surf: string, built: Built, dem: Dem, osm: IndexedSurface[] | null, landsat: Int16Array | null): InspectorMesh {
   const size = tileSizeMeters(tile);
-  const exag = num('exag') ?? 1.5;
-  const mid = (Math.max(0, dem.min) + dem.max) / 2;
-
-  // surface as (u, v, h) triangles
-  const tris: Array<[number, number, number][]> = [];
-  const surf = $<HTMLSelectElement>('surf3d').value;
-  const colours: number[] = [];
-  const append = (vertices: Float32Array, ramps: Uint32Array, first: number, count: number, index?: Uint32Array) => {
-    for (let i = first; i < first + count; i += 3) {
-      const face: [number, number, number][] = [];
-      for (let j = i; j < i + 3; j++) {
-        const k = index ? index[j] : j;
-        face.push([(vertices[k * 6] / size + 0.5) * grid, (vertices[k * 6 + 2] / size + 0.5) * grid, vertices[k * 6 + 1]]);
-      }
-      tris.push(face);
-      colours.push(ramps[index ? index[i + 2] : i + 2]);
-    }
-  };
-  if (surf.startsWith('osm-')) {
-    if (!osmMeshes) return;
-    const medium = surf === 'osm-mid';
-    for (const m of osmMeshes) {
-      const indices = medium && m.medium.length ? m.medium : m.index;
-      append(m.vertices, m.ramps, 0, indices.length, indices);
-    }
-    $('meshInfo').textContent = medium && !osmMeshes.some(m => m.medium.length)
-      ? 'Средний индекс отсутствует · показана полная сетка' : '';
-  } else if (built.mesh && (surf === 'shadow' || surf === 'far')) {
-    const m = built.mesh;
-    const shadow = surf === 'shadow' ? m.shadowCorners : undefined;
-    const far = surf === 'far' && !!m.lodCount;
-    append(m.vertices, m.ramps, far ? m.lodFirst! : 0, shadow?.length ?? (far ? m.lodCount! : m.farCount ?? m.vertexCount), shadow);
-    $('meshInfo').textContent = shadow || far ? '' : 'Отдельного упрощённого набора нет · полная сетка';
-  } else if (surf === 'tin') {
-    const t = built.tin;
-    for (const q of t.tris) tris.push([q.a, q.b, q.c].map((k) => [t.vx[k], t.vy[k], Math.max(0, t.vh[k])] as [number, number, number]));
-  } else {
-    const n = surf === 'dem' ? 64 : grid;
-    const h = (i: number, j: number) => {
-      const u = (i / n) * grid, v = (j / n) * grid;
-      return [u, v, Math.max(0, surf === 'dem' ? demAt(u, v) : latticeAt(u, v))] as [number, number, number];
-    };
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const a = h(i, j), b = h(i + 1, j), cc = h(i + 1, j + 1), d = h(i, j + 1);
-      tris.push([a, b, cc], [a, cc, d]);
-    }
-  }
-
-  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-  const scale = (Math.min(r.width, r.height) / (size * 1.5)) * cam.zoom;
-  // world: x east, y up, z south (metres, centred); view: rotate yaw about y, pitch about x
-  const proj = ([u, v, h]: [number, number, number]) => {
-    const x = (u / grid - 0.5) * size, z = (v / grid - 0.5) * size, y = (h - mid) * exag;
-    const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
-    const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-    return [r.width / 2 + x1 * scale, r.height / 2 - y2 * scale, z2] as const;
-  };
-  const landsat = surf === 'tin' && lsFace && $<HTMLSelectElement>('fill').value.startsWith('ls');
-  const tinRamps = surf === 'tin' ? built.ramps : undefined;
-  const items = tris.map((t, ti) => {
-    const p = t.map(proj);
-    const e1 = [(t[1][0] - t[0][0]) * size / grid, (t[1][2] - t[0][2]) * exag, (t[1][1] - t[0][1]) * size / grid];
-    const e2 = [(t[2][0] - t[0][0]) * size / grid, (t[2][2] - t[0][2]) * exag, (t[2][1] - t[0][1]) * size / grid];
-    let nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0];
-    if (ny < 0) [nx, ny, nz] = [-nx, -ny, -nz];
-    const avg = (t[0][2] + t[1][2] + t[2][2]) / 3;
-    const ramp = tinRamps?.[ti] ?? colours[ti];
-    const light = shade(nx, ny, nz);
-    const col = landsat ? faceRgb(ti, light) : rgb(ramp === undefined ? hyps(avg) : displayRgb(ramp), light);
-    return { p, depth: (p[0][2] + p[1][2] + p[2][2]) / 3, col };
-  });
-  // painter: far (larger z2 is towards the viewer after the pitch) first
-  items.sort((a, b) => a.depth - b.depth);
+  const centreHeight = (Math.max(0, dem.min) + dem.max) / (2 * size);
   const wire = surf !== 'dem' && surf !== 'lattice';
-  for (const it of items) {
-    ctx.beginPath();
-    for (const q of it.p) ctx.lineTo(q[0], q[1]);
-    ctx.closePath();
-    ctx.fillStyle = it.col;
-    ctx.fill();
-    ctx.strokeStyle = wire ? 'rgba(0,0,0,.35)' : it.col;
-    ctx.lineWidth = wire ? 0.6 : 0.5;
-    ctx.stroke();
+  const n = surf === 'dem' ? 64 : grid;
+  const terrain = (surf === 'shadow' || surf === 'far') ? built.mesh : undefined;
+  const shadow = surf === 'shadow' ? terrain?.shadowCorners : undefined;
+  const lodCount = surf === 'far' ? terrain?.lodCount : undefined;
+  const terrainCount = shadow?.length ?? (lodCount || (terrain?.farCount ?? terrain?.vertexCount ?? 0));
+  const medium = surf === 'osm-mid';
+  const indexOf = (surface: IndexedSurface) => medium && surface.medium.length ? surface.medium : surface.index;
+  const count = osm ? osm.reduce((sum, surface) => sum + indexOf(surface).length, 0)
+    : terrain ? terrainCount : surf === 'tin' ? built.tin.tris.length * 3 : n * n * 6;
+  const vertices = new Float32Array(count * FLOATS_PER_CORNER);
+  let offset = 0;
+  let heightRadius = 0, horizontalRadiusSq = 0;
+  const corner = (x: number, h: number, z: number) => {
+    const y = h / size;
+    vertices[offset] = x;
+    vertices[offset + 1] = y;
+    vertices[offset + 2] = z;
+    offset += FLOATS_PER_CORNER;
+    heightRadius = Math.max(heightRadius, Math.abs(y - centreHeight));
+    horizontalRadiusSq = Math.max(horizontalRadiusSq, x * x + z * z);
+  };
+  const paint = ([r, g, blue]: RGB) => {
+    for (let c = offset - 3 * FLOATS_PER_CORNER; c < offset; c += FLOATS_PER_CORNER) {
+      vertices[c + 3] = r / 255;
+      vertices[c + 4] = g / 255;
+      vertices[c + 5] = blue / 255;
+    }
+  };
+  const append = (coords: Float32Array, ramps: Uint32Array, first: number, count: number, index?: Uint32Array) => {
+    for (let i = first; i < first + count; i += 3) {
+      let k = 0;
+      for (let j = i; j < i + 3; j++) {
+        k = index ? index[j] : j;
+        corner(coords[k * 6] / size, coords[k * 6 + 1], coords[k * 6 + 2] / size);
+      }
+      paint(displayRgb(ramps[k]));
+    }
+  };
+
+  if (osm) {
+    for (const surface of osm) {
+      const indices = indexOf(surface);
+      append(surface.vertices, surface.ramps, 0, indices.length, indices);
+    }
+    $('meshInfo').textContent = medium && !osm.some(surface => surface.medium.length)
+      ? 'Средний индекс отсутствует · показана полная сетка' : '';
+  } else if (terrain) {
+    const terrainFirst = lodCount ? terrain.lodFirst ?? 0 : 0;
+    append(terrain.vertices, terrain.ramps, terrainFirst, terrainCount, shadow);
+    $('meshInfo').textContent = shadow || lodCount ? '' : 'Отдельного упрощённого набора нет · полная сетка';
+  } else if (surf === 'tin') {
+    const { tris, vx, vy, vh } = built.tin;
+    const ramps = built.ramps;
+    tris.forEach(({ a, b, c }, ti) => {
+      const ha = Math.max(0, vh[a]), hb = Math.max(0, vh[b]), hc = Math.max(0, vh[c]);
+      corner(vx[a] / grid - 0.5, ha, vy[a] / grid - 0.5);
+      corner(vx[b] / grid - 0.5, hb, vy[b] / grid - 0.5);
+      corner(vx[c] / grid - 0.5, hc, vy[c] / grid - 0.5);
+      paint(landsat ? landsatColour(landsat[ti]) : ramps ? displayRgb(ramps[ti]) : hyps((ha + hb + hc) / 3));
+    });
+  } else {
+    const sample = surf === 'dem' ? demAt : latticeAt;
+    const side = n + 1;
+    const heights = new Float32Array(side * side);
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      heights[j * side + i] = Math.max(0, sample(i * grid / n, j * grid / n));
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = i / n - 0.5, z = j / n - 0.5;
+      const x1 = (i + 1) / n - 0.5, z1 = (j + 1) / n - 0.5;
+      const k = j * side + i;
+      const a = heights[k], b = heights[k + 1], c = heights[k + side + 1], d = heights[k + side];
+      corner(x, a, z);
+      corner(x1, b, z);
+      corner(x1, c, z1);
+      paint(hyps((a + b + c) / 3));
+      corner(x, a, z);
+      corner(x1, c, z1);
+      corner(x, d, z1);
+      paint(hyps((a + c + d) / 3));
+    }
   }
-  ctx.fillStyle = '#8a93a0';
-  ctx.font = '10px ui-monospace, monospace';
-  ctx.fillText(`${items.length} треуг.  ×${exag}`, 8, r.height - 8);
+  return { vertices, centreHeight, heightRadius, horizontalRadius: Math.sqrt(horizontalRadiusSq), wire };
+}
+
+function drawView3d(): void {
+  const canvas = $<HTMLCanvasElement>('view3d');
+  if (!view3d) return;
+  const dpr = resizeCanvas(canvas);
+  const surface = $<HTMLSelectElement>('surf3d').value;
+  const isOsm = surface.startsWith('osm-');
+  const source = isOsm ? osmMeshes : built;
+  const landsat = surface === 'tin' && $<HTMLSelectElement>('fill').value.startsWith('ls') ? lsFace : null;
+  if (!uploaded || uploaded.surface !== surface || uploaded.source !== source || uploaded.landsat !== landsat) {
+    const mesh = built && dem && source ? prepareViewMesh(surface, built, dem, isOsm ? osmMeshes : null, landsat) : null;
+    view3d.setMesh(mesh);
+    uploaded = { surface, source, landsat, faces: mesh ? mesh.vertices.length / (3 * FLOATS_PER_CORNER) : 0 };
+  }
+  const exag = num('exag') ?? 1.5;
+  view3d.draw(cam, exag, dpr);
+  const info = $('view3dInfo');
+  const message = source ? `${uploaded.faces} треуг.  ×${exag}` : '';
+  if (info.textContent !== message) info.textContent = message;
+}
+
+function initView3d(canvas: HTMLCanvasElement): void {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
+  if (!gl) {
+    $('view3dInfo').textContent = 'Для 3D нужен WebGL2';
+    return;
+  }
+  const restore = () => {
+    view3d = new Inspector3d(gl);
+    uploaded = null;
+    redraw(drawView3d);
+  };
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
+    view3d = null;
+    $('view3dInfo').textContent = '3D · контекст WebGL2 потерян';
+  });
+  canvas.addEventListener('webglcontextrestored', restore);
+  restore();
 }
 
 const pending = new Set<() => void>();
@@ -973,9 +1013,8 @@ function lsPurity(): string {
   return n ? `${((100 * same) / n).toFixed(1)} %` : '—';
 }
 
-function faceRgb(ti: number, k = 1): string {
-  const v = lsFace![ti];
-  return rgb(v < 0 ? [44, 79, 124] : (LAND_PALETTE[v] as [number, number, number]), k);
+function landsatColour(index: number): RGB {
+  return index < 0 ? [44, 79, 124] : LAND_PALETTE[index];
 }
 
 /** grid/step/eps inputs show the game's values for this zoom unless the user typed their own */
@@ -1164,6 +1203,7 @@ function init(): void {
 
   // 3D: drag rotate, wheel zoom
   const v3 = $<HTMLCanvasElement>('view3d');
+  initView3d(v3);
   let rot: [number, number] | null = null;
   v3.addEventListener('mousedown', (e) => (rot = [e.clientX, e.clientY]));
   window.addEventListener('mouseup', () => (rot = null));
