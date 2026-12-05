@@ -5,7 +5,7 @@ import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
 import { parseFilter } from '../src/world/osm-api';
 import {
-  BALLAST_RAMP, BALLAST_WIDTH_M, buildOsmMesh, CAR_PARK_BIAS, classifyLine, DIRT_ROAD_RAMP, GRAVEL_ROAD_RAMP, RAIL_ZONE_M, RAIL_ZONE_RAMP, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, roadLayer, roadMarks, roadRank,
+  BALLAST_RAMP, buildOsmMesh, CAR_PARK_BIAS, classifyLine, DIRT_ROAD_RAMP, GRAVEL_ROAD_RAMP, RAIL_ZONE_WIDTH_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, roadLayer, roadMarks, roadRank,
   PAVING_RAMP, SHOULDER_RAMP, TRACK_EDGE, TRAIL_RAMP,
 } from '../src/world/osm-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
@@ -146,13 +146,13 @@ describe('railways', () => {
     }
   });
 
-  it('ballast with the track coordinates, over a right-of-way strip', () => {
+  it('draws sleepers and rails with track coordinates over a separate ground mask', () => {
     const m = meshOf({ railway: 'rail' });
     const ballast = band(m.roads, BALLAST_RAMP);
-    expect(ballast.width).toBeCloseTo(BALLAST_WIDTH_M, 1);
-    const zone = band(m, RAIL_ZONE_RAMP);
-    expect(zone.width).toBeCloseTo(BALLAST_WIDTH_M + 2 * RAIL_ZONE_M, 1);
-    expect(zone.y).toBeLessThan(ballast.y);
+    expect(ballast.width).toBeCloseTo(RAIL_ZONE_WIDTH_M, 1);
+    const maskZ = m.railGround.filter((_, i) => i % 6 === 2);
+    expect(Math.max(...maskZ) - Math.min(...maskZ)).toBeCloseTo(RAIL_ZONE_WIDTH_M, 1);
+    expect(m.railGround[1] - GROUND).toBeLessThan(ballast.y);
     // every road vertex has its attributes; the ballast's say "track" with u along and v across, its
     // rails' band (a[3] 1) the same, a metre each side of the line and over the ballast
     expect(m.roadAttrs.length).toBe(m.roads.vertexCount * WINDOW_ATTR_FLOATS);
@@ -162,8 +162,9 @@ describe('railways', () => {
       const a = m.roadAttrs.subarray(i * WINDOW_ATTR_FLOATS, (i + 1) * WINDOW_ATTR_FLOATS);
       expect(a[2]).toBe(TRACK_EDGE);
       expect([0, 1]).toContain(a[3]);
+      if (a[3] === 0) expect(a[4]).toBe(1);
       // the lattice's metre is the tile centre's: a hair off at the ribbon's edge
-      expect(Math.abs(a[1])).toBeLessThanOrEqual((a[3] ? 1 : BALLAST_WIDTH_M / 2) + 0.05);
+      expect(Math.abs(a[1])).toBeLessThanOrEqual((a[3] ? 1 : RAIL_ZONE_WIDTH_M / 2) + 0.05);
       if (a[3]) rails++;
       // at the line's middle the band over the ballast
       if (Math.abs(a[1]) < 0.05) {
@@ -178,8 +179,39 @@ describe('railways', () => {
   });
 
   it('no strip on a bridge; abandoned lines not drawn', () => {
-    expect(band(meshOf({ railway: 'rail', bridge: 'yes' }), RAIL_ZONE_RAMP).n).toBe(0);
+    expect(meshOf({ railway: 'rail', bridge: 'yes' }).railGround).toHaveLength(0);
     expect(classifyLine({ railway: 'abandoned' })).toBeUndefined();
+  });
+
+  it('keeps both rails and their sleepers where the neighbouring ballast overlaps', () => {
+    const centres = [30, 30 + 2.1 * COVER_M];
+    const lines = centres.map((y) => rail([[8, y], [56, y]]));
+    const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, () => GROUND);
+    const { roads, roadAttrs } = buildOsmMesh({ ...opts, cover });
+    for (const y of centres) {
+      for (const across of [-0.76, 0.76]) {
+        const ll = gridLatLon(COVER_TILE, 25.17, y + across * COVER_M, COVER_GRID);
+        const [x, north] = latLonToEnu(tileCenter(COVER_TILE), ll.lat, ll.lon, 0);
+        const z = -north;
+        const modes = new Set<number>();
+        for (let i = 0; i < roads.vertexCount; i += 3) {
+          const attr = i * WINDOW_ATTR_FLOATS;
+          if (roadAttrs[attr + 2] !== TRACK_EDGE) continue;
+          const p = i * 6;
+          const ax = roads.vertices[p], az = roads.vertices[p + 2];
+          const bx = roads.vertices[p + 6] - ax, bz = roads.vertices[p + 8] - az;
+          const cx = roads.vertices[p + 12] - ax, cz = roads.vertices[p + 14] - az;
+          const det = bx * cz - bz * cx;
+          if (!det) continue;
+          const b = ((x - ax) * cz - (z - az) * cx) / det;
+          const c = (bx * (z - az) - bz * (x - ax)) / det;
+          if (b < 0 || c < 0 || b + c > 1) continue;
+          const v = (1 - b - c) * roadAttrs[attr + 1] + b * roadAttrs[attr + WINDOW_ATTR_FLOATS + 1] + c * roadAttrs[attr + 2 * WINDOW_ATTR_FLOATS + 1];
+          if (Math.abs(v - across) < 0.04) modes.add(roadAttrs[attr + 3]);
+        }
+        expect(modes).toEqual(new Set([0, 1]));
+      }
+    }
   });
 
   it('the world shader draws the track on vertices marked TRACK_EDGE', () => {
@@ -646,7 +678,7 @@ describe('paint on the terrain’s own faces', () => {
   it('paints a road face as the ribbon painted it', () => {
     const withCover = buildOsmMesh({ ...straightRoadOpts.opts, cover }), ribbon = buildOsmMesh(straightRoadOpts.opts);
     const pts = [
-      ...probes([3.3, 30.7], j, 7), ...probes(j, [61.1, 33.9], 7), ...probes([30.2, 3.7], j, 5.5), ...probes([2.6, 12.4], [61.4, 18.7], BALLAST_WIDTH_M / 2),
+      ...probes([3.3, 30.7], j, 7), ...probes(j, [61.1, 33.9], 7), ...probes([30.2, 3.7], j, 5.5), ...probes([2.6, 12.4], [61.4, 18.7], RAIL_ZONE_WIDTH_M / 2),
       // through the junction
       ...Array.from({ length: 81 }, (_, k): [number, number] => [j[0] + ((k % 9) - 4.03) * 1.37 * COVER_M, j[1] + (Math.floor(k / 9) - 4.03) * 1.37 * COVER_M]),
     ];

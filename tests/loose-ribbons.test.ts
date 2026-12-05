@@ -8,7 +8,7 @@ import { buildGroundCover } from '../src/world/ground-cover';
 import type { Pad } from '../src/world/aerodrome';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from '../src/world/osm-types';
-import { buildOsmMesh, classifyLine, RAIL_ZONE_M } from '../src/world/osm-mesher';
+import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import { buildRoadLevels, LIFT_EPS_M } from '../src/world/road-levels';
 import { isBridge } from '../src/world/way-styles';
 import { buildRoadNet } from '../src/world/road-net';
@@ -58,7 +58,7 @@ function onLifted(tile: Tile, data: Fixture['data'], loose: Set<OsmLine>): (x: n
     if (levels.maxLift(line) < LIFT_EPS_M && !isBridge(line.tags)) continue;
     const style = classifyLine(line.tags);
     if (!style) continue;
-    const reach = (style.width / 2 + (style.shoulder ?? 0) + (style.rail ? RAIL_ZONE_M : 0)) * Math.SQRT2 + 1;
+    const reach = (style.width / 2 + (style.shoulder ?? 0)) * Math.SQRT2 + 1;
     const p = line.points.map(enu);
     for (let i = 0; i + 1 < p.length; i++) segs.push({ a: p[i], b: p[i + 1], reach });
   }

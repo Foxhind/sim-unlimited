@@ -1,7 +1,7 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
 import { STREET_LIGHT, type LampSet } from './street-light';
-import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex } from '../engine/palette';
+import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, TRACK_EDGE } from '../engine/palette';
 import { RequestQueue, RetryableError, tileWorkerCount } from '../engine/queue';
 import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
@@ -92,6 +92,9 @@ interface OsmChunk {
   mesh?: SurfaceMesh;
   /** road ribbons (near) and their far 1 px lines */
   rmesh?: SurfaceMesh;
+  sleepers?: SurfaceMesh;
+  rails?: SurfaceMesh;
+  railGround?: Mesh;
   mediumSurfaces?: boolean;
   /** water areas and river ribbons: drawn after every drape */
   wmesh?: Mesh;
@@ -195,6 +198,7 @@ interface MeshPayload {
   signals: ArrayBuffer;
   signs: ArrayBuffer;
   rVertices: ArrayBuffer;
+  railGround: ArrayBuffer;
   rRamps: ArrayBuffer;
   rAttrs: ArrayBuffer;
   wVertices: ArrayBuffer;
@@ -353,6 +357,7 @@ export class OsmManager {
             roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
             beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
             rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
+            railGround: buf(msg.railGround),
             wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
             lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
           });
@@ -377,7 +382,7 @@ export class OsmManager {
     }
     for (const c of this.renderList) {
       draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.dots ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
-        (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) +
+        (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
         (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
     }
     return { chunks: this.chunks.size, pending, drawCalls: draws, errors };
@@ -480,8 +485,9 @@ export class OsmManager {
    * buildings also the facade window attributes (WORLD_VS aWinUV, aWinEdge), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer): SurfaceMesh | undefined {
-    if (ramps.byteLength === 0) return undefined;
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer): SurfaceMesh | undefined {
+    if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
+    const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'osm VAO');
@@ -493,13 +499,16 @@ export class OsmManager {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    const rb = must(gl.createBuffer(), 'osm ramps');
-    gl.bindBuffer(gl.ARRAY_BUFFER, rb);
-    gl.bufferData(gl.ARRAY_BUFFER, ramps, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 4, 0); // Uint32 face colours (palette.ts)
-    chunk.buffers.push(vb, rb);
-    if (windows && windows.byteLength / (WINDOW_ATTR_FLOATS * 4) === ramps.byteLength / 4) {
+    chunk.buffers.push(vb);
+    if (ramps) {
+      const rb = must(gl.createBuffer(), 'osm ramps');
+      gl.bindBuffer(gl.ARRAY_BUFFER, rb);
+      gl.bufferData(gl.ARRAY_BUFFER, ramps, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 4, 0); // Uint32 face colours (palette.ts)
+      chunk.buffers.push(rb);
+    }
+    if (windows && windows.byteLength / (WINDOW_ATTR_FLOATS * 4) === vertexCount) {
       const wb = must(gl.createBuffer(), 'osm windows');
       gl.bindBuffer(gl.ARRAY_BUFFER, wb);
       gl.bufferData(gl.ARRAY_BUFFER, windows, gl.STATIC_DRAW);
@@ -510,7 +519,7 @@ export class OsmManager {
       gl.vertexAttribPointer(4, 3, gl.FLOAT, false, stride, 8);
       chunk.buffers.push(wb);
     }
-    if (levels && levels.byteLength === ramps.byteLength) {
+    if (levels && levels.byteLength / 4 === vertexCount) {
       const lb = must(gl.createBuffer(), 'osm depth levels');
       gl.bindBuffer(gl.ARRAY_BUFFER, lb);
       gl.bufferData(gl.ARRAY_BUFFER, levels, gl.STATIC_DRAW);
@@ -519,7 +528,7 @@ export class OsmManager {
       chunk.buffers.push(lb);
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
-    const count = (index?.byteLength ? index : ramps).byteLength / 4;
+    const count = index?.byteLength ? index.byteLength / 4 : vertexCount;
     let medium: Mesh | undefined;
     if (index?.byteLength && midIndex?.byteLength) {
       const combined = new Uint32Array(count + midIndex.byteLength / 4);
@@ -533,6 +542,57 @@ export class OsmManager {
     gl.bindVertexArray(null);
     chunk.vaos.push(vao);
     return { vao, vertexCount: count, medium };
+  }
+
+  private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
+    const attrs = new Float32Array(data.rAttrs);
+    const passOf = (v: number): number => {
+      const a = v * WINDOW_ATTR_FLOATS;
+      if (attrs[a + 2] !== TRACK_EDGE) return 0;
+      if (attrs[a + 3] === 1) return 2;
+      return attrs[a + 4] === 1 ? 1 : 0;
+    };
+    let hasTrackOverlay = false;
+    for (let v = 0; v < attrs.length / WINDOW_ATTR_FLOATS && !hasTrackOverlay; v++) hasTrackOverlay = passOf(v) !== 0;
+    if (!hasTrackOverlay) {
+      chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
+      return;
+    }
+    // Keep the three passes in the same index buffer and preserve mesh order within each pass.
+    const ordered = (indices: ArrayBuffer, count: number) => {
+      const source = new Uint32Array(indices);
+      const index = new Uint32Array(count);
+      const lengths = [0, 0, 0];
+      for (let i = 0; i < count; i += 3) lengths[passOf(source[i] ?? i)] += 3;
+      const starts = [0, lengths[0], lengths[0] + lengths[1]];
+      const next = starts.slice();
+      for (let i = 0; i < count; i += 3) {
+        const a = source[i] ?? i;
+        const pass = passOf(a);
+        const start = next[pass];
+        next[pass] += 3;
+        index[start] = a;
+        index[start + 1] = source[i + 1] ?? i + 1;
+        index[start + 2] = source[i + 2] ?? i + 2;
+      }
+      return { index: index.buffer, starts, lengths };
+    };
+    const full = ordered(data.rIndex, (data.rIndex.byteLength || data.rRamps.byteLength) / 4);
+    const medium = ordered(data.rMidIndex, data.rMidIndex.byteLength / 4);
+    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, full.index, medium.index);
+    if (!mesh) return;
+    const range = (pass: number): SurfaceMesh | undefined => {
+      if (!full.lengths[pass]) return undefined;
+      return {
+        vao: mesh.vao, first: full.starts[pass], vertexCount: full.lengths[pass],
+        medium: mesh.medium ? {
+          vao: mesh.vao, first: (mesh.medium.first ?? 0) + medium.starts[pass], vertexCount: medium.lengths[pass],
+        } : undefined,
+      };
+    };
+    chunk.rmesh = range(0);
+    chunk.sleepers = range(1);
+    chunk.rails = range(2);
   }
 
   /**
@@ -710,7 +770,8 @@ export class OsmManager {
       chunk.signCam = undefined;
       chunk.signs = this.dynamicWorldMesh(chunk, (chunk.signData.length / SIGN_STRIDE) * SIGN_MAX_VERTICES);
     }
-    chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
+    this.uploadRoadSurfaces(chunk, data);
+    chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
@@ -785,7 +846,7 @@ export class OsmManager {
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
     chunk.signData = chunk.signs = chunk.signCam = undefined;
-    chunk.rmesh = chunk.wmesh = undefined;
+    chunk.rmesh = chunk.wmesh = chunk.railGround = chunk.sleepers = chunk.rails = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
     chunk.lampData = undefined;
     chunk.bounds = undefined;
@@ -842,7 +903,7 @@ export class OsmManager {
     const buildingsOn = this.shows(STRUCTURE.BUILDING);
     const mastsOn = this.shows(STRUCTURE.MAST);
     for (const c of this.renderList) {
-      if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium)) continue;
+      if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium && !c.sleepers?.medium && !c.rails?.medium)) continue;
       c.mediumSurfaces = !renderer.wire && useMediumSurface(c.bounds, c.offset, camPos, view, proj, renderer.height, c.mediumSurfaces ?? false);
     }
     // the rim light (rim.ts) on buildings only: the weight the caller set goes to the houses, the
@@ -876,6 +937,13 @@ export class OsmManager {
         }
       }
       renderer.speckle = false;
+    }
+    if (L.roads && this.renderList.some((c) => c.railGround && slantTo(c, camPos) < detail.houseRadiusM)) {
+      renderer.drawRailGround(view, proj, camPos, fogStart, fogEnd, (draw) => {
+        for (const c of this.renderList) {
+          if (c.railGround && slantTo(c, camPos) < detail.houseRadiusM) draw(c.railGround, c.offset);
+        }
+      });
     }
     // water over every tile's drape; nothing overlaps it any more (the ground leaves it out), so it writes depth
     for (const c of this.renderList) {
@@ -978,6 +1046,20 @@ export class OsmManager {
       if (c.lights && lights) {
         renderer.drawLights(c.lights.vao, c.lights.count, c.offset, view, proj, camPos, pointSize, true);
       }
+    }
+    // Blend both sleeper patterns through a turnout without either one writing depth.
+    // Steel follows the sleepers and blends against their colour.
+    if (L.roads) {
+      renderer.roads = true;
+      for (const c of this.renderList) {
+        if (!c.sleepers || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        renderer.drawWorld((c.mediumSurfaces && c.sleepers.medium) || c.sleepers, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
+      }
+      for (const c of this.renderList) {
+        if (!c.rails || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        renderer.drawWorld((c.mediumSurfaces && c.rails.medium) || c.rails, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
+      }
+      renderer.roads = false;
     }
     // greenhouse glass, last: see-through over the ground, the frame and the plants behind it, the
     // sun glinting off it (WORLD_FS uGloss); near tiles only, like the buildings it belongs to

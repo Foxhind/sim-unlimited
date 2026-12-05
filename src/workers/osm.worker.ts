@@ -49,7 +49,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 128: centered pylon grid under unsupported roofs.
 // 129: place traffic lights at the outer entrances of divided-road junctions.
 // 130: omit trees rooted in water areas.
-export const OSM_MESH_SCHEMA = 130;
+// 131: rebuild cached meshes with separate sleeper ribbons for each track at turnouts.
+export const OSM_MESH_SCHEMA = 131;
 
 export interface OsmRequest {
   type: 'osm';
@@ -112,6 +113,7 @@ export interface OsmMeshResponse {
   poleLines: ArrayBuffer;
   /** road ribbons (near, pos+normal with Uint32 face colours) and their far 1 px GL lines (x, y, z, palette index) */
   rVertices: ArrayBuffer;
+  railGround: ArrayBuffer;
   rRamps: ArrayBuffer;
   /** per road vertex WINDOW_ATTR_FLOATS: the railway track's u, v (osm-mesher roadAttrs) */
   rAttrs: ArrayBuffer;
@@ -218,7 +220,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     ctx.postMessage(res, [
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
-      res.rVertices, res.rRamps, res.rAttrs, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.flashes, res.signals, res.signs,
+      res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.flashes, res.signals, res.signs,
     ]);
   };
   const empty = () => new ArrayBuffer(0);
@@ -252,6 +254,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         roofLights: cached.roofLights ?? empty(), nightDots: cached.nightDots ?? empty(),
         beacons: cached.beacons ?? empty(), mastLines: cached.mastLines ?? empty(), poleLines: cached.poleLines ?? empty(),
         rVertices: cached.rVertices ?? empty(), rRamps: cached.rRamps ?? empty(), rAttrs: cached.rAttrs ?? empty(), roadLines: cached.roadLines ?? empty(), pitchLines: cached.pitchLines ?? empty(),
+        railGround: cached.railGround ?? empty(),
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
         lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
         ...(detail === 'full' ? await cachedTerrainFlags(tile) : { runways: 0, coast: false }),
@@ -434,6 +437,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       beacons: concatF32(masts.beacons, cranes.beacons).buffer as ArrayBuffer, mastLines: [masts.lines, minarets.lines, cranes.lines].reduce(concatF32).buffer as ArrayBuffer,
       poleLines: power.lines.slice().buffer,
       rVertices: ribbons.streams[0], rRamps: ribbons.streams[1], rAttrs: ribbons.streams[2], rIndex: ribbons.index,
+      railGround: mesh.railGround.buffer as ArrayBuffer,
       wVertices: water.streams[0], wRamps: water.streams[1], wIndex: water.index,
       roadLines: mesh.roadLines.slice().buffer,
       pitchLines: mesh.pitchLines.slice().buffer,

@@ -908,16 +908,16 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
 
 /**
  * A railway track: each segment's vertices carry u along the line (metres from its start) and v
- * across it; its ballast's (sleepers) or, `rails`, its rails' band's (WORLD_FS trackAt, railsAt)
+ * across it, with a mode for WORLD_FS trackAt or railsAt.
  */
-export function trackSegs(pts: { e: P2 }[], rails = false): VertexAttr[] {
+export function trackSegs(pts: { e: P2 }[], mode: 'ballast' | 'sleepers' | 'rails' = 'ballast'): VertexAttr[] {
   const segs: VertexAttr[] = [];
   let u0 = 0;
   for (let i = 0; i + 1 < pts.length; i++) {
     const [ax, az] = pts[i].e, [bx, bz] = pts[i + 1].e;
     const len = Math.hypot(bx - ax, bz - az) || 1;
     const dx = (bx - ax) / len, dz = (bz - az) / len, start = u0;
-    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, TRACK_EDGE, rails ? 1 : 0, 0]);
+    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, TRACK_EDGE, mode === 'rails' ? 1 : 0, mode === 'sleepers' ? 1 : 0]);
     u0 += len;
   }
   return segs;

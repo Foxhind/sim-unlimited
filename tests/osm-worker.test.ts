@@ -204,7 +204,22 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('uses cache schema 130 for meshes with trees excluded from water areas', () => {
-    expect(OSM_MESH_SCHEMA).toBe(130);
+  it('rebuilds road geometry when only a pre-turnout mesh is cached', async () => {
+    const { res } = await osmReply();
+    const cached = cachedOf('osmmesh')!;
+    const oldKey = cached.key.replace(`/${OSM_MESH_SCHEMA}/t`, '/130/t');
+    expect(oldKey).not.toBe(cached.key);
+    store.delete(cached.key);
+    store.set(oldKey, { ...cached, key: oldKey, rAttrs: new ArrayBuffer(0) });
+
+    const rebuilt = await osmReply();
+    expect(rebuilt.tin).toBeDefined();
+    expect(rebuilt.res.rAttrs.byteLength).toBeGreaterThan(0);
+    expect(new Float32Array(rebuilt.res.rAttrs)).toEqual(new Float32Array(res.rAttrs));
+    expect(store.has(cached.key)).toBe(true);
+
+    const warm = await osmReply();
+    expect(warm.tin).toBeUndefined();
+    expect(new Float32Array(warm.res.rAttrs)).toEqual(new Float32Array(rebuilt.res.rAttrs));
   });
 });

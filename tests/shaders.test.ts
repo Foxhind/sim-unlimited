@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SNOW_FLAG } from '../src/engine/palette';
 import { seaLevelTemperature } from '../src/world/climate-colour';
-import { DEPTH_FAR, DEPTH_PULL, depthPull, POINTS_FS, POINTS_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { DEPTH_FAR, DEPTH_PULL, depthPull, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 
 describe('logarithmic depth', () => {
   it('every world pass writes the same log depth, so drapes do not z-fight the terrain', () => {
-    for (const vs of [WORLD_VS, TREE_VS, POINTS_VS]) expect(vs).toContain('vLogW = logW(gl_Position);');
-    for (const fs of [WORLD_FS, POINTS_FS]) {
+    for (const vs of [WORLD_VS, TREE_VS, POINTS_VS, RAIL_GROUND_VS]) expect(vs).toContain('vLogW = logW(gl_Position);');
+    for (const fs of [WORLD_FS, POINTS_FS, RAIL_GROUND_FS]) {
       expect(fs).toContain('log2(vLogW) / log2(200000.0 + 1.0);');
       expect(fs).toMatch(/void main\(\) \{[\s\S]*writeLogDepth\(\);/);
     }

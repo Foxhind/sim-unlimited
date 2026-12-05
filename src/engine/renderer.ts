@@ -6,7 +6,7 @@ import { FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } from './palette
 import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
-import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
@@ -51,6 +51,7 @@ export class Renderer {
 
   /** the world shader's variants (WorldVariant), each a program and its uniforms */
   private world: Record<WorldVariant, { prog: WebGLProgram; u: Uniforms }>;
+  private railGround: { prog: WebGLProgram; u: Uniforms };
   private treeProg: WebGLProgram;
   private treeU: Uniforms;
   private pointsProg: WebGLProgram;
@@ -273,7 +274,7 @@ export class Renderer {
       [this.overlayTex, gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE],
       [this.colorTex, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
       [this.lutTex, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
-      [this.depthTex, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT],
+      [this.depthTex, gl.DEPTH24_STENCIL8, gl.DEPTH_STENCIL, gl.UNSIGNED_INT_24_8],
     ] as [WebGLTexture, number, number, number][]) {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -301,6 +302,11 @@ export class Renderer {
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
     this.world = { full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
+    const railGroundProg = createProgram(gl, depthed(RAIL_GROUND_VS), depthed(RAIL_GROUND_FS));
+    this.railGround = {
+      prog: railGroundProg,
+      u: uniformMap(gl, railGroundProg, ['uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uFogStart', 'uFogEnd', 'uHazeK']),
+    };
     // trees have none of the surface effects
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.treeU = uniformMap(gl, this.treeProg, [
@@ -758,11 +764,11 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.worldTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, cInternal, w, h, 0, gl.RGBA, cType, null);
     gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
-    if (this.reversedZ) gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, w, h, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
-    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    if (this.reversedZ) gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH32F_STENCIL8, w, h, 0, gl.DEPTH_STENCIL, gl.FLOAT_32_UNSIGNED_INT_24_8_REV, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH24_STENCIL8, w, h, 0, gl.DEPTH_STENCIL, gl.UNSIGNED_INT_24_8, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.worldTex, 0);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.depthTex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, this.depthTex, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
       throw new Error('World framebuffer incomplete');
     }
@@ -833,7 +839,7 @@ export class Renderer {
     // overlay passes leave depthMask false; depth clears are masked by it
     gl.depthMask(true);
     gl.clearBufferfv(gl.COLOR, 0, new Float32Array([0, 0, 0, 1]));
-    gl.clearBufferfv(gl.DEPTH, 0, new Float32Array([this.reversedZ ? 0 : 1]));
+    gl.clearBufferfi(gl.DEPTH_STENCIL, 0, this.reversedZ ? 0 : 1, 0);
   }
 
   /**
@@ -931,6 +937,39 @@ export class Renderer {
     gl.disable(gl.BLEND);
   }
 
+  drawRailGround(
+    view: mat4, proj: mat4, camPos: vec3, fogStart: number, fogEnd: number,
+    draw: (tile: (mesh: Mesh, offset: vec3 | vec4) => void) => void,
+  ): void {
+    if (this.wire) return;
+    const gl = this.gl, { prog, u } = this.railGround;
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform1f(u.uOrthoFar, this.orthoFar);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.STENCIL_TEST);
+    // A covered sample can pass only once, including where strips from different tiles overlap.
+    gl.stencilFunc(gl.EQUAL, 0, 1);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    gl.enable(gl.BLEND);
+    // Multiply the ground colour while preserving the destination alpha used for silhouettes.
+    gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE);
+    draw((mesh, offset) => {
+      setPlacement(gl, u.uOffset, offset);
+      this.drawMesh(mesh, false);
+      this.trianglesDrawn += mesh.vertexCount / 3;
+    });
+    gl.disable(gl.BLEND);
+    gl.disable(gl.STENCIL_TEST);
+    gl.depthMask(true);
+  }
+
   drawWorld(
     mesh: Mesh,
     /** xyz: position in the world; w: yaw of the mesh frame (0 when absent) */
@@ -943,8 +982,10 @@ export class Renderer {
     fogEnd: number,
     /** terrain tiles: edges (bits 1 n, 2 s, 4 w, 8 e) stitched to a coarser neighbour */
     coarse = 0,
-    /** false: depth-tested but leaves no depth (OSM water, so roads drawn later always show over it) */
+    /** false: depth-tested but leaves no depth */
     depthWrite = true,
+    /** Blend coverage supplied by the fragment shader, for rails and sleepers. */
+    blendCoverage = false,
   ): void {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
@@ -980,7 +1021,7 @@ export class Renderer {
     gl.uniform1f(u.uSelfLit, this.selfLit ? 1 : 0);
     gl.uniform1f(u.uOutlined, this.outlined ? 1 : 0);
     gl.uniform1f(u.uEmit, this.selfLit ? this.selfLitGain : 1);
-    const blend = this.additive || this.opacity < 1;
+    const blend = this.additive || this.opacity < 1 || blendCoverage;
     gl.uniform1f(u.uClear, this.additive ? 0 : 1 - this.opacity);
     if (this.gloss > 0) {
       const g = this.sunGlint(offset[1]);

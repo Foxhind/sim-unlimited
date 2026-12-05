@@ -8,7 +8,7 @@
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
-import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -1216,31 +1216,36 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
 /**
  * A railway track (osm-mesher rail ribbons in the road mesh, aWinEdge.x TRACK_EDGE): uv is metres
  * along and across the line. On its ballast (aWinEdge.y 0) concrete sleepers every 0.55 m, 2.7 m
- * long, faded to their mean share where they would be under about 2 pixels; the ballast darker down
- * the slopes of its prism. Its rails (aWinEdge.y 1: a band of their own over every ballast, so a
- * track's ballast never hides another's rails): two steel lines 1.52 m apart, at least a pixel wide
- * (thinner ones blended by their coverage with the track's mean), nothing of the band elsewhere
- * (railCover 0: discarded).
+ * long, faded to their mean share where they would be under about 2 pixels. On the ground
+ * (aWinEdge.z 1), the gaps between sleepers expose the darkened surface below.
+ * Its rails (aWinEdge.y 1: a band of their own over every ballast, so a
+ * track's ballast never hides another's rails): two steel lines 1.52 m apart. Coverage
+ * across a pixel is blended over the scene so the fringe of one rail cannot hide another.
  */
 const TRACK_GLSL = `
-vec3 trackAt(vec3 c, vec2 uv, vec2 fw, float fog) {
+vec3 trackAt(vec3 c, vec2 uv, vec2 fw, float fog, bool sleepersOnly, inout float alpha) {
   float v = abs(uv.y);
   float k = 1.0 - fog;
-  c *= mix(1.0, 0.8, smoothstep(1.7, 3.0, v) * k);
   float fade = clamp(2.0 - 4.0 * fw.x / 0.55, 0.0, 1.0);
   float sleeper = mix(0.4, step(fract(uv.x / 0.55), 0.4), fade);
+  if (sleepersOnly) {
+    if (v >= 1.35 || sleeper <= 0.0) discard;
+    alpha = sleeper;
+    return min(c * (1.0 + 0.4 * k), 1.0);
+  }
+  c *= mix(1.0, 0.8, smoothstep(1.7, 3.0, v) * k);
   if (v < 1.35) c = min(mix(c, c * 1.4, sleeper * k), 1.0);
   return c;
 }
 float railCover(vec2 uv, vec2 fw) {
-  float hw = max(0.035, 0.5 * fw.y);
-  return abs(abs(uv.y) - 0.76) < hw ? min(1.0, 0.07 / (2.0 * hw)) : 0.0;
+  float halfWidth = 0.05;
+  float pixelWidth = max(fw.y, 0.0001);
+  float distanceToRail = abs(abs(uv.y) - 0.76);
+  return clamp((halfWidth + 0.5 * pixelWidth - distanceToRail) / pixelWidth, 0.0, min(1.0, 2.0 * halfWidth / pixelWidth));
 }
-vec3 railsAt(vec3 c, float a, float fog) {
-  // a thin rail's coverage blended with the track's mean (ballast and sleepers) as trackAt has it
+vec3 railsAt(vec3 c) {
   vec3 under = min(c * 1.16, 1.0);
-  vec3 steel = min(vec3(dot(under, vec3(0.3, 0.4, 0.3))) * 1.8, 1.0);
-  return mix(under, steel, a * (1.0 - fog));
+  return min(vec3(dot(under, vec3(0.3, 0.4, 0.3))) * 2.0, 1.0);
 }
 `;
 
@@ -1467,6 +1472,24 @@ vec3 boardsAt(vec3 c, float y, float fwy, float fog) {
 }
 `;
 
+const WORLD_DEPTH_PULL_GLSL = `
+float depthPullM(vec3 wp, vec3 n) {
+  if (aDepthLevel <= 0.0) return 0.0;
+  vec3 e = toEye(wp);
+  float unit = uOrthoFar > 0.0 ? max(${DEPTH_PULL.M.toFixed(4)}, uOrthoFar * ${DEPTH_PULL.ORTHO.toExponential(6)}) : ${DEPTH_PULL.M.toFixed(4)} + ${DEPTH_PULL.PER_M.toExponential(1)} * length(e);
+  return aDepthLevel * unit / max(abs(dot(n, e / max(length(e), 1e-6))), ${DEPTH_PULL.SIN_MIN.toFixed(3)});
+}
+`;
+const WORLD_PROJECT_GLSL = `
+  // Move along the view ray in perspective, or adjust the clip depth in orthographic views.
+  float pull = depthPullM(wp, n);
+  vec3 drawn = pull > 0.0 && uOrthoFar <= 0.0 ? wp + normalize(uCamPos - wp) * min(pull, 0.5 * length(uCamPos - wp)) : wp;
+  gl_Position = uProj * uView * vec4(drawn, 1.0);
+  if (uOrthoFar > 0.0) gl_Position.z -= 2.0 * pull / uOrthoFar;
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+`;
+
 export const WORLD_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -1511,14 +1534,7 @@ out float vDirectSun;
 uniform highp int uWindows;
 // the vertex's corner of its triangle (meshes are triangle lists): WORLD_FS draws the edges from it (renderer.wire)
 out vec3 vBary;
-${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}
-// how far a point of depth level aDepthLevel is pulled toward the eye, metres (DEPTH_PULL, depthPull)
-float depthPullM(vec3 wp, vec3 n) {
-  if (aDepthLevel <= 0.0) return 0.0;
-  vec3 e = toEye(wp);
-  float unit = uOrthoFar > 0.0 ? max(${DEPTH_PULL.M.toFixed(4)}, uOrthoFar * ${DEPTH_PULL.ORTHO.toExponential(6)}) : ${DEPTH_PULL.M.toFixed(4)} + ${DEPTH_PULL.PER_M.toExponential(1)} * length(e);
-  return aDepthLevel * unit / max(abs(dot(n, e / max(length(e), 1e-6))), ${DEPTH_PULL.SIN_MIN.toFixed(3)});
-}
+${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${WORLD_DEPTH_PULL_GLSL}
 void main() {
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
@@ -1564,16 +1580,45 @@ void main() {
     : vec3(0.0);
   vWater = open ? 1.0 : 0.0;
   vRay = wp - uCamPos;
-  // a ribbon on the ground's faces comes nearer by its depth level, where it is on screen unchanged:
-  // in perspective along its own ray (never more than half way to the eye)
-  float pull = depthPullM(wp, n);
-  vec3 drawn = pull > 0.0 && uOrthoFar <= 0.0 ? wp + normalize(uCamPos - wp) * min(pull, 0.5 * length(uCamPos - wp)) : wp;
-  gl_Position = uProj * uView * vec4(drawn, 1.0);
-  // orthographic: the clip depth itself, linear there and nearer lower (ORTHO_VS); so the vertical
-  // exaggeration of the view does not tilt the pull
-  if (uOrthoFar > 0.0) gl_Position.z -= 2.0 * pull / uOrthoFar;
-  vLogW = logW(gl_Position);
-  gl_Position.z = depthZ(gl_Position);
+${WORLD_PROJECT_GLSL}
+}
+`;
+
+export const RAIL_GROUND_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec4 uOffset;
+uniform vec3 uCamPos;
+out vec3 vRay;
+out float vLogW;
+// Put the mask just ahead of the land-cover pieces draped over the terrain.
+const float aDepthLevel = 8.0;
+${PLACE_VS}${ORTHO_VS}${EYE_GLSL}${WORLD_DEPTH_PULL_GLSL}
+void main() {
+  vec3 wp = toWorld(aPos);
+  float d = length((wp - uCamPos).xz);
+  wp.y -= (d * d) / (2.0 * 6371000.0);
+  vRay = wp - uCamPos;
+  vec3 n = normalize(toWorldDir(aNormal));
+${WORLD_PROJECT_GLSL}
+}
+`;
+
+export const RAIL_GROUND_FS = `#version 300 es
+precision highp float;
+in vec3 vRay;
+uniform vec3 uCamPos;
+uniform float uFogStart;
+uniform float uFogEnd;
+out vec4 oColor;
+${LOG_DEPTH_FS}${FOG_GLSL}
+void main() {
+  writeLogDepth();
+  float factor = mix(${RAIL_GROUND_MULTIPLIER.toFixed(2)}, 1.0, fogAt(vRay, uCamPos.y));
+  oColor = vec4(vec3(factor), 0.0);
 }
 `;
 
@@ -1701,12 +1746,13 @@ void main() {
   if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
     if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog);
-    else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog);
+    else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
     else {
-      // the rails' band: only the rails (their coverage the fragment's alpha over what is under them)
+      // The rail band writes only pixels covered by steel.
       float a = railCover(vWinUV, winFw);
       if (a <= 0.0) discard;
-      c = railsAt(c, a, fog);
+      c = railsAt(c);
+      alpha = a * (1.0 - fog);
     }
   }
 #endif

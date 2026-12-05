@@ -8,7 +8,7 @@
 import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
 import { EARTH_R, tileBounds, tileCenter, tileSizeMeters, type Tile } from './geodesy';
-import { COVER_RANK, type CoverKind, type GroundCover } from './ground-cover';
+import { COVER_RANK, isRailGround, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
 import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
@@ -44,7 +44,7 @@ const MAX_BAND_POINTS = 4500;
 /** the zoom with the roads (chunks.ts DETAIL_Z) */
 const ROADS_Z = 14;
 /** the covers drawn along a way: dropped from the surface, the way's ribbon lies over it (SurfaceTin.loose) */
-const RIBBON_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['runway', 'ballast', 'carriageway', 'shoulder', 'path', 'railZone']);
+const RIBBON_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['runway', 'ballast', 'carriageway', 'shoulder', 'path']);
 /** a water face with a corner under a road's cover, raised this much or more off the river's level, is the road's bank (the ground's), metres */
 const BANK_STEP_M = 0.5;
 /** a vertex this close to a road's cover is under it (its edge thinned by 2 cm, its vertices snapped by 3), metres */
@@ -83,6 +83,8 @@ export interface SurfaceTin extends TerrainTin {
    * centre, a dropped ribbon passed over), or −1 (the bare ground)
    */
   cover?: Int32Array;
+  /** The visible surface below the rail mask and sleepers, in the same order as cover. */
+  groundCover?: Int32Array;
   /**
    * The areas and waters whose edges the vertex budget left out (indices into `cover.shapes`, the
    * senior first; a pitch's paint, a helipad's square and a river's water among them): a face is
@@ -244,6 +246,9 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   const skip = (si: number) => dropped[si] === 1 || passed.includes(si);
   const holds = (si: number, x: number, y: number) => cover.locate(x, y, (sj) => sj !== si) === si;
   const faces = new Int32Array(tin.tris.length);
+  const railGround = cover.shapes.map(isRailGround);
+  const groundCover = railGround.some(Boolean) ? new Int32Array(tin.tris.length) : undefined;
+  const skipRailGround = (si: number): boolean => railGround[si] || skip(si);
   /** per vertex: 0 not asked, 1 under a road's cover over a river's water, its ground the land's (RoadPull.surface) BANK_STEP_M or more off the water's, 2 not */
   const roadV = new Uint8Array(tin.vx.length);
   const underRoad = (v: number): boolean => {
@@ -261,19 +266,23 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   // a road's bank (between its cover's edge and the water row BANK_M beyond it, or from a corner
   // under a road's cover over a river, at the land's height, down to the water) is the ground's
   const onBank = (t: { a: number; b: number; c: number }, x: number, y: number): boolean => !!pull?.bank(x, y) || [t.a, t.b, t.c].some(underRoad);
-  tin.tris.forEach((t, f) => {
-    const [x, y] = centre(t);
+  const findCover = (t: { a: number; b: number; c: number }, x: number, y: number, omit: (si: number) => boolean): number => {
     passed = [];
-    let si = cover.locate(x, y, skip);
+    let si = cover.locate(x, y, omit);
     while (si >= 0 && dropped[si] === 2 && ![t.a, t.b, t.c].every((v) => holds(si, tin.vx[v], tin.vy[v]))) {
       passed.push(si);
-      si = cover.locate(x, y, skip);
+      si = cover.locate(x, y, omit);
     }
-    faces[f] = si >= 0 && cover.shapes[si].kind === 'water' && onBank(t, x, y) ? -1 : si;
+    return si >= 0 && cover.shapes[si].kind === 'water' && onBank(t, x, y) ? -1 : si;
+  };
+  tin.tris.forEach((t, f) => {
+    const [x, y] = centre(t);
+    const si = faces[f] = findCover(t, x, y, skip);
+    if (groundCover) groundCover[f] = railGround[si] ? findCover(t, x, y, skipRailGround) : si;
   });
-  if (!looseShapes.length) return { ...out, cover: faces };
+  if (!looseShapes.length) return { ...out, cover: faces, groundCover };
   // a dropped water is drawn over the faces: not over a road's bank, whatever that face's cover (asked of the few faces it reaches)
-  return { ...out, cover: faces, looseShapes, bank: (f) => onBank(tin.tris[f], ...centre(tin.tris[f])) };
+  return { ...out, cover: faces, groundCover, looseShapes, bank: (f) => onBank(tin.tris[f], ...centre(tin.tris[f])) };
 }
 
 /**
@@ -347,6 +356,7 @@ function coverUnits(
   units.forEach((u, i) => { for (const si of u.shapes) place[si] = i; });
   /** each unit's edges inside the tile (every one's border points now), cut by the seniors when it is picked */
   const pending = units.map(() => [] as { si: number; piece: P2[] }[]);
+  const railGround = cover.shapes.map(isRailGround);
   cover.shapes.forEach((s, si) => {
     if (isOverlay(s)) return;
     for (const line of s.outline) for (const piece of clipToTile(line, grid, border)) pending[place[si]].push({ si, piece: piece.map((p): P2 => [p.x, p.y]) });
@@ -355,7 +365,10 @@ function coverUnits(
     u.settle = () => {
       u.settle = undefined;
       for (const { si, piece } of pending[i]) {
-        for (const part of cover.outside(piece, si, (sj) => place[sj] <= place[si])) u.lines.push(part.map(([x, y]) => ({ x, y })));
+        // The base material's boundaries continue through the rail mask.
+        for (const part of cover.outside(piece, si, (sj) => place[sj] <= place[si] && (railGround[si] || !railGround[sj]))) {
+          u.lines.push(part.map(([x, y]) => ({ x, y })));
+        }
       }
       const bed = profiles.get(u);
       if (bed) profileOnto(u.lines, bed, (BED_MARGIN_M + BED_PLAN_TOL_M + 0.1 + (u.way ? classifyLine(u.way.tags)?.shoulder ?? 0 : 0)) * latticePerMetre, PROFILE_GAP_M * latticePerMetre);

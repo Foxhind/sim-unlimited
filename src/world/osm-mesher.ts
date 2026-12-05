@@ -16,7 +16,7 @@ import type { HeightSampler } from './terrain-source';
 import { latticeToWorld, type TerrainMeshData } from './terrain-mesher';
 import type { SurfaceTin } from './surface-tin';
 import { isSeaFace } from './terrain-tin';
-import { COVER_RANK, coverRamp, cumulative, groundRuns, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
+import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
 import { projectedStations } from './road-net';
@@ -26,12 +26,12 @@ import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, ty
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isTunnel, LIT_ROAD_GLOW, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_M,
+  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isTunnel, LIT_ROAD_GLOW, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M,
   RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
 export {
   AEROWAY_AREA_BIAS, AEROWAY_LINE_BIAS, BALLAST_RAMP, BALLAST_WIDTH_M, CAR_PARK_BIAS, classifyLine, DIRT_ROAD_RAMP, GRAVEL_ROAD_RAMP, isLitRoad,
-  isOnewayRoad, isOpenCarPark, isTunnel, LIT_ROAD_GLOW, osmWidthM, PAVING_RAMP, PITCH_BIAS, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_M, RAIL_ZONE_RAMP,
+  isOnewayRoad, isOpenCarPark, isTunnel, LIT_ROAD_GLOW, osmWidthM, PAVING_RAMP, PITCH_BIAS, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP,
   roadClassWidth, ROAD_LAYER_STEP_M, roadLayer, roadMarks, roadPriority, roadRank, ROAD_RANK_STEP_M, ROAD_TIE_M, SHOULDER_RAMP, TRAIL_RAMP,
   UNLIT_ROAD_GLOW, waterwayWidth,
 } from './way-styles';
@@ -150,6 +150,8 @@ export function streetLampKey(tags: Record<string, string>): string {
 }
 
 export interface OsmMeshData extends TerrainMeshData {
+  /** Position and normal of each vertex of the at-grade rail mask. */
+  railGround: Float32Array;
   /** road ribbons (highway=*) with their shoulders and railway tracks, drawn only near like the buildings */
   roads: TerrainMeshData;
   /** per road vertex WINDOW_ATTR_FLOATS (WORLD_VS aWinUV, aWinEdge): zero, on a track u, v and TRACK_EDGE */
@@ -329,6 +331,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
   interface Floor { clear: number | ((p: P2) => number); low: (cover: number) => Out | undefined }
   const main: Out = { verts: [], ramps: [] };
+  const railGround: Out = { verts: [], ramps: [] };
   const roads: Out = { verts: [], ramps: [], attrs: [] };
   const water: Out = { verts: [], ramps: [] };
   const roadLines: number[] = [];
@@ -1003,7 +1006,6 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const LINE_BIAS = 1.4;
   /** under a road's carriageway its shoulders, over a railway's right-of-way strip its track */
   const SHOULDER_BIAS = 1.3;
-  const ZONE_BIAS = 1.0;
   const RAIL_BIAS = 1.5;
   /**
    * A track's rails: a band RAIL_BAND_M each side of its line this far over every ballast (WORLD_FS
@@ -1036,7 +1038,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       prio: road && !style.path ? roadPriority(line.tags, style.width) : 0,
       tie: road && !style.path ? tieBreak(line.points[0]) : 0,
       // the right-of-way strip: not on a bridge (it would paint the river under it)
-      zone: style.rail && !bridge && !tram ? RAIL_ZONE_M : 0,
+      zone: style.rail && !bridge && !tram ? RAIL_ZONE_WIDTH_M / 2 : 0,
       out: road || style.rail ? roads : style.ramp === RAMP.WATER ? water : main,
       // runways and taxiways lie on the flat aerodrome pad: just above its asphalt areas, not a
       // ribbon raised over bumps (the aircraft stands on the pad, it sank into a 1.4 m ribbon)
@@ -1139,15 +1141,25 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const c = pts.map((p) => p.c);
     const ends = look.road ? net.roadEnds(line) : ROUND_ENDS;
     // nothing of it reaches this tile: skip the work
-    const g = tin.grid, r = (look.half + look.shoulder + look.zone) * latticePerMetre;
+    const g = tin.grid, r = Math.max(look.half + look.shoulder, look.zone) * latticePerMetre;
     if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > g + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > g + r)) return;
     if (asCover) {
       // The rails over the ground faces, including the pavement shared with a tramway.
       if (look.rail || look.tram) {
-        const { runs, len } = groundRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!), cum = cumulative(c), segs = trackSegs(pts, true);
+        const { runs, len } = groundRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!);
+        const cum = cumulative(c), segs = trackSegs(pts, 'rails');
+        const trackEnds = coverJoints!(line, ends);
+        const sleepers = look.zone ? trackSegs(pts, 'sleepers') : undefined;
         for (const [d0, d1] of runs) {
-          const part = runPart(c, cum, RAIL_BAND_M, ends, d0, d1, len);
+          const part = runPart(c, cum, RAIL_BAND_M, trackEnds, d0, d1, len);
           if (part.c.length >= 2) groundRails(part.c, look.ramp, segs.slice(part.first), part.ends);
+          if (sleepers) {
+            // Each track owns its sleepers through a turnout, including on a neighbour's ballast.
+            const bed = runPart(c, cum, look.zone, trackEnds, d0, d1, len);
+            const paint = partOf(roads);
+            ribbon(bed.c, bed.half, look.ramp, 0, paint, sleepers.slice(bed.first), bed.ends, undefined, railGroundHidden);
+            onGround(bed.c, bed.half, RAIL_BIAS, roads, paint);
+          }
         }
       }
       liftedRibbons(line, look, pts, lift);
@@ -1161,8 +1173,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       else ribbon(cl, half, ramp, bias, out, segs, ends, lift);
     };
     const kind: CoverKind = look.path ? 'path' : look.road ? 'carriageway' : look.out === water ? 'water' : 'runway';
-    // under the carriageway: the right-of-way strip of a railway, the shoulders of a road
-    if (look.zone) draw('railZone', c, look.half + look.zone, RAIL_ZONE_RAMP, ZONE_BIAS, main);
+    if (look.zone && !cover) ribbon(c, look.zone, RAIL_ZONE_RAMP, 0, railGround, undefined, ROUND_ENDS, undefined, (_, _lifts, f) => isSeaFace(tin, f) || !!tin.standingWater?.[f]);
     // the shoulders of an approach rise with it: the top of its embankment
     // a painted road: narrowing into a narrower continuation, its paint in its vertex attributes
     const p = !look.rail && look.marks ? painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold) : undefined;
@@ -1174,7 +1185,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (look.tram) {
       // On the legacy drape, clear the highest at-grade carriageway bias as well as its paint.
       const bias = Math.max(look.bias, LINE_BIAS + 10 * ROAD_RANK_STEP_M + ROAD_TIE_M);
-      groundRails(c, look.ramp, trackSegs(pts, true), ends, lift, bias);
+      groundRails(c, look.ramp, trackSegs(pts, 'rails'), ends, lift, bias);
     }
     if (!look.rail) {
       if (!p) {
@@ -1186,14 +1197,14 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     // the track: each segment's vertices carry u along the line and v across it; its rails over it
     if (look.tram && !look.bridge) return;
-    draw('ballast', c, look.half, look.ramp, RAIL_BIAS, roads, trackSegs(pts), ROUND_ENDS, lift);
-    if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, true), ROUND_ENDS, lift);
+    draw('ballast', c, look.zone ? look.zone : look.half, look.ramp, RAIL_BIAS, roads, trackSegs(pts, look.zone ? 'sleepers' : 'ballast'), ROUND_ENDS, lift);
+    if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, 'rails'), ROUND_ENDS, lift);
   };
 
   /**
    * What lies on the ground's own faces over them (with the cover), each with the mesh it goes to: a
    * dropped way's ribbon with its key (`item`), or what is the ground's under every ribbon (`rank`,
-   * its cover's: a dropped area's or water's pieces, a dropped railway's right-of-way strip; a
+   * its cover's: a dropped area's or water's pieces; a
    * dropped shape's its cover's rank and a share of its index, shapeRank)
    */
   const loose: { item?: LevelItem; rank?: number; out: Out; part: Out }[] = [];
@@ -1221,6 +1232,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const underSenior = (kind: CoverKind, prio: number, tie: number): LeftOut => (si, lifts) => {
     if (si < 0) return false;
     const sh = cover!.shapes[si], rank = COVER_RANK[sh.kind] - COVER_RANK[kind];
+    if (kind === 'ballast' && sh.kind === 'ballast' && isRailGround(sh)) return false;
     if (rank > 0 || (rank === 0 && (sh.prio < prio || (sh.prio === prio && tieOf(si) >= tie)))) return false;
     return !lifts || lifts.reduce((a, b) => a + b, 0) / lifts.length < JUNCTION_LIFT_M;
   };
@@ -1228,14 +1240,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * With the cover: a ribbon of a way the TIN's budget dropped (tin.loose), on the faces like the
    * cover's own (no bias) but those of its seniors (underSenior), kept aside until every ribbon is in
    * (flushLoose). `bias`, the height that ordered it over the others when it was lifted, is the key
-   * of its depth level; a right-of-way strip is the ground's, under every ribbon (its cover's rank).
+   * of its depth level.
    */
   const looseRibbon = (kind: CoverKind, prio: number, tie: number, c: P2[], half: number | number[], ramp: number, bias: number, out: Out, segs?: VertexAttr[], ends: RibbonEnds = ROUND_ENDS, lift?: Lift): void => {
     const part = partOf(out);
     ribbon(c, half, ramp, 0, part, segs, ends, lift, underSenior(kind, kind === 'carriageway' || kind === 'shoulder' ? prio : 0, kind === 'carriageway' || kind === 'shoulder' ? tie : 0));
-    if (kind === 'railZone') {
-      if (part.ramps.length) loose.push({ rank: COVER_RANK.railZone, out, part });
-    } else onGround(c, half, bias, out, part);
+    onGround(c, half, bias, out, part);
   };
   /** what of a ribbon lies on the faces (`part`, of centre line `c`) to the loose ribbons, its key `bias` */
   const onGround = (c: P2[], half: number | number[], bias: number, out: Out, part: Out): void => {
@@ -1274,6 +1284,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const onBank = (f: number): boolean => (banks[f] ||= tin.bank?.(f) ? 1 : 2) === 1;
     for (const si of tin.looseShapes) {
       const shape = cover.shapes[si], wet = shape.kind === 'water';
+      if (shape.kind === 'railZone') {
+        const t = shape.tris;
+        for (let k = 0; k < t.length; k += 6) {
+          onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], RAIL_ZONE_RAMP, 0, railGround, undefined, undefined, undefined, railGroundHidden);
+        }
+        continue;
+      }
       // a junction's surface, its shoulders and a crossing's stripes (overlays) go with the roads, unpainted
       const out = wet ? water : shape.junction || shape.kind === 'zebra' ? roads : main, part = partOf(out);
       // an area with a filter: the imagery of the face under each piece through it, as the terrain colours its faces (coverRamp)
@@ -1286,7 +1303,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         ? (fc) => fc < 0 || cover.shapes[fc].kind !== 'carriageway'
         : shape.overlay
         ? (fc, _lifts, f) => (fc >= 0 && (fc < si || OVERLAY_OFF.has(cover.shapes[fc].kind))) || onBank(f) || isSeaFace(tin, f)
-        : (fc, _lifts, f) => fc === si || (fc >= 0 && fc < si) || (wet ? onBank(f) : isSeaFace(tin, f));
+        : (fc, _lifts, f) => {
+          const base = tin.groundCover?.[f] ?? fc;
+          return base === si || (base >= 0 && base < si) || (wet ? onBank(f) : isSeaFace(tin, f));
+        };
       const t = shape.tris;
       for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, filter, undefined, undefined, over);
       if (part.ramps.length) loose.push({ rank: shapeRank(shape.kind, si), out, part });
@@ -1371,7 +1391,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       segs = p.segs;
     }
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
-    const rails = look.rail || look.tram ? trackSegs(pts, true) : undefined;
+    const rails = look.rail || look.tram ? trackSegs(pts, 'rails') : undefined;
     const track = look.rail ? cl : look.tram ? pts.map((p) => p.c) : [];
     const trackCum = look.rail ? cum : cumulative(track);
     const tie = look.rail ? tieBreak(line.points[0]) * ROAD_TIE_M : 0;
@@ -1480,7 +1500,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const base = Math.max(sampleHeight(lon, lat), 0);
       return { lon, lat, x, z, y: base + bias * biasScale };
     });
-    const drape = (width: number, raise: number, attrs?: VertexAttr[]) => {
+    const drape = (width: number, raise: number, attrs?: VertexAttr[], target = out, material = ramp) => {
       const sides = centers.map((c, i) => {
         const prev = centers[Math.max(0, i - 1)];
         const next = centers[Math.min(centers.length - 1, i + 1)];
@@ -1491,13 +1511,14 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       });
       for (let i = 0; i < sides.length - 1; i++) {
         const [left, right] = sides[i], [nextLeft, nextRight] = sides[i + 1];
-        emitTri(left, right, nextLeft, ramp, out, attrs?.[i]);
-        emitTri(right, nextRight, nextLeft, ramp, out, attrs?.[i]);
+        emitTri(left, right, nextLeft, material, target, attrs?.[i]);
+        emitTri(right, nextRight, nextLeft, material, target, attrs?.[i]);
       }
     };
     const track = look.rail || look.tram ? centers.map(({ x, z }) => ({ e: [x, z] as P2 })) : undefined;
-    if (!look.tram || road || look.bridge) drape(half, 0, look.rail && track ? trackSegs(track) : undefined);
-    if (track) drape(RAIL_BAND_M, RAIL_TOP_M, trackSegs(track, true));
+    if (look.zone) drape(look.zone, -bias, undefined, railGround, RAIL_ZONE_RAMP);
+    if (!look.tram || road || look.bridge) drape(look.zone ? look.zone : half, 0, look.rail && track ? trackSegs(track, look.zone ? 'sleepers' : 'ballast') : undefined);
+    if (track) drape(RAIL_BAND_M, RAIL_TOP_M, trackSegs(track, 'rails'));
     if (road || track) {
       const index = track ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
       for (let i = 0; i < centers.length - 1; i++) {
@@ -2022,6 +2043,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return buildDecks(runs);
   };
 
+  const railGroundHidden: LeftOut = (si, _lifts, f) => {
+    const base = tin!.groundCover?.[f] ?? si;
+    return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || (base >= 0 && cover!.shapes[base].kind === 'water');
+  };
   /**
    * With the cover: the TIN's own faces of the carriageways, ballast and runways (to `roads`, their
    * paint or track in the vertex attributes of the shape's segment under the face's centre) and of
@@ -2046,7 +2071,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const si = of[f];
       if (si < 0) return;
       const shape = cover.shapes[si];
-      const out = shape.kind === 'water' ? water : FACE_KINDS.has(shape.kind) ? roads : undefined;
+      const base = tin.groundCover?.[f] ?? si;
+      const onRailGround = isRailGround(shape);
+      if (base !== si && base >= 0 && cover.shapes[base].kind === 'water') {
+        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), RAMP.WATER, water);
+      }
+      const out = shape.kind === 'water' ? water : !onRailGround && FACE_KINDS.has(shape.kind) ? roads : undefined;
       if (!out) return;
       let ramp = rampOf.get(si);
       // these kinds take no imagery colour
@@ -2139,6 +2169,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     vertices: new Float32Array(verts),
     ramps: new Uint32Array(ramps), // face colours (palette.ts)
     vertexCount: ramps.length,
+    railGround: new Float32Array(railGround.verts),
     roads: { vertices: new Float32Array(roads.verts), ramps: new Uint32Array(roads.ramps), vertexCount: roads.ramps.length },
     roadAttrs: new Float32Array(roads.attrs!),
     water: { vertices: new Float32Array(water.verts), ramps: new Uint32Array(water.ramps), vertexCount: water.ramps.length },

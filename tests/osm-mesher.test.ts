@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
-import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, RAIL_ZONE_RAMP, SHOULDER_RAMP } from '../src/world/osm-mesher';
+import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, SHOULDER_RAMP } from '../src/world/osm-mesher';
 import { parseFilter } from '../src/world/osm-api';
 import { osmFilter } from '../src/world/overpass';
 import type { OsmTileData } from '../src/world/osm-types';
@@ -659,13 +659,6 @@ function planArea(m: { vertices: Float32Array; vertexCount: number }): number {
   return sum;
 }
 
-/** a mesh's vertices of one face colour (`but`: of every other) */
-function onlyRamp(m: { vertices: Float32Array; ramps: Uint32Array }, ramp: number, but = false): { vertices: Float32Array; vertexCount: number } {
-  const vertices: number[] = [];
-  m.ramps.forEach((r, i) => { if ((r === ramp) !== but) vertices.push(...m.vertices.subarray(i * 6, i * 6 + 6)); });
-  return { vertices: Float32Array.from(vertices), vertexCount: vertices.length / 6 };
-}
-
 /** a street with its shoulders, a footway across it and a railway across both, and a park */
 function looseTown() {
   return {
@@ -688,19 +681,17 @@ describe('roads and water as the terrain’s own faces', () => {
     const { opts, tin, cover } = osmMeshOf(townFixture(), rolling);
     expect(tin.loose).toBeUndefined();
     const m = buildOsmMesh({ ...opts, cover });
-    // every carriageway, ballast and runway face, nothing else (no bridge here: no lifted stretch)
-    // but the junctions' shoulders drawn over the faces round them (an overlay, in their own colour)
-    // and the tracks' rails, a band of their own over the ballast (an overlay too)
+    // The crossings, junction shoulders and independent track ribbons are overlays.
     const overlay = new Set(cover.shapes.filter((s) => s.overlay).map((s) => coverRamp(s, DEFAULT_AREA_STYLES, undefined)));
     const rails = (v: number) => m.roadAttrs[v * WINDOW_ATTR_FLOATS + 2] === TRACK_EDGE && m.roadAttrs[v * WINDOW_ATTR_FLOATS + 3] === 1;
-    const over = (v: number) => overlay.has(m.roads.ramps[v]) || rails(v);
+    const over = (v: number) => overlay.has(m.roads.ramps[v]) || m.roadAttrs[v * WINDOW_ATTR_FLOATS + 2] === TRACK_EDGE;
     let n = 0, band = 0;
     for (let v = 0; v < m.roads.vertexCount; v++) {
       if (over(v)) n++;
       if (rails(v)) band++;
     }
     expect(band).toBeGreaterThan(0);
-    expect(m.roads.vertexCount - n).toBe(3 * facesOf(tin, cover, ['carriageway', 'ballast', 'runway']));
+    expect(m.roads.vertexCount - n).toBe(3 * facesOf(tin, cover, ['carriageway', 'runway']));
     expect(m.roads.vertexCount).toBeGreaterThan(0);
     // the faces on the TIN's own vertices (the overlay cut by the faces under it: on them, not on their corners)
     const own = m.roads.vertices.filter((_, k) => !over(Math.floor(k / 6)));
@@ -771,30 +762,27 @@ describe('roads and water as the terrain’s own faces', () => {
     const { opts, tin, cover } = osmMeshOf(looseTown(), rolling, 0, false);
     for (const l of looseTown().lines) expect([...tin.loose!].some((d) => d.tags.name === l.tags.name)).toBe(true);
     const m = buildOsmMesh({ ...opts, cover }), ribbon = buildOsmMesh(opts);
-    // the ribbons of today, piece for piece, but on the faces: not LINE_BIAS and more over them (of
-    // the drape the railway's right-of-way strip)
-    for (const [a, b] of [[m.roads, ribbon.roads], [onlyRamp(m, RAIL_ZONE_RAMP), onlyRamp(ribbon, RAIL_ZONE_RAMP)]] as const) {
-      expect(a.vertexCount).toBeGreaterThan(0);
-      expect(a.vertexCount).toBe(b.vertexCount);
-      for (let i = 0; i < a.vertexCount; i++) {
-        expect(a.vertices[i * 6]).toBe(b.vertices[i * 6]);
-        expect(a.vertices[i * 6 + 2]).toBe(b.vertices[i * 6 + 2]);
-      }
-      expect(maxOffTin(b, opts.sampleHeight)).toBeGreaterThan(0.9);
-      // on the faces to float32's rounding of the positions (2^-12 m at ±2 km) on their slopes
-      expect(maxOffTin(a, opts.sampleHeight)).toBeLessThan(2e-4);
+    expect(m.roads.vertexCount).toBeGreaterThan(0);
+    expect(m.roads.vertexCount).toBe(ribbon.roads.vertexCount);
+    for (let i = 0; i < m.roads.vertexCount; i++) {
+      expect(m.roads.vertices[i * 6]).toBe(ribbon.roads.vertices[i * 6]);
+      expect(m.roads.vertices[i * 6 + 2]).toBe(ribbon.roads.vertices[i * 6 + 2]);
     }
+    expect(maxOffTin(ribbon.roads, opts.sampleHeight)).toBeGreaterThan(0.9);
+    expect(maxOffTin(m.roads, opts.sampleHeight)).toBeLessThan(2e-4);
     expect(Array.from(m.roadAttrs)).toEqual(Array.from(ribbon.roadAttrs));
+    expect(m.railGround.length).toBeGreaterThan(0);
+    expect(maxOffTin({ vertices: m.railGround, vertexCount: m.railGround.length / 6 }, opts.sampleHeight)).toBeLessThan(2e-4);
     // and the park the budget dropped with them: the rest of the drape, on the faces, the same area as today's
-    const park = onlyRamp(m, RAIL_ZONE_RAMP, true);
+    const park = m;
     expect(maxOffTin(park, opts.sampleHeight)).toBeLessThan(1e-4);
     // what of it the faces wholly in it do not carry already (the terrain's): with them, today's area
     const { wx, wz } = tinToWorld(COVER_TILE, COVER_GRID, tin.vx, tin.vy), si = cover.shapes.findIndex((sh) => sh.kind === 'area');
     const own = tin.tris.reduce((sum, t, f) => sum + (tin.cover![f] === si ? Math.abs((wx[t.b] - wx[t.a]) * (wz[t.c] - wz[t.a]) - (wx[t.c] - wx[t.a]) * (wz[t.b] - wz[t.a])) / 2 : 0), 0);
-    expect(tin.looseShapes).toEqual([si]);
+    expect(tin.looseShapes?.map((i) => cover.shapes[i].kind)).toEqual(['railZone', 'area']);
     expect(own).toBeGreaterThan(10000);
     expect(planArea(park)).toBeGreaterThan(10000);
-    expect(planArea(park) + own).toBeCloseTo(planArea(onlyRamp(ribbon, RAIL_ZONE_RAMP, true)), 0);
+    expect(planArea(park) + own).toBeCloseTo(planArea(ribbon), 0);
   });
 
   it('a lawn in a park, both dropped: each shape a depth level of its own on a face, every piece on it lit by the face', () => {
@@ -863,26 +851,21 @@ describe('roads and water as the terrain’s own faces', () => {
       expect(both.length).toBeGreaterThan(0);
       for (const f of both) expect(a.get(f)![1]).toBeLessThan(b.get(f)![0]);
     };
-    const park = levelsOf(m, m.depthLevels, RAIL_ZONE_RAMP, true);
-    const zone = levelsOf(m, m.depthLevels, RAIL_ZONE_RAMP);
+    const park = levelsOf(m, m.depthLevels, m.ramps[0]);
     const shoulder = levelsOf(m.roads, m.roadDepthLevels, withGlow(SHOULDER_RAMP, LIT_ROAD_GLOW));
     const street = levelsOf(m.roads, m.roadDepthLevels, withGlow(classifyLine({ highway: 'residential' })!.ramp, LIT_ROAD_GLOW));
     const footway = levelsOf(m.roads, m.roadDepthLevels, withGlow(classifyLine({ highway: 'footway' })!.ramp, UNLIT_ROAD_GLOW));
     const track = levelsOf(m.roads, m.roadDepthLevels, classifyLine({ railway: 'rail' })!.ramp);
     // every piece is over the ground (level 0)
     expect(Math.min(...m.roadDepthLevels, ...m.depthLevels)).toBeGreaterThanOrEqual(1);
-    // the ground's own (the dropped park, the right-of-way strip) lowest, level 1 where alone on a face
+    // The dropped park is the first layer over the ground.
     expect([...park.values()].every(([lo, hi]) => lo === 1 && hi === 1)).toBe(true);
-    expect([...zone.values()].every(([lo, hi]) => lo === 1 && hi === 1)).toBe(true);
-    // the park and the right-of-way strip under the shoulder that crosses them, the shoulder under
-    // its carriageway and under the footway, the footway under the street, the street under the
-    // railway's track
+    // The park is below the shoulder, which is below the footway, the street and the track.
     under(park, shoulder);
-    under(zone, shoulder);
     under(shoulder, footway);
     under(footway, street);
     under(street, track);
-    // off the park and the strip the ribbons' own levels: the shoulder's the first
+    // Off the park the shoulder is the first ribbon.
     expect(Math.min(...[...shoulder.values()].map((r) => r[0]))).toBe(1);
     // two ways that cross only beyond the tile: their pieces here do not overlap, one level
     const beyond = osmMeshOf({
@@ -917,11 +900,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for its pieces on the ground's faces: each the face's normal, not one from its own corners
     // and for the width limit in every prop instance, including lamp posts
     // and for the lamp colour of streets whose tags now include their explicit width
+    // and for the separate rail ground mask and the narrower sleeper ribbons.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  7665, 4016793865, 2517069178, 21114, 258505410, 3040945093, 4095877149, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
+  2856, 4016387443, 1845772402, 21033, 1192392807, 2325819821, 309448143, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
   275609523, 1348067417, 502236304, 1538648268,
 ];

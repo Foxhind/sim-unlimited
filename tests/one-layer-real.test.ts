@@ -76,6 +76,7 @@ interface Piece {
   mesh: 'main' | 'roads' | 'water';
   ramp: number;
   level: number;
+  sleepers: boolean;
   /** its corners on the lattice, and their heights */
   p: [number, number][];
   y: number[];
@@ -95,7 +96,9 @@ function levelled(mesh: OsmMeshData, tile: Tile, grid: number): Piece[] {
         p.push(toLattice([ll.lon, ll.lat]));
         y.push(m.vertices[(v + k) * 6 + 1]);
       }
-      out.push({ mesh: name, ramp: m.ramps[v], level: levels[v], p, y });
+      const a = v * WINDOW_ATTR_FLOATS;
+      const sleepers = attrs?.[a + 2] === TRACK_EDGE && attrs[a + 4] === 1;
+      out.push({ mesh: name, ramp: m.ramps[v], level: levels[v], p, y, sleepers });
     }
   };
   take('main', mesh, mesh.depthLevels);
@@ -178,6 +181,7 @@ describe('what the vertex budget drops on a real dense tile (Innsbruck 14/8710/5
       const lift = (q.y[0] + q.y[1] + q.y[2]) / 3 - (h[t.a] * (1 - w1 - w2) + h[t.b] * w1 + h[t.c] * w2);
       if (lift >= 0.5) continue;
       const kind = cover.shapes[tin.cover![f]].kind;
+      if (kind === 'ballast' && q.sleepers) continue;
       // the roads' paint (a crossing's stripes, the lanes' arrows) is meant for the carriageways' faces, and only them
       if (q.mesh === 'roads' && (q.ramp === ZEBRA_WHITE || q.ramp === ZEBRA_YELLOW)) {
         paint.set(kind, (paint.get(kind) ?? 0) + areaOf(q.p) * m2);

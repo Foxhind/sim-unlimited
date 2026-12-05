@@ -3,7 +3,7 @@
  * paint, ramp) and of an area, a road's rank, priority and layer where it meets others, and the
  * biases and glows the ground cover is drawn with
  */
-import { colour, colourOf, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
 import type { LonLat } from './osm-types';
@@ -292,9 +292,10 @@ export const BALLAST_RAMP = colour(104, 98, 90);
 export const RAIL_KINDS = new Set(['rail', 'narrow_gauge', 'light_rail', 'subway', 'tram']);
 /** width of the ballast bed, metres (sleepers 2.7 m in the middle) */
 export const BALLAST_WIDTH_M = 6;
-/** the right-of-way strip beside the ballast on each side (cleared, mown), metres */
-export const RAIL_ZONE_M = 8;
-export const RAIL_ZONE_RAMP = snowy(colour(124, 118, 86));
+/** Full width of the ground tint, in metres. */
+export const RAIL_ZONE_WIDTH_M = 4;
+const railGroundGrey = RAIL_GROUND_MULTIPLIER * 255;
+export const RAIL_ZONE_RAMP = colour(railGroundGrey, railGroundGrey, railGroundGrey);
 
 /** lanes of a two-way road of the class without a `lanes` tag (a one-way road half of them, at least 1) */
 const DEFAULT_LANES: Record<string, number> = {

@@ -21,7 +21,7 @@ import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, exitTurn, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
-import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
+import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
 
 export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'area' | 'zone' | 'belt';
 
@@ -57,11 +57,16 @@ export interface CoverShape {
   /**
    * drawn over the surface's faces, never an edge of them nor what holds a point (locate passes it
    * over): a junction's shoulders round its kerbs, which would take the vertex budget of whole roads;
-   * a pedestrian crossing's stripes, the lanes' arrows (a zebra too: paint over the carriageway)
+   * a pedestrian crossing's stripes, lane arrows and the rail ground tint
    */
   overlay?: boolean;
   /** a zebra's colour (a crossing's stripes are white or yellow, the lanes' arrows white) */
   paint?: number;
+}
+
+/** At-grade ballast takes its background from the surface below it. */
+export function isRailGround(shape: CoverShape): boolean {
+  return shape.kind === 'ballast' && !isBridge(shape.source.tags);
 }
 
 export interface GroundCover {
@@ -929,7 +934,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         for (const p of cut) keep.add(p);
       });
     }
-    add(kind, line, prio, flat(g.tris), [...g.outline, ...cuts], tie, segs, segs ? Int32Array.from(g.triSeg, (s) => s + first) : undefined, keep);
+    const draft = add(kind, line, prio, flat(g.tris), [...g.outline, ...cuts], tie, segs, segs ? Int32Array.from(g.triSeg, (s) => s + first) : undefined, keep);
+    if (draft && kind === 'railZone') draft.shape.overlay = true;
     return g;
   };
 
@@ -944,9 +950,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     if (!pts) return;
     const c = pts.map((p) => p.c);
     // no right-of-way strip on a bridge (as the mesh: it would paint what the bridge crosses)
-    const half = style.width / 2, shoulder = style.shoulder ?? 0, zone = style.rail && !isBridge(line.tags) ? RAIL_ZONE_M : 0;
+    const half = style.width / 2, shoulder = style.shoulder ?? 0, zone = style.rail && !isBridge(line.tags) ? RAIL_ZONE_WIDTH_M / 2 : 0;
     // nothing of it reaches the tile: skip the work
-    const r = (half + shoulder + zone) * latticePerMetre;
+    const r = Math.max(half + shoulder, zone) * latticePerMetre;
     if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > grid + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > grid + r)) return;
     const ground = groundRuns(line, e, lifted), len = ground.len;
     // the junctions take their share of a road (they cover it)
@@ -981,8 +987,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     };
     if (style.rail) {
       // the ballast carries the track: its segments' attributes
-      along('ballast', c, half, ROUND_ENDS, 0, trackSegs(pts));
-      along('railZone', c, half + zone, ROUND_ENDS);
+      along('ballast', c, half, ROUND_ENDS, 0, trackSegs(pts, zone ? 'sleepers' : 'ballast'));
+      if (zone) along('railZone', c, zone, ROUND_ENDS);
       return;
     }
     if (!road) {

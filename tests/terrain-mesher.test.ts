@@ -184,11 +184,31 @@ describe('buildTerrainMesh (faces by their cover)', () => {
     expect(m.ramps[vertexOfFace(m, town.tin, shoulder)]).toBe(withGlow(SHOULDER_RAMP, LIT_ROAD_GLOW));
   });
 
-  it('puts the road, rail and runway faces after the ground and skirts, the water last', () => {
+  it('keeps at-grade rail surfaces in the ground range and puts the water last', () => {
     const m = buildTerrainMesh({ ...town.opts });
     expect(kindsInRange(m, town.tin, town.cover, 0, m.nearCount!)).not.toContain('carriageway');
-    expect(kindsInRange(m, town.tin, town.cover, m.nearCount!, m.farCount!)).toEqual(new Set(['carriageway', 'ballast']));
+    expect(kindsInRange(m, town.tin, town.cover, 0, m.nearCount!)).toContain('ballast');
+    expect(kindsInRange(m, town.tin, town.cover, m.nearCount!, m.farCount!)).toEqual(new Set(['carriageway']));
     expect(kindsInRange(m, town.tin, town.cover, m.farCount!, m.vertexCount)).toEqual(new Set(['water']));
+  });
+
+  it('keeps the underlying terrain and park ramps where metro and railway masks overlap', () => {
+    const lines = [rail([[5, 32], [59, 32]]), rail([[32, 5], [32, 59]], { railway: 'subway' })];
+    const park = areaOf({ leisure: 'park' }, [[32, 12], [54, 12], [54, 48], [32, 48]]);
+    const tile = townMesh(osmData(lines, [park]), relief);
+    const faceRamps = new Uint32Array(tile.tin.tris.length);
+    buildTerrainMesh({ ...tile.opts, faceRamps });
+    const seen = new Set<number>();
+    tile.tin.cover!.forEach((si, f) => {
+      if (si < 0 || !['ballast', 'railZone'].includes(tile.cover.shapes[si].kind)) return;
+      const base = tile.tin.groundCover![f];
+      const ramp = base < 0 ? snowy(colourOf(tile.imagery)) : coverRamp(tile.cover.shapes[base], DEFAULT_AREA_STYLES, tile.imagery);
+      expect(faceRamps[f]).toBe(ramp);
+      seen.add(ramp);
+    });
+    expect(seen).toContain(snowy(colourOf(tile.imagery)));
+    const parkShape = tile.cover.shapes.find((shape) => shape.source === park && shape.kind === 'area')!;
+    expect(seen).toContain(coverRamp(parkShape, DEFAULT_AREA_STYLES, tile.imagery));
   });
 
   it('keeps the morph rows with their vertices through the reordering', () => {
@@ -262,6 +282,8 @@ describe('coverRamp: the colours the ribbons and areas have today', () => {
           // new with the cover (the OSM mesh had none): the imagery halfway to the area's colour
           const f = classifyArea(shape.source.tags, DEFAULT_AREA_STYLES)!.filter!;
           expect(withGlow(ramp, 0)).toBe(snowy(colourOf(filterColour(imagery, halfFilter(f)))));
+        } else if (shape.kind === 'railZone') {
+          expect(m.railGround.length).toBeGreaterThan(0);
         } else expect(drawn, shape.kind).toContain(ramp);
       }
     });

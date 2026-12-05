@@ -280,11 +280,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
     let ramp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
     let group = GROUND;
-    const shape = surface.cover && surface.cover[ti] >= 0 ? surface.cover[ti] : -1;
+    const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
     if (opts.cover && shape >= 0) {
       const { kind } = opts.cover.shapes[shape];
       const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
-      group = causeway ? ROAD : kind === 'water' ? WATER : GROUND;
+      group = kind === 'water' ? WATER : causeway && shape === surface.cover?.[ti] ? ROAD : GROUND;
       // the sea stays the sea, but for a road across it
       // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
       const imagery = imageryOf(t);

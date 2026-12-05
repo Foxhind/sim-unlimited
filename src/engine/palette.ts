@@ -1275,6 +1275,8 @@ export const ROAD_TAPER_M = 60;
 export const FORK_TAPER_M = 50;
 /** aWinEdge.x of a railway track vertex (WORLD_FS trackAt; facades have the edge length there, > 0) */
 export const TRACK_EDGE = -1;
+/** Neutral Multiply blend colour for ground along railways, as a fraction of white. */
+export const RAIL_GROUND_MULTIPLIER = 0.76;
 /** the edge is on a building lit all night (hospital, supermarket): its windows ignore litShare */
 export const FACADE_ALL_NIGHT = 1 << 23;
 const LIGHT_COLORS: [number, RGB][] = [
