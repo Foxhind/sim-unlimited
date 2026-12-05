@@ -9,8 +9,9 @@ import {
 } from './contours';
 import { clipPolyline } from './clip';
 import { coastSeaTest, joinLines, toLatticeLine } from './coast';
-import { latLonToEnu, mercatorYToLat, tileRowMeters, type Tile } from './geodesy';
+import { latLonToEnu, mercatorYToLat, tileLattice, tileRowMeters, type Tile } from './geodesy';
 import { padDistance, padHeightEnu, type Pad } from './aerodrome';
+import { signedOutlineDistance } from './level-outline';
 import type { LonLat } from './osm-types';
 import type { HeightSampler, TileBorders } from './terrain-source';
 
@@ -72,6 +73,8 @@ export interface TerrainTin {
    * Vertices on an aerodrome pad get neither (TinOptions.pads): the pad stays flat.
    */
   coarse?: { dh: number[]; edges: number[] };
+  /** Faces inside an inland water pad, including at the terrain-only zoom. */
+  standingWater?: Uint8Array;
 }
 
 /**
@@ -1047,6 +1050,9 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   // aerodrome pads: their outlines inside the tile, and the plane height of a point on or inside one
   const pads = opts.pads ?? [];
   const padPieces: Pt[][] = [];
+  const polygonPieces: Pt[][] = [];
+  const toLattice = tileLattice(tile, grid);
+  const polygonRings = pads.map((pad) => pad.polygon?.rings.map((ring) => ring.map(toLattice)));
   /** each pad's outline's lon/lat box, a metre wider each way than PAD_ON_M: a point off it is off the pad */
   const padBoxes = pads.map((pad) => {
     const dLat = (PAD_ON_M + 1) / 111000, dLon = dLat / Math.max(0.01, Math.cos((pad.origin.lat * Math.PI) / 180));
@@ -1057,7 +1063,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     }
     return { west: west - dLon, east: east + dLon, south: south - dLat, north: north + dLat };
   });
-  const padAt = (p: Pt): number | undefined => {
+  const padAt = (p: Pt, tolerance = PAD_ON_M): { pad: Pad; east: number; north: number } | undefined => {
     if (!pads.length) return undefined;
     const n = 2 ** tile.z;
     const lon = ((tile.x + p.x / grid) / n) * 360 - 180;
@@ -1065,23 +1071,42 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     for (let k = 0; k < pads.length; k++) {
       const pad = pads[k], box = padBoxes[k];
       if (lon < box.west || lon > box.east || lat < box.south || lat > box.north) continue;
-      const [e, nn] = latLonToEnu(pad.origin, lat, lon, 0);
+      const rings = polygonRings[k];
+      if (rings) {
+        if (signedOutlineDistance(rings, p.x, p.y) * cellM <= tolerance) return { pad, east: 0, north: 0 };
+        continue;
+      }
+      const [east, north] = latLonToEnu(pad.origin, lat, lon, 0);
       // on the outline counts as inside: crossings computed on it land a hair either side
-      if (padDistance(pad, e, nn) <= PAD_ON_M) return padHeightEnu(pad, e, nn);
+      if (padDistance(pad, east, north) <= tolerance) return { pad, east, north };
     }
     return undefined;
   };
-  {
+  const padHeightAt = (p: Pt): number | undefined => {
+    const found = padAt(p);
+    return found && padHeightEnu(found.pad, found.east, found.north);
+  };
+  const clipPadOutlines = (target: Tile, outlines: LonLat[][]): Pt[][] => {
     const box = { west: 0, south: 0, east: grid, north: grid };
     const snap = (v: number) => (Math.abs(v) < 1e-9 ? 0 : Math.abs(v - grid) < 1e-9 ? grid : v);
-    for (const pad of pads) {
-      const line = toLatticeLine(tile, grid, pad.ring);
+    const pieces: Pt[][] = [];
+    for (const ring of outlines) {
+      const line = toLatticeLine(target, grid, ring);
       for (const piece of clipPolyline(line.map((p) => [p.x, p.y] as LonLat), box)) {
         const pts = piece.map(([x, y]) => ({ x: snap(x), y: snap(y) }));
-        if (pts.length >= 2) padPieces.push(pts);
+        if (pts.length >= 2) pieces.push(pts);
       }
     }
+    return pieces;
+  };
+  for (const pad of pads) {
+    const pieces = clipPadOutlines(tile, pad.polygon?.rings ?? [pad.ring]);
+    (pad.polygon ? polygonPieces : padPieces).push(...pieces);
   }
+  const allPadPieces = [...padPieces, ...polygonPieces];
+  const outlineCuts = (target: Tile) => pads.flatMap((pad) => !pad.polygon ? [] :
+    clipPadOutlines(target, pad.polygon.rings).flatMap((piece) => [piece[0], piece[piece.length - 1]]
+      .map((p) => ({ p, h: pad.h0 }))));
 
   let minH = Infinity, maxH = -Infinity;
   for (let k = 0; k < heights.length; k++) {
@@ -1111,11 +1136,36 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       });
     });
   }
+  /** Keep the same outline crossings in the local and the coarser view of an edge. */
+  const padProfile = (pts: Pt[], cuts: ReturnType<typeof outlineCuts>, edge: number, length: number, tol: number): Pt[] => {
+    const crossings = cuts.flatMap(({ p, h }) => {
+      const across = edge < 2 ? p.y : p.x;
+      if (across !== (edge % 2 ? grid : 0)) return [];
+      return [{ x: (edge < 2 ? p.x : p.y) / grid * length, y: h }];
+    }).sort((a, b) => a.x - b.x);
+    if (!crossings.length) return simplifyBorder(pts, tol);
+    const pins = [pts[0], ...crossings, pts[pts.length - 1]];
+    const result: Pt[] = [];
+    let i = 0;
+    for (let p = 1; p < pins.length; p++) {
+      const a = pins[p - 1], b = pins[p];
+      if (b.x - a.x < 1e-7) continue;
+      const run = [a];
+      while (i < pts.length && pts[i].x <= a.x + 1e-7) i++;
+      while (i < pts.length && pts[i].x < b.x - 1e-7) run.push(pts[i++]);
+      run.push(b);
+      // Preserve narrow banks, islands and courtyards on the edge at both zooms.
+      const kept = simplifyBorder(run, Math.min(tol, 1));
+      result.push(...kept.slice(result.length ? 1 : 0));
+    }
+    return result;
+  };
+  const ownCuts = outlineCuts(tile);
   /** simplified profile per edge: fraction along the edge and height */
   const simplified = profiles.map((prof, e) => {
     const edgeLen = tileRowMeters(tile.z, e === 0 ? tile.y : e === 1 ? tile.y + 1 : tile.y + 0.5);
     const pts: Pt[] = Array.from(prof, (h, k) => ({ x: (k / (prof.length - 1)) * edgeLen, y: h }));
-    return simplifyBorder(pts, borderTol).map((q) => ({ f: q.x / edgeLen, h: q.y }));
+    return padProfile(pts, ownCuts, e, edgeLen, borderTol).map((q) => ({ f: q.x / edgeLen, h: q.y }));
   });
   const lineAt = (line: Array<{ f: number; h: number }>, f: number): number => {
     let k = 1;
@@ -1131,13 +1181,16 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   // does it. Its vertices become border vertices here too (on this tile's own line, so nothing
   // moves): pulled onto the parent's line, the edge then follows every bend of it.
   const pz = tile.z - 1, py = tile.y >> 1;
+  const parent = { z: pz, x: tile.x >> 1, y: py };
+  const coarseCuts = opts.borders?.coarse && tile.z === 14 ? outlineCuts(parent) : [];
   const coarseLines = [opts.borders?.coarse?.n, opts.borders?.coarse?.s, opts.borders?.coarse?.w, opts.borders?.coarse?.e].map((prof, e) => {
     if (!prof) return null;
     const edgeLen = tileRowMeters(pz, e === 0 ? py : e === 1 ? py + 1 : py + 0.5);
     const pts: Pt[] = Array.from(prof, (h, k) => ({ x: (k / (prof.length - 1)) * edgeLen, y: h }));
     const off = ((e < 2 ? tile.x : tile.y) % 2) / 2;
     // as the parent simplifies it (its own tolerance: a coarser tile never refines its border)
-    const line = simplifyBorder(pts, BORDER_TOL_M).map((q) => ({ f: (q.x / edgeLen - off) * 2, h: q.y }));
+    const profile = padProfile(pts, coarseCuts, e, edgeLen, BORDER_TOL_M);
+    const line = profile.map((q) => ({ f: (q.x / edgeLen - off) * 2, h: q.y }));
     for (const q of line) if (q.f > 0 && q.f < 1) borderPts.push({ p: place(e, q.f), h: lineAt(simplified[e], q.f) });
     return line;
   });
@@ -1248,11 +1301,11 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       }
     }
     // an aerodrome outline ends on the border at the pad's height (the neighbour does the same)
-    for (const piece of padPieces) {
+    for (const piece of allPadPieces) {
       for (const p of [piece[0], piece[piece.length - 1]]) {
         const e = edgeOf(p);
         if (e < 0) continue;
-        vid(p, padAt(p) ?? borderHeight(p));
+        vid(p, padHeightAt(p) ?? borderHeight(p));
         onBorder[e].push(p);
       }
     }
@@ -1319,8 +1372,14 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
 
     // aerodrome outlines: fixed edges, so no face reaches across one
     if (padPieces.length) {
-      insertColourLines(padPieces, constraints, vx, vy, vh, vid, (p) => padAt(p) ?? latticeHeight(heights, grid, p),
+      insertColourLines(padPieces, constraints, vx, vy, vh, vid, (p) => padHeightAt(p) ?? latticeHeight(heights, grid, p),
         { verts: 0, crossings: 0 }, (p) => edgeOf(p) >= 0, (ci, added) => { if (coast[ci]) coast[added] = true; });
+    }
+    // Exact rings can share vertices where clipping broke them into pieces. Retain those vertices
+    // and split any intersecting fixed edge, including when a corner sits directly on that edge.
+    if (polygonPieces.length) {
+      insertFixedLines(polygonPieces, [], constraints, vx, vy, vh, vid, (p) => padHeightAt(p) ?? latticeHeight(heights, grid, p),
+        (p) => edgeOf(p) >= 0, (ci, added) => { if (coast[ci]) coast[added] = true; });
     }
 
     // lattice nodes the belts missed by more than reliefTol, at the lattice's height
@@ -1347,7 +1406,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     // bounded by the outline, so none of them bends
     if (pads.length) {
       for (let k = 0; k < vx.length; k++) {
-        const h = padAt({ x: vx[k], y: vy[k] });
+        const h = padHeightAt({ x: vx[k], y: vy[k] });
         if (h !== undefined) vh[k] = h;
       }
     }
@@ -1572,7 +1631,11 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       ...(uphill ? { inscribedMoved: inscribedStats.moved, inscribedReverted: inscribedStats.reverted } : {}),
     });
   }
-  if (!coarseLines.some((l) => l)) return { grid, vx, vy, vh, tris, sea };
+  const standingWater = pads.some((pad) => pad.water) ? Uint8Array.from(tris, ({ a, b, c }) => Number(!!padAt({
+    x: (vx[a] + vx[b] + vx[c]) / 3, y: (vy[a] + vy[b] + vy[c]) / 3,
+  }, 0)?.pad.water)) : undefined;
+  const result = { grid, vx, vy, vh, tris, sea, ...(standingWater && { standingWater }) };
+  if (!coarseLines.some((l) => l)) return result;
   const dh = vx.map(() => 0), edges = vx.map(() => 0);
   for (let k = 0; k < vx.length; k++) {
     // an aerodrome pad is not bent towards a coarser neighbour (by metres where the parent's line
@@ -1586,7 +1649,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       dh[k] = Math.max(0, lineAt(line, (e < 2 ? vx[k] : vy[k]) / grid)) - Math.max(0, vh[k]);
     }
   }
-  return { grid, vx, vy, vh, tris, sea, coarse: { dh, edges } };
+  return { ...result, coarse: { dh, edges } };
 }
 
 /** an undirected edge as one number (vertex ids stay far below 2^20) */

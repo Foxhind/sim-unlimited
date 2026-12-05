@@ -102,6 +102,20 @@ export function underDecks(alt: number, layers: readonly CloudLayer[]): { under:
   return { under, light };
 }
 
+/** The uppermost continuous deck blocks direct sun everywhere below its base. */
+export function sunBlockingDeck(layers: readonly CloudLayer[]): CloudLayer | undefined {
+  let deck: CloudLayer | undefined;
+  for (const layer of layers) {
+    if (layer.kind === 'deck' && (!deck || layer.top > deck.top)) deck = layer;
+  }
+  return deck;
+}
+
+/** The fraction of direct sunlight at a surface, fading in through the uppermost deck. */
+export function directSunAt(height: number, sunny: number, deck: CloudLayer | undefined): number {
+  return deck ? clamp((height - deck.base) / (deck.top - deck.base), 0, 1) : sunny;
+}
+
 /** The nearest overcast decks carry on past their tiles to the horizon. */
 export function deckHorizon(alt: number, layers: readonly CloudLayer[]) {
   let up = 0, down = 0;

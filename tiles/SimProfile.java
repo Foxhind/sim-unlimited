@@ -44,6 +44,15 @@ import org.locationtech.jts.geom.Polygon;
 public class SimProfile implements Profile {
 
   static final int Z = 14;
+  static final String STANDING_WATER_KEY = "sim:standing_water";
+  static final String FOUNDATION_KEY = "sim:foundation";
+  static final Set<String> STANDING_WATER = Set.of("lake", "pond", "reservoir");
+  static final Set<String> NON_FOUNDATION_BUILDINGS = Set.of("no", "stadium", "roof", "bridge", "carport");
+  static final Set<String> NON_GROUND_LOCATIONS = Set.of("roof", "rooftop", "underground", "underwater", "indoor", "elevated");
+  static final double MIN_FOOTING_PERIMETER_M = 300;
+  static final double MIN_FOOTING_AREA_M2 = 2500;
+  static final double MIN_FOOTING_WIDTH_M = 18;
+  static final double METRES_PER_DEGREE = 111320;
   /** buildings and points (entrances) reach this far past the tile edge (256 px a tile): a building across the border is whole in both tiles */
   static final int BUILDING_BUFFER_PX = 32;
   /**
@@ -258,6 +267,8 @@ public class SimProfile implements Profile {
       return; // broken geometry: Overpass would hand it over, but parseOverpass drops what does not close or has < 2 nodes
     }
     if (f.canBePolygon() && (isBuilding(f) || isAreaTags(f))) {
+      if (isBuilding(f)) collectFoundation(f, relation, tags);
+      else collectStandingWater(f, relation, tags);
       var feat = withTags(fc.polygon("areas"), tags);
       if (isBuilding(f)) feat.setBufferPixels(BUILDING_BUFFER_PX);
       else if ("water".equals(s(f, "natural")) || f.hasTag("waterway")) feat.setBufferPixels(REACH_BUFFER_PX);
@@ -265,6 +276,85 @@ public class SimProfile implements Profile {
     } else if (!relation) {
       withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);
     }
+  }
+
+  final ConcurrentLinkedQueue<Map<String, Object>> standingWater = new ConcurrentLinkedQueue<>();
+  final ConcurrentLinkedQueue<Map<String, Object>> foundations = new ConcurrentLinkedQueue<>();
+
+  private static boolean atGround(SourceFeature f, String key) {
+    String value = s(f, key);
+    return value == null || value.trim().matches("[+-]?0+(?:[.,]0+)?(?:\\s*m)?");
+  }
+
+  void collectFoundation(SourceFeature f, boolean relation, Map<String, Object> tags) {
+    String building = s(f, "building"), part = s(f, "building:part"), location = s(f, "location");
+    if (building == null || NON_FOUNDATION_BUILDINGS.contains(building) || part != null && !part.equals("no") ||
+        location != null && NON_GROUND_LOCATIONS.contains(location) || "yes".equals(s(f, "indoor")) ||
+        "yes".equals(s(f, "floating")) || "yes".equals(s(f, "bridge")) ||
+        !atGround(f, "layer") || !atGround(f, "min_height") || !atGround(f, "building:min_level")) return;
+    Geometry geometry;
+    try {
+      geometry = f.latLonGeometry();
+    } catch (Exception e) {
+      return;
+    }
+    // A single exterior can include courtyards. Several disconnected exteriors have independent foundations.
+    if (geometry.getNumGeometries() != 1 || !(geometry.getGeometryN(0) instanceof Polygon polygon)) return;
+    Envelope box = polygon.getEnvelopeInternal();
+    if (!fitsDetailBlock(box)) return;
+    double lonScale = METRES_PER_DEGREE * Math.cos(Math.toRadians(box.centre().y));
+    double area = polygon.getArea() * lonScale * METRES_PER_DEGREE;
+    if (area < MIN_FOOTING_AREA_M2) return;
+    Coordinate[] outline = polygon.getExteriorRing().getCoordinates();
+    double perimeter = 0;
+    for (int i = 1; i < outline.length; i++) {
+      perimeter += Math.hypot((outline[i].x - outline[i - 1].x) * lonScale,
+          (outline[i].y - outline[i - 1].y) * METRES_PER_DEGREE);
+    }
+    if (perimeter < MIN_FOOTING_PERIMETER_M || 2 * area / perimeter < MIN_FOOTING_WIDTH_M || !polygon.isValid()) return;
+    String id = (relation ? "r" : "w") + f.id();
+    foundations.add(Map.of("id", id, "rings", rings(polygon)));
+    tags.put(FOUNDATION_KEY, id);
+  }
+
+  void collectStandingWater(SourceFeature f, boolean relation, Map<String, Object> tags) {
+    String water = s(f, "water");
+    if (!"water".equals(s(f, "natural")) || water == null || !STANDING_WATER.contains(water) ||
+        f.hasTag("waterway") || "yes".equals(s(f, "intermittent"))) return;
+    Geometry geometry;
+    try {
+      geometry = f.latLonGeometry();
+    } catch (Exception e) {
+      return;
+    }
+    Envelope box = geometry.getEnvelopeInternal();
+    if (!fitsDetailBlock(box)) return;
+    // An outline narrower than the DEM sampling inset on both sides has no interior sample.
+    double lonMetres = box.getWidth() * METRES_PER_DEGREE * Math.cos(Math.toRadians(box.centre().y));
+    if (lonMetres < 20 || box.getHeight() * METRES_PER_DEGREE < 20) return;
+    String id = (relation ? "r" : "w") + f.id();
+    Map<String, Object> waterTags = new TreeMap<>(tags);
+    waterTags.put("water", water);
+    for (int i = 0; i < geometry.getNumGeometries(); i++) {
+      if (geometry.getGeometryN(i) instanceof Polygon p && !p.isEmpty()) {
+        standingWater.add(Map.of("id", id, "rings", rings(p), "tags", waterTags));
+      }
+    }
+    tags.put(STANDING_WATER_KEY, id);
+  }
+
+  static boolean fitsDetailBlock(Envelope box) {
+    return !box.isNull() && detailColumn(box.getMaxX()) - detailColumn(box.getMinX()) <= 1 &&
+        detailRow(box.getMinY()) - detailRow(box.getMaxY()) <= 1;
+  }
+
+  static int detailColumn(double lon) {
+    return (int) Math.floor((lon + 180) / 360 * (1 << Z));
+  }
+
+  static int detailRow(double lat) {
+    double sin = Math.sin(Math.toRadians(Math.max(-85.05112878, Math.min(85.05112878, lat))));
+    return (int) Math.floor((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * (1 << Z));
   }
 
   /** a settlement node or an aerodrome / heliport (any geometry, at its bbox centre) for `<output>.places.json` */
@@ -374,6 +464,12 @@ public class SimProfile implements Profile {
     }
   }
 
+  static void writeOutlines(Path path, ConcurrentLinkedQueue<Map<String, Object>> outlines) throws IOException {
+    try (Writer w = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+      json(w, new ArrayList<>(outlines));
+    }
+  }
+
   public static void main(String[] argv) throws Exception {
     Arguments args = Arguments.fromArgsOrConfigFile(argv).orElse(Arguments.of(Map.of("minzoom", "14", "maxzoom", "14")));
     Path osm = args.file("osm", "OSM .osm.pbf extract", null);
@@ -387,5 +483,11 @@ public class SimProfile implements Profile {
     Path placesPath = Path.of(output.toString().replaceFirst("\\.pmtiles$", "") + ".places.json");
     profile.writePlaces(placesPath);
     System.out.printf("map places: %d → %s%n", profile.places.size(), placesPath);
+    Path waterPath = Path.of(output.toString().replaceFirst("\\.pmtiles$", "") + ".water.json");
+    writeOutlines(waterPath, profile.standingWater);
+    System.out.printf("standing water: %d polygons → %s%n", profile.standingWater.size(), waterPath);
+    Path footingPath = Path.of(output.toString().replaceFirst("\\.pmtiles$", "") + ".footings.json");
+    writeOutlines(footingPath, profile.foundations);
+    System.out.printf("foundations: %d polygons → %s%n", profile.foundations.size(), footingPath);
   }
 }

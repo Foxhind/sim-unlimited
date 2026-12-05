@@ -7,11 +7,13 @@
  * and runway centrelines come whole from `<archive>.aerodromes.json` instead, as Overpass hands
  * them over whole (and from AERODROME_REACH_DEG around the tile, see overpass.ts).
  */
-import { tileBounds, type Tile, type TileBounds } from './geodesy';
+import { tileBounds, tileForLatLon, type Tile, type TileBounds } from './geodesy';
+import { buildingAnchor } from './clip';
+import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
-import { AERODROME_REACH_DEG, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
+import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { httpRange, Pmtiles } from './pmtiles';
-import { CLIPPED_ARENA_TAG, type LonLat } from './osm-types';
+import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding } from './osm-types';
 
 export interface AerodromeIndex {
   aerodromes: { tags: Record<string, string>; rings: LonLat[][] }[];
@@ -20,6 +22,11 @@ export interface AerodromeIndex {
 
 const LAYERS = new Set(['areas', 'lines', 'points']);
 const AREAS = new Set(['areas']);
+const OUTLINE_Z = 14;
+type IndexedOutline = BuildingFootprint & { id: string };
+type OutlineRecords = { water: IndexedOutline & OsmArea; footings: IndexedOutline };
+type OutlineFile = keyof OutlineRecords;
+type PadOutlines = { [K in OutlineFile]: OutlineRecords[K][] };
 /** The building buffer used by SimProfile.java, as a fraction of a tile. */
 const BUILDING_BUFFER = 32 / 256;
 
@@ -90,22 +97,38 @@ function toLonLat(tile: Tile, extent: number): (p: [number, number]) => LonLat {
 const strTags = (props: Record<string, string | number | boolean>): Record<string, string> =>
   Object.fromEntries(Object.entries(props).map(([k, v]) => [k, String(v)]));
 
-function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: ReadonlyMap<MvtFeature, ArenaFeature>): void {
+function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: ReadonlyMap<MvtFeature, ArenaFeature>, outlines?: PadOutlines): void {
+  const wholeWater = new Set(outlines?.water.map(({ id }) => id));
+  const wholeBuildings = new Map(outlines?.footings.map(({ id, rings }) => [id, rings]));
+  const emitted = new Set<string>();
   for (const layer of layers) {
     const ll = toLonLat(tile, layer.extent);
     for (const f of layer.features) {
       const tags = strTags(f.props);
+      const waterId = tags[STANDING_WATER_TAG];
+      const foundationId = tags[FOUNDATION_TAG];
+      delete tags[STANDING_WATER_TAG];
+      delete tags[FOUNDATION_TAG];
       if (layer.name === 'points' && f.type === 1) {
         for (const part of f.parts) for (const p of part) out.point(ll(p), tags);
       } else if (layer.name === 'lines' && f.type === 2) {
         for (const part of f.parts) if (part.length >= 2) out.way(part.map(ll), tags);
       } else if (layer.name === 'areas' && f.type === 3) {
+        if (waterId !== undefined && wholeWater.has(waterId)) continue;
+        if (foundationId !== undefined) {
+          const rings = wholeBuildings.get(foundationId);
+          if (rings) {
+            if (!emitted.has(foundationId)) out.polygon(rings, tags);
+            emitted.add(foundationId);
+            continue;
+          }
+        }
         const arena = isArena(f);
-        const whole = wholeArenas.get(f);
-        const sides = whole || !arena ? undefined : clippedSides(f, layer.extent);
+        const wholeArena = wholeArenas.get(f);
+        const sides = wholeArena || !arena ? undefined : clippedSides(f, layer.extent);
         if (sides && (sides.x.length || sides.y.length)) tags[CLIPPED_ARENA_TAG] = 'yes';
-        const source = whole?.feature ?? f;
-        const project = whole ? toLonLat(whole.tile, whole.extent) : ll;
+        const source = wholeArena?.feature ?? f;
+        const project = wholeArena ? toLonLat(wholeArena.tile, wholeArena.extent) : ll;
         // MVT 2.1: an exterior ring (area > 0 in tile units, y down) and then its holes
         let poly: LonLat[][] | undefined;
         for (const ring of source.parts) {
@@ -151,11 +174,44 @@ export function pmtilesToOverpass(mvt: Uint8Array | undefined, tile: Tile, index
   return layersToOverpass(mvt ? decodeMvt(mvt, LAYERS) : [], tile, index);
 }
 
-function layersToOverpass(layers: MvtLayer[], tile: Tile, index: AerodromeIndex, wholeArenas = new Map<MvtFeature, ArenaFeature>()): OverpassJson {
+function layersToOverpass(layers: MvtLayer[], tile: Tile, index: AerodromeIndex, wholeArenas = new Map<MvtFeature, ArenaFeature>(), outlines?: PadOutlines, recoveredBuildings: OsmBuilding[] = []): OverpassJson {
   const out = new Elements();
-  addLayers(out, layers, tile, wholeArenas);
+  const water = outlines?.water ?? [];
+  const footings = outlines?.footings ?? [];
+  addLayers(out, layers, tile, wholeArenas, outlines);
+  for (const area of water) out.polygon(area.rings, { ...area.tags, [STANDING_WATER_TAG]: area.id });
+  for (const building of recoveredBuildings) out.polygon(building.rings, building.tags);
   addAerodromes(out, index, tile);
-  return { elements: out.elements };
+  return { elements: out.elements, ...(footings.length && { foundations: footings.map(({ rings }) => ({ rings })) }) };
+}
+
+/** A concave building's owner tile can miss the footprint. Read its attributes at a real corner. */
+async function recoverFoundationBuildings(
+  tile: Tile, layers: MvtLayer[], outlines: IndexedOutline[], readAreas: (tile: Tile) => Promise<MvtLayer[]>,
+): Promise<OsmBuilding[]> {
+  const bounds = tileBounds(tile);
+  const present = new Set(layers.filter((layer) => layer.name === 'areas')
+    .flatMap((layer) => layer.features.map((f) => f.props[FOUNDATION_TAG])));
+  const pending = new Map<string, Promise<MvtLayer[]>>();
+  const buildings = await Promise.all(outlines.map(async ({ id, rings }) => {
+    if (present.has(id)) return undefined;
+    const [lon, lat] = buildingAnchor(rings[0]);
+    if (lon < bounds.west || lon >= bounds.east || lat <= bounds.south || lat > bounds.north) return undefined;
+    const [cornerLon, cornerLat] = rings[0][0];
+    const source = tileForLatLon(cornerLat, cornerLon, OUTLINE_Z);
+    const key = `${source.x}/${source.y}`;
+    let neighbours = pending.get(key);
+    if (!neighbours) pending.set(key, neighbours = readAreas(source));
+    for (const layer of await neighbours) {
+      const feature = layer.features.find((f) => f.type === 3 && f.props[FOUNDATION_TAG] === id);
+      if (!feature) continue;
+      const tags = strTags(feature.props);
+      delete tags[FOUNDATION_TAG];
+      return { rings, tags };
+    }
+    return undefined;
+  }));
+  return buildings.filter((building) => building !== undefined);
 }
 
 /** Recover stadium outlines clipped by the standard building buffer in existing archives. */
@@ -212,6 +268,8 @@ interface Archive {
   url: string;
   tiles: Pmtiles;
   index?: Promise<AerodromeIndex>;
+  water?: OutlinePack<OutlineRecords['water']>;
+  footings?: OutlinePack<OutlineRecords['footings']>;
 }
 
 /** our archives and their aerodrome indexes, shared by every tile of a worker */
@@ -272,7 +330,37 @@ export class PmtilesOsm {
     return a.index;
   }
 
-  /** Overpass-shaped JSON of a z14 tile, or null outside every archive (nothing to cache) */
+  private outlineIndex<K extends OutlineFile>(a: Archive, file: K): OutlinePack<OutlineRecords[K]> {
+    return new OutlinePack<OutlineRecords[K]>(a.url.replace(/\.pmtiles$/, '') + `.${file}`, this.fetchImpl);
+  }
+
+  async padOutlines(tile: Tile): Promise<PadOutlines> {
+    if (tile.z < OUTLINE_Z - 1 || tile.z > OUTLINE_Z) return { water: [], footings: [] };
+    const reach = roadReachBounds(tileBounds(tile));
+    const archives = (await this.open()).filter((a) => meets(reach, a.bounds));
+    const [water, footings] = await Promise.all([
+      Promise.all(archives.map(({ archive }) => (archive.water ??= this.outlineIndex(archive, 'water')).near(reach))),
+      Promise.all(archives.map(({ archive }) => (archive.footings ??= this.outlineIndex(archive, 'footings')).near(reach))),
+    ]);
+    return { water: this.outlinesOf(reach, water), footings: this.outlinesOf(reach, footings) };
+  }
+
+  private outlinesOf<T extends IndexedOutline>(reach: TileBounds, indexes: T[][]): T[] {
+    const result = new Map<string, T[]>();
+    for (const index of indexes) {
+      // An OSM multipolygon can have several components. Copy them together from the first archive.
+      const grouped = new Map<string, T[]>();
+      for (const area of index) {
+        if (!area.rings[0]?.length || !meets(reach, bboxOf(area.rings[0]))) continue;
+        const parts = grouped.get(area.id);
+        if (parts) parts.push(area);
+        else grouped.set(area.id, [area]);
+      }
+      for (const [id, parts] of grouped) if (!result.has(id)) result.set(id, parts);
+    }
+    return [...result].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, parts]) => parts);
+  }
+
   /**
    * The build of our archives: each one's URL and where its header puts its directories and tiles,
    * which a rebuild moves. Raw tiles cached from another build are stale (tile-cache getOsmRaw).
@@ -296,7 +384,9 @@ export class PmtilesOsm {
     const archives = await this.open();
     const b = tileBounds(tile);
     const own = archives.filter((a) => meets(b, a.bounds));
-    if (!own.length) return null;
+    // The whole parent edge is needed to reproduce its border simplification for mixed zoom seams.
+    const outlines = tile.z === OUTLINE_Z ? await this.padOutlines({ z: tile.z - 1, x: tile.x >> 1, y: tile.y >> 1 }) : undefined;
+    if (!own.length && !outlines?.water.length && !outlines?.footings.length) return null;
     // the first archive that has the tile serves it; aerodromes come from every archive within reach
     let layers: MvtLayer[] = [];
     let wholeArenas = new Map<MvtFeature, ArenaFeature>();
@@ -311,8 +401,18 @@ export class PmtilesOsm {
       break;
     }
     const wide = aerodromeWindow(b);
-    const indexes = await Promise.all(archives.filter((a) => meets(wide, a.bounds)).map((a) => this.aerodromes(a.archive)));
+    const [indexes, recoveredBuildings] = await Promise.all([
+      Promise.all(archives.filter((a) => meets(wide, a.bounds)).map((a) => this.aerodromes(a.archive))),
+      outlines?.footings.length ? recoverFoundationBuildings(tile, layers, outlines.footings, async (source) => {
+        const box = tileBounds(source);
+        const found = await Promise.all(archives.filter((a) => meets(box, a.bounds)).map(async ({ archive }) => {
+          const mvt = await archive.tiles.tile(source.z, source.x, source.y);
+          return mvt ? decodeMvt(mvt, AREAS) : [];
+        }));
+        return found.flat();
+      }) : [],
+    ]);
     const index: AerodromeIndex = { aerodromes: indexes.flatMap((i) => i.aerodromes), runways: indexes.flatMap((i) => i.runways) };
-    return JSON.stringify(layersToOverpass(layers, tile, index, wholeArenas));
+    return JSON.stringify(layersToOverpass(layers, tile, index, wholeArenas, outlines, recoveredBuildings));
   }
 }

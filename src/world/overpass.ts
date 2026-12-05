@@ -169,7 +169,7 @@ export interface RawRelation {
   members: { type: string; ref: number; role: string }[];
   tags?: Record<string, string>;
 }
-export type OverpassJson = { elements: (RawNode | RawWay | RawRelation)[] };
+export type OverpassJson = { elements: (RawNode | RawWay | RawRelation)[]; foundations?: OsmTileData['foundations'] };
 
 const AREA_KEYS = ['natural', 'landuse', 'leisure', 'aeroway', 'waterway', 'building'];
 
@@ -390,7 +390,11 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     return f !== undefined && b.tags[FOOTING_TAG] === undefined ? { rings: b.rings, tags: { ...b.tags, [FOOTING_TAG]: f } } : b;
   });
   // a short passage under ways mapped as a tunnel: on the ground, they over it on bridges (underbridge.ts)
-  return { areas, lines: underbridges(lines), points, buildings: footed, ...(arenas.length ? { arenas } : {}) };
+  const { foundations } = json;
+  return {
+    areas, lines: underbridges(lines), points, buildings: footed,
+    ...(arenas.length ? { arenas } : {}), ...(foundations?.length ? { foundations } : {}),
+  };
 }
 
 const isPart = (b: OsmBuilding) => b.tags['building:part'] !== undefined && b.tags['building:part'] !== 'no';

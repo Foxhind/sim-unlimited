@@ -12,9 +12,12 @@
  * the plane's height (TinOptions.pads), so no face inside the territory bends.
  */
 import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileForLatLon, tileRowMeters, tileSizeMeters, type LatLon, type Tile } from './geodesy';
-import { outlineKey, type LonLat, type OsmTileData } from './osm-types';
+import { outlineKey, STANDING_WATER_TAG, type BuildingFootprint, type LonLat, type OsmTileData } from './osm-types';
 import { demHeights, type TileBorders } from './terrain-source';
 import { parseLength } from './building-mesher';
+import { buildWaterPad } from './standing-water';
+import { buildBuildingPad } from './building-pad';
+import { signedOutlineDistance } from './level-outline';
 
 /** the flat territory reaches this far beyond the hull of the aerodrome outline (or runway strip) */
 export const PAD_MARGIN_M = 30;
@@ -52,7 +55,7 @@ export interface Pad {
   key: string;
   /** frame of the pad: ENU metres around this point */
   origin: LatLon;
-  /** flat territory: convex, counter-clockwise, ENU (e, n) */
+  /** Outer boundary in ENU (e, n). Runway and sports pads use a convex, counter-clockwise hull. */
   hull: [number, number][];
   /** the same outline in lon/lat, closed (first point repeated) */
   ring: LonLat[];
@@ -64,6 +67,10 @@ export interface Pad {
   blend?: number;
   /** Whole stadium outline used to share the pad height with the building's parts. */
   arenaOutline?: string;
+  /** Exact outer ring and holes of a lake or building, in geographic and local coordinates. */
+  polygon?: { rings: LonLat[][]; local: LonLat[][] };
+  water?: true;
+  buildingOutline?: string;
 }
 
 /** what a pad is made from: an outline (lon/lat) and a stable key; an aerodrome's sizes unless given */
@@ -91,6 +98,7 @@ export function padHeight(p: Pad, lon: number, lat: number): number {
 
 /** signed distance from (e, n) to the pad outline: negative inside */
 export function padDistance(p: Pad, e: number, n: number): number {
+  if (p.polygon) return signedOutlineDistance(p.polygon.local, e, n);
   const h = p.hull;
   let inside = true;
   let d = Infinity;
@@ -166,6 +174,7 @@ type PadData = Readonly<{
   areas: ReadonlyArray<OsmTileData['areas'][number]>;
   lines: ReadonlyArray<OsmTileData['lines'][number]>;
   arenas?: ReadonlyArray<LonLat[]>;
+  foundations?: ReadonlyArray<BuildingFootprint>;
 }>;
 
 export function neighbourPads(data: PadData): PadSource[] {
@@ -380,12 +389,12 @@ const PAD_CACHE_MAX = 64;
 
 /** the pads of a tile's OSM (see padSources), each built once per thread */
 export async function loadPads(data: PadData): Promise<Pad[]> {
-  const load = async (sources: PadSource[]): Promise<Pad[]> => {
+  const load = async <T extends { key: string }>(sources: T[], build: (source: T) => Promise<Pad | null>): Promise<Pad[]> => {
     const pads = await Promise.all(sources.map((s) => {
       let hit = padCache.get(s.key);
       if (hit) padCache.delete(s.key);
       else {
-        hit = buildPad(s);
+        hit = build(s);
         hit.catch(() => { if (padCache.get(s.key) === hit) padCache.delete(s.key); });
       }
       padCache.set(s.key, hit);
@@ -395,10 +404,16 @@ export async function loadPads(data: PadData): Promise<Pad[]> {
     return pads.filter((p): p is Pad => p !== null);
   };
   const sources = padSources(data);
-  const arenas = await load(sources.filter((s) => s.kind === 'arena'));
+  const arenas = await load(sources.filter((s) => s.kind === 'arena'), buildPad);
   const others = sources.filter((s) => s.kind !== 'arena' && (s.kind !== 'pitch' ||
     !arenas.some((pad) => s.pts.every(([lon, lat]) => padDistance(pad, ...enu2(pad.origin, lon, lat)) <= 0))));
-  return [...arenas, ...await load(others)];
+  const water = data.areas.filter((area) => area.tags[STANDING_WATER_TAG] !== undefined)
+    .map((area) => ({ key: `w:${JSON.stringify([area.rings, area.tags.ele])}`, area }));
+  const footprints = (data.foundations ?? []).map((building) => ({ key: `b:${JSON.stringify(building.rings)}`, building }));
+  const [ground, lakes, foundations] = await Promise.all([
+    load(others, buildPad), load(water, buildWaterPad), load(footprints, buildBuildingPad),
+  ]);
+  return [...foundations, ...arenas, ...ground, ...lakes];
 }
 
 /** lon/lat of lattice node (i, j) of a tile, from its global index: the same numbers in every tile that shares it */
@@ -444,7 +459,7 @@ function padNode(h: number, lon: number, lat: number, pads: ReadonlyArray<Pad>, 
   for (const p of pads) {
     if (padOutOfReach(p, lon, lat, flatM)) continue;
     const [e, n] = latLonToEnu(p.origin, lat, lon, 0);
-    const d = padDistance(p, e, n) - flatM, blend = p.blend ?? PAD_BLEND_M;
+    const d = padDistance(p, e, n) - (p.polygon ? 0 : flatM), blend = p.blend ?? PAD_BLEND_M;
     const w = d <= 0 ? 1 : d >= blend ? 0 : smooth(1 - d / blend);
     if (w > bestW) {
       bestW = w;

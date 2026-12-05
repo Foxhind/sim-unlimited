@@ -4,7 +4,10 @@
  * and a real tile's far faces (terrain-mesher lodFirst, lodCount)
  */
 import { describe, expect, it } from 'vitest';
+import { mat4, vec3, vec4 } from 'gl-matrix';
 import { thinFaces, TOL_H_M, TOL_LINE_M } from '../src/world/far-lod';
+import { GeometryBounds } from '../src/world/geometry-bounds';
+import { useMediumSurface } from '../src/world/surface-lod';
 import { coastlineWays } from '../src/world/coast';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { buildRoadNet } from '../src/world/road-net';
@@ -112,5 +115,33 @@ describe('a real tile’s far faces', () => {
     expect(packed.shadowCount).toBe(shadowCorners.length);
     expect(index.length).toBe(t.vertexCount + shadowCorners.length);
     expect(index.subarray(t.vertexCount)).toEqual(shadowCorners.map((corner) => index[corner]));
+  });
+});
+
+describe('intermediate surface LOD', () => {
+  it('simplifies an open outline without moving its corners or collapsing across a paint discontinuity', () => {
+    const m = lattice(5, 4, () => 0, () => 0);
+    const corners = new Set([m.at(0, 0), m.at(0, 5), m.at(5, 0), m.at(5, 5)]);
+    const plain = thinFaces({ ...m, locked: (v) => corners.has(v) }, 0.035, 100, 0.006);
+    expect(area(m, plain.faces)).toBeCloseTo(area(m, m.faces), 8);
+    expect(plain.faces.length).toBeLessThan(m.faces.length / 3);
+    for (const corner of corners) expect(used(plain.faces).has(corner)).toBe(true);
+
+    const painted = m.x.map((x, i) => i === m.at(2, 0) ? x + 1 : x);
+    const road = thinFaces({ ...m, locked: (v) => corners.has(v), attributes: [{ values: painted, tolerance: 0.008 }] }, 0.035, 100, 0.006);
+    expect(used(road.faces).has(m.at(2, 0))).toBe(true);
+  });
+
+  it('keeps the current detail level between two screen-space thresholds', () => {
+    const view = mat4.create(), proj = mat4.perspective(mat4.create(), Math.PI / 3, 1.5, 0.5, 200000);
+    const bounds = new GeometryBounds();
+    bounds.include(0, 0, 0);
+    const check = (depth: number, height: number, previous: boolean) =>
+      useMediumSurface(bounds, vec4.fromValues(0, 0, -depth, 0), vec3.create(), view, proj, height, previous);
+    expect(check(60, 1760, true)).toBe(false);
+    expect(check(120, 1760, false)).toBe(false);
+    expect(check(120, 1760, true)).toBe(true);
+    expect(check(120, 880, false)).toBe(true);
+    expect(check(200, 1760, false)).toBe(true);
   });
 });

@@ -167,6 +167,54 @@ describe('junctions in the ground cover', () => {
     // no light on the node: no posts
     expect(buildGroundCover(TILE, GRID, data([ew, street, out])).signals).toHaveLength(0);
   });
+  describe('signals across a wide median', () => {
+    const north = 32 - 14 * M, south = 32 + 14 * M;
+    const crossing = (secondName = 'Avenue', reverse = true) => {
+      const lane = (y: number, name: string, oneway: string) =>
+        road({ highway: 'secondary', name, oneway }, [[8, y], [32, y], [56, y]]);
+      const lanes = [lane(north, 'Avenue', reverse ? '-1' : 'yes'), lane(south, secondName, 'yes')];
+      const street = { highway: 'residential' };
+      // The median crossing is split into two ways, as can happen at tram tracks.
+      const roads = [...lanes, road(street, [[32, 8], [32, north], [32, 32]]),
+        road(street, [[32, 32], [32, south], [32, 56]])];
+      const lights = lanes.map((l) => ({ at: l.points[1], tags: { highway: 'traffic_signals' } }));
+      return { roads, lights };
+    };
+
+    it('keeps one light before each outer entrance and shares a cycle across both carriageways', () => {
+      const { roads, lights } = crossing();
+      for (const mapped of [lights, lights.slice(0, 1)]) {
+        const { signals } = buildGroundCover(TILE, GRID, data(roads, [], mapped));
+        expect(signals).toHaveLength(4);
+        const across = signals.filter((s) => Math.abs(s.facing[1]) > 0.9);
+        expect(across).toHaveLength(2);
+        expect(across.find((s) => s.facing[1] > 0)!.at[1]).toBeGreaterThan(south);
+        expect(across.find((s) => s.facing[1] < 0)!.at[1]).toBeLessThan(north);
+        expect(new Set(signals.map((s) => s.shift)).size).toBe(1);
+        for (const s of signals) expect(s.phases).toBe(across.includes(s) ? 0b1100 : 0b0011);
+      }
+    });
+
+    it('places the only light facing the side street before the first carriageway at a T', () => {
+      const { roads, lights } = crossing();
+      roads[2] = road({ highway: 'residential' }, [[32, north], [32, 32]]);
+      const { signals } = buildGroundCover(TILE, GRID, data(roads, [], lights));
+      expect(signals).toHaveLength(3);
+      const sideStreet = signals.filter((s) => Math.abs(s.facing[1]) > 0.9);
+      expect(sideStreet).toHaveLength(1);
+      expect(sideStreet[0].facing[1]).toBeGreaterThan(0.9);
+      expect(sideStreet[0].at[1]).toBeGreaterThan(south);
+    });
+
+    it('keeps separate lights for nearby different streets or parallel traffic in the same direction', () => {
+      for (const { roads, lights } of [crossing('Other street'), crossing('Avenue', false)]) {
+        const { signals } = buildGroundCover(TILE, GRID, data(roads, [], lights));
+        expect(signals).toHaveLength(6);
+        expect(signals.filter((s) => s.at[1] > north && s.at[1] < south && Math.abs(s.facing[1]) > 0.9)).toHaveLength(2);
+      }
+    });
+  });
+
   it('traffic lights at a junction of minor streets only (unclassified, residential): on night duty', () => {
     const a = road({ highway: 'unclassified' }, [[8, 32], [32, 32], [56, 32]]);
     const b = road({ highway: 'residential' }, [[32, 32], [32, 56]]);
@@ -317,6 +365,14 @@ describe('the regression set of real junctions (fixtures/junctions.json)', () =>
       // a traffic light on a junction's node: posts at its approaches (the plain ones and the given ones
       // have some; an interchange's may have none, its traffic coming in between its nodes), off the carriageways
       if (['j01', 'j02', 'j04', 'j19', 'j20'].includes(fx.name)) expect(cover.signals.length, `${fx.name}: posts`).toBeGreaterThan(0);
+      if (fx.name === 'j02') {
+        const posts = cover.signals.filter((s) => Math.hypot(s.at[0] - centre[0], s.at[1] - centre[1]) < 35 * perM);
+        expect(posts).toHaveLength(4);
+        expect(new Set(posts.map((s) => s.shift)).size).toBe(1);
+        const across = posts.filter((s) => Math.abs(s.facing[1]) > 0.9);
+        expect(across).toHaveLength(2);
+        for (const s of across) expect((s.at[1] - centre[1]) * s.facing[1]).toBeGreaterThan(7 * perM);
+      }
       for (const sig of cover.signals) {
         if (sig.at[0] < 0 || sig.at[1] < 0 || sig.at[0] > GRID || sig.at[1] > GRID) continue;
         expect(shapeAt(cover, sig.at[0], sig.at[1])?.kind, `${fx.name}: a post on the road`).not.toBe('carriageway');

@@ -144,13 +144,13 @@ it('keeps the outline at the end of an approach to a bridge at the road’s heig
   const pull = buildRoadPull(TILE, GRID, { net, z: Float64Array.from(net.samples, (p) => (net.ways[p.way].water ? 497.5 : 506)) });
   for (const p of pull.beds.find((b) => b.way === 0)!.edges.flat()) expect(pull.height(p.x, p.y, 503)).toBeCloseTo(506, 2);
 });
-it('keeps both edges of a shared bridge landing level with the deck beside another bank road', () => {
+it.each([false, true])('keeps the approach level with the deck across its full width (shared deck: %s)', (shared) => {
   const approach = road({ highway: 'secondary', lanes: '4' }, [[25, 32], [32, 32]]);
   const deck = road({ ...approach.tags, bridge: 'yes' }, [[32, 32], [35, 32]]);
   const bank = road({ highway: 'primary' }, [[32, 20], [32, 45]]);
   const net = buildRoadNet([approach, deck, bank]);
   const z = Float64Array.from(net.samples, (s) => s.way === 2 ? 100 : 101);
-  const surface = { net, z, dem: new Float64Array(z.length).fill(100), deckGroups: new Map([[deck, deck]]) };
+  const surface = { net, z, dem: new Float64Array(z.length).fill(100), deckGroups: shared ? new Map([[deck, deck]]) : undefined };
   const pull = buildRoadPull(TILE, GRID, surface, true);
   for (const off of [-7, 0, 7]) expect(pull.surface(32, 32 + off * M, 100)).toBeCloseTo(101, 6);
   expect(pull.landingPoints.length).toBeGreaterThan(2);

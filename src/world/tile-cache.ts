@@ -8,7 +8,9 @@
 // 157: give trail bridges road-network heights and bring pedestrian landings down to their roads.
 // 158: grade the beds and decks of the newly drawn urban railways.
 // 159: use Mapterhorn with low relief scaled about the z12 tile mean.
-export const SCHEMA_VERSION = 159;
+// 160: pin the terrain across bridge ends wherever the deck meets a ground approach.
+// 161: taper bridge deck clearance at raised approaches.
+export const SCHEMA_VERSION = 161;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
@@ -47,6 +49,10 @@ export interface CachedMesh {
   bIndex?: ArrayBuffer;
   gIndex?: ArrayBuffer;
   rIndex?: ArrayBuffer;
+  /** Intermediate surface indices into the same drape and road vertices. */
+  surfaceLodVersion?: number;
+  midIndex?: ArrayBuffer;
+  rMidIndex?: ArrayBuffer;
   wIndex?: ArrayBuffer;
   /** OSM tiles: per vertex of the drape, the roads and the water its depth level (osm-mesher depthLevels), or empty */
   levels?: ArrayBuffer;
@@ -106,9 +112,10 @@ export interface CachedMesh {
   signs?: ArrayBuffer;
 }
 
-type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bKinds' | 'gVertices' | 'gRamps' | 'dots' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'rVertices' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'flashes' | 'signals' | 'signs';
+type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bKinds' | 'gVertices' | 'gRamps' | 'dots' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'rVertices' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'flashes' | 'signals' | 'signs';
 export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
+    (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) +
     (m.index?.byteLength ?? 0) + (m.bIndex?.byteLength ?? 0) + (m.gIndex?.byteLength ?? 0) + (m.rIndex?.byteLength ?? 0) + (m.wIndex?.byteLength ?? 0) + (m.levels?.byteLength ?? 0) + (m.rLevels?.byteLength ?? 0) + (m.wLevels?.byteLength ?? 0) +
     (m.morph?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
     (m.bVertices?.byteLength ?? 0) + (m.bRamps?.byteLength ?? 0) + (m.bWindows?.byteLength ?? 0) + (m.bKinds?.byteLength ?? 0) + (m.dots?.byteLength ?? 0) +

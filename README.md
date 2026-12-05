@@ -60,7 +60,7 @@ with a local `austria.pmtiles` and its aerodrome index, run
 
 `tiles/build.sh` turns `.osm.pbf` extracts (for example from [Geofabrik](https://download.geofabrik.de))
 into PMTiles with [Planetiler](https://github.com/onthegomap/planetiler) and `tiles/SimProfile.java`.
-It needs JDK 21 and `planetiler.jar`. Put the extracts in `tiles/data/osm/`, then run:
+It needs JDK 21, `planetiler.jar` and Node.js. Put the extracts in `tiles/data/osm/`, then run:
 
 ```bash
 JAVA=/path/to/jdk21/bin/java PLANETILER=/path/to/planetiler.jar tiles/build.sh
@@ -68,6 +68,17 @@ JAVA=/path/to/jdk21/bin/java PLANETILER=/path/to/planetiler.jar tiles/build.sh
 
 Output goes to `tiles/data/out/` (git-ignored), which `npm run dev` serves at `/tiles`.
 Rebuild archives made before subway and tram support to include those tracks.
+Rebuilding also generates `<region>.water.json` with the complete shorelines of eligible lakes, ponds
+and reservoirs. The simulator uses this index to flatten their surface across detail tiles and at z13.
+The same build writes `<region>.footings.json` with IDs and complete outlines for eligible large
+ground-level buildings. Building attributes come from PMTiles. Their terrain and parts share a
+foundation height sampled outside the walls.
+The build also creates `.water.pack` and `.footings.pack` so the browser can fetch nearby outlines
+with byte ranges. To add these files to an existing local build, run:
+
+```bash
+node tiles/pack-pad-outlines.mjs tiles/data/out/*.water.json tiles/data/out/*.footings.json
+```
 
 ### Publishing tiles
 

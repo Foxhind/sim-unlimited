@@ -105,6 +105,20 @@ describe('the OSM worker with the covers', () => {
     expect(cachedOf('dem/')).toBe(before);
   });
 
+  it('adds intermediate indices to an existing cached OSM mesh without rebuilding its terrain', async () => {
+    const { res } = await osmReply();
+    const cached = cachedOf('osmmesh')!;
+    delete cached.midIndex;
+    delete cached.rMidIndex;
+    delete cached.surfaceLodVersion;
+    const upgraded = await osmReply();
+    expect(upgraded.tin).toBeUndefined();
+    for (const k of ['index', 'rIndex', 'midIndex', 'rMidIndex']) {
+      expect(new Uint32Array(upgraded.res[k])).toEqual(new Uint32Array(res[k]));
+    }
+    expect(cachedOf('osmmesh')!.surfaceLodVersion).toBeGreaterThan(0);
+  });
+
   it('builds the drape on the same surface and covers as the terrain worker', async () => {
     const t = await terrainTin();
     store.clear();
@@ -190,7 +204,7 @@ describe('the OSM worker with the covers', () => {
     for (const k of ['levels', 'rLevels', 'wLevels']) expect(again.res[k].byteLength).toBe(res[k].byteLength);
   });
 
-  it('uses cache schema 128 for unsupported roof pylons', () => {
-    expect(OSM_MESH_SCHEMA).toBe(128);
+  it('uses cache schema 129 for traffic lights at divided-road junctions', () => {
+    expect(OSM_MESH_SCHEMA).toBe(129);
   });
 });

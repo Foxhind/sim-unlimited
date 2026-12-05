@@ -14,7 +14,7 @@ import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
 import { parseMapLink, RELIEF_TILES_ACROSS } from '../ui/map-links';
 import { CloudField } from '../world/cloud-field';
-import { CLOUD_RGB, cloudLayers, deckHorizon, underDecks } from '../world/clouds';
+import { CLOUD_RGB, cloudLayers, deckHorizon, sunBlockingDeck, underDecks } from '../world/clouds';
 import { hazeDensity } from '../world/haze';
 import { ChunkManager, DETAIL_RADIUS_M, type CameraWorld, type Chunk } from '../world/chunks';
 import { FarElevation } from '../world/far-elevation';
@@ -355,6 +355,7 @@ function updateWeather(now: number, groundY: number): void {
   cloudsMoving = clouds.easeAltitudes(weatherDt);
   const alt = fly.on ? cam.alt : elevation;
   wetHere = activeWeather ? precipAltitudeFactor(alt, clouds.current[0]?.base, fly.on ? groundY : elevation) : 0;
+  renderer.sunDeck = sunBlockingDeck(clouds.current);
   decks = underDecks(alt, clouds.current);
   if (fly.on) camMotion.update(cam.pos, weatherDt);
   cloudsBuilding = false;

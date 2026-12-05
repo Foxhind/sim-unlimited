@@ -2,7 +2,7 @@ import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import type { Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
-import { osmRawKey, terrainMeshKey } from '../world/osm-source';
+import { coarsePadInputs, osmRawKey, terrainMeshKey } from '../world/osm-source';
 import { loadTerrainInputs } from '../world/terrain-inputs';
 import { isDefaultAreaStyles, type AreaStyles } from '../world/area-styles';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
@@ -45,14 +45,15 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
   try {
     // Q40: when OSM is cached for this tile, build with the aerodromes on their pads;
     // the '/o' suffix keeps pre-OSM and flattened meshes in separate cache slots
-    const osmRaw = tile.z >= 12
-      ? await getOsmRaw(osmRawKey(tile)).catch(() => undefined)
-      : undefined;
+    const [osmRaw, coarsePads] = await Promise.all([
+      tile.z >= 12 ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : undefined,
+      coarsePadInputs(tile),
+    ]);
     // meshes flattened by our own tiles' aerodromes (M6) are kept apart from Overpass-flattened ones;
     // and a mesh is of the raw OSM that built it (its download time): once that has expired and was
     // fetched anew the OSM mesh is built from the new one, on a surface this mesh must share face for
     // face (a cached mesh of the old one left holes and overlaps along the roads and the water)
-    const key = terrainMeshKey(tile, osmRaw);
+    const key = terrainMeshKey(tile, osmRaw) + (coarsePads?.cacheSuffix ?? '');
     const cached = useCache ? await getCachedMesh(key) : undefined;
     if (cached) {
       const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
@@ -60,7 +61,7 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       ctx.postMessage(res, [res.vertices, res.ramps, ...(res.index ? [res.index] : []), ...(res.morph ? [res.morph] : [])]);
       return;
     }
-    const inputs = await loadTerrainInputs(tile, grid, osmRaw);
+    const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
     const mesh = buildTerrainMesh({ ...inputs, areaStyles });
     const buffers = terrainMeshBuffers(mesh, inputs.cover !== undefined);
     // a cache that cannot take it (the quota) fails no tile: it is built again next time

@@ -93,9 +93,14 @@ export function clipTileData(data: OsmTileData, tile: Tile): OsmTileData {
     buildings: data.buildings.filter((bd) => {
       const ring = bd.rings[0];
       if (!ring?.length) return false;
-      let lon = 0, lat = 0;
-      for (const p of ring) { lon += p[0]; lat += p[1]; }
-      return owns([lon / ring.length, lat / ring.length]);
+      return owns(buildingAnchor(ring));
     }),
   };
+}
+
+/** The position used to assign a complete building to one mesh tile. */
+export function buildingAnchor(ring: ReadonlyArray<LonLat>): LonLat {
+  let lon = 0, lat = 0;
+  for (const p of ring) { lon += p[0]; lat += p[1]; }
+  return [lon / ring.length, lat / ring.length];
 }

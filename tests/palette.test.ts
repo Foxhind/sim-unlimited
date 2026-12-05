@@ -392,7 +392,8 @@ describe('sunlight and skylight', () => {
     const p = paletteAt(45, 1);
     const clear = lightUniforms(p, 1), overcast = lightUniforms(p, 0);
     expect(clear.sky[3]).toBeLessThan(overcast.sky[3]);
-    expect(clear.direct[0]).toBeGreaterThan(overcast.direct[0]);
+    expect(clear.direct[0]).toBe(1);
+    expect(overcast.direct[0]).toBe(0);
   });
 
   it('shade is blue under a clear sky and violet at dusk; the skylight hue has luminance 1', () => {

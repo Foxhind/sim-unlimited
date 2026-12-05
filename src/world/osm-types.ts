@@ -19,8 +19,11 @@ export interface OsmPoint {
 }
 
 /** S3DB footprint: [outer, ...holes]; parts are emitted instead of the outline when present. */
-export interface OsmBuilding {
+export interface BuildingFootprint {
   rings: LonLat[][];
+}
+
+export interface OsmBuilding extends BuildingFootprint {
   tags: Record<string, string>;
 }
 
@@ -31,6 +34,8 @@ export interface OsmTileData {
   buildings: OsmBuilding[];
   /** Whole outer outlines of built stadiums, retained even when their parts replace them. */
   arenas?: LonLat[][];
+  /** Complete building outlines supplied for terrain fitting, including hidden parent outlines. */
+  foundations?: BuildingFootprint[];
 }
 
 export type OsmDetail = 'full' | 'large';
@@ -48,7 +53,11 @@ export const STYLE_TYPE_TAG = 'sim:style_type';
 
 /** A stadium outline cut at an archive's buffer boundary. */
 export const CLIPPED_ARENA_TAG = 'sim:clipped_arena';
-/** The absolute ground height of a part on a corrected arena pad. */
-export const ARENA_BASE_TAG = 'sim:arena_base';
+/** The absolute ground height of a building or part on a fitted pad. */
+export const PAD_BASE_TAG = 'sim:pad_base';
+/** A standing water polygon supplied whole by the archive's water index. */
+export const STANDING_WATER_TAG = 'sim:standing_water';
+/** Matches an archive's clipped building to the complete outline in its foundation index. */
+export const FOUNDATION_TAG = 'sim:foundation';
 
 export const outlineKey = (ring: ReadonlyArray<LonLat>): string => ring.map(([lon, lat]) => `${lon},${lat}`).join(' ');

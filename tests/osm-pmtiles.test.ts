@@ -6,7 +6,7 @@ import { parseDirectory, Pmtiles, zxyToTileId } from '../src/world/pmtiles';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import { decodeMvt } from '../src/world/mvt';
 import { FOOTING_TAG } from '../src/world/temples';
-import { outlineKey } from '../src/world/osm-types';
+import { FOUNDATION_TAG, outlineKey, STANDING_WATER_TAG, type LonLat } from '../src/world/osm-types';
 import { layer, mvt, square, varint } from './mvt-encoder';
 
 const TILE: Tile = { z: 14, x: 8710, y: 5744 };
@@ -90,6 +90,48 @@ describe('our archives’ build', () => {
     const osm = new PmtilesOsm('https://x/t/a.pmtiles', served(archive(0)));
     expect(await osm.placesUrls({ west: -1, south: -1, east: 1, north: 1 })).toEqual(['https://x/t/a.places.json']);
     expect(await osm.placesUrls({ west: 10, south: 40, east: 11, north: 41 })).toEqual([]);
+  });
+  it('shares whole outlines and preserves a foundation when the building parts hide its outline', async () => {
+    const corner = { z: 14, x: 8192, y: 8192 };
+    const box = (d: number): LonLat[] => [[-d, -d], [d, -d], [d, d], [-d, d], [-d, -d]];
+    const tags = { natural: 'water', water: 'lake' };
+    const lake = { id: 'r17', rings: [box(0.0008), box(0.0002)], tags };
+    // The owner is west of the seam, while the first corner and the tagged vector feature are east of it.
+    const exterior: LonLat[] = [[0.0007, -0.0008], [0.0007, 0.0008], [-0.0015, 0.0008], [-0.0015, -0.0008], [0.0007, -0.0008]];
+    const foundation = { id: 'r18', rings: [exterior, box(0.0002)] };
+    const buildingTags = { building: 'industrial', name: 'Warehouse', height: '21', 'roof:shape': 'flat' };
+    const clipped = gzipSync(mvt(layer('areas', [
+      { type: 3, props: { ...tags, [STANDING_WATER_TAG]: lake.id }, parts: [square(0, 0, 50)] },
+      { type: 3, props: { ...buildingTags, [FOUNDATION_TAG]: foundation.id }, parts: [square(0, 0, 50)] },
+      { type: 3, props: { 'building:part': 'yes' }, parts: [square(70, 50, 20)] },
+    ])));
+    const id = zxyToTileId(corner.z, corner.x, corner.y);
+    const root = [1, ...varint(id), 1, ...varint(clipped.length), 1];
+    const file = new Uint8Array([...archive(root.length).subarray(0, 127), ...root, ...clipped]);
+    let waterReads = 0;
+    const fetchImpl: typeof fetch = (url, init) => {
+      if (String(url).endsWith('.pack')) return Promise.resolve(new Response(null, { status: 404 }));
+      if (String(url).endsWith('.water.json')) {
+        waterReads++;
+        return Promise.resolve(Response.json([lake]));
+      }
+      if (String(url).endsWith('.aerodromes.json')) return Promise.resolve(Response.json(NO_AERODROMES));
+      if (String(url).endsWith('.footings.json')) return Promise.resolve(Response.json([foundation]));
+      return served(file)(url, init);
+    };
+    const osm = new PmtilesOsm('a.pmtiles', fetchImpl);
+    const fineTiles = [corner, { ...corner, x: corner.x - 1 }, { ...corner, y: corner.y - 1 }, { ...corner, x: corner.x - 1, y: corner.y - 1 }];
+    const json = await Promise.all(fineTiles.map((tile) => osm.fetchJson(tile)));
+    const parsed = json.map((raw) => parseOverpass(JSON.parse(raw!)));
+    for (const { areas, foundations } of parsed) {
+      expect(areas).toEqual([{ rings: lake.rings, tags: { ...tags, type: 'multipolygon', [STANDING_WATER_TAG]: lake.id } }]);
+      expect(foundations).toEqual([{ rings: foundation.rings }]);
+    }
+    expect(parsed[0].buildings).toHaveLength(1);
+    expect(parsed[0].buildings[0].tags[FOOTING_TAG]).toBe(outlineKey(foundation.rings[0]));
+    expect(parsed[1].buildings).toEqual([{ rings: foundation.rings, tags: { ...buildingTags, type: 'multipolygon' } }]);
+    expect(await osm.padOutlines({ z: 13, x: 4095, y: 4095 })).toEqual({ water: [lake], footings: [foundation] });
+    expect(waterReads).toBe(1);
   });
   it('fails (to be retried) only when no archive opens', async () => {
     const none = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch;

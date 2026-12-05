@@ -4,13 +4,17 @@ import { fetchOsmApiTile } from './osm-api';
 import { getOsmRaw, putOsmRaw, SCHEMA_VERSION, setOsmRawStamp } from './tile-cache';
 import { overpassQuery, parseOverpass, type OverpassJson } from './overpass';
 import { PmtilesOsm } from './osm-pmtiles';
-import type { OsmDetail, OsmTileData, TileSource } from './osm-types';
+import { STANDING_WATER_TAG, type BuildingFootprint, type OsmArea, type OsmDetail, type OsmTileData, type TileSource } from './osm-types';
 
 /** bump when the filter changes: cached raw tiles lack what it newly selects (3: antenna masts, 6: masts mapped as ways, 7: building entrances, 8: aerodrome outlines, 10: roads within ROAD_REACH_M round the tile, 12: footways and paths, car parks, 13: our tiles keep junction, sport, shop, healthcare and every drawn railway, 14: roads, railways, waterways and water within ROAD_REACH_M = 150 m, 15: our tiles rebuilt with that reach, 16: orchards and vineyards, the trees key, 17: cliffs (also from round the tile), summits with ele, 18: piers, breakwaters, groynes, marinas, 19: minarets, the religion key, 20: power lines, the power and voltage keys, 21: swimming pools, the indoor key, 22: land zones: residential, commercial, industrial, cemetery, quarry, construction, grass, meadow, 23: our tiles keep the historic and ruins keys (ruin-mesher), 24: cable cars and chair lifts, their pylons and stations, 25: lighthouses and the charted lights, 26: tombs, 27: walls, the barrier, material and wall keys, 28: summits within ROAD_REACH_M round the tile, 29: tracks and stadiums (their level pads), 30: dams and weirs, 31: single trees and tree rows, the genus, species and taxon keys, 32: fences, the fence_type key, 34: our tiles hand sports grounds over whole, a tile past their edge, 35: traffic signals (their nodes, from round the tile too), 36: pedestrian crossings (their nodes, the crossing, footway and cycleway keys)), 37: cranes, docks, buoys, 38: stop and give-way signs (their nodes), the turn:lanes keys */
 // 39: whole stadium outlines restored in PMTiles and fetched within road reach from the API.
 // 40: fetch park multipolygons.
 // 41: fetch subway and tram tracks.
-export const OSM_SCHEMA_VERSION = 41;
+// 42: whole standing water outlines from the archive.
+// 43: whole foundation outlines for eligible large buildings.
+// 44: restore foundation attributes from the vector tile.
+// 45: limit outline loading to the relevant spatial shards.
+export const OSM_SCHEMA_VERSION = 45;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
@@ -82,11 +86,28 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */
 let archivesStamp: Promise<string | undefined> | undefined;
+let pmtiles: PmtilesOsm | undefined;
+const pmtilesSource = () => (pmtiles ??= new PmtilesOsm());
 if (osmSourceMode() === 'pmtiles') {
-  setOsmRawStamp('osm-pm/', () => (archivesStamp ??= new PmtilesOsm().stamp().catch((err) => {
+  setOsmRawStamp('osm-pm/', () => (archivesStamp ??= pmtilesSource().stamp().catch((err) => {
     archivesStamp = undefined;
     throw err;
   })));
+}
+
+/** Read the same outlines for the coarser mesh that can border or stand in for z14. */
+export async function coarsePadInputs(tile: Tile): Promise<{ areas: OsmArea[]; foundations: BuildingFootprint[]; cacheSuffix: string } | undefined> {
+  if (tile.z !== 13 || osmSourceMode() !== 'pmtiles') return undefined;
+  const source = pmtilesSource();
+  try {
+    const { water, footings } = await source.padOutlines(tile);
+    if (!water.length && !footings.length) return undefined;
+    const areas = water.map((area) => ({ rings: area.rings, tags: { ...area.tags, [STANDING_WATER_TAG]: area.id } }));
+    return { areas, foundations: footings, cacheSuffix: `/packed-pads@${await source.stamp()}` };
+  } catch {
+    // Coarse terrain remains available while OSM is unreachable.
+    return undefined;
+  }
 }
 
 /**
@@ -97,7 +118,6 @@ if (osmSourceMode() === 'pmtiles') {
 export class OsmSource implements TileSource {
   readonly name: string;
   private overpassDownUntil = 0;
-  private pmtiles?: PmtilesOsm;
 
   constructor(private readonly mode: OsmSourceMode = osmSourceMode()) {
     this.name = mode;
@@ -116,8 +136,7 @@ export class OsmSource implements TileSource {
   private async fetchJson(tile: Tile, detail: OsmDetail): Promise<string | null> {
     if (this.mode === 'pmtiles') {
       if (detail !== 'full') return null;
-      this.pmtiles ??= new PmtilesOsm();
-      return this.pmtiles.fetchJson(tile);
+      return pmtilesSource().fetchJson(tile);
     }
     if (this.mode === 'osm-api') return fetchOsmApi(tile, detail);
     if (this.mode === 'overpass') return fetchOverpass(tile, detail);

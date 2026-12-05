@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASE_DEFAULT_AGL, BASE_MAX_AGL, BASE_MIN_AGL, CLOUD_RGB, DECK_COVER, TILE_M,
-  cloudBaseAgl, cloudDensity, DECK_DIM, underDecks, cloudLayers, cumulusTile, deckDensity, deckTile, type CloudLayer,
+  cloudBaseAgl, cloudDensity, DECK_DIM, underDecks, directSunAt, sunBlockingDeck, cloudLayers, cumulusTile, deckDensity, deckTile, type CloudLayer,
 } from '../src/world/clouds';
 import { parseWeather } from '../src/world/weather';
 
@@ -130,6 +130,18 @@ describe('deck tiles', () => {
 describe('the light under overcast decks', () => {
   const deck = (base: number, top: number): CloudLayer => ({ id: 'low', kind: 'deck', cover: 1, base, top, flat: 1, seed: 1, key: '' });
   const layers = [deck(1000, 1400), { ...deck(4000, 4200), id: 'mid' as const }];
+  it('blocks direct sun below the highest deck and restores it through the slab', () => {
+    const deck = sunBlockingDeck(layers);
+    expect(directSunAt(163, 1, deck)).toBe(0);
+    expect(directSunAt(3000, 1, deck)).toBe(0);
+    expect(directSunAt(4100, 0, deck)).toBe(0.5);
+    expect(directSunAt(5000, 0, deck)).toBe(1);
+  });
+  it('uses the weather’s sunniness when there is no continuous deck', () => {
+    const broken = sunBlockingDeck([{ ...layers[0], kind: 'cumulus', cover: 0.6 }]);
+    expect(directSunAt(163, 0.5, broken)).toBe(0.5);
+    expect(directSunAt(163, 1, sunBlockingDeck([]))).toBe(1);
+  });
   it('each deck overhead takes its share of the light: darker under every one', () => {
     expect(underDecks(5000, layers)).toEqual({ under: 0, light: 1 });
     expect(underDecks(3000, layers).light).toBeCloseTo(1 - DECK_DIM, 6);

@@ -28,7 +28,7 @@ import { moonPosition, sunPosition } from './world/sun';
 import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
 import { StreetLightFeed, streetGain } from './world/street-light';
-import { CLOUD_RGB, deckHorizon, cloudLayers, underDecks, type CloudInput } from './world/clouds';
+import { CLOUD_RGB, deckHorizon, cloudLayers, sunBlockingDeck, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
 import { hazeDensity } from './world/haze';
@@ -1050,6 +1050,7 @@ function frame(now: number): void {
   let cloudBase: number | undefined;
   for (const l of clouds.current) if (cloudBase === undefined || l.base < cloudBase) cloudBase = l.base;
   wetHere = wx ? precipAltitudeFactor(camPos[1], cloudBase, baseY) : 0;
+  renderer.sunDeck = sunBlockingDeck(clouds.current);
   decksHere = underDecks(camPos[1], clouds.current);
   {
     // the fog eases toward what the weather lets one see from here

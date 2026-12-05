@@ -845,7 +845,7 @@ export function lightUniforms(p: PaletteParams, sunny = 1, cloud: RGB = OVERCAST
   return {
     levels, haze: Float32Array.from(p.horizon, (v) => v / 255), saturation: p.saturation, sunGlow: p.glow, aureole: p.aureole, winterSun, glitter: glitterOf(p),
     sky: Float32Array.from([hue[0] / y, hue[1] / y, hue[2] / y, ambient]),
-    direct: Float32Array.from([0.5 + 0.5 * clear, 0, LIGHT_TINT, lerp(SUN_GAIN, WINTER_SUN_GAIN, winterSun)]),
+    direct: Float32Array.from([clear, 0, LIGHT_TINT, lerp(SUN_GAIN, WINTER_SUN_GAIN, winterSun)]),
   };
 }
 

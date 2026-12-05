@@ -7,6 +7,7 @@ import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { directSunAt, type CloudLayer } from '../world/clouds';
 import { STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 
@@ -110,6 +111,7 @@ export class Renderer {
   private posted = false;
   /** lighting of RGB face colours this frame (beginFrame) */
   private light: LightUniforms | undefined;
+  sunDeck?: CloudLayer;
   /** night: faces whose ramp carries a glow level are drawn street-lit (palette.ts GLOW_*) */
   nightGlow = false;
   /** latitude of the world origin, degrees: the shaders take each face's climate from it (snow, ice) */
@@ -721,12 +723,12 @@ export class Renderer {
    * The sun as a glint off a shiny surface sees it this frame: its direction, its strength through the
    * weather 0..1 (none below the horizon) and the glint's colour 0..255 (the water glitter's core, paler).
    */
-  sunGlint(): { dir: vec3; strength: number; rgb: [number, number, number] } {
+  sunGlint(height: number): { dir: vec3; strength: number; rgb: [number, number, number] } {
     const l = this.light;
     const up = Math.min(1, Math.max(0, (this.sunDir[1] + 0.01) / 0.06));
     const g = l?.glitter;
     const rgb: [number, number, number] = g ? [255 * (0.5 + 0.5 * g[1]), 255 * (0.5 + 0.5 * g[2]), 255 * (0.5 + 0.5 * g[3])] : [255, 250, 235];
-    return { dir: this.sunDir, strength: l ? l.direct[0] * up : 0, rgb };
+    return { dir: this.sunDir, strength: l ? directSunAt(height, l.direct[0], this.sunDeck) * up : 0, rgb };
   }
 
   emission(kind: keyof typeof HDR_EMISSION): number {
@@ -981,7 +983,7 @@ export class Renderer {
     const blend = this.additive || this.opacity < 1;
     gl.uniform1f(u.uClear, this.additive ? 0 : 1 - this.opacity);
     if (this.gloss > 0) {
-      const g = this.sunGlint();
+      const g = this.sunGlint(offset[1]);
       const k = (this.gloss * g.strength) / 255;
       gl.uniform4f(u.uGloss, g.rgb[0] * k, g.rgb[1] * k, g.rgb[2] * k, this.gloss);
     } else gl.uniform4f(u.uGloss, 0, 0, 0, 0);
@@ -1268,6 +1270,7 @@ export class Renderer {
       this.gl.uniform3fv(u.uSun, this.sunDir);
       this.gl.uniform3fv(u.uMoon, this.skyMoon);
       this.gl.uniform4fv(u.uSky, this.light.sky);
+      this.gl.uniform2f(u.uSunDeck, this.sunDeck?.base ?? 0, this.sunDeck?.top ?? 0);
       this.gl.uniform4fv(u.uDirect, this.light.direct);
       this.gl.uniform1f(u.uWinterSun, this.light.winterSun);
       // the sunset glow turns the fog's haze toward the sky's colour (shaders.ts hazeAt)
@@ -1355,7 +1358,7 @@ interface ClipControl {
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
-const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
+const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const NO_SHIFT = [0, 0, 0];
 
 /** texture unit the LUT stays bound to */

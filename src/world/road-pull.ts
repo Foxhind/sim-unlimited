@@ -17,7 +17,7 @@ import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
-import { isUrbanPath, NET_STEP_M, type NetWay, type RoadNet } from './road-net';
+import { isCarriageway, isUrbanPath, NET_STEP_M, type NetWay, type RoadNet } from './road-net';
 import { classifyLine, isBridge, isTunnel } from './way-styles';
 import type { TunnelApproaches } from './road-tunnels';
 
@@ -41,8 +41,10 @@ export interface RoadSurface {
 }
 
 export interface RoadPull {
-  /** Terrain samples across the bank ends of shared bridge decks. */
+  /** Terrain samples across the ends of bridge decks that meet ground approaches. */
   landingPoints: Pt[];
+  /** Pinned cross-sections at raised approaches, keyed by the way carrying the deck. */
+  deckLandings: ReadonlyMap<OsmLine, readonly Landing[]>;
   /** Samples holding up the relief just past a tunnel entrance. */
   portalPoints: Pt[];
   /** how far the ground at lattice point (x, y) is pulled to the roads: 1 on a bed, 0 beyond every band */
@@ -169,7 +171,8 @@ const DECK_EDGE_M = 0.01;
 const DECK_LOW_MIN_M = 1;
 /** A sidewalk climbing onto a shared road deck stays on its graded approach for small rises. */
 const SHARED_SIDEWALK_LIFT_M = 1.5;
-const LANDING_BLEND_M = 2;
+export const LANDING_BLEND_M = 2;
+interface Landing { x: number; y: number; dx: number; dy: number; half: number; h: number }
 /** Maximum width of the side slope beyond the road bed at the bottom of a tunnel cut. */
 const CUT_BAND_M = 8;
 
@@ -640,14 +643,15 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   /** per network bridge (its way's index): its lifted stretches, metres along it (the network's) */
   const decks = new Map<number, Array<[number, number]>>();
   if (covered && roads.dem) liftDecks(roads.dem);
-  interface Landing { x: number; y: number; dx: number; dy: number; half: number; h: number }
   const landings = new Map<number, Landing[]>();
   const landingPoints: Pt[] = [];
-  // Pin the entire approach cross-section at a shared slab's end. Beds on the same bank can
-  // otherwise win parts of the seam, leaving a step across the asphalt or the sidewalk.
+  const deckLandings = new Map<OsmLine, Landing[]>();
+  // Pin the entire approach cross-section to the deck. The ground falls away immediately past
+  // the approach's bed, so the TIN needs samples at the seam to carry the road to the deck height.
   for (const [wi, runs] of decks) {
     const w = ways[wi];
-    if (!runs.length || !roads.deckGroups?.has(w.line)) continue;
+    const shared = roads.deckGroups?.has(w.line);
+    if (!runs.length || (!shared && !isCarriageway(w.line.tags))) continue;
     const first = w.first, last = first + w.count - 1;
     for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
       const d = net.samples[end].d;
@@ -675,6 +679,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const m = mpc(y), reach = (half + LANDING_BLEND_M + BANK_M) / m;
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
       const section = { x, y, dx, dy, half, h: z[end] };
+      if ((roads.lift?.[end] ?? 0) >= DECK_CLEAR_M) {
+        const sections = deckLandings.get(w.line);
+        if (sections) sections.push(section);
+        else deckLandings.set(w.line, [section]);
+      }
       for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
         for (let cy = Math.floor((y - reach) / CELL); cy <= Math.floor((y + reach) / CELL); cy++) {
           const key = ckey(cx, cy);
@@ -753,7 +762,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return false;
   };
-  return { weight, height, surface, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, portalPoints, ways, decks, bank };
+  return { weight, height, surface, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, deckLandings, portalPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {

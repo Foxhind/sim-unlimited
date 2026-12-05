@@ -11,7 +11,7 @@ import { cleanLabels, colourBoundaries, faceColorByMode, LANDSAT_TUNING, neighbo
 import { buildSurfaceTin, Z14_RELIEF } from '../world/surface-tin';
 import { loadTerrainInputs } from '../world/terrain-inputs';
 import { buildTerrainMesh, type TerrainMeshData } from '../world/terrain-mesher';
-import { OsmSource, osmRawKey } from '../world/osm-source';
+import { coarsePadInputs, OsmSource, osmRawKey } from '../world/osm-source';
 import { getOsmRaw } from '../world/tile-cache';
 import type { OsmMeshResponse, OsmErrorResponse, OsmRequest } from '../workers/osm.worker';
 import { InspectorMap, type MapGeometry } from './inspector-map';
@@ -1015,7 +1015,7 @@ async function loadTile(t: Tile): Promise<void> {
   const g = Math.max(4, Math.min(256, Math.round(num('grid') ?? gridForZoom(t.z))));
   $<HTMLInputElement>('grid').value = String(g);
   try {
-    let raw, osmError = '';
+    let raw: Awaited<ReturnType<typeof getOsmRaw>>, osmError = '';
     if (game && t.z >= 12) {
       try {
         const key = osmRawKey(t);
@@ -1030,7 +1030,8 @@ async function loadTile(t: Tile): Promise<void> {
     }
     if (current !== revision) return;
     const [elev, gameInputs, experimentDem] = await Promise.all([
-      demTileElev(t), game ? loadTerrainInputs(t, g, raw) : null, game ? null : loadTileDem(t, g),
+      demTileElev(t), game ? coarsePadInputs(t).then((pads) => loadTerrainInputs(t, g, raw, pads)) : null,
+      game ? null : loadTileDem(t, g),
     ]);
     if (current !== revision) return;
     inputs = gameInputs;

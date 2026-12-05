@@ -278,7 +278,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
-    let ramp = terrainFaceRamp(tin, ti, ay, opts.faceColor);
+    let ramp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
     let group = GROUND;
     const shape = surface.cover && surface.cover[ti] >= 0 ? surface.cover[ti] : -1;
     if (opts.cover && shape >= 0) {

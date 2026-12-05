@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { enuToLatLon, latLonToEnu, mercatorYToLat, type LatLon, type Tile } from '../src/world/geodesy';
 import { outlineKey, type LonLat, type OsmArea, type OsmLine } from '../src/world/osm-types';
-import { applyArenaFootings, standingOf } from '../src/world/building-mesher';
+import { applyBuildingFootings, standingOf } from '../src/world/building-mesher';
 import { FOOTING_TAG } from '../src/world/temples';
 
 /** the DEM the pads are fitted on: a tilted plane with a bump and some noise */
@@ -232,7 +232,7 @@ describe('aerodrome pads', () => {
       const [pad, ...otherPads] = await loadPads(data);
       expect(otherPads).toHaveLength(0);
       expect(pad).toMatchObject({ h0: 129, ge: 0, gn: 0, arenaOutline: outlineKey(stadium) });
-      const [part] = applyArenaFootings([{ rings: [ring(70)], tags: { [FOOTING_TAG]: outlineKey(stadium) } }], [pad]);
+      const [part] = applyBuildingFootings([{ rings: [ring(70)], tags: { [FOOTING_TAG]: outlineKey(stadium) } }], [pad]);
       for (const tile of [A, B]) {
         const dem = lattice(tile);
         applyPads(dem, tile, GRID, [pad]);

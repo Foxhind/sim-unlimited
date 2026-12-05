@@ -9,6 +9,7 @@ import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { curvatureDrop, frustumPlanes, heightRange, slantTo, type CameraWorld } from './chunks';
 import { GeometryBounds } from './geometry-bounds';
+import { useMediumSurface } from './surface-lod';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
@@ -79,14 +80,19 @@ interface LensSet {
   ramps: WebGLBuffer;
 }
 
+interface SurfaceMesh extends Mesh {
+  medium?: Mesh;
+}
+
 interface OsmChunk {
   tile: Tile;
   key: string;
   status: 'pending' | 'ready' | 'error';
   /** drape: areas, roads, points */
-  mesh?: Mesh;
+  mesh?: SurfaceMesh;
   /** road ribbons (near) and their far 1 px lines */
-  rmesh?: Mesh;
+  rmesh?: SurfaceMesh;
+  mediumSurfaces?: boolean;
   /** water areas and river ribbons: drawn after every drape */
   wmesh?: Mesh;
   roadLines?: PropSet;
@@ -162,6 +168,8 @@ interface MeshPayload {
   bIndex: ArrayBuffer;
   gIndex: ArrayBuffer;
   rIndex: ArrayBuffer;
+  midIndex: ArrayBuffer;
+  rMidIndex: ArrayBuffer;
   wIndex: ArrayBuffer;
   /** per vertex of the drape, the roads and the water: its depth level (WORLD_VS aDepthLevel), or empty */
   levels: ArrayBuffer;
@@ -337,6 +345,7 @@ export class OsmManager {
           w.resolve({
             vertices: buf(msg.vertices), ramps: buf(msg.ramps),
             index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
+            midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
             levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
             bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), dots: buf(msg.dots),
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
@@ -471,7 +480,7 @@ export class OsmManager {
    * buildings also the facade window attributes (WORLD_VS aWinUV, aWinEdge), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer): Mesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer): SurfaceMesh | undefined {
     if (ramps.byteLength === 0) return undefined;
     chunk.bounds?.includeVertices(vertices, 6);
     const gl = this.gl;
@@ -510,11 +519,20 @@ export class OsmManager {
       chunk.buffers.push(lb);
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
+    const count = (index?.byteLength ? index : ramps).byteLength / 4;
+    let medium: Mesh | undefined;
+    if (index?.byteLength && midIndex?.byteLength) {
+      const combined = new Uint32Array(count + midIndex.byteLength / 4);
+      combined.set(new Uint32Array(index));
+      combined.set(new Uint32Array(midIndex), count);
+      index = combined.buffer;
+      medium = { vao, first: count, vertexCount: midIndex.byteLength / 4 };
+    }
     const ib = bindIndex(gl, vao, index);
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
     chunk.vaos.push(vao);
-    return { vao, vertexCount: (ib ? index! : ramps).byteLength / 4 };
+    return { vao, vertexCount: count, medium };
   }
 
   /**
@@ -631,7 +649,7 @@ export class OsmManager {
     const gl = this.gl;
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex);
     // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
     {
       let [lo, hi] = data.bVertices.byteLength > 0 ? heightRange(data.bVertices) : [Infinity, -Infinity];
@@ -692,7 +710,7 @@ export class OsmManager {
       chunk.signCam = undefined;
       chunk.signs = this.dynamicWorldMesh(chunk, (chunk.signData.length / SIGN_STRIDE) * SIGN_MAX_VERTICES);
     }
-    chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex);
+    chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
@@ -771,6 +789,7 @@ export class OsmManager {
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
     chunk.lampData = undefined;
     chunk.bounds = undefined;
+    chunk.mediumSurfaces = undefined;
   }
 
   /** a structure kind is drawn */
@@ -822,6 +841,10 @@ export class OsmManager {
     const lights = lightsOn && L.lights;
     const buildingsOn = this.shows(STRUCTURE.BUILDING);
     const mastsOn = this.shows(STRUCTURE.MAST);
+    for (const c of this.renderList) {
+      if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium)) continue;
+      c.mediumSurfaces = !renderer.wire && useMediumSurface(c.bounds, c.offset, camPos, view, proj, renderer.height, c.mediumSurfaces ?? false);
+    }
     // the rim light (rim.ts) on buildings only: the weight the caller set goes to the houses, the
     // areas, water and roads take none, and only the houses take the silhouette band
     const houseRim = renderer.rimWeight;
@@ -834,7 +857,7 @@ export class OsmManager {
       // the pixels changed, by the horizon
       if (slantTo(c, camPos) >= detail.drapeRadiusM) continue;
       renderer.speckle = true;
-      if (c.mesh) renderer.drawWorld(c.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      if (c.mesh) renderer.drawWorld((c.mediumSurfaces && c.mesh.medium) || c.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
       // the road signs near the camera
       if (c.signs && L.props) {
         this.placeSigns(c, camPos);
@@ -865,7 +888,7 @@ export class OsmManager {
       if (slant < detail.houseRadiusM) {
         if (c.rmesh && L.roads) {
           renderer.roads = true; // the season on their ramps (renderer.roadShift)
-          renderer.drawWorld(c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          renderer.drawWorld((c.mediumSurfaces && c.rmesh.medium) || c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
           renderer.roads = false;
         }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them

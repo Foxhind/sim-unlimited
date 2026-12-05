@@ -348,7 +348,7 @@ export class AircraftRenderer {
     }
 
     // glints: where the blades' faces mirror the sun to the eye, added as light over the disc
-    const sun = renderer.sunGlint();
+    const sun = renderer.sunGlint(model.pos[1]);
     const strength = sun.strength * GLINT_GAIN * blur;
     if (strength <= GLINT_MIN) return;
     // the sun and the eye in mesh axes (rot is orthonormal: its transpose turns world into mesh)

@@ -349,6 +349,30 @@ describe('lifted roads in the mesh', () => {
     expect(deckEndStep(buildOsmMesh({ ...bridgeOpts, cover }))).toBeLessThan(0.02);
   });
 
+  it('keeps the pavement level across a raised approach and the first metre of a standalone deck', () => {
+    const joint = DECK_JOINTS[0], other = DECK_JOINTS[1];
+    const tags = { highway: 'primary', lanes: '3', oneway: 'yes' };
+    const lines = [
+      road(tags, [[4.2, joint[1]], joint]),
+      road({ ...tags, bridge: 'yes', layer: '1' }, [joint, other]),
+      road(tags, [other, [30.3, other[1]]]),
+      road({ highway: 'secondary' }, [[17.8, 4.3], [17.8, 60.2]]),
+    ];
+    const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, () => GROUND);
+    const { net, z: heights } = opts.roads!;
+    const deckStart = heights[net.ways.find((w) => w.line === lines[1])!.first];
+    expect(deckStart).toBeGreaterThan(GROUND + 2);
+    const m = buildOsmMesh({ ...opts, cover }).roads;
+    const [x, z] = coverEnu(...joint);
+    for (const across of [-4, 0.3, 4]) {
+      for (const along of [-0.3, 0.1, 0.3, 0.6, 0.9]) {
+        const [height, ...overlap] = surfacesOver(m, x + along, z + across, true);
+        expect(overlap).toHaveLength(0);
+        expect(Math.abs(height - deckStart), `${along} m along, ${across} m across`).toBeLessThan(0.08);
+      }
+    }
+  });
+
   it('one surface over every point at a bridge’s joints: square ends, no cap over or under the other', () => {
     // the roads with their heights: the bridge's ribbon against its approaches' faces
     const { opts, cover } = osmMeshOf({ lines: deckStepLines(), areas: [], points: [] }, deckRelief);

@@ -69,9 +69,9 @@ describe('rim light', () => {
   });
 
   it('leaves self-lit faces (exhaust flame, aircraft lights) and all but buildings and aircraft without the silhouette rim', () => {
-    expect(WORLD_FS).toContain('float alpha = uOutlined * (1.0 - uSelfLit);');
+    expect(WORLD_FS).toContain('float alpha = vDirectSun * uOutlined * (1.0 - uSelfLit);');
     expect(WORLD_FS).toContain('if (windowAt(c, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;');
     expect(WORLD_FS).toContain('oColor = vec4(c, alpha);');
-    expect(WORLD_POST_FS).toContain('if (uOutline.x > 0.0 && t.a > 0.5) return max(t.rgb, min(t.rgb + outline(q), 1.0));');
+    expect(WORLD_POST_FS).toContain('if (uOutline.x > 0.0 && t.a > 0.0) return max(t.rgb, min(t.rgb + t.a * outline(q), 1.0));');
   });
 });

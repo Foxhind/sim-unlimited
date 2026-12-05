@@ -4,7 +4,8 @@ import { tileKey, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
 import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
-import { applyArenaFootings, buildBuildingMesh, buildingDots, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
+import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
+import { applyBuildingFootings, buildBuildingMesh, buildingDots, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
 import { buildProps } from '../world/props-mesher';
@@ -46,7 +47,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 126: sparse trees in parks outside mapped forests.
 // 127: keep trees and their crowns clear of sports pitches.
 // 128: centered pylon grid under unsupported roofs.
-export const OSM_MESH_SCHEMA = 128;
+// 129: place traffic lights at the outer entrances of divided-road junctions.
+export const OSM_MESH_SCHEMA = 129;
 
 export interface OsmRequest {
   type: 'osm';
@@ -85,6 +87,8 @@ export interface OsmMeshResponse {
   bIndex: ArrayBuffer;
   gIndex: ArrayBuffer;
   rIndex: ArrayBuffer;
+  midIndex: ArrayBuffer;
+  rMidIndex: ArrayBuffer;
   wIndex: ArrayBuffer;
   bWindows: ArrayBuffer;
   /** the first bCore building vertices: the buildings without their small parts (the far LOD) */
@@ -211,7 +215,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     ctx.postMessage(res, [
-      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
+      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.flashes, res.signals, res.signs,
     ]);
@@ -224,9 +228,19 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const raw = useCache ? await rawNow() : undefined;
     const cached = useCache && (detail !== 'full' || raw) ? await getCachedMesh(keyOf(raw)) : undefined;
     if (cached) {
+      const upgrade = detail === 'full' && cached.surfaceLodVersion !== SURFACE_LOD_VERSION;
+      const midIndex = upgrade ? surfaceLod(tile, cached.vertices, cached.index ?? empty(), cached.ramps, cached.levels ?? empty()) : cached.midIndex ?? empty();
+      const rMidIndex = upgrade
+        ? surfaceLod(tile, cached.rVertices ?? empty(), cached.rIndex ?? empty(), cached.rRamps ?? empty(), cached.rLevels ?? empty(), cached.rAttrs)
+        : cached.rMidIndex ?? empty();
+      if (upgrade) {
+        await putCachedMesh({ ...cached, surfaceLodVersion: SURFACE_LOD_VERSION, midIndex, rMidIndex })
+          .catch((err) => console.warn(`[osm] ${cached.key} surface LOD not cached: ${err}`));
+      }
       send({
         vertices: cached.vertices, ramps: cached.ramps,
         index: cached.index ?? empty(), bIndex: cached.bIndex ?? empty(), gIndex: cached.gIndex ?? empty(), rIndex: cached.rIndex ?? empty(), wIndex: cached.wIndex ?? empty(),
+        midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
         bVertices: cached.bVertices ?? empty(), bRamps: cached.bRamps ?? empty(), bWindows: cached.bWindows ?? empty(),
         bCore: cached.bCore ?? (cached.bRamps?.byteLength ?? 0) / 4,
@@ -272,7 +286,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     };
     const mesh = buildOsmMesh({ tile, detail, data, sampleHeight: drape, tin, buildings: false, faceColor: ls.faceColor, areaStyles, roads, cover });
     const clipped = clipTileData(data, tile);
-    const own = applyArenaFootings(clipped.buildings, pads);
+    const own = applyBuildingFootings(clipped.buildings, pads);
     // entrances from the whole fetch, not only the tile's own share: one by the border may belong to an own building
     // a house's plinth on a slope takes the colour of the terrain face under it, as the terrain mesh draws it
     const groundColour = (lon: number, lat: number): number | undefined => {
@@ -400,8 +414,12 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
+    const midIndex = detail === 'full' ? surfaceLod(tile, ground.streams[0], ground.index, ground.streams[1], ground.streams[2]) : empty();
+    const rMidIndex = detail === 'full'
+      ? surfaceLod(tile, ribbons.streams[0], ribbons.index, ribbons.streams[1], ribbons.streams[3], ribbons.streams[2]) : empty();
     const out = {
       vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index,
+      midIndex, rMidIndex,
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],
       bVertices: solids.streams[0], bRamps: solids.streams[1], bWindows: solids.streams[2], bIndex: solids.index,
       bKinds: new Uint32Array(kinds.pairs).buffer,
@@ -428,7 +446,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
     if (useCache) {
       const key = keyOf(await rawNow());
-      await putCachedMesh({ key, ts: Date.now(), ...out }).catch((err) => console.warn(`[osm] ${key} not cached: ${err}`));
+      await putCachedMesh({ key, ts: Date.now(), surfaceLodVersion: SURFACE_LOD_VERSION, ...out }).catch((err) => console.warn(`[osm] ${key} not cached: ${err}`));
     }
     send({ ...out, ...(detail === 'full' ? terrainFlags(data, lattice) : { runways: 0, coast: false }), roads: cover !== undefined });
   } catch (err) {

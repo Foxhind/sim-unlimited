@@ -216,6 +216,11 @@ uniform vec3 uMoon;
 uniform vec4 uSky;
 uniform vec4 uDirect;
 uniform float uWinterSun;
+uniform vec2 uSunDeck;
+// Metres MSL, before curvature: a surface stays in shade even when viewed from above the deck.
+float directSunAt(float height) {
+  return uSunDeck.y > uSunDeck.x ? clamp((height - uSunDeck.x) / (uSunDeck.y - uSunDeck.x), 0.0, 1.0) : uDirect.x;
+}
 const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 vec4 sunlightAt(float height) {
   float h = max(height, 0.0);
@@ -233,7 +238,7 @@ vec4 sceneLight(vec3 n, float height) {
   // Lift grazing sunlight on winter snow while retaining the direction of the light.
   float incidence = max(dot(n, uSun), 0.0);
   incidence = mix(incidence, sqrt(incidence), uWinterSun);
-  float ds = (1.0 - a) * incidence * sun.a * uDirect.x * uDirect.w;
+  float ds = (1.0 - a) * incidence * sun.a * directSunAt(height) * uDirect.w;
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
   // the hue goes from the sky's (shade) to the direct light's as a face turns to it
   vec3 dir = (ds * sun.rgb + vec3(dm)) / max(ds + dm, 1e-4);
@@ -476,7 +481,7 @@ vec3 rimLight(vec3 n, vec3 wp, float fog) {
   float edge = pow(1.0 - min(abs(dot(n, v)), 1.0), uRim.y);
   float back = pow(max(dot(-v, uSunDir), 0.0), uRim.z);
   float side = clamp((dot(n, uSunDir) + uRim.w) / (1.0 + uRim.w), 0.0, 1.0);
-  float r = clamp(uRim.x * edge * back * side, 0.0, 1.0);
+  float r = clamp(vDirectSun * uRim.x * edge * back * side, 0.0, 1.0);
   if (uRimSteps > 0.0) r = floor(r * uRimSteps + 0.5) / uRimSteps;
   return uRimColor * r * (1.0 - fog);
 }
@@ -716,7 +721,7 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, float dist, vec3 c, vec3 sky) {
   // glints: the sun, else the moon, mirrored in the waves
   vec3 sun = uGlitterSun;
   float sunUp = clamp((sun.y + 0.01) / 0.05, 0.0, 1.0);
-  float sunny = mix(0.35, 1.0, clamp((uDirect.x - 0.5) * 2.0, 0.0, 1.0)) * sunUp;
+  float sunny = mix(0.35, 1.0, uDirect.x) * sunUp;
   vec3 src = sunUp > 0.0 ? sun : uMoon;
   float power = sunUp > 0.0 ? sunny : uDirect.y * 0.8;
   vec3 hot = sunUp > 0.0 ? uGlitterCore : vec3(0.82, 0.88, 1.0);
@@ -894,7 +899,7 @@ vec3 glassShine(vec3 g, float r, float fog) {
   float fres = pow(1.0 - clamp(dot(-gWinD, n), 0.0, 1.0), 4.0);
   g = mix(g, uHaze, (floor(fres * 3.0 + 0.5) / 3.0) * 0.35 * (1.0 - fog));
   float sunUp = clamp((uGlitterSun.y + 0.01) / 0.05, 0.0, 1.0);
-  float power = sunUp * mix(0.25, 1.0, clamp((uDirect.x - 0.5) * 2.0, 0.0, 1.0)) * (1.0 - fog);
+  float power = sunUp * vDirectSun * (1.0 - fog);
   if (power > 0.0) {
     float m = max(dot(reflect(gWinD, n), uGlitterSun), 0.0);
     float spot = pow(m, 300.0) * power;
@@ -1502,6 +1507,7 @@ flat out float vWood;
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
 flat out float vCloudSun;
+out float vDirectSun;
 uniform highp int uWindows;
 // the vertex's corner of its triangle (meshes are triangle lists): WORLD_FS draws the edges from it (renderer.wire)
 out vec3 vBary;
@@ -1523,12 +1529,14 @@ void main() {
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
+  float height = wp.y;
+  vDirectSun = directSunAt(height);
   wp.y -= (d * d) / (2.0 * 6371000.0);
   vec3 n = normalize(toWorldDir(aNormal));
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
-  vec4 light = sceneLight(n, wp.y + (d * d) / (2.0 * 6371000.0));
+  vec4 light = sceneLight(n, height);
   float fog = fogAt(rel, uCamPos.y);
   // the climate at the foot of the face: a building's face without windows (aWinEdge 0) carries its
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
@@ -1587,6 +1595,7 @@ flat in vec3 vWinEdge;
 flat in float vWood;
 flat in vec3 vRef;
 flat in float vCloudSun;
+in float vDirectSun;
 uniform vec3 uSun;
 uniform vec3 uSunDir;
 // windows on building facades (renderer.windows): 0 none, 1 glass, 2 glass with some lit (night)
@@ -1686,7 +1695,7 @@ void main() {
     }
   }
 #endif
-  float alpha = uOutlined * (1.0 - uSelfLit);
+  float alpha = vDirectSun * uOutlined * (1.0 - uSelfLit);
 #ifndef NO_ROADS
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
@@ -1769,6 +1778,7 @@ flat out vec3 vWinEdge;
 flat out float vWood;
 flat out vec3 vRef;
 flat out float vCloudSun;
+out float vDirectSun;
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}
 void main() {
@@ -1794,12 +1804,14 @@ void main() {
   vCloudSun = 0.0;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
+  float height = wp.y;
+  vDirectSun = directSunAt(height);
   wp.y -= (d * d) / (2.0 * 6371000.0);
   vec3 n = normalize(toWorldDir(ln));
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
-  vec4 light = sceneLight(n, wp.y + (d * d) / (2.0 * 6371000.0));
+  vec4 light = sceneLight(n, height);
   float fog = fogAt(rel, uCamPos.y);
   uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);
   if (aPart > 0.5) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
@@ -2377,7 +2389,7 @@ vec3 px(ivec2 q) {
   vec4 t = texelFetch(uWorldTex, q, 0);
   // alpha 0: not a building or an aircraft (renderer.outlined), or a self-lit face (WORLD_FS uSelfLit): no rim on it
   // (the clamp to white keeps what an XDR light source already has above it)
-  if (uOutline.x > 0.0 && t.a > 0.5) return max(t.rgb, min(t.rgb + outline(q), 1.0));
+  if (uOutline.x > 0.0 && t.a > 0.0) return max(t.rgb, min(t.rgb + t.a * outline(q), 1.0));
   return t.rgb;
 }
 void main() {

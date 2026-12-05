@@ -18,7 +18,7 @@ import type { SurfaceTin } from './surface-tin';
 import { isSeaFace } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
-import { bridgeDecks, DECK_CLEAR_M, type RoadSurface } from './road-pull';
+import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 
@@ -326,7 +326,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   /** whether a piece on a face of cover `cover` (−1: none), TIN face `face`, its vertices lifted `lifts`, is left out (onFaces) */
   type LeftOut = (cover: number, lifts: number[] | undefined, face: number) => boolean;
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
-  interface Floor { clear: number; low: (cover: number) => Out | undefined }
+  interface Floor { clear: number | ((p: P2) => number); low: (cover: number) => Out | undefined }
   const main: Out = { verts: [], ramps: [] };
   const roads: Out = { verts: [], ramps: [], attrs: [] };
   const water: Out = { verts: [], ramps: [] };
@@ -498,17 +498,20 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const lifts = lift ? pts.map((p) => lift(p)) : undefined;
       if (lift && over?.(f.cover, lifts, f.id)) continue;
       if (lifts) pts.forEach((p, k) => { p.y += lifts[k]; });
-      if (lifts && floor && lifts.some((l) => l < floor.clear)) {
+      const clear = floor?.clear;
+      const margins = lifts && clear !== undefined ? lifts.map((l, k) => l - (typeof clear === 'number' ? clear : clear(piece[k]))) : undefined;
+      if (lifts && floor && margins?.some((m) => m < 0)) {
         // cut where its lift passes the floor along its edges (the piece as drawn is straight along them)
-        const { clear } = floor, high: Pt[] = [], low: Pt[] = [];
+        const high: Pt[] = [], low: Pt[] = [];
         for (let k = 0; k < pts.length; k++) {
           const n = (k + 1) % pts.length, la = lifts[k], lb = lifts[n];
-          if (la >= clear) high.push(pts[k]);
+          const ma = margins[k], mb = margins[n];
+          if (ma >= 0) high.push(pts[k]);
           else low.push({ ...pts[k], y: pts[k].y - la });
-          if (la >= clear === lb >= clear) continue;
-          const t = (clear - la) / (lb - la), cut = onFace(f, piece[k][0] + (piece[n][0] - piece[k][0]) * t, piece[k][1] + (piece[n][1] - piece[k][1]) * t, bias);
+          if ((ma >= 0) === (mb >= 0)) continue;
+          const t = ma / (ma - mb), cut = onFace(f, piece[k][0] + (piece[n][0] - piece[k][0]) * t, piece[k][1] + (piece[n][1] - piece[k][1]) * t, bias);
           low.push(cut);
-          high.push({ ...cut, y: cut.y + clear });
+          high.push({ ...cut, y: cut.y + la + (lb - la) * t });
         }
         // what is under the floor lies on the face itself
         const on = floor.low(f.cover);
@@ -694,6 +697,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
   /** bridges over what they cross and the approaches to them: near, on the TIN (road-levels.ts) */
   const plainLevels = tin && opts.detail === 'full' ? buildRoadLevels(opts.data.lines, opts.data.areas, ([lon, lat]) => enu(lon, lat)) : undefined;
+  const deckLandings = cover && tin && opts.roads ? roadPullOf(tile, tin.grid, opts.roads, true).deckLandings : undefined;
   /** with the cover: whether a way is lifted d metres along it, as the cover was cut (ground-cover.ts) */
   const coverLift = cover && plainLevels ? coverLifted(opts.roads, plainLevels, opts.roads && bridgeDecks(tile, tin!.grid, opts.roads, ([lon, lat]) => enu(lon, lat))) : undefined;
   const levels = straightDecks(plainLevels && opts.roads ? bridgeLevels(opts.roads, plainLevels) : plainLevels);
@@ -1360,6 +1364,18 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const raisedOut = (o: LeftOut, by: number): LeftOut => (by ? (si, lifts, face) => o(si, lifts?.map((v) => (v > 0 ? v - by : 0)), face) : o);
     const out = look.rail ? roads : look.out, deck = levelDeck(line);
     const shared = opts.roads?.deckGroups?.has(line);
+    const landings = deckLandings?.get(line);
+    // Ease the clearance at the pinned cross-sections so the asphalt meets the approaching road.
+    const clear = shared ? LIFT_EPS_M : !landings ? DECK_FLOOR_M : ([x, y]: P2): number => {
+      let blend = 1;
+      for (const s of landings) {
+        const dx = x - s.x, dy = y - s.y;
+        const along = dx * s.dx + dy * s.dy, across = Math.abs(dx * s.dy - dy * s.dx);
+        const distance = Math.hypot(along, Math.max(0, across - s.half * latticePerMetre));
+        blend = Math.min(blend, distance / (LANDING_BLEND_M * latticePerMetre));
+      }
+      return LIFT_EPS_M + blend * (DECK_FLOOR_M - LIFT_EPS_M);
+    };
     // where it is lifted, a carriageway (a railway) over the paths on the same deck
     // (on the deck proper: a piece barely lifted where it meets the ground's roads keeps to their face)
     const overPaths: Lift | undefined = lift && !look.path ? (p) => { const l = lift(p); return l >= JUNCTION_LIFT_M ? l + DECK_OVER_PATH_M : l; } : lift;
@@ -1370,9 +1386,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (part.c.length < 2) continue;
       // under its floor a deck lies on the ground's faces as a dropped way's ribbon does (a road's, a path's and the water's are their own)
       const low = partOf(out);
-      // At a shared deck's banks, clip the surface as it meets the ground. A clearance step
-      // here cuts the asphalt and lane markings away from their continuations.
-      const floor = deck ? { clear: shared ? LIFT_EPS_M : DECK_FLOOR_M, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
+      const floor = deck ? { clear, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
       // where it is lifted, tracks side by side on a deck one over the other by their first points
       // (no flicker between them), their rails RAIL_TOP_M over all; under the floor, on the face, the
       // rails a depth level over every ribbon there

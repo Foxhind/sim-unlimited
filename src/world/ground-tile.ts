@@ -5,11 +5,11 @@
  */
 import { applyPads, loadPads, type Pad } from './aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from './peaks';
-import { applyArenaFootings, buildingHeights, standingOf } from './building-mesher';
+import { applyBuildingFootings, buildingHeights, standingOf } from './building-mesher';
 import { DETAIL_Z, gridForZoom } from './chunks';
 import { coastlineWays } from './coast';
 import { latLonToEnu, type Tile } from './geodesy';
-import { osmRawKey } from './osm-source';
+import { coarsePadInputs, osmRawKey } from './osm-source';
 import { parseOverpass } from './overpass';
 import { buildGroundCover } from './ground-cover';
 import { buildSurfaceTin, fetchRoadSurface } from './surface-tin';
@@ -54,7 +54,10 @@ export function groundSampler(g: GroundTile, tile: Tile): HeightSampler {
 /** the tile's ground from its DEM and its cached raw OSM, as the terrain mesh is built */
 export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
   // the OSM raw cache is keyed with a '/full' suffix (see osm.worker); without it buildings never collided
-  const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
+  const [raw, coarsePads] = await Promise.all([
+    getOsmRaw(osmRawKey(tile)).catch(() => undefined),
+    coarsePadInputs(tile),
+  ]);
   let data: ReturnType<typeof parseOverpass> | undefined;
   if (raw) {
     try {
@@ -67,7 +70,10 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
   const grid = gridForZoom(tile.z);
   const dem = await loadTileDem(tile, grid);
   const { heights: lattice, borders } = dem;
-  const pads: Pad[] = data ? await loadPads(data) : [];
+  const pads: Pad[] = await loadPads({
+    areas: [...(data?.areas ?? []), ...(coarsePads?.areas ?? [])], lines: data?.lines ?? [], arenas: data?.arenas,
+    foundations: [...(data?.foundations ?? []), ...(coarsePads?.foundations ?? [])],
+  });
   applyPads(dem, tile, grid, pads);
   // mapped summits up to their height, as the terrain mesh has them
   if (data) applyPeaks(dem, tile, grid, await groundPeaks(peaksOf(data.points), tile.z));
@@ -87,7 +93,7 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
   const surface = tinSampler(tin, tile);
   let prisms: Prism[] = [];
   try {
-    for (const b of applyArenaFootings(data.buildings, pads)) {
+    for (const b of applyBuildingFootings(data.buildings, pads)) {
       const outer = b.rings[0];
       if (!outer || outer.length < 3) continue;
       let lat = 0;
