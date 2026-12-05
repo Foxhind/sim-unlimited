@@ -1,11 +1,12 @@
 import { expect, it } from 'vitest';
 import { buildRoadNet, type RoadNet } from '../src/world/road-net';
 import { BANK_M, BED_MARGIN_M, buildRoadPull, ROAD_BED_REACH_M, ROAD_EDGE_M } from '../src/world/road-pull';
-import { roadSurfaceOf } from '../src/world/surface-tin';
+import { buildSurfaceTin, roadSurfaceOf } from '../src/world/surface-tin';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { roadWindow, solveRoadHeights } from '../src/world/road-heights';
 import { tileCenter } from '../src/world/geodesy';
-import { demOf, GRID, M, road, TILE } from './roads-helpers';
+import { tinLatticeSampler } from '../src/world/terrain-tin';
+import { demOf, GRID, lattice, M, road, TILE } from './roads-helpers';
 
 const flatAt = (h: number) => (net: RoadNet) => ({ net, z: new Float64Array(net.samples.length).fill(h) });
 it('is the road’s height on its bed and the base beyond its band', () => {
@@ -195,6 +196,29 @@ it('follows each track’s own grade across parallel bridge landings', () => {
   expect(pull.surface(32, 32 + 5 * M, 100)).toBeCloseTo(104, 3);
   expect(pull.surface(32 - M, 32, 100)).toBeCloseTo(102.95, 2);
   expect(pull.surface(32 - M, 32 + 5 * M, 100)).toBeCloseTo(103.95, 2);
+});
+it('keeps the lower rails level beside an oblique bridge landing', () => {
+  const point = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+  const tags = { railway: 'rail' };
+  const landing = point(0, -3.4);
+  const approach = road(tags, [point(-50, -53.4), landing]);
+  const deck = road({ ...tags, bridge: 'yes', layer: '1' }, [landing, point(20, 16.6)]);
+  const lower = road(tags, [point(-80, 0), point(80, 0)]);
+  const data = { lines: [approach, deck, lower], areas: [], points: [], buildings: [] };
+  const net = buildRoadNet(data.lines);
+  const lift = Float64Array.from(net.samples, (s) => s.way === 2 ? 0 : 8);
+  const dem = new Float64Array(lift.length).fill(100);
+  const roads = { net, z: lift.map((h) => 100 + h), dem, lift };
+  const cover = buildGroundCover(TILE, GRID, data, roads);
+  const sample = tinLatticeSampler(buildSurfaceTin(TILE, GRID, lattice(() => 100), { roads, cover }));
+  for (let x = -8; x <= 20; x += 0.5) {
+    for (const y of [-1.35, 0, 1.35]) expect(sample(...point(x, y))).toBeCloseTo(100, 1);
+  }
+  for (let d = -5; d <= 0; d += 0.5) {
+    for (const y of [-0.75, 0, 0.75]) {
+      expect(sample(...point(d - y * Math.SQRT1_2, d - 3.4 + y * Math.SQRT1_2))).toBeCloseTo(108, 1);
+    }
+  }
 });
 it('keeps the outline round a bend at the road’s height, rivers’ beds under it either side', () => {
   const pts: [number, number][] = [[4, 24], [30, 30], [50, 46]]; // a 26° bend, then on

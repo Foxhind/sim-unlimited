@@ -172,8 +172,12 @@ const DECK_LOW_MIN_M = 1;
 /** A sidewalk climbing onto a shared road deck stays on its graded approach for small rises. */
 const SHARED_SIDEWALK_LIFT_M = 1.5;
 export const LANDING_BLEND_M = 2;
+/** Half width of the rails and sleepers, including room for snapping the TIN vertices. */
+const RAIL_CORE_M = 1.5;
+const RAIL_LANDING_STEP_M = 0.5;
 interface Landing {
   x: number; y: number; dx: number; dy: number; half: number; h: number;
+  railBridge?: boolean;
   /** Local rail grades on the deck and on the embankment, measured out of the bridge. */
   railGrades?: readonly [number, number];
 }
@@ -523,7 +527,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
 
   /** the weight, whether on a bed and whether that is a river's (no road's reaches there), the height (or the roads' in a band) */
-  interface Eval { w: number; bed: boolean; water?: boolean; r: number }
+  interface Eval { w: number; bed: boolean; water?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
+  const raisedRailAt = ({ i, j }: Seg, t: number): boolean => {
+    const a = roads.lift?.[i] ?? 0, b = roads.lift?.[j] ?? 0;
+    return a + (b - a) * Math.max(0, Math.min(1, t)) >= DECK_CLEAR_M;
+  };
   // What decides the ground, first to last: a road's bed; a river's (its water); a road's band
   // (where any road reaches, the water does not: between them the ground breaks to the water at
   // its bed); a river's band; the relief.
@@ -532,6 +540,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     if (scale === 0) return { w: 0, bed: false, r: NaN };
     const list = skip?.size ? near(x, y).filter((si) => !skip.has(segs[si].way)) : near(x, y);
     let topRoad = -Infinity, topWater = -Infinity, topMargin = -Infinity;
+    let groundRail = false, groundRailCore = false, raisedRailCore = false;
     let wR = 0, scR = 0, sczR = 0, wW = 0, scW = 0, sczW = 0;
     for (const si of list) {
       if (outOfReach(si, x, y)) continue;
@@ -547,7 +556,16 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (way.water) topWater = Math.max(topWater, way.prio);
         // covered: past its cover's edge (ROAD_EDGE_M) a road's bed gives way to a river's water
         else if (covered && d > way.half + ROAD_EDGE_M) topMargin = Math.max(topMargin, way.prio);
-        else topRoad = Math.max(topRoad, way.prio);
+        else {
+          topRoad = Math.max(topRoad, way.prio);
+          if (way.line.tags.railway) {
+            if (raisedRailAt(s, pRaw)) raisedRailCore ||= d <= RAIL_CORE_M;
+            else {
+              groundRail = true;
+              groundRailCore ||= d <= RAIL_CORE_M;
+            }
+          }
+        }
         continue;
       }
       const band = tunnelDrop && s.j < tunnelDrop.length
@@ -577,6 +595,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     // blended: no order decides), a blend of their stretches round it so it does not jump where the
     // nearest one changes (inside a bend): each by how far the point projects past its ends
     // (BED_ALONG_M) and how near it is to its bed (BED_GRACE_M beyond), each at its own grade
+    // When an approach overlaps a lower track, the rail and sleeper strips outrank the ballast.
+    const keepLower = groundRail && (groundRailCore || !raisedRailCore);
     let kz = 0, k = 0;
     for (const si of list) {
       if (outOfReach(si, x, y)) continue;
@@ -584,13 +604,14 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const way = ways[s.way];
       if (way.prio !== top || reachOf(s.way, x, y, m) < 0) continue;
       project(si, x, y);
+      if ((groundRail || raisedRailCore) && way.line.tags.railway && raisedRailAt(s, pRaw) === keepLower) continue;
       const d = pDist * m;
       if (d > way.half + BED_GRACE_M) continue;
       const wk = alongWeight(pOver, m) * smoothStep((way.half + BED_GRACE_M - d) / BED_GRACE_M);
       kz += wk * zAlong(si, pRaw, m);
       k += wk;
     }
-    return { w: 1, bed: true, water: topRoad === -Infinity, r: k > 0 ? kz / k : NaN };
+    return { w: 1, bed: true, water: topRoad === -Infinity, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
   };
 
   const weight = (x: number, y: number) => evaluate(x, y).w;
@@ -617,9 +638,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const side = s.railGrades ? LANDING_BLEND_M : BANK_M;
       const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / side);
       if (blend < amount || (blend === amount && (!s.railGrades || across >= distance))) continue;
+      const sectionHeight = s.h + (s.railGrades?.[along < 0 ? 0 : 1] ?? 0) * along;
+      if (s.railBridge && e.groundRail && (e.groundRailCore || across > RAIL_CORE_M) && sectionHeight > h + DECK_CLEAR_M) continue;
       amount = blend;
       distance = across;
-      target = s.h + (s.railGrades?.[along < 0 ? 0 : 1] ?? 0) * along;
+      target = sectionHeight;
     }
     return h + amount * (target - h);
   };
@@ -642,6 +665,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   if (covered && roads.dem) liftDecks(roads.dem);
   const landings = new Map<number, Landing[]>();
   const landingPoints: Pt[] = [];
+  const railLandingSamples = new Map<number, Array<[number, number]>>();
   const deckLandings = new Map<OsmLine, Landing[]>();
   const addLanding = (section: Landing, reach: number): void => {
     const { x, y } = section;
@@ -689,9 +713,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
       const section: Landing = { x, y, dx, dy, half, h: z[end] };
       if (rail) {
+        section.railBridge = true;
         const gradeIn = (z[end] - z[inside]) / (l * m);
         const gradeOut = adj.length === 1 ? (z[adj[0][0]] - z[other]) / adj[0][1] : 0;
         section.railGrades = [gradeIn, gradeOut];
+        sampleRailLanding(section);
       }
       if ((roads.lift?.[end] ?? 0) >= DECK_CLEAR_M) {
         const sections = deckLandings.get(w.line);
@@ -708,6 +734,43 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
   }
   const borderPoints: Pt[] = [];
+  for (const [si, ranges] of railLandingSamples) {
+    const s = segs[si], len = gLen[si];
+    const dx = sx[s.j] - sx[s.i], dy = sy[s.j] - sy[s.i];
+    const m = mpc((sy[s.i] + sy[s.j]) / 2);
+    const steps = Math.max(1, Math.ceil(len * m / RAIL_LANDING_STEP_M));
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      if (!ranges.some(([a, b]) => t >= a && t <= b)) continue;
+      for (const side of [-1, 0, 1]) {
+        const offset = side * (RAIL_CORE_M - 0.05) / (m * len);
+        const x = sx[s.i] + t * dx + offset * dy, y = sy[s.i] + t * dy - offset * dx;
+        if (x > 0 && x < grid && y > 0 && y < grid) landingPoints.push({ x, y });
+      }
+    }
+  }
+  function sampleRailLanding(section: Landing): void {
+    const { x, y, h, half } = section, m = mpc(y);
+    const reach = (2 * half + LANDING_BLEND_M + BAND_SPACING_M) / m;
+    const rails: Array<{ si: number; t: number }> = [];
+    let conflict = false;
+    for (const si of near(x, y)) {
+      const s = segs[si], way = ways[s.way];
+      if (!way.line.tags.railway) continue;
+      project(si, x, y);
+      if (pDist >= reach) continue;
+      rails.push({ si, t: pRaw });
+      if (pDist * m < half + way.half + LANDING_BLEND_M && !raisedRailAt(s, pRaw) && zAlong(si, pRaw, m) < h - DECK_CLEAR_M) conflict = true;
+    }
+    if (!conflict) return;
+    // Sample both track profiles densely so the triangulation keeps the slope between them.
+    for (const { si, t } of rails) {
+      const extent = reach / gLen[si];
+      const samples = railLandingSamples.get(si) ?? [];
+      samples.push([t - extent, t + extent]);
+      railLandingSamples.set(si, samples);
+    }
+  }
   const portalPoints: Pt[] = [];
   const mouths = roads.tunnels?.mouths;
   if (covered && tunnelDrop && mouths?.size) for (const w of net.ways) {
