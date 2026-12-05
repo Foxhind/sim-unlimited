@@ -14,6 +14,7 @@ import { buildTerrainMesh, type TerrainMeshData } from '../world/terrain-mesher'
 import { OsmSource, osmRawKey } from '../world/osm-source';
 import { getOsmRaw } from '../world/tile-cache';
 import type { OsmMeshResponse, OsmErrorResponse, OsmRequest } from '../workers/osm.worker';
+import { InspectorMap, type MapGeometry } from './inspector-map';
 import { FLOATS_PER_CORNER, Inspector3d, type InspectorMesh } from './inspector-3d';
 
 // ---------- data ----------
@@ -353,7 +354,171 @@ const toScr = (u: number, v: number): [number, number] => [u * view.s + view.ox,
 const toLat = (x: number, y: number): [number, number] => [(x - view.ox) / view.s, (y - view.oy) / view.s];
 const layer = (name: string) => document.querySelector<HTMLInputElement>(`[data-layer=${name}]`)!.checked;
 
+let mapView: InspectorMap | null = null;
+let mapContextLost = false;
+let mapMeshes: ReturnType<typeof prepareMap> | null = null;
+let mapSource: Built | null = null;
+let mapLines: ColourLine[] | null = null;
+let mapFill = '';
+let mapFaceColours: Int16Array | null = null;
+
+function prepareMap(renderer: InspectorMap, b: Built) {
+  const { tin, dbg, flat } = b;
+  const { vx, vy, tris } = tin;
+  const coords = new Float32Array(tris.length * 6);
+  const flats: number[] = [];
+  tris.forEach(({ a, b, c }, ti) => {
+    const i = ti * 6;
+    coords[i] = vx[a];
+    coords[i + 1] = vy[a];
+    coords[i + 2] = vx[b];
+    coords[i + 3] = vy[b];
+    coords[i + 4] = vx[c];
+    coords[i + 5] = vy[c];
+    if (flat[ti]) flats.push(vx[a], vy[a], vx[b], vy[b], vx[c], vy[c]);
+  });
+  const constraints: number[] = [], rim: number[] = [];
+  const onRim = (q: number) => q === 0 || q === grid;
+  for (const [a, b] of dbg.constraints ?? []) {
+    const outer = (vx[a] === vx[b] && onRim(vx[a])) || (vy[a] === vy[b] && onRim(vy[a]));
+    (outer ? rim : constraints).push(vx[a], vy[a], vx[b], vy[b]);
+  }
+  const latticePoints = new Float32Array(2 * (grid + 1) ** 2);
+  let offset = 0;
+  for (let j = 0; j <= grid; j++) for (let i = 0; i <= grid; i++) {
+    latticePoints[offset++] = i;
+    latticePoints[offset++] = j;
+  }
+  const borderVerts = dbg.borderVerts ?? 0;
+  const vertices = new Float32Array(vx.length * 2);
+  for (let k = 0; k < vx.length; k++) {
+    vertices[k * 2] = vx[k];
+    vertices[k * 2 + 1] = vy[k];
+  }
+  return {
+    surface: renderer.geometry('triangles', coords),
+    flat: renderer.geometry('triangles', new Float32Array(flats)),
+    frame: renderer.geometry('lines', new Float32Array([0, 0, grid, 0, grid, 0, grid, grid, grid, grid, 0, grid, 0, grid, 0, 0])),
+    lattice: renderer.geometry('points', latticePoints),
+    raw: mapLineGeometry(renderer, dbg.raw ?? []),
+    constraints: renderer.geometry('lines', new Float32Array(constraints)),
+    rim: renderer.geometry('lines', new Float32Array(rim)),
+    verts: renderer.geometry('points', vertices.subarray(borderVerts * 2)),
+    border: renderer.geometry('points', vertices.subarray(0, borderVerts * 2)),
+    landsat: mapLineGeometry(renderer, lsLines),
+  };
+}
+
+function mapLineGeometry(renderer: InspectorMap, lines: Array<{ pts: Array<{ x: number; y: number }>; closed?: boolean }>): MapGeometry {
+  const coords: number[] = [];
+  for (const { pts, closed } of lines) {
+    for (let i = 1; i < pts.length; i++) coords.push(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+    if (closed && pts.length > 1) coords.push(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[0].x, pts[0].y);
+  }
+  return renderer.geometry('lines', new Float32Array(coords));
+}
+
+function mapTint(fill: string, b: Built): ((ti: number) => RGB) | null {
+  if (fill === 'game' && b.ramps) return ti => displayRgb(b.ramps![ti]);
+  if (fill === 'ls-faces' && lsFace) return ti => landsatColour(lsFace![ti]);
+  if (fill !== 'tinshade' && fill !== 'belts') return null;
+  const { vx, vy, vh, tris } = b.tin;
+  const metres = tileSizeMeters(tile) / grid;
+  const step = b.dbg.step ?? 50;
+  const scale = ([r, g, b]: RGB, factor: number): RGB => [r * factor, g * factor, b * factor];
+  return ti => {
+    const { a, b, c } = tris[ti];
+    const ha = Math.max(0, vh[a]), hb = Math.max(0, vh[b]), hc = Math.max(0, vh[c]);
+    if (fill === 'belts') {
+      const belt = Math.floor(Math.min(ha, hb, hc) / step + 1e-6);
+      return scale(hyps((belt + 0.5) * step), belt % 2 ? 0.8 : 1.05);
+    }
+    const x1 = (vx[b] - vx[a]) * metres, y1 = hb - ha, z1 = (vy[b] - vy[a]) * metres;
+    const x2 = (vx[c] - vx[a]) * metres, y2 = hc - ha, z2 = (vy[c] - vy[a]) * metres;
+    let nx = y1 * z2 - z1 * y2, ny = z1 * x2 - x1 * z2, nz = x1 * y2 - y1 * x2;
+    if (ny < 0) [nx, ny, nz] = [-nx, -ny, -nz];
+    const light = shade(nx, ny, nz);
+    return scale(hyps((ha + hb + hc) / 3), light);
+  };
+}
+
 function drawMap(): void {
+  if (mapContextLost) return;
+  if (!mapView) {
+    drawMapCanvas();
+    return;
+  }
+  const dpr = resizeCanvas($<HTMLCanvasElement>('map'));
+  const renderer = mapView;
+  const fill = $<HTMLSelectElement>('fill').value;
+  const image = fill === 'dem' ? demImg : fill === 'error' ? errImg
+    : fill === 'ls-raw' || fill === 'ls-blur' || fill === 'ls-quant' ? lsImgs?.[fill] : null;
+  renderer.begin(view, dpr, grid, built ? image ?? undefined : undefined);
+  if (built !== mapSource) {
+    if (mapMeshes) Object.values(mapMeshes).forEach(mesh => renderer.delete(mesh));
+    mapMeshes = built ? prepareMap(renderer, built) : null;
+    mapSource = built;
+    mapFill = '';
+    mapLines = lsLines;
+  }
+  if (!mapMeshes || !built) return;
+  if (mapLines !== lsLines) {
+    renderer.delete(mapMeshes.landsat);
+    mapMeshes.landsat = mapLineGeometry(renderer, lsLines);
+    mapLines = lsLines;
+  }
+  const shapes = mapMeshes;
+  const landsat = fill === 'ls-faces' ? lsFace : null;
+  const coloured = fill === 'tinshade' || fill === 'belts' || (fill === 'game' && built.ramps) || landsat;
+  if (coloured) {
+    if (fill !== mapFill || mapFaceColours !== landsat) {
+      const tint = mapTint(fill, built)!;
+      const colours = new Uint8ClampedArray(built.tin.tris.length * 9);
+      for (let i = 0; i < built.tin.tris.length; i++) {
+        const rgb = tint(i);
+        for (let j = 0; j < 3; j++) colours.set(rgb, i * 9 + j * 3);
+      }
+      renderer.colourGeometry(shapes.surface, colours);
+      mapFill = fill;
+      mapFaceColours = landsat;
+    }
+    renderer.draw(shapes.surface, [0, 0, 0, -1]);
+  }
+  renderer.draw(shapes.frame, [58 / 255, 66 / 255, 80 / 255, 1]);
+  if (layer('lattice')) renderer.draw(shapes.lattice, [1, 1, 1, 0.45], Math.max(1, Math.min(2.5, view.s / 8)));
+  if (layer('flat')) renderer.draw(shapes.flat, [1, 77 / 255, 109 / 255, 0.45]);
+  if (layer('raw')) renderer.draw(shapes.raw, [20 / 255, 20 / 255, 20 / 255, 0.55]);
+  if (layer('edges')) renderer.draw(shapes.surface, [1, 1, 1, 0.55], 0.7, 'wire');
+  if (layer('constraints')) {
+    renderer.draw(shapes.constraints, [240 / 255, 181 / 255, 74 / 255, 1], 2);
+    renderer.draw(shapes.rim, [79 / 255, 195 / 255, 217 / 255, 1], 2);
+  }
+  if (layer('verts')) {
+    renderer.draw(shapes.verts, [240 / 255, 181 / 255, 74 / 255, 1], 5, 'circle');
+    renderer.draw(shapes.border, [79 / 255, 195 / 255, 217 / 255, 1], 5, 'circle');
+  }
+  if (layer('lsLines')) renderer.draw(shapes.landsat, [1, 140 / 255, 26 / 255, 1], 1.5);
+}
+
+function initMap(canvas: HTMLCanvasElement): void {
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
+  if (!gl) return;
+  const restore = () => {
+    mapView = new InspectorMap(gl);
+    mapContextLost = false;
+    mapMeshes = null;
+    mapSource = null;
+    redraw(drawMap);
+  };
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    mapContextLost = true;
+  });
+  canvas.addEventListener('webglcontextrestored', restore);
+  restore();
+}
+
+function drawMapCanvas(): void {
   const c = $<HTMLCanvasElement>('map');
   const ctx = fitCanvas(c);
   const r = c.getBoundingClientRect();
@@ -379,40 +544,15 @@ function drawMap(): void {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(lsImgs[fill], ...toScr(0, 0), grid * view.s, grid * view.s);
   }
-  if ((fill === 'game' && built.ramps) || (fill === 'ls-faces' && lsFace)) {
-    const ramps = built.ramps;
-    tin.tris.forEach((_, ti) => {
-      ctx.fillStyle = fill === 'game' && ramps ? rgb(displayRgb(ramps[ti])) : rgb(landsatColour(lsFace![ti]));
-      tri(ti);
-      ctx.fill();
-      ctx.strokeStyle = ctx.fillStyle;
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
-    });
-  }
   if (fill === 'error' && errImg) pxImage(errImg);
-  if (fill === 'tinshade' || fill === 'belts') {
-    const size = tileSizeMeters(tile) / grid;
-    const step = dbg.step ?? 50;
-    tin.tris.forEach((t, ti) => {
-      const h = [t.a, t.b, t.c].map((k) => Math.max(0, tin.vh[k]));
-      const p = [t.a, t.b, t.c].map((k) => [tin.vx[k] * size, tin.vy[k] * size]);
-      const e1 = [p[1][0] - p[0][0], h[1] - h[0], p[1][1] - p[0][1]], e2 = [p[2][0] - p[0][0], h[2] - h[0], p[2][1] - p[0][1]];
-      let nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0];
-      if (ny < 0) [nx, ny, nz] = [-nx, -ny, -nz];
-      const avg = (h[0] + h[1] + h[2]) / 3;
-      let col = hyps(avg);
-      if (fill === 'belts') {
-        const belt = Math.floor(Math.min(...h) / step + 1e-6);
-        col = hyps((belt + 0.5) * step);
-        const k = belt % 2 ? 0.8 : 1.05;
-        col = [col[0] * k, col[1] * k, col[2] * k];
-      }
-      ctx.fillStyle = rgb(col, fill === 'tinshade' ? shade(nx, ny, nz) : 1);
+  const tint = mapTint(fill, built);
+  if (tint) {
+    ctx.lineWidth = 0.6;
+    tin.tris.forEach((_, ti) => {
+      ctx.fillStyle = rgb(tint(ti));
       tri(ti);
       ctx.fill();
       ctx.strokeStyle = ctx.fillStyle;
-      ctx.lineWidth = 0.6;
       ctx.stroke();
     });
   }
@@ -451,14 +591,18 @@ function drawMap(): void {
   if (layer('edges')) {
     ctx.strokeStyle = 'rgba(255,255,255,.55)';
     ctx.lineWidth = 0.7;
-    ctx.beginPath();
-    for (const t of tin.tris) {
-      ctx.moveTo(...toScr(tin.vx[t.a], tin.vy[t.a]));
-      ctx.lineTo(...toScr(tin.vx[t.b], tin.vy[t.b]));
-      ctx.lineTo(...toScr(tin.vx[t.c], tin.vy[t.c]));
-      ctx.closePath();
+    const count = tin.tris.length;
+    for (let first = 0; first < count; first += 256) {
+      ctx.beginPath();
+      for (let ti = first; ti < Math.min(count, first + 256); ti++) {
+        const { a, b, c } = tin.tris[ti];
+        ctx.moveTo(...toScr(tin.vx[a], tin.vy[a]));
+        ctx.lineTo(...toScr(tin.vx[b], tin.vy[b]));
+        ctx.lineTo(...toScr(tin.vx[c], tin.vy[c]));
+        ctx.closePath();
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
   }
   if (layer('constraints')) {
     const rim = (q: number) => q === 0 || q === grid;
@@ -482,25 +626,6 @@ function drawMap(): void {
       ctx.fill();
     }
   }
-  const pu = pinUV();
-  if (pu) {
-    const [x, y] = toScr(...pu);
-    for (const c of ['#000', '#ff3b30']) {
-      ctx.strokeStyle = c;
-      ctx.lineWidth = c === '#000' ? 4 : 2;
-      ctx.beginPath();
-      ctx.arc(x, y, 7, 0, Math.PI * 2);
-      ctx.moveTo(x - 12, y);
-      ctx.lineTo(x - 4, y);
-      ctx.moveTo(x + 4, y);
-      ctx.lineTo(x + 12, y);
-      ctx.moveTo(x, y - 12);
-      ctx.lineTo(x, y - 4);
-      ctx.moveTo(x, y + 4);
-      ctx.lineTo(x, y + 12);
-      ctx.stroke();
-    }
-  }
   if (layer('lsLines') && lsLines.length) {
     ctx.strokeStyle = '#ff8c1a';
     ctx.lineWidth = 1.5;
@@ -513,6 +638,13 @@ function drawMap(): void {
 }
 
 function drawProfileLine(): void {
+  const marker = document.querySelector<SVGGElement>('#mapPin')!;
+  const p = built && pinUV();
+  if (p) {
+    const [x, y] = toScr(...p);
+    marker.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+  }
+  marker.style.display = p ? '' : 'none';
   const line = document.querySelector<SVGLineElement>('#profileLine')!;
   line.style.display = profileLine && built && dem ? '' : 'none';
   if (!profileLine) return;
@@ -1151,6 +1283,7 @@ function init(): void {
 
   // map: wheel zoom, drag pan, shift-drag profile
   const map = $<HTMLCanvasElement>('map');
+  initMap(map);
   const local = (e: MouseEvent): [number, number] => {
     const r = map.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];

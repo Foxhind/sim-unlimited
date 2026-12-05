@@ -36,7 +36,7 @@
       #mapMarks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
       .overlay { position: absolute; left: 8px; bottom: 8px; background: rgba(16,19,24,.85); padding: 6px 8px; border: 1px solid var(--line); pointer-events: none; }
       .title { position: absolute; left: 8px; top: 6px; color: var(--dim); pointer-events: none; }
-      #view3d { background: #0c0e12; }
+      #map, #view3d { background: #0c0e12; }
       #view3dInfo { position: absolute; left: 8px; bottom: 5px; color: var(--dim); font-size: 10px; pointer-events: none; }
       .tag { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: middle; }
       @media (max-width: 900px) {
@@ -138,6 +138,10 @@
       <div class="pane">
         <canvas id="map"></canvas>
         <svg id="mapMarks" aria-hidden="true" fill="none" stroke-width="2">
+          <g id="mapPin" style="display:none">
+            <path stroke="#000" stroke-width="4" d="M 7 0 A 7 7 0 1 0 -7 0 A 7 7 0 1 0 7 0 M -12 0 H -4 M 4 0 H 12 M 0 -12 V -4 M 0 4 V 12" />
+            <path stroke="#ff3b30" d="M 7 0 A 7 7 0 1 0 -7 0 A 7 7 0 1 0 7 0 M -12 0 H -4 M 4 0 H 12 M 0 -12 V -4 M 0 4 V 12" />
+          </g>
           <polygon id="hoverFace" stroke="white" />
           <line id="profileLine" stroke="#ff5ad1" stroke-dasharray="6 4" />
         </svg>
