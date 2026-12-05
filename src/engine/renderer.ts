@@ -134,8 +134,8 @@ export class Renderer {
   /**
    * the street lamps' light (street-light.ts): how many times its night colour a face under a lamp
    * is brightened, by channel (streetGain; 0 by day), and how far up what drawWorld draws next it
-   * reaches, metres (the houses: STREET_LIGHT.TOP_M; 0: not lit). The terrain and the OSM areas
-   * (speckle) are lit whatever this says.
+   * reaches, metres (the houses: STREET_LIGHT.TOP_M; 0: not lit). Terrain, OSM areas and track
+   * surfaces receive the full ground light.
    */
   streetGain: ArrayLike<number> = [0, 0, 0];
   streetTopM = 0;
@@ -1024,8 +1024,8 @@ export class Renderer {
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
     {
-      // the street lamps light the ground all over, a house up to streetTopM, nothing else
-      const top = this.speckle ? GROUND_TOP : this.streetTopM;
+      // The ground light also falls on the ribbons and track details drawn over the terrain.
+      const top = this.speckle || this.roads ? GROUND_TOP : this.streetTopM;
       const g = this.streetGain;
       const lit = top > 0 && g[0] + g[1] + g[2] > 0;
       gl.uniform4f(u.uStreetGain, lit ? g[0] : 0, lit ? g[1] : 0, lit ? g[2] : 0, lit ? top : 0);

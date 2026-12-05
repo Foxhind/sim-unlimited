@@ -57,7 +57,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 137: shorter trackside railway signals.
 // 138: keep street lamps and catenary supports clear of overhead slabs.
 // 139: infer railway signals at the outer approaches of a turnout throat.
-export const OSM_MESH_SCHEMA = 139;
+// 140: add illumination along railways tagged lit=yes.
+export const OSM_MESH_SCHEMA = 140;
 
 export interface OsmRequest {
   type: 'osm';
@@ -130,7 +131,7 @@ export interface OsmMeshResponse {
   roadLines: ArrayBuffer;
   /** pitch markings: near 1 px GL lines (x, y, z, palette index) */
   pitchLines: ArrayBuffer;
-  /** Night light points, with the illumination-only points under bridges at the end. */
+  /** Night light points, followed by illumination-only points. */
   lamps: ArrayBuffer;
   /** Power conductors, lift ropes and wall edges as endpoint pairs of x, y, z and colour. */
   wires: ArrayBuffer;

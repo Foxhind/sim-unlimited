@@ -11,6 +11,7 @@ import {
 import type { OsmTileData } from '../src/world/osm-types';
 import { osmFilter, parseOverpass } from '../src/world/overpass';
 import { lineNetwork, painted, ribbonGeom } from '../src/world/ribbon-shapes';
+import { streetLightMap } from '../src/world/street-light';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
@@ -120,6 +121,24 @@ describe('railways', () => {
       .filter((i) => m.roadAttrs[i + 2] === TRACK_EDGE)
       .map((i) => m.roadAttrs[i + 3]),
   );
+
+  it('lights tagged track, including a short section, without drawing street lamp posts', () => {
+    const line = rail([[32, 32], [32 + 8 * COVER_M, 32]], { lit: 'yes' });
+    const data = { lines: [line], areas: [], points: [] };
+    const { opts, cover } = osmMeshOf(data, () => GROUND);
+    const mesh = buildOsmMesh({ ...opts, cover });
+    expect(mesh.lamps.length).toBe(4);
+    expect(mesh.lampPosts).toHaveLength(0);
+    const map = streetLightMap(0, 0, [{ offset: [0, 0, 0], lamps: mesh.lamps }]);
+    expect(map.some((brightness) => brightness > 200)).toBe(true);
+  });
+
+  it('keeps untagged, unlit and underground tracks out of the lighting map', () => {
+    const variants: Record<string, string>[] = [{}, { lit: 'no' }, { lit: 'yes', tunnel: 'yes' }, { lit: 'yes', location: 'underground' }];
+    for (const tags of variants) {
+      expect(meshOf({ railway: 'rail', electrified: 'contact_line', ...tags }).lamps).toHaveLength(0);
+    }
+  });
 
   it('renders outdoor metro tracks at both detail levels and hides underground tracks', () => {
     const surface = meshOf({ railway: 'subway' });

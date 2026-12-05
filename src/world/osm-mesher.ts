@@ -182,7 +182,7 @@ export interface OsmMeshData extends TerrainMeshData {
   pitchLines: Float32Array;
   /**
    * Night: lamp light points (x, y, z, palette.ts streetLampValue). The visible ones come first,
-   * in INSTANCE.LAMP order. The tail lights the street under bridges without drawing fixtures.
+   * in INSTANCE.LAMP order. The tail contains illumination without visible fixtures.
    */
   lamps: Float32Array;
   /**
@@ -342,7 +342,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const roadLines: number[] = [];
   const pitchLines: number[] = [];
   const lamps: number[] = [];
-  const coveredLamps: number[] = [];
+  const illuminationLamps: number[] = [];
   const lampPosts: number[] = [];
   const deckClearance = new DeckClearance();
   const signals: number[] = [];
@@ -697,7 +697,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const covered = deckClearance.blocks([fx, y0, fz], [fx, y0 + LAMP_SHAPE.HEIGHT, fz], LAMP_SHAPE.POLE_HALF * Math.SQRT2, y0, tags) ||
           deckClearance.blocks([fx, y0 + LAMP_SHAPE.HEIGHT - LAMP_SHAPE.POLE_HALF, fz],
             lampArmTip(fx, y0, fz, yaw), Math.hypot(LAMP_SHAPE.HEAD_HALF, LAMP_SHAPE.POLE_HALF + LAMP_SHAPE.HEAD_DROP), y0, tags);
-        if (covered) coveredLamps.push(h.x, h.y, h.z, value);
+        if (covered) illuminationLamps.push(h.x, h.y, h.z, value);
         else {
           pushInstance(lampPosts, fx, y0, fz, 1, LAMP_RAMP, INSTANCE.LAMP, yaw);
           lamps.push(h.x, h.y, h.z, value);
@@ -706,6 +706,29 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         next += LAMP_SPACING_M;
       }
       walked += len;
+    }
+  };
+
+  /** lit=yes gives the extent of the lighting, but does not locate its fixtures. */
+  const placeRailLights = (line: OsmLine, lift?: Lift): void => {
+    const { points, tags } = line;
+    const path = points.map(([lon, lat]) => enu(lon, lat));
+    const stations = cumulative(path), length = stations[stations.length - 1];
+    if (length < 1e-6) return;
+    // Fit at least one pool to a short tagged section, including fragments at a tile edge.
+    const count = Math.ceil(length / LAMP_SPACING_M), step = length / count;
+    const bounds = tileBounds(tile), value = streetLampValue(streetLampKey(tags));
+    let j = 1;
+    for (let i = 0; i < count; i++) {
+      const d = (i + 0.5) * step;
+      while (stations[j] < d) j++;
+      const t = (d - stations[j - 1]) / (stations[j] - stations[j - 1]);
+      const [a, b] = [points[j - 1], points[j]];
+      const lon = a[0] + (b[0] - a[0]) * t, lat = a[1] + (b[1] - a[1]) * t;
+      if (lon < bounds.west || lon >= bounds.east || lat <= bounds.south || lat > bounds.north) continue;
+      const [x, z] = enu(lon, lat);
+      const y = groundY(lon, lat, 0) + LAMP_HEIGHT_M + (lift?.({ x, z }) ?? 0);
+      illuminationLamps.push(x, y, z, value);
     }
   };
 
@@ -1491,6 +1514,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     // a tile's share of a line: its lift by the tags it shares with the whole way
     const lift: Lift | undefined = levels?.liftedTags(line.tags) ? (p) => levels.liftNear(line.tags, p.x, p.z) : undefined;
     if (lit && !look.path) placeLamps(line.points, half, lampSide(line.tags), line.tags, lift);
+    else if (opts.detail === 'full' && (look.rail || look.tram) && line.tags.lit === 'yes' && line.tags.indoor !== 'yes') placeRailLights(line, lift);
 
     if (tin) {
       // far lines: roads but the minor ones, and railways
@@ -2292,7 +2316,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     railInfrastructure,
     roadLines: new Float32Array(roadLines),
     pitchLines: new Float32Array(pitchLines),
-    lamps: new Float32Array(lamps.concat(coveredLamps)),
+    lamps: new Float32Array(lamps.concat(illuminationLamps)),
     lampPosts: new Float32Array(lampPosts),
     signals: new Float32Array(signals),
     signs: new Float32Array(signs),

@@ -167,7 +167,7 @@ describe('our tiles as Overpass JSON', () => {
       layer('lines', [
         { type: 2, props: { highway: 'primary', lanes: 2 }, parts: [[[0, 10], [4096, 10]]] },
         { type: 2, props: { natural: 'coastline' }, parts: [[[0, 3000], [500, 3000], [500, 3500], [0, 3000]]] },
-        { type: 2, props: { railway: 'tram', electrified: 'contact_line' }, parts: [[[500, 500], [1000, 500]]] },
+        { type: 2, props: { railway: 'tram', electrified: 'contact_line', lit: 'yes' }, parts: [[[500, 500], [1000, 500]]] },
         { type: 2, props: { railway: 'subway', location: 'underground' }, parts: [[[500, 800], [1000, 800]]] },
       ]),
       layer('points', [
@@ -180,7 +180,7 @@ describe('our tiles as Overpass JSON', () => {
     expect(osm.buildings.find((b) => b.tags.building === 'house')!.tags).toEqual({ building: 'house', 'roof:shape': 'gabled', 'building:levels': '2' });
     expect(osm.areas.map((a) => a.tags.landuse)).toEqual(['farmland']);
     expect(osm.lines.map((l) => l.tags.highway ?? l.tags.natural ?? l.tags.railway)).toEqual(['primary', 'coastline', 'tram', 'subway']);
-    expect(osm.lines.find((l) => l.tags.railway === 'tram')?.tags.electrified).toBe('contact_line');
+    expect(osm.lines.find((l) => l.tags.railway === 'tram')?.tags).toMatchObject({ electrified: 'contact_line', lit: 'yes' });
     expect(osm.lines.find((l) => l.tags.railway === 'subway')?.tags.location).toBe('underground');
     expect(osm.points).toEqual([
       { at: expect.any(Array), tags: { man_made: 'mast', height: '120' } },

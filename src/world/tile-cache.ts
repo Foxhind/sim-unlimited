@@ -106,7 +106,7 @@ export interface CachedMesh {
   roadLines?: ArrayBuffer;
   /** OSM tiles: pitch markings (near 1 px lines) */
   pitchLines?: ArrayBuffer;
-  /** OSM tiles: visible lamp points followed by illumination-only points under bridges. */
+  /** OSM tiles: visible lamp points followed by illumination-only points. */
   lamps?: ArrayBuffer;
   /** OSM tiles: packed endpoints of power conductors, lift ropes and wall edges. */
   wires?: ArrayBuffer;
