@@ -6,7 +6,7 @@ import { FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } from './palette
 import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
-import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
@@ -57,6 +57,8 @@ export class Renderer {
   private treeU: Uniforms;
   private pointsProg: WebGLProgram;
   private pointsU: Uniforms;
+  private wiresProg: WebGLProgram;
+  private wiresU: Uniforms;
   private lighthouseBeam: { prog: WebGLProgram; u: Uniforms; vao: WebGLVertexArrayObject; buffer: WebGLBuffer };
   private skyProg: WebGLProgram;
   private skyU: Uniforms;
@@ -322,6 +324,11 @@ export class Renderer {
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uLampFree', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', ...SUNLIGHT_UNIFORMS,
     ]);
+    this.wiresProg = createProgram(gl, depthed(WIRES_VS), depthed(WIRES_FS));
+    this.wiresU = uniformMap(gl, this.wiresProg, [
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uViewport', 'uPixelScale', 'uRange', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS,
+    ]);
     {
       const prog = createProgram(gl, depthed(LIGHTHOUSE_BEAM_VS), depthed(LIGHTHOUSE_BEAM_FS));
       const u = uniformMap(gl, prog, ['uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uLut', 'uEmit']);
@@ -387,7 +394,7 @@ export class Renderer {
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
       ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.pointsProg, this.pointsU],
-      [this.lighthouseBeam.prog, this.lighthouseBeam.u],
+      [this.lighthouseBeam.prog, this.lighthouseBeam.u], [this.wiresProg, this.wiresU],
       [this.skyProg, this.skyU], [this.resolveProg, this.resolveU],
     ] as [WebGLProgram, Uniforms][]) {
       gl.useProgram(prog);
@@ -1151,6 +1158,37 @@ export class Renderer {
     gl.bindVertexArray(vao);
     gl.drawArrays(mode === 'points' ? gl.POINTS : gl.LINES, 0, count);
     gl.depthMask(true);
+  }
+
+  /** Conductors as thin antialiased strokes with interpolated world fog. */
+  drawWires(
+    vao: WebGLVertexArrayObject, count: number, offset: vec4, view: mat4, proj: mat4, camPos: vec3,
+    range: number, fogStart: number, fogEnd: number,
+  ): void {
+    const gl = this.gl, u = this.wiresU;
+    const scale = this.msaa ? 2 : 1;
+    gl.useProgram(this.wiresProg);
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    setPlacement(gl, u.uOffset, offset);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform1f(u.uOrthoFar, this.orthoFar);
+    gl.uniform2f(u.uViewport, this.width * scale, this.height * scale);
+    gl.uniform1f(u.uPixelScale, this.dpr * scale);
+    gl.uniform1f(u.uRange, range);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    this.setLight(u);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    gl.bindVertexArray(vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    this.trianglesDrawn += count * 2;
   }
 
   drawLighthouseBeams(

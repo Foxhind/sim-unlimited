@@ -50,7 +50,7 @@ export const POWER = {
   MERGE_MAX_M: 50,
 } as const;
 
-/** a conductor's colour: dark grey 1 px lines */
+/** A conductor's dark grey colour. */
 const WIRE_INDEX = rampIndex(RAMP.ASPHALT, 3);
 /** the supports drawn as lines: the masts' grey (mast-mesher LINE_INDEX) */
 const SUPPORT_LINE_INDEX = rampIndex(RAMP.HULL_LIGHT, 8);
@@ -78,10 +78,10 @@ export interface PowerData {
   /** the supports: pos + normal (stride 6) with face colours, as the building mesh */
   vertices: Float32Array;
   ramps: Uint32Array;
-  /** the conductors: GL line vertex pairs of x, y, z, palette index */
+  /** Conductors as endpoint pairs of x, y, z and palette index. */
   wires: Float32Array;
   /**
-   * the supports as 1 px lines (the same GL line pairs): the shaft and each crossarm tip to tip, for
+   * the supports as 1 px lines: the shaft and each crossarm tip to tip, for
    * a phone's simple props (detail.ts simpleProps) in place of the solids
    */
   lines: Float32Array;

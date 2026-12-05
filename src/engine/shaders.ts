@@ -2073,6 +2073,96 @@ void main() {
 }
 `;
 
+/** Antialiased cables from instanced endpoint pairs, with the same air as world meshes. */
+export const WIRES_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 aStart;
+layout(location=1) in vec4 aEnd;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec4 uOffset;
+${PLACE_VS}${ORTHO_VS}
+uniform vec3 uCamPos;
+uniform vec2 uViewport;
+uniform float uPixelScale;
+uniform float uRange;
+uniform float uFogStart;
+uniform float uFogEnd;
+${FOG_GLSL}${GLOW_VS}
+out vec3 vColour;
+out vec3 vRelative;
+out float vAcrossTimesW;
+out float vFade;
+flat out int vWall;
+out float vLogW;
+void main() {
+  vec3 a = toWorld(aStart.xyz), b = toWorld(aEnd.xyz);
+  vec3 ra = a - uCamPos, rb = b - uCamPos;
+  a.y -= dot(ra.xz, ra.xz) / ${(2 * EARTH_R).toFixed(1)};
+  b.y -= dot(rb.xz, rb.xz) / ${(2 * EARTH_R).toFixed(1)};
+  vec4 p = uProj * uView * vec4(a, 1.0);
+  vec4 q = uProj * uView * vec4(b, 1.0);
+  if (uOrthoFar <= 0.0) {
+    // Clip the centreline before dividing by w, including spans that cross behind the eye.
+    const float nearClip = ${REVERSED_NEAR.toFixed(2)};
+    if (max(p.w, q.w) <= nearClip) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (p.w < nearClip) {
+      float t = (nearClip - p.w) / (q.w - p.w);
+      p = mix(p, q, t);
+      ra = mix(ra, rb, t);
+    } else if (q.w < nearClip) {
+      float t = (nearClip - q.w) / (p.w - q.w);
+      q = mix(q, p, t);
+      rb = mix(rb, ra, t);
+    }
+  }
+  vec2 d = (q.xy / q.w - p.xy / p.w) * uViewport;
+  vec2 tangent = d / max(length(d), 1e-4);
+  vec2 n = vec2(-tangent.y, tangent.x);
+  bool end = (gl_VertexID & 2) != 0;
+  vec3 rel = end ? rb : ra;
+  vRelative = rel;
+  vFade = 1.0 - smoothstep(0.72 * uRange, uRange, length(rel));
+  float value = end ? aEnd.w : aStart.w;
+  vec3 c = value >= 0.0 ? lutColor(uint(value)) : shadeRgb(rgbOf(uint(-value - 1.0)), ${POINT_STEP}u, 0u);
+  vColour = hazeMix(c, hazeAt(rel), fogAt(rel, uCamPos.y));
+  // The shared buffer uses packed RGB for wall edges and palette entries for cables.
+  vWall = aStart.w < 0.0 ? 1 : 0;
+  float maxRadius = vWall == 1 ? 0.5 : uPixelScale;
+  float side = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
+  float across = side * (maxRadius + 0.5);
+  gl_Position = end ? q : p;
+  vAcrossTimesW = across * gl_Position.w;
+  // A small overlap closes the joints between separately projected segments.
+  vec2 shift = n * across + tangent * (end ? 0.25 : -0.25);
+  gl_Position.xy += (2.0 * shift) / uViewport * gl_Position.w;
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+}
+`;
+
+export const WIRES_FS = `#version 300 es
+precision highp float;
+in vec3 vColour;
+in vec3 vRelative;
+in float vAcrossTimesW;
+in float vFade;
+flat in int vWall;
+uniform float uPixelScale;
+out vec4 oColor;
+${LOG_DEPTH_FS}
+void main() {
+  // Cables taper from 2 CSS px at 16 m to 0.25 CSS px at 128 m.
+  float radius = vWall == 1 ? 0.5 : uPixelScale * clamp(16.0 / max(length(vRelative), 1.0), 0.125, 1.0);
+  // Undo perspective interpolation across the stroke, then integrate its overlap with one pixel.
+  float across = vAcrossTimesW * gl_FragCoord.w;
+  float coverage = max(0.0, min(across + 0.5, radius) - max(across - 0.5, -radius)) * vFade;
+  if (coverage <= 0.0) discard;
+  writeLogDepth();
+  oColor = vec4(vColour, coverage);
+}
+`;
+
 const LIGHTHOUSE_BEAM_LENGTH_M = 85;
 const LIGHTHOUSE_BEAM_HALF_WIDTH_M = 4;
 export const LIGHTHOUSE_BEAM_RADIUS_M = Math.hypot(LIGHTHOUSE_BEAM_LENGTH_M, LIGHTHOUSE_BEAM_HALF_WIDTH_M);

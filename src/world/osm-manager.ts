@@ -130,7 +130,7 @@ interface OsmChunk {
   /** the power supports, and the lamp posts and traffic lights, as GL lines (detail.ts simpleProps) */
   poleLines?: PropSet;
   propLines?: PropSet;
-  /** power line conductors: 1 px GL lines within detail.wireRadiusM (detail.ts) */
+  /** Power line conductors and other cable or wall segments. */
   wires?: PropSet;
   railWires?: PropSet;
   /** night: the lighthouses' lights (lighthouse-mesher FLASH_STRIDE), and the points of those lit now, written each frame */
@@ -685,9 +685,10 @@ export class OsmManager {
   private flashOut = new Float32Array(0);
   private lighthouseBeamOut = new Float32Array(0);
 
-  /** x, y, z and a colour value per point (palette.ts pointValue: a LUT index, or an RGB colour) */
-  private points(chunk: OsmChunk, data: ArrayBuffer, dynamic = false): PropSet | undefined {
+  /** Position and colour per point, or two packed endpoints per wire instance. */
+  private points(chunk: OsmChunk, data: ArrayBuffer, kind: 'points' | 'dynamic' | 'wires' = 'points'): PropSet | undefined {
     if (data.byteLength === 0) return undefined;
+    const dynamic = kind === 'dynamic';
     if (!dynamic) chunk.bounds?.includeVertices(data, 4);
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'point VAO');
@@ -695,14 +696,23 @@ export class OsmManager {
     const buffer = must(gl.createBuffer(), 'points');
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
+    const stride = kind === 'wires' ? 32 : 16;
+    if (kind === 'wires') {
+      for (let i = 0; i < 2; i++) {
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, i * 16);
+        gl.vertexAttribDivisor(i, 1);
+      }
+    } else {
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride, 12);
+    }
     gl.bindVertexArray(null);
     chunk.buffers.push(buffer);
     chunk.vaos.push(vao);
-    return { vao, buffer, count: data.byteLength / 16 };
+    return { vao, buffer, count: data.byteLength / stride };
   }
 
   private upload(chunk: OsmChunk, data: MeshPayload): void {
@@ -741,12 +751,12 @@ export class OsmManager {
     chunk.mastLines = this.points(chunk, data.mastLines);
     chunk.poleLines = this.points(chunk, data.poleLines);
     chunk.propLines = this.points(chunk, propLines(inst));
-    chunk.wires = this.points(chunk, data.wires);
-    chunk.railWires = this.points(chunk, data.railWires);
+    chunk.wires = this.points(chunk, data.wires, 'wires');
+    chunk.railWires = this.points(chunk, data.railWires, 'wires');
     if (data.flashes.byteLength > 0) {
       chunk.flashData = new Float32Array(data.flashes);
       // room for every light at once; litFlashes writes the lit ones each frame
-      chunk.flashes = this.points(chunk, new ArrayBuffer((chunk.flashData.length / FLASH_STRIDE) * 16), true);
+      chunk.flashes = this.points(chunk, new ArrayBuffer((chunk.flashData.length / FLASH_STRIDE) * 16), 'dynamic');
       const radius = LANTERN_SURFACE_M + LIGHTHOUSE_BEAM_RADIUS_M;
       const halo = LIGHTHOUSE_HALO_RADIUS_M * Math.SQRT2;
       for (let i = 0; i < chunk.flashData.length; i += FLASH_STRIDE) {
@@ -977,9 +987,6 @@ export class OsmManager {
           renderer.rimWeight = 0;
           renderer.windows = 'off';
         }
-        if (c.railWires && near && L.roads && this.shows(STRUCTURE.RAIL_INFRASTRUCTURE)) {
-          renderer.drawLights(c.railWires.vao, c.railWires.count, c.offset, view, proj, camPos, 1, true, 'lines');
-        }
         if (c.lamps && lights) {
           // the lenses under the lamp heads; their points only where a lens is smaller (POINTS_VS)
           if (c.lampLenses) {
@@ -1037,10 +1044,15 @@ export class OsmManager {
       if (c.beacons && lights && mastsOn) {
         renderer.drawLights(c.beacons.vao, c.beacons.count, c.offset, view, proj, camPos, pointSize, true);
       }
-      // power line conductors: thin, near and middle distance only (far they are less than a pixel)
-      // (and the lifts' ropes)
-      if (c.wires && slant - c.radius * 0.71 < detail.wireRadiusM && (this.shows(STRUCTURE.POWER) || this.shows(STRUCTURE.LIFT))) {
-        renderer.drawLights(c.wires.vao, c.wires.count, c.offset, view, proj, camPos, 1, true, 'lines');
+      // Cables fade by their own distance, so crossing a tile's LOD boundary does not cut a span.
+      const wireRange = detail.wireRadiusM;
+      if (slant - c.radius < wireRange) {
+        if (c.wires && (this.shows(STRUCTURE.POWER) || this.shows(STRUCTURE.LIFT))) {
+          renderer.drawWires(c.wires.vao, c.wires.count, c.offset, view, proj, camPos, wireRange, fogStart, fogEnd);
+        }
+        if (c.railWires && L.roads && this.shows(STRUCTURE.RAIL_INFRASTRUCTURE)) {
+          renderer.drawWires(c.railWires.vao, c.railWires.count, c.offset, view, proj, camPos, wireRange, fogStart, fogEnd);
+        }
       }
       if (c.trees && Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71) {
         for (const t of c.trees) {

@@ -84,7 +84,7 @@ interface Signal extends Site {
 export interface RailInfrastructure {
   vertices: Float32Array;
   ramps: Uint32Array;
-  /** Contact wire, messenger wire and droppers, as GL line pairs. */
+  /** Contact and messenger wires and droppers as packed endpoint pairs. */
   wires: Float32Array;
 }
 

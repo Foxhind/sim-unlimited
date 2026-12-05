@@ -52,7 +52,7 @@ export function liftKind(tags: Record<string, string>): LiftKind | undefined {
   return a === 'gondola' || a === 'cable_car' || a === 'chair_lift' || a === 'mixed_lift' ? a : undefined;
 }
 
-/** a ropes' colour: dark grey 1 px lines, as the conductors */
+/** A rope's colour, the same dark grey as the power conductors. */
 const ROPE_INDEX = rampIndex(RAMP.ASPHALT, 3);
 
 export interface AerialwayData {

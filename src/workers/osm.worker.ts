@@ -131,7 +131,7 @@ export interface OsmMeshResponse {
   pitchLines: ArrayBuffer;
   /** Night light points, with the illumination-only points under bridges at the end. */
   lamps: ArrayBuffer;
-  /** power line conductors: 1 px GL lines (x, y, z, palette index), near and far (power-mesher.ts) */
+  /** Power conductors, lift ropes and wall edges as endpoint pairs of x, y, z and colour. */
   wires: ArrayBuffer;
   railWires: ArrayBuffer;
   /** lighthouses' and sea lights' flashes (lighthouse-mesher FLASH_STRIDE) */
