@@ -13,7 +13,8 @@
 // 165: keep footbridge side links elevated and join stairs to the deck using projected stations.
 // 166: retain the ground material under the rail mask and separate sleepers from ballast.
 // 167: narrower rail ground strips independent of ballast faces.
-export const SCHEMA_VERSION = 167;
+// 169: grade shared rail cuts and pin the terrain to each track at rail bridge landings.
+export const SCHEMA_VERSION = 169;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

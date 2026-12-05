@@ -82,6 +82,29 @@ it('keeps the original road grade where the mountain supplies cover further into
   expect(surface.z).toEqual(original);
   expect(mouth?.floor).toBeCloseTo(100, 6);
 });
+it('lowers both branches of a subway turnout to their shared portal', () => {
+  const tags = { railway: 'subway' };
+  const lines = [
+    road(tags, [[4, 32], [28, 32]]),
+    road({ ...tags, service: 'yard' }, [[4, 34], [28, 32]]),
+    road({ ...tags, location: 'underground' }, [[28, 32], [44, 32]]),
+    road({ ...tags, service: 'yard' }, [[25, 32 + 5 * M], [28, 32 + 5 * M]]),
+  ];
+  const net = buildRoadNet(lines);
+  const surface = roadSurfaceOf(TILE, { lines, areas: [] }, net, new Float64Array(net.samples.length).fill(100));
+  const mouth = surface.tunnels?.mouths.get(lines[2].points[0].join(','));
+  expect(surface.tunnels?.mouths.size).toBe(1);
+  expect(mouth?.cut).toBe(true);
+  expect(mouth!.floor).toBeLessThan(95);
+  for (const w of net.ways.slice(0, 2)) {
+    expect(surface.z[w.first]).toBeCloseTo(100, 6);
+    expect(surface.z[w.first + w.count - 1]).toBeCloseTo(mouth!.floor, 6);
+  }
+  const spur = net.ways[3];
+  expect(surface.z[spur.first + spur.count - 1]).toBeCloseTo(mouth!.floor, 3);
+  const pull = buildRoadPull(TILE, GRID, surface, true);
+  expect(pull.surface(28, 32, 100)).toBeCloseTo(mouth!.floor, 3);
+});
 it('outlines each bed within 0.2 m of the road’s height along it', () => {
   const net = buildRoadNet([road({ highway: 'secondary' }, [[4, 30], [20, 34], [44, 28], [60, 33]])]);
   const z = Float64Array.from(net.samples, (s) => 500 + 6 * Math.sin(s.d / 50));
@@ -155,6 +178,23 @@ it.each([false, true])('keeps the approach level with the deck across its full w
   for (const off of [-7, 0, 7]) expect(pull.surface(32, 32 + off * M, 100)).toBeCloseTo(101, 6);
   expect(pull.landingPoints.length).toBeGreaterThan(2);
   expect(pull.surface(32 + 3 * M, 32, 100)).toBeCloseTo(100, 6);
+});
+it('follows each track’s own grade across parallel bridge landings', () => {
+  const rail = { railway: 'rail' }, bridge = { ...rail, bridge: 'yes' };
+  const lines = [32, 32 + 5 * M].flatMap((y) => [
+    road(rail, [[25, y], [32, y]]), road(bridge, [[32, y], [35, y]]),
+  ]);
+  const net = buildRoadNet(lines);
+  const z = Float64Array.from(net.samples, ({ way, d }) => {
+    const end = net.ways[way].first + net.ways[way].count - 1;
+    const distance = way % 2 ? d : d - net.samples[end].d;
+    return 103 + Math.floor(way / 2) + distance * 0.05;
+  });
+  const pull = buildRoadPull(TILE, GRID, { net, z, dem: new Float64Array(z.length).fill(100) }, true);
+  expect(pull.surface(32, 32, 100)).toBeCloseTo(103, 5);
+  expect(pull.surface(32, 32 + 5 * M, 100)).toBeCloseTo(104, 3);
+  expect(pull.surface(32 - M, 32, 100)).toBeCloseTo(102.95, 2);
+  expect(pull.surface(32 - M, 32 + 5 * M, 100)).toBeCloseTo(103.95, 2);
 });
 it('keeps the outline round a bend at the road’s height, rivers’ beds under it either side', () => {
   const pts: [number, number][] = [[4, 24], [30, 30], [50, 46]]; // a 26° bend, then on

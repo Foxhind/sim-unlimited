@@ -1167,7 +1167,9 @@ function frame(now: number): void {
   }
   renderer.rim = flashing ? NO_RIM : rimFrame(rim, palette, sunColour(sun.elevationDeg), sun.elevationDeg);
   profiler.stage('небо');
-  renderer.drawSky(view, proj, camPos, sunDir, moonDir, baseGround(camPos[1]));
+  const skyGround = baseGround(camPos[1]);
+  renderer.cloudGlow.update(land && lightsOn && !flashing && clouds.current.length > 0, camLatLon, chunks.origin, skyGround.y, now);
+  renderer.drawSky(view, proj, camPos, sunDir, moonDir, skyGround);
   if (!flashing) {
     toGlMat3(skyMatrix(simTime, sunLoc), skyMat);
     renderer.drawStars(skyMat, limitingMagnitude(sun.elevationDeg, moon.elevationDeg, moon.illumination), u);

@@ -14,7 +14,7 @@ import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
 import { TUNNEL_OPENING_M } from '../src/world/road-tunnels';
 import {
-  areaOf, bordersOf, fnv, GRID as COVER_GRID, lattice, osmMeshOf, polygon, road as coverRoad, TILE as COVER_TILE, townFixture, vertexOfFace,
+  areaOf, bordersOf, fnv, GRID as COVER_GRID, lattice, M as COVER_M, osmMeshOf, polygon, road as coverRoad, TILE as COVER_TILE, townFixture, vertexOfFace,
 } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
@@ -469,6 +469,34 @@ describe('tunnels', () => {
       { points: [[mid, lat], [lonB, lat]], tags },
     ]), (lon) => ridge(lon));
     expect(split.roads.vertexCount).toBe(whole.roads.vertexCount);
+  });
+
+  it('opens a garage tunnel only at an end served by a surface driveway', () => {
+    const mid = (lonA + lonB) / 2;
+    const drive = { highway: 'service', service: 'driveway' };
+    const m = mesh(data([
+      { points: [[lonA, lat], [mid, lat]], tags: drive },
+      { points: [[mid, lat], [lonB, lat]], tags: { ...drive, tunnel: 'yes' } },
+    ]), () => 100);
+    const darkX = Array.from(m.roads.ramps).flatMap((ramp, i) => ramp === DARK ? [m.roads.vertices[i * 6]] : []);
+    expect(darkX.length).toBeGreaterThan(0);
+    expect(darkX.every((x) => Math.abs(x - xOf(mid)) < 4)).toBe(true);
+  });
+
+  it('uses a single opening for overlapping parallel subway portals', () => {
+    const tags = { railway: 'subway' };
+    const tracks = [32, 32 + 5 * COVER_M].map((y) => [
+      coverRoad(tags, [[4, y], [28, y]]),
+      coverRoad({ ...tags, tunnel: 'yes', layer: '-1' }, [[28, y], [44, y]]),
+    ]);
+    const openings = (lines: OsmTileData['lines']) => {
+      const { opts, cover } = osmMeshOf(data(lines), flat);
+      const { roads } = buildOsmMesh({ ...opts, cover });
+      return Array.from(roads.ramps).flatMap((r, i) => r === DARK ? [roads.vertices[i * 6 + 2]] : []);
+    };
+    const one = openings(tracks[0]), both = openings(tracks.flat());
+    expect(both.length).toBe(one.length);
+    expect(Math.max(...both) - Math.min(...both)).toBeGreaterThan(11);
   });
 
   it("a portal outside the tile is the neighbour's", () => {

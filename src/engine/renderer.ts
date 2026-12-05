@@ -8,6 +8,7 @@ import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
+import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 
@@ -140,6 +141,8 @@ export class Renderer {
   private streetAt = [0, 0, 0];
   /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
   deckSun = 0;
+  readonly cloudGlow = new CloudGlow();
+  private cloudGlowUploaded = false;
   /** what drawWorld draws next is a cloud deck over the camera: the sun shows through its underside */
   underDeck = false;
   /** seconds, for the glitter path's flicker (GLITTER_GLSL) */
@@ -295,10 +298,11 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
-      const prog = createProgram(gl, depthed(WORLD_VS), depthed(WORLD_FS, WORLD_VARIANTS[v]));
+      const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
+      const prog = createProgram(gl, depthed(WORLD_VS, defs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
     this.world = { full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
@@ -336,7 +340,7 @@ export class Renderer {
     this.skyProg = createProgram(gl, FULLSCREEN_VS, SKY_FS);
     this.skyU = uniformMap(gl, this.skyProg, [
       'uInvViewProj', 'uCamPos', 'uSunDir', 'uMoonDir', 'uLut', 'uLight', 'uHaze', 'uSat', 'uGlow', 'uOriginLat', 'uSeason',
-      'uGroundH', 'uGroundRamp', 'uFogStart', 'uFogEnd', 'uHazeK', 'uSunEmit', 'uMoonEmit', 'uDeckUp', 'uDeckDown', 'uDeckColour', 'uDeckUnder', ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS,
+      'uGroundH', 'uGroundRamp', 'uFogStart', 'uFogEnd', 'uHazeK', 'uSunEmit', 'uMoonEmit', 'uDeckUp', 'uDeckDown', 'uDeckColour', 'uDeckUnder', ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
@@ -831,6 +835,7 @@ export class Renderer {
   beginFrame(lut: Uint8Array, light: LightUniforms): void {
     const gl = this.gl;
     this.light = light;
+    this.cloudGlowUploaded = false;
     this.trianglesDrawn = 0;
     this.updateLut(lut);
     const s = this.msaa ? 2 : 1;
@@ -884,6 +889,7 @@ export class Renderer {
     gl.uniform1f(this.skyU.uDeckDown, ground.deck?.down ?? 0);
     gl.uniform1ui(this.skyU.uDeckColour, (ground.deck?.colour ?? 0) >>> 0);
     gl.uniform1ui(this.skyU.uDeckUnder, (ground.deck?.under ?? ground.deck?.colour ?? 0) >>> 0);
+    this.setCloudGlow(this.skyU);
     gl.uniform1i(this.skyU.uGlow, 0);
     gl.uniform1f(this.skyU.uOriginLat, this.originLat);
     gl.uniform1f(this.skyU.uSeason, this.season);
@@ -993,6 +999,10 @@ export class Renderer {
     // the lightest variant that has what these faces need
     const { prog, u } = this.world[this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
     gl.useProgram(prog);
+    if (this.bare && !this.cloudGlowUploaded) {
+      this.setCloudGlow(u);
+      this.cloudGlowUploaded = true;
+    }
     gl.uniform1i(u.uCoarse, coarse);
     gl.uniform1f(u.uOrthoFar, this.orthoFar);
     gl.uniformMatrix4fv(u.uView, false, view);
@@ -1296,6 +1306,14 @@ export class Renderer {
     this.gl.uniform3fv(u.uRimColor, r.colour);
   }
 
+  private setCloudGlow(u: Uniforms): void {
+    const { count, ground, sources } = this.cloudGlow;
+    this.gl.uniform1i(u.uCloudGlowCount, count);
+    if (count === 0) return;
+    this.gl.uniform1f(u.uCloudGlowGround, ground);
+    this.gl.uniform4fv(u['uCloudGlowSources[0]'], sources);
+  }
+
   /** `ground`: the faces are the ground's or what grows on it (the season's shift); `cloudSun`: the sun through a deck */
   private setLight(u: Uniforms, ground = false, cloudSun = 0): void {
     if (!this.light) return;
@@ -1400,6 +1418,7 @@ const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
 const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
+const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];
 const NO_SHIFT = [0, 0, 0];
 
 /** texture unit the LUT stays bound to */

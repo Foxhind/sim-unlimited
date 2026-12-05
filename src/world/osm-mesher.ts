@@ -1269,6 +1269,21 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     ribbon(c, RAIL_BAND_M, ramp, 0, part, segs, ends, lift);
     onGround(c, RAIL_BAND_M, RAIL_KEY, roads, part);
   };
+  /** Give steel the exact triangles of the ballast it sits on, including where a deck meets the TIN. */
+  const railsOnBallast = (from: Out, first: number, to: Out, raise: number): void => {
+    const count = from.ramps.length, attrs = from.attrs!;
+    for (let i = first; i < count; i += 3) {
+      const a = attrs[i * 5 + 1], b = attrs[(i + 1) * 5 + 1], c = attrs[(i + 2) * 5 + 1];
+      if (Math.min(a, b, c) > RAIL_BAND_M || Math.max(a, b, c) < -RAIL_BAND_M) continue;
+      for (let v = i; v < i + 3; v++) {
+        const p = v * 6, t = v * 5;
+        to.verts.push(from.verts[p], from.verts[p + 1] + raise, from.verts[p + 2], from.verts[p + 3], from.verts[p + 4], from.verts[p + 5]);
+        to.ramps.push(from.ramps[v]);
+        to.attrs!.push(attrs[t], attrs[t + 1], attrs[t + 2], 1, 0);
+        if (to.faceOf) to.faceOf.push(from.faceOf![v]);
+      }
+    }
+  };
   /**
    * With the cover: the areas and waters the TIN's budget dropped (tin.looseShapes), each over the
    * faces it covers but its own (a face wholly in it is its already: surface-tin) and those of its
@@ -1391,9 +1406,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       segs = p.segs;
     }
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
-    const rails = look.rail || look.tram ? trackSegs(pts, 'rails') : undefined;
-    const track = look.rail ? cl : look.tram ? pts.map((p) => p.c) : [];
-    const trackCum = look.rail ? cum : cumulative(track);
+    const tramRails = look.tram && !look.rail ? trackSegs(pts, 'rails') : undefined;
+    const tramTrack = tramRails ? pts.map((p) => p.c) : [];
+    const tramCum = cumulative(tramTrack);
     const tie = look.rail ? tieBreak(line.points[0]) * ROAD_TIE_M : 0;
     /** a lift `by` more where there is one (none where there is none: what lies on the face stays on it), and what it leaves out as it was */
     const raisedBy = (l: Lift | undefined, by: number): Lift | undefined => (l && by ? (p) => { const v = l(p); return v > 0 ? v + by : 0; } : l);
@@ -1423,17 +1438,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // under its floor a deck lies on the ground's faces as a dropped way's ribbon does (a road's, a path's and the water's are their own)
       const low = partOf(out);
       const floor = deck ? { clear, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
-      // where it is lifted, tracks side by side on a deck one over the other by their first points
-      // (no flicker between them), their rails RAIL_TOP_M over all; under the floor, on the face, the
-      // rails a depth level over every ribbon there
+      // Lifted ballast needs a tie at overlapping tracks; steel follows the same surface.
+      const first = out.ramps.length;
       ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, raisedBy(overPaths, tie), shared ? undefined : raisedOut(leftOut, tie), floor);
       onGround(part.c, part.half, look.bias, out, low);
-      if (!rails) continue;
-      const band = runPart(track, trackCum, RAIL_BAND_M, ends, d0, d1, len);
+      if (look.rail) {
+        railsOnBallast(out, first, out, RAIL_TOP_M);
+        const lowRails = partOf(out);
+        railsOnBallast(low, 0, lowRails, 0);
+        onGround(part.c, RAIL_BAND_M, RAIL_KEY, out, lowRails);
+      }
+      if (!tramRails) continue;
+      const band = runPart(tramTrack, tramCum, RAIL_BAND_M, ends, d0, d1, len);
       if (band.c.length < 2) continue;
       const bandLow = partOf(out);
       const bandFloor = floor ? { clear: floor.clear, low: (si: number) => (floor.low(si) ? bandLow : undefined) } : undefined;
-      ribbon(band.c, band.half, look.ramp, 0, out, rails.slice(band.first), band.ends, raisedBy(overPaths, RAIL_TOP_M), shared ? undefined : raisedOut(leftOut, RAIL_TOP_M), bandFloor);
+      ribbon(band.c, band.half, look.ramp, 0, out, tramRails.slice(band.first), band.ends, raisedBy(overPaths, RAIL_TOP_M), shared ? undefined : raisedOut(leftOut, RAIL_TOP_M), bandFloor);
       onGround(band.c, band.half, RAIL_KEY, out, bandLow);
     }
   };
@@ -1683,7 +1703,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * that runs on along the tunnel's line, level with the road at the mouth, until the hill buries
    * it. `points` start at the portal and run into the tunnel.
    */
-  const buildPortal = (points: LonLat[], half: number, over: Over[], mouth?: TunnelMouth, pavement = RAMP.ASPHALT): void => {
+  const buildPortal = (points: LonLat[], half: number, over: Over[], mouth?: TunnelMouth, pavement = RAMP.ASPHALT, opening = TUNNEL_OPENING_M): void => {
     const pe = points.map(([lon, lat]) => enu(lon, lat));
     const cum = [0];
     for (let i = 1; i < pe.length; i++) cum.push(cum[i - 1] + Math.hypot(pe[i][0] - pe[i - 1][0], pe[i][1] - pe[i - 1][1]));
@@ -1708,8 +1728,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     type Frame = ReturnType<typeof frame>;
 
     const section = mouth ? ROAD_PORTAL : PORTAL;
-    const spring = section.SPRING;
-    const wi = half + section.CLEARANCE, risei = mouth ? TUNNEL_OPENING_M - spring : Math.min(PORTAL.RISE, wi * 0.6);
+    const spring = mouth ? section.SPRING * opening / TUNNEL_OPENING_M : section.SPRING;
+    const wi = half + section.CLEARANCE, risei = mouth ? opening - spring : Math.min(PORTAL.RISE, wi * 0.6);
     const wo = wi + section.WALL, riseo = risei + section.WALL;
     const [lon0, lat0] = points[0];
     const floor = mouth ? Math.max(mouth.floor, 0) : Math.max(sampleHeight(lon0, lat0), 0) + LINE_BIAS * biasScale;
@@ -1816,10 +1836,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (!tunnels.length) return;
     const key = (p: LonLat): string => `${p[0]},${p[1]}`;
     const urbanRail = (tags: OsmLine['tags']): boolean => tags.railway === 'subway' || tags.railway === 'tram';
-    const surfaceTracks = new Set<string>();
-    if (tunnels.some((l) => urbanRail(l.tags))) for (const l of opts.data.lines) {
-      if (!urbanRail(l.tags) || l.points.length < 2 || isTunnel(l.tags)) continue;
-      for (const p of l.points) surfaceTracks.add(`${l.tags.railway}|${key(p)}`);
+    const parkingDrive = (tags: OsmLine['tags']) => tags.highway === 'service'
+      && (tags.service === 'driveway' || tags.service === 'parking_aisle');
+    const surfaceWays = new Set<string>();
+    const family = (tags: OsmLine['tags']) => tags.railway ?? 'road';
+    for (const l of opts.data.lines) {
+      if ((!l.tags.highway && !l.tags.railway) || l.points.length < 2 || isTunnel(l.tags) || l.tags.location === 'underground') continue;
+      const style = classifyLine(l.tags);
+      if (!style || style.path) continue;
+      for (const p of l.points) surfaceWays.add(`${family(l.tags)}|${key(p)}`);
     }
     const ends = new Map<string, number>();
     for (const l of tunnels) for (const e of [l.points[0], l.points[l.points.length - 1]]) ends.set(key(e), (ends.get(key(e)) ?? 0) + 1);
@@ -1827,6 +1852,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const inTile = ([lon, lat]: LonLat): boolean => lon >= b.west && lon < b.east && lat >= b.south && lat < b.north;
     let over: Over[] | undefined;
     let sites: Site[] | undefined;
+    interface PortalEnd {
+      points: LonLat[];
+      half: number;
+      ramp: number;
+      opening: number;
+      group: string;
+      mouth?: TunnelMouth;
+    }
+    const portals: PortalEnd[] = [];
     const siteList = (): Site[] => (sites ??= opts.data.buildings.flatMap((bd) => {
       const ring = bd.rings[0]?.map(([lon, lat]) => enu(lon, lat));
       if (!ring || ring.length < 3) return [];
@@ -1839,9 +1873,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const style = classifyLine(l.tags);
       if (!style) continue;
       const first = l.points[0], lastPt = l.points[l.points.length - 1];
-      // Underground switches and dead ends are not tunnel mouths.
-      const atMouth = (p: LonLat) => inTile(p) && ends.get(key(p)) === 1
-        && (!urbanRail(l.tags) || surfaceTracks.has(`${l.tags.railway}|${key(p)}`));
+      // A driveway can end inside a garage, as metro tracks can end inside a station.
+      const needsApproach = urbanRail(l.tags) || parkingDrive(l.tags) || l.tags.location === 'underground';
+      const atMouth = (p: LonLat) => ends.get(key(p)) === 1
+        && (inTile(p) || opts.roads?.tunnels?.mouths.has(key(p)))
+        && (!needsApproach || surfaceWays.has(`${family(l.tags)}|${key(p)}`));
       const atFirst = atMouth(first), atLast = atMouth(lastPt);
       if (!atFirst && !atLast) continue;
       over ??= opts.data.lines.flatMap((r) => {
@@ -1855,11 +1891,68 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // (a portal), or the mouth is on a road or at a mapped building (nothing)
       const canopy = CANOPY.KINDS.has(l.tags.highway ?? '');
       const mouth = (pts: LonLat[]): void => {
+        if (canopy && !inTile(pts[0])) return;
         const c = canopy ? buildCanopy(pts, style.width / 2, over!, siteList) : 'portal';
-        if (c === 'portal') buildPortal(pts, style.width / 2, over!, opts.roads?.tunnels?.mouths.get(key(pts[0])), style.ramp);
+        if (c === 'portal') portals.push({
+          points: pts, half: style.width / 2, ramp: style.ramp, opening: parkingDrive(l.tags) ? 2.5 : TUNNEL_OPENING_M,
+          group: `${family(l.tags)}|${l.tags.layer ?? ''}`, mouth: opts.roads?.tunnels?.mouths.get(key(pts[0])),
+        });
       };
       if (atFirst) mouth(l.points);
       if (atLast) mouth([...l.points].reverse());
+    }
+    // Adjacent parallel tubes at the same level can share one excavated entrance.
+    portals.sort((a, b) => a.points[0][0] - b.points[0][0] || a.points[0][1] - b.points[0][1]);
+    const axes = portals.map(({ points }) => {
+      const [x, z] = enu(...points[0]);
+      const [nx, nz] = enu(...points[1]);
+      const d = Math.hypot(nx - x, nz - z) || 1;
+      return { x, z, dx: (nx - x) / d, dz: (nz - z) / d };
+    });
+    const used = new Set<number>();
+    for (const [i, portal] of portals.entries()) {
+      if (used.has(i)) continue;
+      const { x, z, dx, dz } = axes[i];
+      let lo = -portal.half, hi = portal.half, front = 0;
+      let members = 1, floor = portal.mouth?.floor ?? 0, cut = portal.mouth?.cut ?? false;
+      if (portal.mouth) {
+        const neighbours = [];
+        for (let j = i + 1; j < portals.length; j++) {
+          const other = portals[j];
+          if (used.has(j) || !other.mouth || portal.group !== other.group || Math.abs(portal.mouth.floor - other.mouth.floor) > 0.75) continue;
+          const a = axes[j], ex = a.x - x, ez = a.z - z;
+          const along = ex * dx + ez * dz, across = -ex * dz + ez * dx;
+          if (dx * a.dx + dz * a.dz < 0.94 || Math.abs(along) > 5) continue;
+          neighbours.push({ j, along, lo: across - other.half, hi: across + other.half, mouth: other.mouth });
+        }
+        const margin = 2 * (ROAD_PORTAL.CLEARANCE + ROAD_PORTAL.WALL);
+        let previous: number;
+        do {
+          previous = members;
+          for (const other of neighbours) {
+            if (used.has(other.j) || other.hi + margin < lo || other.lo - margin > hi) continue;
+            used.add(other.j);
+            members++;
+            lo = Math.min(lo, other.lo);
+            hi = Math.max(hi, other.hi);
+            front = Math.min(front, other.along);
+            floor = Math.min(floor, other.mouth.floor);
+            cut ||= other.mouth.cut;
+          }
+        } while (members > previous);
+      }
+      if (members === 1) {
+        if (inTile(portal.points[0])) buildPortal(portal.points, portal.half, over!, portal.mouth, portal.ramp, portal.opening);
+        continue;
+      }
+      const middle = (lo + hi) / 2;
+      const move = (p: LonLat, along: number): LonLat => {
+        const [px, pz] = enu(...p);
+        const ll = enuToLatLon(center, px - middle * dz + along * dx, -(pz + middle * dx + along * dz), 0);
+        return [ll.lon, ll.lat];
+      };
+      const points = portal.points.map((p, k) => move(p, k === 0 ? front : 0));
+      if (inTile(points[0])) buildPortal(points, (hi - lo) / 2, over!, { floor, cut }, portal.ramp, portal.opening);
     }
   };
 

@@ -50,7 +50,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 129: place traffic lights at the outer entrances of divided-road junctions.
 // 130: omit trees rooted in water areas.
 // 131: rebuild cached meshes with separate sleeper ribbons for each track at turnouts.
-export const OSM_MESH_SCHEMA = 131;
+// 133: merge overlapping tunnel portals and keep bridge rails on the ballast mesh.
+export const OSM_MESH_SCHEMA = 133;
 
 export interface OsmRequest {
   type: 'osm';

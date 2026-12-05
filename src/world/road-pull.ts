@@ -172,7 +172,11 @@ const DECK_LOW_MIN_M = 1;
 /** A sidewalk climbing onto a shared road deck stays on its graded approach for small rises. */
 const SHARED_SIDEWALK_LIFT_M = 1.5;
 export const LANDING_BLEND_M = 2;
-interface Landing { x: number; y: number; dx: number; dy: number; half: number; h: number }
+interface Landing {
+  x: number; y: number; dx: number; dy: number; half: number; h: number;
+  /** Local rail grades on the deck and on the embankment, measured out of the bridge. */
+  railGrades?: readonly [number, number];
+}
 /** Maximum width of the side slope beyond the road bed at the bottom of a tunnel cut. */
 const CUT_BAND_M = 8;
 
@@ -605,15 +609,17 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       : e.w > 0 ? base + e.w * (e.r - base) : base;
     const nearby = landings.get(ckey(Math.floor(x / CELL), Math.floor(y / CELL)));
     if (!nearby) return h;
-    let amount = 0, target = h;
+    let amount = 0, target = h, distance = Infinity;
     for (const s of nearby) {
       const m = mpc(s.y), ex = (x - s.x) * m, ey = (y - s.y) * m;
       const along = ex * s.dx + ey * s.dy, across = Math.abs(ex * s.dy - ey * s.dx);
       const longitudinal = along < 0 ? 1 + (along + END_SLACK_M) / BANK_M : 1 - (along - END_SLACK_M) / LANDING_BLEND_M;
-      const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / BANK_M);
-      if (blend <= amount) continue;
+      const side = s.railGrades ? LANDING_BLEND_M : BANK_M;
+      const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / side);
+      if (blend < amount || (blend === amount && (!s.railGrades || across >= distance))) continue;
       amount = blend;
-      target = s.h;
+      distance = across;
+      target = s.h + (s.railGrades?.[along < 0 ? 0 : 1] ?? 0) * along;
     }
     return h + amount * (target - h);
   };
@@ -637,12 +643,24 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   const landings = new Map<number, Landing[]>();
   const landingPoints: Pt[] = [];
   const deckLandings = new Map<OsmLine, Landing[]>();
+  const addLanding = (section: Landing, reach: number): void => {
+    const { x, y } = section;
+    for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
+      for (let cy = Math.floor((y - reach) / CELL); cy <= Math.floor((y + reach) / CELL); cy++) {
+        const key = ckey(cx, cy);
+        const items = landings.get(key) ?? [];
+        items.push(section);
+        landings.set(key, items);
+      }
+    }
+  };
   // Pin the entire approach cross-section to the deck. The ground falls away immediately past
   // the approach's bed, so the TIN needs samples at the seam to carry the road to the deck height.
   for (const [wi, runs] of decks) {
     const w = ways[wi];
     const shared = roads.deckGroups?.has(w.line);
-    if (!runs.length || (!shared && !isCarriageway(w.line.tags))) continue;
+    const rail = !!w.line.tags.railway;
+    if (!runs.length || (!shared && !rail && !isCarriageway(w.line.tags))) continue;
     const first = w.first, last = first + w.count - 1;
     for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
       const d = net.samples[end].d;
@@ -669,20 +687,18 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
       const m = mpc(y), reach = (half + LANDING_BLEND_M + BANK_M) / m;
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
-      const section = { x, y, dx, dy, half, h: z[end] };
+      const section: Landing = { x, y, dx, dy, half, h: z[end] };
+      if (rail) {
+        const gradeIn = (z[end] - z[inside]) / (l * m);
+        const gradeOut = adj.length === 1 ? (z[adj[0][0]] - z[other]) / adj[0][1] : 0;
+        section.railGrades = [gradeIn, gradeOut];
+      }
       if ((roads.lift?.[end] ?? 0) >= DECK_CLEAR_M) {
         const sections = deckLandings.get(w.line);
         if (sections) sections.push(section);
         else deckLandings.set(w.line, [section]);
       }
-      for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
-        for (let cy = Math.floor((y - reach) / CELL); cy <= Math.floor((y + reach) / CELL); cy++) {
-          const key = ckey(cx, cy);
-          const items = landings.get(key) ?? [];
-          items.push(section);
-          landings.set(key, items);
-        }
-      }
+      addLanding(section, reach);
       const count = Math.ceil(2 * half);
       for (let i = 0; i <= count; i++) {
         const s = (2 * half * i / count - half) / m;
@@ -699,13 +715,22 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const first = w.first, last = first + w.count - 1;
     for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
       const { lon, lat } = net.samples[end];
-      if (!mouths.get(`${lon},${lat}`)?.cut) continue;
+      const mouth = mouths.get(`${lon},${lat}`);
+      if (!mouth?.cut) continue;
       const x = sx[end], y = sy[end], dx = sx[inside] - x, dy = sy[inside] - y;
       const m = mpc(y), scale = Math.hypot(dx, dy) * m;
       const tx = dx / scale, ty = dy / scale, half = w.half + CUT_BAND_M;
+      const rail = !!w.line.tags.railway;
+      if (rail) {
+        // Hold the cut at floor level across the portal, including the short reveal past it.
+        const reach = (w.half + BANK_M + LANDING_BLEND_M) / m;
+        if (x + reach >= 0 && x - reach <= grid && y + reach >= 0 && y - reach <= grid) {
+          addLanding({ x, y, dx: tx * m, dy: ty * m, half: w.half, h: mouth.floor, railGrades: [0, 0] }, reach);
+        }
+      }
       // A row on the last piece of the approach and two over the buried side keep the cut
       // from interpolating into the undisturbed terrain through long triangulation edges.
-      for (const d of [-0.15, 1, 6]) {
+      for (const d of rail ? [-3, -0.15, 1, 6] : [-0.15, 1, 6]) {
         const row: Pt[] = [], count = Math.ceil(half / 2) * 2;
         for (let i = 0; i <= count; i++) {
           const s = half * (2 * i / count - 1);

@@ -8,6 +8,7 @@
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
+import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 
 export const DEPTH_FAR = 200000;
@@ -208,6 +209,23 @@ uniform float uCloudSun;
 float cloudSunGlow(vec3 dir, vec3 sun) {
   float c = max(dot(dir, sun), 0.0);
   return uCloudSun * (${CLOUD_SUN.CORE.toFixed(2)} * pow(c, ${CLOUD_SUN.CORE_POW.toFixed(1)}) + ${(1 - CLOUD_SUN.CORE).toFixed(2)} * pow(c, ${CLOUD_SUN.WIDE_POW.toFixed(1)}));
+}
+`;
+const CLOUD_GLOW_GLSL = `
+uniform int uCloudGlowCount;
+uniform float uCloudGlowGround;
+uniform vec4 uCloudGlowSources[${CLOUD_GLOW_SOURCES}];
+vec3 cloudGlow(vec2 xz, float height) {
+  float agl = max(0.0, height - uCloudGlowGround);
+  float glow = 0.0;
+  for (int i = 0; i < uCloudGlowCount; ++i) {
+    vec4 source = uCloudGlowSources[i];
+    vec2 d = (xz - source.xy) / source.z;
+    float falloff = max(1.0 - dot(d, d), 0.0);
+    float altitude = agl / min(4200.0, 900.0 + 0.24 * source.z);
+    glow = max(glow, source.w * falloff * falloff / (1.0 + altitude * altitude));
+  }
+  return vec3(0.30, 0.18, 0.095) * glow;
 }
 `;
 const SUNLIGHT_GLSL = `
@@ -1530,6 +1548,9 @@ flat out float vWood;
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
 flat out float vCloudSun;
+#ifdef CLOUD_GLOW
+flat out float vCloudUnderside;
+#endif
 out float vDirectSun;
 uniform highp int uWindows;
 // the vertex's corner of its triangle (meshes are triangle lists): WORLD_FS draws the edges from it (renderer.wire)
@@ -1574,6 +1595,9 @@ void main() {
   // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
   // pixel (WORLD_FS); less through the haze
   vCloudSun = uCloudSun > 0.0 && aNormal.y < -0.5 ? 1.0 - 0.5 * fog : 0.0;
+#ifdef CLOUD_GLOW
+  vCloudUnderside = smoothstep(0.0, 0.65, -aNormal.y);
+#endif
   shadowCoord(wp, n);
   vRef = uWindows > 0 && aWinEdge.y > 0.0
     ? shadeColour((aRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
@@ -1640,6 +1664,10 @@ flat in vec3 vWinEdge;
 flat in float vWood;
 flat in vec3 vRef;
 flat in float vCloudSun;
+#ifdef CLOUD_GLOW
+flat in float vCloudUnderside;
+${CLOUD_GLOW_GLSL}
+#endif
 in float vDirectSun;
 uniform vec3 uSun;
 uniform vec3 uSunDir;
@@ -1699,6 +1727,12 @@ void main() {
   if (vCloudSun > 0.0) c = mix(c, ${glslRgb(CLOUD_SUN.RGB)}, vCloudSun * cloudSunGlow(normalize(vRay), uSun));
   // the derivative is taken on every fragment: fwidth is undefined in non-uniform control flow
   vec2 wxz = uCamPos.xz + vRay.xz;
+#ifdef CLOUD_GLOW
+  if (uCloudGlowCount > 0 && vCloudUnderside > 0.0 && vRay.y > 0.0) {
+    float h = uCamPos.y + vRay.y + dot(vRay.xz, vRay.xz) / (2.0 * 6371000.0);
+    c += cloudGlow(wxz, h) * vCloudUnderside * (1.0 - fogAt(vRay, uCamPos.y));
+  }
+#endif
   if (uStreetGain.w > 0.0) {
     // smooth over the ground (the map is read between its cells), fading out at the map's edge and
     // up a wall (vWinUV.y: a building's face carries its height over the ground), then in steps
@@ -2217,7 +2251,7 @@ uniform float uDeckDown;
 uniform uint uDeckColour;
 uniform uint uDeckUnder;
 out vec4 oColor;
-${GLOW_VS}${GLITTER_GLSL}${WATER_GLSL}
+${GLOW_VS}${GLITTER_GLSL}${WATER_GLSL}${CLOUD_GLOW_GLSL}
 void main() {
   vec4 p = uInvViewProj * vec4(vNdc, 1.0, 1.0);
   vec3 dir = normalize(p.xyz / p.w - uCamPos);
@@ -2237,14 +2271,17 @@ void main() {
     // the underside, unlit (its faces look down); a ray that passes under it sees the far haze
     float disc = dir.y * dir.y - 2.0 * ca * uDeckUp;
     float fog = 1.0;
+    vec3 ray = vec3(0.0);
     if (disc >= 0.0) {
       float t = ca > 1e-12 ? (dir.y - sqrt(disc)) / ca : uDeckUp / dir.y;
-      fog = fogAt(dir * t, uCamPos.y);
+      ray = dir * t;
+      fog = fogAt(ray, uCamPos.y);
     }
     vec4 lit = sceneLight(vec3(0.0, -1.0, 0.0), uCamPos.y + uDeckUp);
     oColor = vec4(shadeColour(uDeckUnder, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), 99.0), 1.0);
     // the sun behind it, as on the deck's own faces (WORLD_VS)
     oColor.rgb = mix(oColor.rgb, ${glslRgb(CLOUD_SUN.RGB)}, (1.0 - 0.5 * fog) * cloudSunGlow(dir, uSun));
+    if (uCloudGlowCount > 0 && disc >= 0.0) oColor.rgb += cloudGlow(uCamPos.xz + ray.xz, uCamPos.y + uDeckUp) * (1.0 - fog);
     return;
   }
   // the base sea's point in world xz and its footprint, taken here where every fragment runs

@@ -547,6 +547,7 @@ function frame(now: number): void {
   const lighting = flash > 0 ? frameLighting(framePalette, state.sunEl, sunny, CLOUD, moonLight) : { lut, light };
   renderer.beginFrame(lighting.lut, lighting.light);
   renderer.setSunMoon(sunDir, moonDir);
+  renderer.cloudGlow.update(night && osmOn && fly.on && clouds.current.length > 0, cam.latLon, chunks.origin, shadowGroundY, now);
   renderer.rim = rimFrame(rim, framePalette, sunColour(state.sunEl), state.sunEl);
   // Distance fog belongs to the perspective view. The map keeps its ground readable at any zoom.
   let fogStart = 1e9, fogEnd = 2e9;

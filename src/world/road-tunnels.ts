@@ -1,6 +1,6 @@
 import { EARTH_R } from './geodesy';
 import { roadWindow } from './road-heights';
-import { isCarriageway, type RoadNet } from './road-net';
+import { isCarriageway, isRailWay, type RoadNet } from './road-net';
 import type { RoadSurface } from './road-pull';
 
 export const TUNNEL_OPENING_M = 4.8;
@@ -13,6 +13,11 @@ const MAX_CUT_M = 8;
 const MAX_RAMP_M = 105;
 /** Max grade correction for a smoothstep ramp, relative to the terrain's original road grade. */
 const MAX_EXTRA_GRADE = 0.11;
+const RAIL_EXTRA_GRADE = 0.075;
+/** A turnout and the tracks immediately beside it share the excavated grade. */
+const RAIL_CUT_BED_M = 11;
+const RAIL_CUT_EDGE_M = 24;
+const M_PER_DEG = EARTH_R * Math.PI / 180;
 
 export interface TunnelMouth {
   floor: number;
@@ -20,27 +25,28 @@ export interface TunnelMouth {
 }
 
 export interface TunnelApproaches {
-  /** Road height and approach type at each connected vehicle portal, by its lon,lat key. */
+  /** Floor height and approach type at each connected portal, by its lon,lat key. */
   mouths: ReadonlyMap<string, TunnelMouth>;
   /** Depression under the original road profile, indexed by network sample. */
   drop?: Float64Array;
 }
 
-/** Lower the exposed carriageway where the DEM leaves too little cover at a vehicle tunnel. */
+/** Cut exposed road and rail approaches where the DEM leaves too little cover at a portal. */
 export function lowerTunnelApproaches(net: RoadNet, h: Float64Array, dem: ArrayLike<number>): TunnelApproaches | undefined {
   const { ways, samples, next } = net;
-  const isVehicleWay = (w: RoadNet['ways'][number]) => !w.water && isCarriageway(w.line.tags);
-  if (!ways.some((w) => w.tunnel && isVehicleWay(w))) return undefined;
+  const mode = ways.map(({ line: { tags }, water }) => water ? undefined :
+    isRailWay(tags) ? tags.railway : isCarriageway(tags) ? 'road' : undefined);
+  if (!ways.some((w, i) => w.tunnel && mode[i])) return undefined;
   const portals: Array<{ key: string; sample: number; cut: boolean }> = [];
   let drop: Float64Array | undefined;
-  const vehicular = ways.map(isVehicleWay);
   const unit = (from: number, to: number): [number, number] => {
     const a = samples[from], b = samples[to];
     const x = (b.lon - a.lon) * Math.cos(a.lat * Math.PI / 180), y = b.lat - a.lat;
     const length = Math.hypot(x, y) || 1;
     return [x / length, y / length];
   };
-  const continuations = (from: number) => next[from].filter(([s, d]) => d === 0 && vehicular[samples[s].way]).map(([s]) => s);
+  const continuations = (from: number) => next[from].filter(([s, d]) =>
+    d === 0 && mode[samples[s].way] === mode[samples[from].way]).map(([s]) => s);
   const adjacent = (sample: number, sign: number) => next[sample].find(([s, d]) => d > 0 && s === sample + sign);
   const reliefAt = (way: RoadNet['ways'][number], from: number, sign: number, distance: number): number => {
     let s = from;
@@ -57,7 +63,8 @@ export function lowerTunnelApproaches(net: RoadNet, h: Float64Array, dem: ArrayL
 
   for (let i = 0; i < ways.length; i++) {
     const way = ways[i];
-    if (!way.tunnel || !vehicular[i] || way.count < 2) continue;
+    const rail = mode[i] !== 'road';
+    if (!way.tunnel || !mode[i] || way.count < 2) continue;
     const last = way.first + way.count - 1;
     for (const [end, sign] of [[way.first, 1], [last, -1]]) {
       const joined = continuations(end);
@@ -69,8 +76,9 @@ export function lowerTunnelApproaches(net: RoadNet, h: Float64Array, dem: ArrayL
         if (!towards || ground.bridge || !adjacent(s, towards) || !Number.isFinite(h[s])) return [];
         const [u, v] = unit(s, s + towards);
         const alignment = -x * u - y * v;
-        const sameClass = ground.line.tags.highway === way.line.tags.highway;
-        return alignment > 0.7 ? [{ s, towards, score: alignment + (sameClass ? 0.25 : 0) }] : [];
+        const sameClass = rail ? ground.line.tags.service === way.line.tags.service : ground.line.tags.highway === way.line.tags.highway;
+        const length = samples[ground.first + ground.count - 1].d;
+        return alignment > 0.7 ? [{ s, towards, length, score: alignment + (sameClass ? 0.25 : 0) }] : [];
       });
       candidates.sort((a, b) => b.score - a.score);
       const approach = candidates[0];
@@ -89,24 +97,70 @@ export function lowerTunnelApproaches(net: RoadNet, h: Float64Array, dem: ArrayL
       const crown = Math.min(dem[end], approachGround) + CLEARANCE_M;
       const natural = coverReach >= ROOF_PROBE_M + COVER_RUN_M
         && roofAt(coverReach - COVER_RUN_M) >= crown && roofAt(coverReach) >= crown;
-      const approachLength = samples[ground.first + ground.count - 1].d;
-      const reach = Math.min(MAX_RAMP_M, buffer - coverReach, approachLength);
-      const depth = Math.min(MAX_CUT_M, crown - roofAt(Math.min(coverReach, ROOF_PROBE_M)), reach * MAX_EXTRA_GRADE / 1.5);
+      const reach = Math.min(MAX_RAMP_M, buffer - coverReach, approach.length);
+      const depth = Math.min(MAX_CUT_M, crown - roofAt(Math.min(coverReach, ROOF_PROBE_M)), reach * (rail ? RAIL_EXTRA_GRADE : MAX_EXTRA_GRADE) / 1.5);
       const cut = !natural && depth >= 1;
       portals.push({ key, sample: approach.s, cut });
       if (!cut) continue;
       drop ??= new Float64Array(samples.length);
-      for (let s = approach.s; s >= ground.first && s < ground.first + ground.count; s += approach.towards) {
-        const d = Math.abs(samples[s].d - samples[approach.s].d);
+      const { s: start, towards } = approach;
+      const grade = (d: number) => depth * smoothStep(1 - d / reach);
+      if (rail) {
+        gradeRailCut(net, mode, mode[i]!, start, towards, reach, grade, drop);
+        continue;
+      }
+      for (let s = start; s >= ground.first && s < ground.first + ground.count; s += towards) {
+        const d = Math.abs(samples[s].d - samples[start].d);
         if (d >= reach) break;
-        const t = 1 - d / reach;
-        drop[s] = Math.max(drop[s], depth * t * t * (3 - 2 * t));
+        drop[s] = Math.max(drop[s], grade(d));
       }
     }
   }
   if (!portals.length) return undefined;
   if (drop) for (let i = 0; i < h.length; i++) h[i] -= drop[i];
   return { mouths: new Map(portals.map(({ key, sample, cut }) => [key, { floor: h[sample], cut }])), drop };
+}
+
+function smoothStep(value: number): number {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+/** Extend the smooth approach profile across adjacent tracks, including short sidings and turnouts. */
+function gradeRailCut(
+  net: RoadNet, modes: readonly (string | undefined)[], mode: string, start: number, direction: number,
+  reach: number, grade: (station: number) => number, drop: Float64Array,
+): void {
+  const { samples, ways } = net;
+  const origin = samples[start], way = ways[origin.way];
+  const kx = M_PER_DEG * Math.cos(origin.lat * Math.PI / 180);
+  const axis: Array<{ x: number; y: number; d: number }> = [];
+  let west = 0, east = 0, south = 0, north = 0;
+  for (let s = start; s >= way.first && s < way.first + way.count; s += direction) {
+    const p = samples[s], d = Math.abs(p.d - origin.d);
+    const x = (p.lon - origin.lon) * kx, y = (p.lat - origin.lat) * M_PER_DEG;
+    axis.push({ x, y, d });
+    west = Math.min(west, x); east = Math.max(east, x);
+    south = Math.min(south, y); north = Math.max(north, y);
+    if (d >= reach) break;
+  }
+  for (let s = 0; s < samples.length; s++) {
+    const p = samples[s], track = ways[p.way];
+    if (modes[p.way] !== mode || track.tunnel || track.bridge) continue;
+    const x = (p.lon - origin.lon) * kx, y = (p.lat - origin.lat) * M_PER_DEG;
+    if (x < west - RAIL_CUT_EDGE_M || x > east + RAIL_CUT_EDGE_M || y < south - RAIL_CUT_EDGE_M || y > north + RAIL_CUT_EDGE_M) continue;
+    let distance = Infinity, station = 0;
+    for (let i = 1; i < axis.length; i++) {
+      const a = axis[i - 1], b = axis[i], dx = b.x - a.x, dy = b.y - a.y;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy)));
+      const off = Math.hypot(x - a.x - dx * t, y - a.y - dy * t);
+      if (off >= distance) continue;
+      distance = off;
+      station = a.d + (b.d - a.d) * t;
+    }
+    const share = smoothStep((RAIL_CUT_EDGE_M - distance) / (RAIL_CUT_EDGE_M - RAIL_CUT_BED_M));
+    drop[s] = Math.max(drop[s], grade(station) * share);
+  }
 }
 
 /** Find the road floor and the original grade under a mapped roadside retaining wall. */
