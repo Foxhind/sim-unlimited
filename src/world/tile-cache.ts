@@ -18,7 +18,8 @@
 // 171: preserve sustained relief in low-range DEM tiles.
 // 172: keep canopy-scale relief damped on flat terrain.
 // 175: compare fork lifts at matching stations on parallel bridge approaches.
-export const SCHEMA_VERSION = 175;
+// 176: share road bridge decks with trams and grade the connected track approaches.
+export const SCHEMA_VERSION = 176;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

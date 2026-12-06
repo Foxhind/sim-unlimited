@@ -1056,6 +1056,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const RAIL_BAND_M = 1;
   /** the depth key of a track's rails on the faces (with the cover): over every ribbon's */
   const RAIL_KEY = 1e6;
+  const tramOnRoadDeck = (line: OsmLine): boolean =>
+    !line.tags.highway && line.tags.railway === 'tram' && !!opts.roads?.deckGroups?.get(line)?.tags.highway;
   /** how a line is drawn: undefined when it is not drawn at all */
   const lineLook = (line: OsmLine) => {
     const style = classifyLine(line.tags);
@@ -1237,7 +1239,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       return;
     }
     // the track: each segment's vertices carry u along the line and v across it; its rails over it
-    if (look.tram && !look.bridge) return;
+    if (look.tram && (!look.bridge || tramOnRoadDeck(line))) return;
     draw('ballast', c, look.zone ? look.zone : look.half, look.ramp, RAIL_BIAS, roads, trackSegs(pts, look.zone ? 'sleepers' : 'ballast'), ROUND_ENDS, lift);
     if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, 'rails'), ROUND_ENDS, lift);
   };
@@ -1438,7 +1440,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const { runs, len } = liftedRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!);
     if (!runs.length) return;
     let cl = pts.map((p) => p.c), half: number | number[] = look.half, segs: VertexAttr[] | undefined;
-    if (look.rail) segs = trackSegs(pts);
+    const railsOnly = tramOnRoadDeck(line);
+    if (look.rail && !railsOnly) segs = trackSegs(pts);
     else if (look.marks) {
       const p = painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold);
       if (!p.c.length) return;
@@ -1447,7 +1450,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       segs = p.segs;
     }
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
-    const tramRails = look.tram && !look.rail ? trackSegs(pts, 'rails') : undefined;
+    const tramRails = look.tram && (!look.rail || railsOnly) ? trackSegs(pts, 'rails') : undefined;
     const tramTrack = tramRails ? pts.map((p) => p.c) : [];
     const tramCum = cumulative(tramTrack);
     const tie = look.rail ? tieBreak(line.points[0]) * ROAD_TIE_M : 0;
@@ -1480,14 +1483,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const low = partOf(out);
       const floor = deck ? { clear, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
       // Lifted ballast needs a tie at overlapping tracks; steel follows the same surface.
-      const first = out.ramps.length;
-      ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, raisedBy(overPaths, tie), shared ? undefined : raisedOut(leftOut, tie), floor);
-      onGround(part.c, part.half, look.bias, out, low);
-      if (look.rail) {
-        railsOnBallast(out, first, out, RAIL_TOP_M);
-        const lowRails = partOf(out);
-        railsOnBallast(low, 0, lowRails, 0);
-        onGround(part.c, RAIL_BAND_M, RAIL_KEY, out, lowRails);
+      if (!railsOnly) {
+        const first = out.ramps.length;
+        ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, raisedBy(overPaths, tie), shared ? undefined : raisedOut(leftOut, tie), floor);
+        onGround(part.c, part.half, look.bias, out, low);
+        if (look.rail) {
+          railsOnBallast(out, first, out, RAIL_TOP_M);
+          const lowRails = partOf(out);
+          railsOnBallast(low, 0, lowRails, 0);
+          onGround(part.c, RAIL_BAND_M, RAIL_KEY, out, lowRails);
+        }
       }
       if (!tramRails) continue;
       const band = runPart(tramTrack, tramCum, RAIL_BAND_M, ends, d0, d1, len);
@@ -2154,6 +2159,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             earth: groundColourAt(ll.lon, ll.lat),
             // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.
             ...(path ? { solid: !isBridge(w.line.tags) && roadLayer(w.line.tags) <= 0, cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
+            ...(tramOnRoadDeck(w.line) ? { cap: true } : {}),
           });
         }
         cur = [];

@@ -91,6 +91,8 @@ export function isRailWay(tags: Record<string, string>): boolean {
 }
 /** a railway's band: an embankment's or a cutting's slopes */
 const RAIL_BAND_M = 40;
+/** A tram approach fits between street lanes or follows the pavement at a crossing. */
+const TRAM_BAND_M = 12;
 /**
  * above every road where beds meet (a level crossing: the road comes up to the rails), and its
  * samples weighted as a motorway's: a street joining it bends it by nothing
@@ -117,8 +119,8 @@ export const WATER_DEPTH_M: Readonly<Record<string, number>> = { river: 2.5, can
 const WATER_PRIO = -1;
 
 /**
- * a footbridge's approaches: the urban paths this near its nodes along the paths, metres (no lift
- * reaches further along the ways: road-levels LIFT_REACH_M)
+ * Ground approaches to footbridges and tram bridges: distance from their nodes along the network
+ * in metres (road-levels LIFT_REACH_M).
  */
 export const APPROACH_REACH_M = 90;
 
@@ -159,6 +161,41 @@ export function projectedStations(net: RoadNet, way: NetWay, project: (p: OsmLin
   return stations;
 }
 
+/** Ground ways reachable from a bridge of the same network. */
+function bridgeApproaches(lines: OsmLine[]): Set<OsmLine> {
+  const from = new Map<string, number>();
+  const keyOf = (p: readonly [number, number]): string => `${p[0]},${p[1]}`;
+  for (const line of lines) {
+    if (line.points.length < 2 || !isBridge(line.tags) || isTunnel(line.tags)) continue;
+    for (const p of line.points) from.set(keyOf(p), 0);
+  }
+  if (!from.size) return new Set();
+  const adj = new Map<string, Array<[string, number]>>();
+  const ground: OsmLine[] = [];
+  for (const line of lines) {
+    if (line.points.length < 2 || isBridge(line.tags) || isTunnel(line.tags)) continue;
+    ground.push(line);
+    for (let i = 1; i < line.points.length; i++) {
+      const a = keyOf(line.points[i - 1]), b = keyOf(line.points[i]);
+      const m = metresBetween(...line.points[i - 1], ...line.points[i]);
+      (adj.get(a) ?? adj.set(a, []).get(a)!).push([b, m]);
+      (adj.get(b) ?? adj.set(b, []).get(b)!).push([a, m]);
+    }
+  }
+  // Few nodes are within reach of a bridge, so scan the open set for the nearest.
+  const open = new Set([...from.keys()].filter((k) => adj.has(k)));
+  while (open.size) {
+    let k = '', best = Infinity;
+    for (const o of open) if (from.get(o)! < best) { best = from.get(o)!; k = o; }
+    open.delete(k);
+    for (const [o, m] of adj.get(k) ?? []) {
+      const d = best + m;
+      if (d < APPROACH_REACH_M && d < (from.get(o) ?? Infinity)) { from.set(o, d); open.add(o); }
+    }
+  }
+  return new Set(ground.filter((line) => line.points.some((p) => from.has(keyOf(p)))));
+}
+
 export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
   const ways: NetWay[] = [];
   const samples: NetSample[] = [];
@@ -171,46 +208,14 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     next[i].push([j, m]);
     next[j].push([i, m]);
   };
-  // The approaches to the urban paths' bridges: the urban paths within APPROACH_REACH_M of a
-  // footbridge's nodes along the paths, including side links that join midway along the deck.
-  // `from` records the distance to the nearest such node.
-  const pathLines = lines.filter((l) => isUrbanPath(l.tags) && l.points.length >= 2);
-  const tagged = (l: OsmLine): boolean => isBridge(l.tags);
-  const from = new Map<string, number>();
-  const keyOf = (p: readonly [number, number]): string => `${p[0]},${p[1]}`;
-  {
-    const adj = new Map<string, Array<[string, number]>>();
-    for (const l of pathLines) {
-      if (tagged(l)) {
-        for (const p of l.points) from.set(keyOf(p), 0);
-        continue;
-      }
-      if (isTunnel(l.tags)) continue;
-      for (let i = 1; i < l.points.length; i++) {
-        const a = keyOf(l.points[i - 1]), b = keyOf(l.points[i]);
-        const m = metresBetween(l.points[i - 1][0], l.points[i - 1][1], l.points[i][0], l.points[i][1]);
-        (adj.get(a) ?? adj.set(a, []).get(a)!).push([b, m]);
-        (adj.get(b) ?? adj.set(b, []).get(b)!).push([a, m]);
-      }
-    }
-    // few nodes within reach of a bridge: a plain scan for the nearest
-    const open = new Set([...from.keys()].filter((k) => adj.has(k)));
-    while (open.size) {
-      let k = '', best = Infinity;
-      for (const o of open) if (from.get(o)! < best) { best = from.get(o)!; k = o; }
-      open.delete(k);
-      for (const [o, m] of adj.get(k) ?? []) {
-        const d = best + m;
-        if (d < APPROACH_REACH_M && d < (from.get(o) ?? Infinity)) { from.set(o, d); open.add(o); }
-      }
-    }
-  }
-  /** whether an urban path (not a bridge or a tunnel itself) has a node within that reach */
-  const approachOf = (l: OsmLine): boolean => from.size > 0 && isUrbanPath(l.tags) && !tagged(l) && !isTunnel(l.tags) && l.points.some((p) => from.has(keyOf(p)));
+  const pathApproaches = bridgeApproaches(lines.filter((l) => isUrbanPath(l.tags)));
+  // Approaches carry the bridge's grade on the terrain; ordinary street tracks drape on it.
+  const tramApproaches = bridgeApproaches(lines.filter((l) => !l.tags.highway && l.tags.railway === 'tram'));
   for (const line of lines) {
     const water = isWaterWay(line.tags);
-    const rail = !water && isRailWay(line.tags);
-    const path = isUrbanPath(line.tags), bridge = tagged(line);
+    const tram = !line.tags.highway && line.tags.railway === 'tram';
+    const rail = !water && (isRailWay(line.tags) || tramApproaches.has(line));
+    const path = isUrbanPath(line.tags), bridge = isBridge(line.tags);
     if ((!water && !rail && !isCarriageway(line.tags) && !path) || !line.points.length) continue;
     const way = ways.length;
     const first = samples.length;
@@ -244,12 +249,12 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       continue;
     }
     const style = classifyLine(line.tags)!;
-    const approach = !rail && approachOf(line);
+    const approach = pathApproaches.has(line);
     ways.push({
       line,
-      prio: rail ? RAIL_PRIO : roadPriority(line.tags, style.width),
+      prio: rail && !tram ? RAIL_PRIO : roadPriority(line.tags, style.width),
       half: style.width / 2 + (style.shoulder ?? 0),
-      band: rail ? RAIL_BAND_M : bandOf(line.tags.highway),
+      band: tram ? TRAM_BAND_M : rail ? RAIL_BAND_M : bandOf(line.tags.highway),
       weight: rail ? RAIL_WEIGHT : (roadClassWidth(line.tags.highway) ?? style.width) ** 3,
       bridge: approach || bridge,
       ...(approach ? { approach } : {}),

@@ -611,7 +611,8 @@ export const BRIDGE_REACH_M = 80;
 export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean): Map<OsmLine, OsmLine> {
   const deckGroups = new Map<OsmLine, OsmLine>();
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
-  const kind = (w: NetWay) => `${w.line.tags.railway ? 'r' : 'h'}|${roadLayer(w.line.tags)}`;
+  const kind = ({ line: { tags } }: NetWay) => tags.highway ? 'road' : tags.railway === 'tram' ? 'tram' : 'rail';
+  const layer = ({ line: { tags } }: NetWay) => roadLayer(tags);
   const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2;
   const ends = new Map<string, number[]>();
   net.ways.forEach((w, k) => {
@@ -627,7 +628,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const here = ends.get(key(at)) ?? [];
     if (here.length !== 2) return undefined;
     const o = here[0] === k ? here[1] : here[0];
-    return o !== k && kind(net.ways[o]) === kind(net.ways[k]) ? o : undefined;
+    return o !== k && kind(net.ways[o]) === kind(net.ways[k]) && layer(net.ways[o]) === layer(net.ways[k]) ? o : undefined;
   };
   if (!net.samples.length) return deckGroups;
   // metres in a plane round the first sample
@@ -635,7 +636,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((lat0 * Math.PI) / 180);
   const xy = (i: number): [number, number] => [(net.samples[i].lon - lon0) * kx, (net.samples[i].lat - lat0) * ky];
   /** a bridge mapped as ways end to end: its samples in order along it (a joint's once), its ways */
-  interface Chain { ways: number[]; kind: string; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
+  interface Chain { ways: number[]; kind: string; layer: number; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
   const chains: Chain[] = [];
   const done = new Set<number>();
   net.ways.forEach((w0, k0) => {
@@ -669,7 +670,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const box: Chain['box'] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of pts) box.splice(0, 4, Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y));
     const half = Math.max(...ways.map((k) => net.ways[k].half));
-    chains.push({ ways, kind: kind(w0), path: isUrbanPath(w0.line.tags), half, pts, cum, box });
+    chains.push({ ways, kind: kind(w0), layer: layer(w0), path: isUrbanPath(w0.line.tags), half, pts, cum, box });
   });
   /** where point p lies along chain c: metres along it (past its ends along its end stretches) and off it */
   const project = (c: Chain, p: [number, number]): { s: number; e: number } => {
@@ -701,11 +702,14 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   for (let m = 0; m < chains.length; m++) {
     for (let n = m + 1; n < chains.length; n++) {
       const a = chains[m], b = chains[n];
-      if (a.kind !== b.kind || root(m) === root(n)) continue;
-      const mixed = a.path !== b.path;
+      if (a.layer !== b.layer || root(m) === root(n)) continue;
+      const tramOnRoad = (a.kind === 'tram' && b.kind === 'road' && !b.path)
+        || (b.kind === 'tram' && a.kind === 'road' && !a.path);
+      if (a.kind !== b.kind && !tramOnRoad) continue;
+      const mixed = a.path !== b.path || tramOnRoad;
       const reach = mixed ? Math.max(BRIDGE_SIDE_M, a.half + b.half + SHARED_WALKWAY_GAP_M) : BRIDGE_SIDE_M;
       if (a.box[0] > b.box[2] + reach || b.box[0] > a.box[2] + reach || a.box[1] > b.box[3] + reach || b.box[1] > a.box[3] + reach) continue;
-      if (a.path || b.path) {
+      if (a.path || b.path || tramOnRoad) {
         const [ax, ay] = a.pts[0], [bx, by] = b.pts[0], [ae, an] = a.pts.at(-1)!, [be, bn] = b.pts.at(-1)!;
         const parallel = Math.abs((ae - ax) * (be - bx) + (an - ay) * (bn - by));
         if (parallel < Math.cos(Math.PI / 6) * Math.hypot(ae - ax, an - ay) * Math.hypot(be - bx, bn - by)) continue;
@@ -724,10 +728,10 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   });
   const adjusted = new Set<number>();
   for (const group of groups.values()) {
-    // Along the longest chain, preferring a carriageway of comparable length over a sidewalk.
+    // Use the carriageway as the reference for a shared sidewalk or street tram.
     const longest = group.reduce((a, b) => b.cum.at(-1)! > a.cum.at(-1)! ? b : a);
-    const road = group.filter((c) => !c.path).sort((a, b) => b.cum.at(-1)! - a.cum.at(-1)!)[0];
-    const main = longest.path && road && road.cum.at(-1)! >= 0.8 * longest.cum.at(-1)! ? road : longest;
+    const road = group.filter((c) => c.kind === 'road' && !c.path).sort((a, b) => b.cum.at(-1)! - a.cum.at(-1)!)[0];
+    const main = (longest.path || longest.kind === 'tram') && road && road.cum.at(-1)! >= 0.8 * longest.cum.at(-1)! ? road : longest;
     if (main.pts.length < 2) continue;
     if (group.length > 1) {
       const id = net.ways[(road ?? main).ways[0]].line;

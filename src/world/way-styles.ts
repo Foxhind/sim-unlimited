@@ -292,6 +292,8 @@ export const BALLAST_RAMP = colour(104, 98, 90);
 export const RAIL_KINDS = new Set(['rail', 'narrow_gauge', 'light_rail', 'subway', 'tram']);
 /** width of the ballast bed, metres (sleepers 2.7 m in the middle) */
 export const BALLAST_WIDTH_M = 6;
+/** Full width of the deck or graded bed for one urban tram track. */
+const TRAM_TRACK_WIDTH_M = 3;
 /** Full width of the ground tint, in metres. */
 export const RAIL_ZONE_WIDTH_M = 4;
 const railGroundGrey = RAIL_GROUND_MULTIPLIER * 255;
@@ -400,7 +402,10 @@ export function classifyLine(tags: Record<string, string>): LineStyle | undefine
     const shoulder = unpaved || (tags.bridge && tags.bridge !== 'no') ? 0 : kind.shoulder;
     return { ramp, width, shoulder, minor: kind.minor, marks: unpaved ? 0 : roadMarks(hw, tags) };
   }
-  if (tags.railway && RAIL_KINDS.has(tags.railway)) return { ramp: BALLAST_RAMP, width: BALLAST_WIDTH_M, rail: true };
+  if (tags.railway && RAIL_KINDS.has(tags.railway)) {
+    const width = tags.railway === 'tram' ? TRAM_TRACK_WIDTH_M : BALLAST_WIDTH_M;
+    return { ramp: BALLAST_RAMP, width, rail: true };
+  }
   const ww = tags.waterway;
   if (ww && WATERWAY_WIDTH_M[ww] !== undefined) {
     // piped under roads, fields and buildings: nothing to see

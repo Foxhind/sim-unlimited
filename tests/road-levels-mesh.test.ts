@@ -9,7 +9,7 @@ import { buildGroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin } from '../src/world/surface-tin';
 import { TREE_STRIDE, lampHead } from '../src/world/props-mesher';
 import { streetLightMap } from '../src/world/street-light';
-import { GRID as COVER_GRID, osmMeshOf, road, seeded, TILE as COVER_TILE } from './roads-helpers';
+import { GRID as COVER_GRID, M as COVER_CELLS_PER_M, osmMeshOf, road, seeded, TILE as COVER_TILE } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 const GRID = 16;
@@ -376,6 +376,45 @@ describe('lifted roads in the mesh', () => {
     // the roads with their heights: the approaches on the ground pulled up to the bridge
     const { opts: bridgeOpts, cover } = osmMeshOf({ lines: deckStepLines(), areas: [], points: [] }, deckRelief);
     expect(deckEndStep(buildOsmMesh({ ...bridgeOpts, cover }))).toBeLessThan(0.02);
+  });
+
+  it('carries a street tram on the road bridge and grades its connected tracks into the deck', () => {
+    const at = (x: number, y: number): [number, number] => [32 + x * COVER_CELLS_PER_M, 32 + y * COVER_CELLS_PER_M];
+    const bridge = { bridge: 'yes', layer: '1' };
+    const street = { highway: 'secondary', oneway: 'yes', width: '10' };
+    const tram = { railway: 'tram' };
+    const west = road(tram, [at(-140, 0), at(-40, 0)]);
+    const track = road({ ...tram, ...bridge }, [at(-40, 0), at(40, 0)]);
+    const east = road(tram, [at(40, 0), at(140, 0)]);
+    const carriageways = [-8, 8].map((y) => road({ ...street, ...bridge }, [at(-40, y), at(40, y)]));
+    const crossing = road({ highway: 'secondary' }, [at(0, -65), at(0, 65)]);
+    const lines = [west, track, east, ...carriageways, crossing];
+    const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, () => GROUND);
+    const { net, z, deckGroups } = opts.roads!;
+    const [a, b, c] = net.ways;
+    expect(deckGroups?.get(track)).toBe(deckGroups?.get(carriageways[0]));
+    expect(deckGroups?.get(track)).toBe(deckGroups?.get(carriageways[1]));
+    expect(carriageways).toContain(deckGroups?.get(track));
+    expect(z[a.first + a.count - 1]).toBeCloseTo(z[b.first], 5);
+    expect(z[c.first]).toBeCloseTo(z[b.first + b.count - 1], 5);
+    expect(z[a.first]).toBeCloseTo(GROUND, 5);
+    expect(z[c.first + c.count - 1]).toBeCloseTo(GROUND, 5);
+
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const [x, y] = coverEnu(...at(0, 0));
+    const [joint] = coverEnu(...at(-40, 0));
+    const trackModes: number[] = [];
+    for (let i = 0; i < mesh.roads.vertexCount; i++) {
+      const [east, height, south] = mesh.roads.vertices.subarray(i * 6, i * 6 + 3);
+      if (Math.abs(east - x) < 25 && height > GROUND + 1 && Math.abs(south - y) < 2) trackModes.push(mesh.roadAttrs[i * 5 + 3]);
+    }
+    expect(trackModes).toContain(1);
+    expect(trackModes.every((mode) => mode === 1)).toBe(true);
+    expect(surfacesOver(mesh.bridges, x + 1, y + 2.2).some((h) => Math.abs(h - GROUND - LEVEL_M) < 0.1)).toBe(true);
+    for (const d of [-0.6, 0.6]) {
+      const drawn = surfacesOver(mesh.roads, joint + d, y + 0.72);
+      expect(Math.abs(Math.max(...drawn) - z[b.first])).toBeLessThan(0.15);
+    }
   });
 
   it('keeps the pavement level across a raised approach and the first metre of a standalone deck', () => {
