@@ -112,6 +112,14 @@ describe('building night lights', () => {
     expect(TREE_VS).toContain('vWinEdge = vec3(0.0);');
   });
 
+  it('shades balconies from the wall colour before applying facade textures', () => {
+    const main = WORLD_FS.slice(WORLD_FS.lastIndexOf('void main()'));
+    expect(main).toMatch(/vec3 wallBase = c;[\s\S]*c = boardsAt\([\s\S]*c = surfaceTextureAt\([\s\S]*windowAt\(c, wallBase,/);
+    const balcony = WORLD_FS.slice(WORLD_FS.indexOf('if (style > 0u && f >= 1.0'), WORLD_FS.indexOf('vec3 glass = paneGlass(c, ws, r, fog);'));
+    expect(balcony).toMatch(/c = wallBase;[\s\S]*glassShine\(c \*/);
+    expect(balcony).toContain('c = paneGlass(wallBase, ws, r, fog);');
+  });
+
   it('lit windows: mostly 2700-5000 K, rarely yellow, orange, pale blue or green; grow lamps 1 in 2000; dimmer far away', () => {
     const n = 100000;
     const count = new Map<RGB, number>();

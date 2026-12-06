@@ -879,8 +879,9 @@ vec3 windowGlow(vec3 c, float g, float d, float fog) {
  * edge's ends, pilaster strips between the window columns) and archWindow the windows (the head: flat,
  * segmental, round, pointed, horseshoe or a ribbon along the floor; a surround, a cornice bar over it or a
  * keystone, a dark reveal; T, 6/6, transom or strip glazing). A styled facade keeps its ground floor's
- * windows unless it has shop windows (FACADE_SHOPS); its balconies stand on the plain wall, the style's
- * paint not showing through them. Fine lines show only where they are about a pixel wide or more.
+ * windows unless it has shop windows (FACADE_SHOPS). Balcony finishes use the wall's base colour
+ * before material textures and architectural detailing. Fine lines show only where they are about
+ * a pixel wide or more.
  * Returns true on a lit pane.
  */
 const WINDOW_GLSL = `${WINDOW_LIGHT_GLSL}
@@ -1115,7 +1116,7 @@ bool deckAt(inout vec3 c, float x, float dv, float fh, float len, vec2 fw, float
   c *= mix(vec3(${DECKS.SHADE.toFixed(2)}), vec3(1.0), fog);
   return false;
 }
-bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
+bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fog) {
   // the style above the wall height (FACADE_PROFILE_M)
   uint prof = uint(edge.y / ${FACADE_PROFILE_M.toFixed(1)});
   float wallH = edge.y - float(prof) * ${FACADE_PROFILE_M.toFixed(1)};
@@ -1124,8 +1125,6 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   float f = floor(uv.y / fh);
   float slots = max(1.0, floor(edge.x / ${WINDOWS.SPACING_M.toFixed(1)}));
   float cw = edge.x / slots;
-  // the wall before its style's paint: what a balcony's parapet and glazing stand in front of
-  vec3 plain = c;
   if (prof > 0u) archWall(c, prof, uv, edge.x, fh, cw, slots, fw, fog);
   if (uv.y < 0.0 || f >= floors) return false;
   float k = clamp(floor(uv.x / cw), 0.0, slots - 1.0);
@@ -1169,12 +1168,11 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   if (!alike && winRand(seed ^ winHash(uint(f) * 0x2545u + 77u)) < 0.25) ws = winHash(seed + uint(f) * 0x632be5abu);
   if (!alike && resid && winRand(seed ^ winHash(uint(k) * 0x27d4eb2du + uint(f) * 0x165667b1u + 3u)) < 0.75)
     ws = winHash(ws ^ (uint(k) * 0x9e3779b9u + uint(f) * 0x85ebca6bu));
-  vec3 glass = paneGlass(c, ws, r, fog);
   if (style > 0u && f >= 1.0 && winRand(seed * 31u + uint(k) * 0x9e3779b9u) < 0.6) {
     float bw = min(max(min(1.5, 0.42 * cw), 0.6 * fw.x), 0.47 * cw);
     if (abs(du) > bw || dv < 0.04 * fh || dv > 0.92 * fh) return false;
-    // a balcony hides the wall behind it: no rusticated courses, quoins or pilaster strips through its glazing
-    c = plain;
+    // The parapet, glazing and recess cover the textured and decorated wall.
+    c = wallBase;
     float rail = 0.04 * fh + 0.36 * fh;
     if (dv < rail) {
       // the parapet: a lighter panel under glazing, a darker railing on an open balcony
@@ -1192,12 +1190,13 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
     // open: the balcony door in the dark recess
     if (abs(du) < min(0.45, 0.35 * bw) + 0.3 * fw.x && dv > rail + 0.02 * fh) {
       if (lit) { c = light; return true; }
-      c = glass;
+      c = paneGlass(wallBase, ws, r, fog);
       return false;
     }
     c *= mix(vec3(0.32), vec3(1.0), fog);
     return false;
   }
+  vec3 glass = paneGlass(c, ws, r, fog);
   if (prof > 0u && !pano) return archWindow(c, prof, du, dv, fh, cw, k, f, uv.x, edge.x, seed, ws, lit, light, glass, fw, fog);
   // plain windows a little above the middle of the floor; panoramic ones from near the floor to near the ceiling
   float hw = pano ? min(max(min(1.3, 0.44 * cw), 0.6 * fw.x), 0.46 * cw) : min(max(min(0.7, 0.3 * cw), 0.6 * fw.x), 0.45 * cw);
@@ -1913,6 +1912,7 @@ void main() {
   }
 #endif
 #ifndef NO_WINDOWS
+  vec3 wallBase = c;
   // wooden boards on walls and pitched roofs, under the windows
   if (vWood > 0.5 && abs(gWinN.y) < ${BOARDS.MAX_UP}) c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
   if (vSurfaceTexture > 0) {
@@ -1923,7 +1923,7 @@ void main() {
   if (uWindows > 0 && vWinEdge.y > 0.0) {
     float fog = fogAt(vRay, uCamPos.y);
     // a lit window is a light source: alpha 0 keeps the silhouette rim pass off it
-    if (windowAt(c, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;
+    if (windowAt(c, wallBase, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;
   }
 #endif
   if (selfLit > 0.5) c = emitLight(c, uEmit);
