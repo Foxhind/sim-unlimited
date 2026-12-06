@@ -15,7 +15,9 @@
 // 167: narrower rail ground strips independent of ballast faces.
 // 169: grade shared rail cuts and pin the terrain to each track at rail bridge landings.
 // 170: preserve separate rail grades at overlapping bridge landings.
-export const SCHEMA_VERSION = 170;
+// 171: preserve sustained relief in low-range DEM tiles.
+// 172: keep canopy-scale relief damped on flat terrain.
+export const SCHEMA_VERSION = 172;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

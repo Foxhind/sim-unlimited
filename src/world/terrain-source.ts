@@ -12,6 +12,10 @@ const MAPTERHORN_CACHE = 'mapterhorn-planet-v1';
 const RELIEF_LIMIT_M = 100;
 const RELIEF_SCALE = 0.1;
 const RELIEF_EDGE_PIXELS = 24;
+const RELIEF_BLOCK_PIXELS = 32;
+// Neighbouring block means can differ by a canopy height even on a plain.
+const FLAT_LOCAL_RANGE_M = 25;
+const HILLY_LOCAL_RANGE_M = 40;
 
 /** raw tiles live in the Cache API; responses are immutable DEM data */
 async function fetchDemImage(tile: Tile): Promise<Blob> {
@@ -43,25 +47,53 @@ async function decodeElev(img: Blob): Promise<Float32Array> {
   return elev;
 }
 
-/** Scale relief around the mean elevation, keeping the original edge for neighbouring tiles. */
+/** Damp roughness on plains while preserving both steep banks and long slopes. */
 function scaleRelief(heights: Float32Array): Float32Array {
+  const size = Math.sqrt(heights.length);
+  const blocks = Math.ceil(size / RELIEF_BLOCK_PIXELS);
+  const means = new Float64Array(blocks * blocks);
   let low = Infinity, high = -Infinity, sum = 0;
-  for (const height of heights) {
-    low = Math.min(low, height);
-    high = Math.max(high, height);
-    if (high - low >= RELIEF_LIMIT_M) return heights;
-    sum += height;
+  let blockLow = Infinity, blockHigh = -Infinity;
+  for (let top = 0; top < size; top += RELIEF_BLOCK_PIXELS) {
+    const bottom = Math.min(top + RELIEF_BLOCK_PIXELS, size);
+    for (let left = 0; left < size; left += RELIEF_BLOCK_PIXELS) {
+      const right = Math.min(left + RELIEF_BLOCK_PIXELS, size);
+      let blockSum = 0;
+      for (let y = top; y < bottom; y++) {
+        for (let i = y * size + left; i < y * size + right; i++) {
+          const height = heights[i];
+          low = Math.min(low, height);
+          high = Math.max(high, height);
+          blockSum += height;
+        }
+      }
+      const mean = blockSum / ((right - left) * (bottom - top));
+      blockLow = Math.min(blockLow, mean);
+      blockHigh = Math.max(blockHigh, mean);
+      if (high - low >= RELIEF_LIMIT_M || blockHigh - blockLow >= 2 * HILLY_LOCAL_RANGE_M) return heights;
+      means[(top / RELIEF_BLOCK_PIXELS) * blocks + left / RELIEF_BLOCK_PIXELS] = mean;
+      sum += blockSum;
+    }
   }
   if (low === high) return heights;
+  // Distant extrema need twice the height span of a bank within one 2×2 neighbourhood.
+  let range = (blockHigh - blockLow) / 2;
+  for (let y = 1; y < blocks; y++) {
+    for (let x = 1; x < blocks; x++) {
+      const i = y * blocks + x;
+      const nw = means[i - blocks - 1], ne = means[i - blocks], sw = means[i - 1], se = means[i];
+      range = Math.max(range, Math.max(nw, ne, sw, se) - Math.min(nw, ne, sw, se));
+      if (range >= HILLY_LOCAL_RANGE_M) return heights;
+    }
+  }
+  const strength = Math.min(1, (HILLY_LOCAL_RANGE_M - range) / (HILLY_LOCAL_RANGE_M - FLAT_LOCAL_RANGE_M));
   const level = sum / heights.length;
-  const size = Math.sqrt(heights.length);
   const last = size - 1;
   return heights.map((height, i) => {
     const x = i % size, y = Math.floor(i / size);
     const edge = Math.min(x, y, last - x, last - y);
-    const scaled = level + (height - level) * RELIEF_SCALE;
     const blend = Math.min(1, edge / RELIEF_EDGE_PIXELS);
-    return height + (scaled - height) * blend * blend * (3 - 2 * blend);
+    return height + (level - height) * (1 - RELIEF_SCALE) * strength * blend * blend * (3 - 2 * blend);
   });
 }
 

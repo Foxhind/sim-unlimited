@@ -198,8 +198,10 @@ shown in the app.
   [ODbL](https://opendatacommons.org/licenses/odbl/). The test fixtures in `tests/fixtures/` are extracts
   of OSM data under the same licence.
 - Elevation comes from the [Mapterhorn](https://mapterhorn.com) planet layer (z0–z12, Terrarium WebP).
-  In z12 tiles with less than 100 m of relief, the simulator scales deviations from the tile mean by
-  0.1 and blends back to the source heights at the borders. [Source licences](https://mapterhorn.com/attribution).
+  On z12 tiles with less than 100 m of relief, the simulator compares mean elevations of 32×32 pixel
+  blocks. It damps 90% of deviations from the tile mean if block means span at most 25 m in every
+  2×2 neighbourhood and 50 m across the tile. Damping falls to zero when either span reaches 40 m
+  or 80 m respectively, and fades out at tile edges. [Source licences](https://mapterhorn.com/attribution).
 - Distant map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org).
 - Weather: [Open-Meteo.com](https://open-meteo.com), CC BY 4.0.
 - Star catalog: generated from [d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD-3-Clause),
