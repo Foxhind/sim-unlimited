@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colour, isMaterial, rgbOf, SNOW_FLAG, WOOD_FLAG } from '../src/engine/palette';
+import { BUILDING_TEXTURE, colour, isMaterial, rgbOf, SNOW_FLAG, WOOD_FLAG } from '../src/engine/palette';
 import { enuToLatLon, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
 import {
   standingOf,
@@ -684,6 +684,29 @@ describe('buildBuildingMesh', () => {
     expect(maxY).toBeGreaterThanOrEqual(110.5);
     expect(maxY).toBeLessThanOrEqual(112.01);
     expect(m.vertexCount).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['brick', BUILDING_TEXTURE.BRICK, 'roof_tiles', BUILDING_TEXTURE.ROOF_TILE, 'gabled'],
+    ['plaster', BUILDING_TEXTURE.PLASTER, 'metal sheet', BUILDING_TEXTURE.ROOF_METAL, 'hipped'],
+    ['cement_block', BUILDING_TEXTURE.CEMENT_BLOCK, 'tar_paper', BUILDING_TEXTURE.ROOF_FELT, 'flat'],
+  ] as const)('keeps %s walls and %s roof textures when recoloured', (wall, wallId, roof, roofId, shape) => {
+    const tags = { building: 'house', height: '12', 'roof:shape': shape, 'building:material': wall, 'roof:material': roof };
+    const paint = { 'building:colour': '#46644f', 'roof:color': '#547a8b' };
+    const bare = build([{ rings: [rect()], tags }]);
+    const painted = build([{ rings: [rect()], tags: { ...tags, ...paint } }]);
+    expect(painted.textures).toEqual(bare.textures);
+    expect(painted.windows).toEqual(bare.windows);
+    const wallVertex = painted.textures.findIndex((id) => id === wallId);
+    const roofVertex = painted.textures.findIndex((id) => id === roofId);
+    expect(wallVertex).toBeGreaterThanOrEqual(0);
+    expect(roofVertex).toBeGreaterThanOrEqual(0);
+    expect(painted.vertices[wallVertex * 6 + 4]).toBe(0);
+    expect(painted.vertices[roofVertex * 6 + 4]).toBeGreaterThan(0);
+    expect(rgbOf(painted.ramps[wallVertex])).toEqual([70, 100, 79]);
+    expect(rgbOf(painted.ramps[roofVertex])).toEqual([84, 122, 139]);
+    expect(rgbOf(bare.ramps[wallVertex])).not.toEqual(rgbOf(painted.ramps[wallVertex]));
+    expect(rgbOf(bare.ramps[roofVertex])).not.toEqual(rgbOf(painted.ramps[roofVertex]));
   });
 
   it('winter: snow can lie on a flat roof only (not on walls or a pitched roof)', () => {

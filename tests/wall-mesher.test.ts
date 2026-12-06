@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
-import { colourOf, pointValue, snowy } from '../src/engine/palette';
+import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, WOOD_FLAG } from '../src/engine/palette';
+import { taggedMaterialRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { buildWalls, WALL, wallKind } from '../src/world/wall-mesher';
 import type { LonLat, OsmLine } from '../src/world/osm-types';
 import { overpassQuery, parseOverpass } from '../src/world/overpass';
+import { buildOsmMesh } from '../src/world/osm-mesher';
+import { ROAD_LAYER_STEP_M } from '../src/world/way-styles';
+import { data, M, osmMeshOf, road, TILE as BRIDGE_TILE } from './roads-helpers';
+import { pmtilesToOverpass } from '../src/world/osm-pmtiles';
+import { layer, mvt } from './mvt-encoder';
 
 const TILE: Tile = { z: 14, x: 9517, y: 6398 };
 const c = tileCenter(TILE);
@@ -28,12 +34,12 @@ function windingAgrees(v: Float32Array): void {
 }
 
 describe('wallKind', () => {
-  it('walls, retaining walls, town walls, fences; not hedges or gates', () => {
+  it('recognizes walls and fences and skips hedges, gates and kerbs', () => {
     expect(wallKind({ barrier: 'wall' })).toBe('wall');
     expect(wallKind({ barrier: 'retaining_wall' })).toBe('retaining_wall');
     expect(wallKind({ barrier: 'city_wall' })).toBe('city_wall');
     expect(wallKind({ barrier: 'fence' })).toBe('fence');
-    for (const b of ['hedge', 'gate']) expect(wallKind({ barrier: b })).toBeUndefined();
+    for (const b of ['hedge', 'gate', 'kerb']) expect(wallKind({ barrier: b })).toBeUndefined();
   });
 });
 
@@ -92,23 +98,104 @@ describe('buildWalls', () => {
     expect(buildWalls(TILE, [{ tags: { barrier: 'hedge' }, points: [at(0, 0), at(20, 0)] }], flat).ramps.length).toBe(0);
   });
 
-  it('a fence: a thin panel FENCE height high, its tagged height within FENCE_MAX_M, coloured by its type; a stone one a dry-stone wall', () => {
+  it('uses a fence type as a material fallback and accepts tagged heights above four metres', () => {
     const fence = (tags: Record<string, string>) => buildWalls(TILE, [{ tags: { barrier: 'fence', ...tags }, points: [at(0, 0), at(20, 0)] }], flat);
     const plain = fence({});
     expect(Math.max(...col(plain.vertices, 1))).toBeCloseTo(20 + WALL.HEIGHT_M.fence, 4);
     expect(Math.max(...col(plain.vertices, 2).map(Math.abs))).toBeCloseTo(WALL.THICK_M.fence / 2, 3);
-    expect(plain.ramps[0]).toBe(snowy(colourOf(WALL.FENCE)));
-    expect(Math.max(...col(fence({ height: '9.9' }).vertices, 1))).toBeCloseTo(20 + WALL.FENCE_MAX_M, 4);
-    expect(fence({ fence_type: 'wood' }).ramps[0]).toBe(snowy(colourOf(WALL.COLOURS.wood)));
-    expect(fence({ fence_type: 'chain_link' }).ramps[0]).toBe(snowy(colourOf(WALL.COLOURS.chain_link)));
-    // a 1 px line along its top: one pair a piece, at its top's height, in its colour
+    expect(plain.ramps[0]).toBe(colourOf(WALL.FENCE));
+    expect(Math.max(...col(fence({ height: '9,9 m' }).vertices, 1))).toBeCloseTo(29.9, 4);
+    expect(fence({ fence_type: 'wood' }).ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
+    expect(fence({ fence_type: 'chain_link' }).ramps[12]).toBe(colourOf(WALL.COLOURS.chain_link!));
+    // The distant line coincides with the upper rail.
     expect(plain.lines.length).toBe(8);
-    expect(plain.lines[1]).toBeCloseTo(20 + WALL.HEIGHT_M.fence, 4);
-    expect(plain.lines[5]).toBeCloseTo(20 + WALL.HEIGHT_M.fence, 4);
+    expect(plain.lines[1]).toBeCloseTo(20 + WALL.HEIGHT_M.fence * FENCE_GRID.RAIL_HEIGHTS[2], 4);
+    expect(plain.lines[5]).toBeCloseTo(plain.lines[1], 4);
     expect(plain.lines[3]).toBe(pointValue(colourOf(WALL.FENCE.map((v) => Math.round(v * WALL.LINE_SHADE)) as [number, number, number])));
     const stone = fence({ fence_type: 'stone' });
     expect(Math.max(...col(stone.vertices, 1))).toBeCloseTo(20 + WALL.DRY.HEIGHT_M, 4);
-    expect(stone.ramps[0]).toBe(snowy(colourOf(WALL.COLOURS.dry_stone)));
+    expect(stone.ramps[12]).toBe(colourOf(WALL.COLOURS.dry_stone!));
+  });
+
+  it('uses a paint colour on the chosen material and carries it to the line along the cap', () => {
+    const fence = (tags: Record<string, string>) => buildWalls(TILE, [{ tags: { barrier: 'fence', fence_type: 'wood', ...tags }, points: [at(0, 0), at(20, 0)] }], flat);
+    const attrs = (mesh: ReturnType<typeof fence>) => mesh.attrs.slice(12 * WINDOW_ATTR_FLOATS, 13 * WINDOW_ATTR_FLOATS);
+    const steel = fence({ material: 'steel' });
+    expect(steel.ramps[12]).toBe(taggedMaterialRamp({}, [], 'steel', 0.5));
+    expect(attrs(steel)[4]).toBe(-BARRIER_TEXTURE.METAL);
+    const painted = fence({ material: 'steel', colour: 'invalid', color: '#46644f' });
+    expect(rgbOf(painted.ramps[12])).toEqual([70, 100, 79]);
+    expect(attrs(painted)).toEqual(attrs(steel));
+    expect(painted.lines[3]).toBe(pointValue(colourOf([32, 45, 36])));
+    expect(painted.ramps[0]).toBe(colourOf([70, 100, 79]));
+    const paintedWood = fence({ material: ' timber ', colour: '#46644f' });
+    expect(rgbOf(paintedWood.ramps[12])).toEqual([70, 100, 79]);
+    expect(paintedWood.ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
+    expect(paintedWood.attrs.length).toBe(paintedWood.ramps.length * WINDOW_ATTR_FLOATS);
+    const wall = buildWalls(TILE, [{ tags: { barrier: 'wall', wall: 'dry_stone', material: 'brick', colour: '#46644f' }, points: [at(0, 0), at(20, 0)] }], flat);
+    expect(attrs(wall)[4]).toBe(-BARRIER_TEXTURE.BRICK);
+    expect(wall.lines[1]).toBeCloseTo(20 + WALL.HEIGHT_M.wall, 4);
+  });
+
+  it('uses explicit heights for retaining walls and city walls', () => {
+    const points = [at(0, 0), at(20, 0)];
+    const step = (_lon: number, lat: number) => lat > c.lat ? 24 : 20;
+    const retaining = buildWalls(TILE, [{ tags: { barrier: 'retaining_wall', height: '3 m' }, points }], step);
+    expect(retaining.lines[1]).toBeCloseTo(23, 4);
+    const city = buildWalls(TILE, [{ tags: { barrier: 'city_wall', height: '8 m' }, points }], flat);
+    expect(Math.max(...col(city.vertices, 1))).toBeCloseTo(28, 4);
+  });
+
+  it('uses the original fence endpoints for posts across subdivisions of the raised grade', () => {
+    const fence: OsmLine = { tags: { barrier: 'fence', layer: '1', height: '2' }, points: [at(0, 0), at(18, 0), at(18, 11)] };
+    const mesh = buildWalls(TILE, [fence], flat, undefined, () => 30);
+    const lengths = new Set<number>();
+    let caps = 0;
+    for (let i = 0; i < mesh.ramps.length; i++) {
+      const [u, v, length, height] = mesh.attrs.subarray(i * WINDOW_ATTR_FLOATS);
+      lengths.add(length);
+      expect(height).toBe(-2);
+      expect(u).toBeGreaterThanOrEqual(0);
+      expect(u).toBeLessThanOrEqual(length);
+      expect(v).toBeCloseTo(mesh.vertices[i * 6 + 1] - 30, 4);
+      const yNormal = mesh.vertices[i * 6 + 4];
+      if (Math.abs(yNormal) < 0.01 && (u === 0 || u === length)) caps++;
+    }
+    expect([...lengths].map(Math.round)).toEqual([18, 11]);
+    expect(caps).toBeGreaterThan(24);
+    const pieces = mesh.lines.length / 8;
+    expect(pieces).toBeGreaterThan(2);
+    expect(mesh.ramps.length).toBe(24 * pieces + 24);
+  });
+
+  it('places barriers on the deck of their own layer and follows the grade between mapped vertices', () => {
+    const deck = (layer: string) => road({ highway: 'primary', bridge: 'yes', layer, width: '12' }, [[29, 31], [32, 31], [35, 31]]);
+    const points: [number, number][] = [[30, 31 + 7 * M], [34, 31 + 7 * M]];
+    const fence = (layer: string) => road({ barrier: 'fence', layer }, points);
+    const wall = road({ barrier: 'retaining_wall', layer: '2' }, points);
+    const distant = road({ barrier: 'fence', layer: '2' }, [[30, 32], [34, 32]]);
+    const kerb = road({ barrier: 'kerb', layer: '2' }, points);
+    const terrain = () => 100;
+    const lower = deck('1'), upper = deck('2');
+    const { opts } = osmMeshOf(data([lower, upper, fence('1'), fence('2'), wall, distant, kerb]), terrain);
+    const roads = opts.roads!;
+    const bases = new Map([[lower, 107], [upper, 116]]);
+    roads.net.samples.forEach((s, i) => {
+      const w = roads.net.ways[s.way], base = bases.get(w.line)!;
+      const length = roads.net.samples[w.first + w.count - 1].d;
+      roads.z[i] = base + 4 * (1 - Math.abs(2 * s.d / length - 1));
+    });
+    const mesh = buildOsmMesh({ ...opts, sampleHeight: terrain });
+    const barrier = (line: OsmLine) => buildWalls(BRIDGE_TILE, [line], terrain, roads, mesh.deckHeight);
+    const lowerFence = barrier(fence('1')), upperFence = barrier(fence('2'));
+    expect(lowerFence.lines[1]).toBeGreaterThan(109);
+    expect(upperFence.lines[1] - lowerFence.lines[1]).toBeCloseTo(9 + ROAD_LAYER_STEP_M, 4);
+    expect(Math.max(...col(upperFence.vertices, 1))).toBeGreaterThan(upperFence.lines[1] + 2);
+    expect(barrier(wall).lines[1]).toBeCloseTo(upperFence.lines[1] + 0.15, 4);
+    expect(barrier(fence('0')).lines[1]).toBeCloseTo(101.35, 4);
+    expect(barrier(distant).lines[1]).toBeCloseTo(101.35, 4);
+    expect(barrier(kerb).vertices).toHaveLength(0);
+    expect(barrier(kerb).lines).toHaveLength(0);
   });
 });
 
@@ -125,5 +212,15 @@ describe('fetching the walls', () => {
     const d = parseOverpass({ elements: [...nodes, { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { barrier: 'wall' } }] });
     expect(d.lines.map((l) => l.tags.barrier)).toEqual(['wall']);
     expect(d.areas).toHaveLength(0);
+  });
+
+  it('retains the finish and height of a barrier read from PMTiles', () => {
+    const tags = { barrier: 'fence', material: 'wood', colour: '#46644f', height: '7.5' };
+    const tileData = mvt(layer('lines', [{ type: 2, props: tags, parts: [[[2000, 2000], [2100, 2000]]] }]));
+    const osm = parseOverpass(pmtilesToOverpass(tileData, TILE, { aerodromes: [], runways: [] }));
+    expect(osm.lines[0].tags).toEqual(tags);
+    const mesh = buildWalls(TILE, osm.lines, flat);
+    expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(27.5, 4);
+    expect(mesh.ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
   });
 });

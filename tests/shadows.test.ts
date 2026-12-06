@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { lightUniforms, paletteAt, skylightHue } from '../src/engine/palette';
-import { SHADOW_TREE_VS, SHADOW_VS, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 import { shadowOnSquare } from '../src/engine/renderer';
 
 const luma = (c: ArrayLike<number>) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
@@ -44,6 +44,12 @@ describe('sun shadows', () => {
   it('casters drop with the curvature as the world pass does, so a face never shadows itself', () => {
     for (const vs of [SHADOW_VS, SHADOW_TREE_VS]) expect(vs).toContain('wp.y -= dot(r, r) / (2.0 * 6371000.0);');
     expect(WORLD_VS).toContain('wp.y -= (d * d) / (2.0 * 6371000.0);');
+  });
+
+  it('uses the same three fence rails in the colour pass and in the shadow map', () => {
+    for (const fs of [WORLD_FS, SHADOW_WORLD_FS]) expect(fs).toContain('height * vec3(0.1, 0.2, 0.9)');
+    expect(WORLD_FS).toContain('!fenceBars(vWinUV, vWinEdge.xy)) discard;');
+    expect(SHADOW_WORLD_FS).toContain('!fenceBars(vFenceUV, vFenceEdge)) discard;');
   });
 });
 

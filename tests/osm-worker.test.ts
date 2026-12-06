@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { bordersOf, GRID, lattice, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
+import { BARRIER_TEXTURE, BUILDING_TEXTURE, rgbOf } from '../src/engine/palette';
+import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
+import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
 import type { SurfaceTin } from '../src/world/surface-tin';
 
 const relief = (x: number, y: number) => 500 + 0.2 * x + 0.05 * y;
@@ -68,6 +70,36 @@ beforeEach(() => {
 });
 
 describe('the OSM worker with the covers', () => {
+  it('preserves building and roof texture IDs through welding and the mesh cache', async () => {
+    const tags = { building: 'house', 'building:material': 'cement_block', 'roof:material': 'tar_paper', 'roof:colour': '#547a8b' };
+    const { points } = road(tags, [[29, 20], [34, 20], [34, 24], [29, 24]]);
+    const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
+    const wall = { type: 'way', id: 5, nodes: [1, 2], tags: { barrier: 'wall' } };
+    const house = { type: 'way', id: 6, nodes: [1, 2, 3, 4, 1], tags };
+    osmJson = JSON.stringify({ elements: [...nodes, wall, house] });
+    const { res } = await osmReply();
+    const ramps = new Uint32Array(res.bRamps), textures = new Float32Array(res.bTextures);
+    expect(textures.length).toBe(ramps.length);
+    expect(new Set(textures)).toEqual(new Set([0, BUILDING_TEXTURE.CEMENT_BLOCK, BUILDING_TEXTURE.ROOF_FELT]));
+    expect(rgbOf(ramps[textures.indexOf(BUILDING_TEXTURE.ROOF_FELT)])).toEqual([84, 122, 139]);
+    expect(new Float32Array((await osmReply()).res.bTextures)).toEqual(textures);
+  });
+
+  it('keeps barrier surface attributes with the coloured vertices through welding and caching', async () => {
+    const tags = { barrier: 'wall', material: 'brick', colour: '#46644f', height: '3' };
+    const { points } = road(tags, [[30, 20], [34, 20]]);
+    const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
+    osmJson = JSON.stringify({ elements: [...nodes, { type: 'way', id: 3, nodes: [1, 2], tags }] });
+    const { res } = await osmReply();
+    const ramps = new Uint32Array(res.bRamps), attrs = new Float32Array(res.bWindows);
+    expect(attrs.length).toBe(ramps.length * WINDOW_ATTR_FLOATS);
+    const brick = ramps.findIndex((_, i) => attrs[i * WINDOW_ATTR_FLOATS + 4] === -BARRIER_TEXTURE.BRICK);
+    expect(brick).toBeGreaterThanOrEqual(0);
+    expect(rgbOf(ramps[brick])).toEqual([70, 100, 79]);
+    const cached = (await osmReply()).res;
+    expect(new Float32Array(cached.bWindows)).toEqual(attrs);
+  });
+
   it('a full cache fails no tile: both workers send their meshes', async () => {
     cacheFull = true;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

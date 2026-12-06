@@ -58,7 +58,11 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 138: keep street lamps and catenary supports clear of overhead slabs.
 // 139: infer railway signals at the outer approaches of a turnout throat.
 // 140: add illumination along railways tagged lit=yes.
-export const OSM_MESH_SCHEMA = 140;
+// 141: place raised barriers on the deck of their mapped layer.
+// 142: keep the tagged heights, colours and surface materials of barriers.
+// 143: give fences cutouts in their original OSM segment coordinates.
+// 144: keep the surface textures of building walls and roofs alongside the facade attributes.
+export const OSM_MESH_SCHEMA = 144;
 
 export interface OsmRequest {
   type: 'osm';
@@ -101,6 +105,7 @@ export interface OsmMeshResponse {
   rMidIndex: ArrayBuffer;
   wIndex: ArrayBuffer;
   bWindows: ArrayBuffer;
+  bTextures: ArrayBuffer;
   /** the first bCore building vertices: the buildings without their small parts (the far LOD) */
   bCore: number;
   /** see-through faces: greenhouse glass (building-mesher BuildingMeshData.glass), drawn blended */
@@ -227,7 +232,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     ctx.postMessage(res, [
-      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
+      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
     ]);
@@ -255,6 +260,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
         bVertices: cached.bVertices ?? empty(), bRamps: cached.bRamps ?? empty(), bWindows: cached.bWindows ?? empty(),
+        bTextures: cached.bTextures ?? empty(),
         bCore: cached.bCore ?? (cached.bRamps?.byteLength ?? 0) / 4,
         gVertices: cached.gVertices ?? empty(), gRamps: cached.gRamps ?? empty(),
         bKinds: cached.bKinds ?? empty(),
@@ -337,7 +343,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // and the tombs (tomb-mesher.ts): Lycia's rock-cut fronts, sarcophagi and pillar tombs
     const tombs = buildTombs(tile, data.points, drape);
     // and the walls (wall-mesher.ts) from the whole lines: garden and field walls, retaining walls, town walls
-    const walls = buildWalls(tile, data.lines, drape, roads);
+    const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight);
     // and the stadiums' stands (stadium-mesher.ts), along their long sides, on their level pads
     const stadiums = buildStadiums(tile, data.areas, drape);
     // and the dams and weirs (dam-mesher.ts) from the whole lines
@@ -386,12 +392,6 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       vertices: concatF32(masts.vertices, railway.vertices),
       ramps: concatU32(masts.ramps, railway.ramps),
     } : masts;
-    const bmesh = {
-      vertices: concatF32(insertAt(houses.vertices, solid.vertices, core * 6), small.vertices),
-      ramps: concatU32(insertAt(houses.ramps, solid.ramps, core), small.ramps),
-      // The added structures have no windows.
-      windows: concatF32(insertAt(houses.windows, new Float32Array(decks * WINDOW_ATTR_FLOATS), core * WINDOW_ATTR_FLOATS), new Float32Array(small.ramps.length * WINDOW_ATTR_FLOATS)),
-    };
     // the same order: the houses' core, the solids, the houses' small parts, the masts
     const kinds = new KindRuns();
     for (let i = 0; i < houses.kinds.length; i += 2) {
@@ -400,10 +400,20 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       kinds.mark(first, houses.kinds[i + 1]);
     }
     let at = core;
+    const solidAttrs = new Float32Array(decks * WINDOW_ATTR_FLOATS);
     for (const [p, kind] of parts) {
+      if (kind === STRUCTURE.WALL) solidAttrs.set(walls.attrs, (at - core) * WINDOW_ATTR_FLOATS);
       kinds.mark(at, kind);
       at += p.ramps.length;
     }
+    const bmesh = {
+      vertices: concatF32(insertAt(houses.vertices, solid.vertices, core * 6), small.vertices),
+      ramps: concatU32(insertAt(houses.ramps, solid.ramps, core), small.ramps),
+      windows: concatF32(insertAt(houses.windows, solidAttrs, core * WINDOW_ATTR_FLOATS), new Float32Array(small.ramps.length * WINDOW_ATTR_FLOATS)),
+      textures: houses.textures.length
+        ? concatF32(insertAt(houses.textures, new Float32Array(decks), core), new Float32Array(small.ramps.length))
+        : houses.textures,
+    };
     for (let i = 0; i < houses.kinds.length; i += 2) {
       const first = houses.kinds[i], end = i + 2 < houses.kinds.length ? houses.kinds[i + 2] : houses.vertexCount;
       // a run that starts in the core and goes on into the small parts is cut at the core's end
@@ -432,7 +442,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const ground = welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1]);
     const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
-    const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS]);
+    const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
     const midIndex = detail === 'full' ? surfaceLod(tile, ground.streams[0], ground.index, ground.streams[1], ground.streams[2]) : empty();
     const rMidIndex = detail === 'full'
@@ -442,6 +452,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       midIndex, rMidIndex,
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],
       bVertices: solids.streams[0], bRamps: solids.streams[1], bWindows: solids.streams[2], bIndex: solids.index,
+      bTextures: solids.streams[3],
       bKinds: new Uint32Array(kinds.pairs).buffer,
       // the masts come after the houses: small parts too
       bCore: core + decks,

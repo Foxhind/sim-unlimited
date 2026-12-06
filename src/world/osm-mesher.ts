@@ -18,6 +18,7 @@ import type { SurfaceTin } from './surface-tin';
 import { isSeaFace } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
+import type { DeckHeightSampler } from './wall-mesher';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
 import { buildRailInfrastructure, type RailInfrastructure } from './rail-infrastructure';
 import { DeckClearance } from './deck-clearance';
@@ -91,6 +92,8 @@ const DECK_SAMPLE_M = 2;
 const SHAPE_RANK_SPAN = 1e7;
 /** a road lifted less than this has nothing built under it */
 const DECK_MIN_LIFT_M = 0.3;
+/** Allow for parapets and small offsets between a mapped fence and the drawn deck edge. */
+const BARRIER_DECK_MARGIN_M = 2;
 /** the paths whose lifted stretches are built, not heaped: a footbridge's ramp or steps a deck on walls like it (bridge-mesher solid) */
 const PATH_STRUCTURE = new Set(['footway', 'path', 'cycleway', 'bridleway', 'steps', 'pedestrian']);
 /**
@@ -174,6 +177,8 @@ export interface OsmMeshData extends TerrainMeshData {
    * embankments of their approaches; solid like the buildings, and drawn with them
    */
   bridges: TerrainMeshData;
+  /** The top of a nearby raised way on the requested layer, in tile ENU. */
+  deckHeight?: DeckHeightSampler;
   /** Catenary and railway signals on the same height profile as their tracks. */
   railInfrastructure?: RailInfrastructure;
   /** far stand-in for the roads: GL line vertex pairs (x, y, z, palette index) on the terrain */
@@ -1997,7 +2002,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * What carries the lifted ways (bridge-mesher.ts). With the cover, the slab and the ribbon
    * use the same limits where the road goes back onto the ground.
    */
-  const buildBridges = (): { vertices: Float32Array; ramps: Uint32Array } => {
+  const buildBridges = (): { vertices: Float32Array; ramps: Uint32Array; deckHeight?: DeckHeightSampler } => {
     if (!levels || !tin || !raisedWays.length) return { vertices: new Float32Array(0), ramps: new Uint32Array(0) };
     const g = tin.grid;
     const groundAt = (x: number, z: number): number => {
@@ -2099,6 +2104,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const d0 = hs.d[k - 1], d1 = hs.d[k], t = d1 > d0 ? Math.max(0, Math.min(1, (d - d0) / (d1 - d0))) : 0;
       return hs.h[k - 1] + (hs.h[k] - hs.h[k - 1]) * t;
     };
+    interface DeckSpan {
+      a: P2; dx: number; dz: number; lengthSq: number;
+      halfA: number; halfB: number; yA: number; yB: number; level: boolean;
+    }
+    const barrierDecks = new Map<number, DeckSpan[]>();
+    for (const { tags } of opts.data.lines) {
+      if (!tags.barrier) continue;
+      const layer = roadLayer(tags);
+      if (layer > 0 && !barrierDecks.has(layer)) barrierDecks.set(layer, []);
+    }
     interface Raw { e: [number, number]; d: number; lift: number; edges?: Edges }
     const runs: DeckRun[] = [];
     for (const w of raisedWays) {
@@ -2106,6 +2121,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const bridge = isBridge(w.line.tags) || path;
       const group = opts.roads?.deckGroups?.get(w.line);
       const lifts = liftsOf.get(w)!;
+      const layer = roadLayer(w.line.tags), level = levelDeck(w.line), bias = w.bias * biasScale;
+      const supports = barrierDecks.get(layer);
       const blocked = (x: number, z: number): boolean => others.some((o) => {
         if (o.tags === w.line.tags) return false;
         const dx = o.b[0] - o.a[0], dz = o.b[1] - o.a[1], l2 = dx * dx + dz * dz;
@@ -2124,7 +2141,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             const nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l;
             const [x, z] = p.e, ground = groundAt(x, z), half = halfOf(w, p.d);
             return {
-              d: p.d, x, z, y: ground + w.bias * biasScale + p.lift, ground,
+              d: p.d, x, z, y: ground + bias + p.lift, ground,
               groundL: groundAt(x + nx * half, z + nz * half), groundR: groundAt(x - nx * half, z - nz * half),
               nx, nz, half,
               ...(p.edges ? { l: p.edges.l, r: p.edges.r, li: p.edges.li, ri: p.edges.ri } : {}),
@@ -2132,7 +2149,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           });
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);
           runs.push({
-            stations, bridge, blocked, owner: w.line.tags, level: levelDeck(w.line), groundAt, layer: roadLayer(w.line.tags), group,
+            stations, bridge, blocked, owner: w.line.tags, level, groundAt, layer, group,
             cut: [overhangFrom > 0, overhangTo > 0], overhang: [overhangFrom, overhangTo],
             earth: groundColourAt(ll.lon, ll.lat),
             // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.
@@ -2145,6 +2162,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const a = w.pts[i], b = w.pts[i + 1];
         // from the vertex before the lift passes DECK_MIN_LIFT_M: no lifted stretch without a body
         if (!built(w, i, i + 1)) { flush(); continue; }
+        if (supports) {
+          // Keep the buffered ends too: a barrier segment owned here can cross a tile edge.
+          const dx = b.e[0] - a.e[0], dz = b.e[1] - a.e[1], lengthSq = dx * dx + dz * dz;
+          if (lengthSq > 0) supports.push({
+            a: a.e, dx, dz, lengthSq, level,
+            halfA: halfOf(w, a.d), halfB: halfOf(w, b.d),
+            yA: lifts[i] + bias + (level ? groundAt(...a.e) : 0),
+            yB: lifts[i + 1] + bias + (level ? groundAt(...b.e) : 0),
+          });
+        }
         // this tile's part of the segment (Liang–Barsky on the lattice square)
         let t0 = 0, t1 = 1, inside = true;
         const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1];
@@ -2171,7 +2198,22 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       flush();
     }
-    return buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
+    const mesh = buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
+    const deckHeight: DeckHeightSampler = (x, z, layer, ground) => {
+      let best = Infinity, height: number | undefined;
+      for (const s of barrierDecks.get(layer) ?? []) {
+        const px = x - s.a[0], pz = z - s.a[1];
+        const t = Math.max(0, Math.min(1, (px * s.dx + pz * s.dz) / s.lengthSq));
+        const distSq = (px - t * s.dx) ** 2 + (pz - t * s.dz) ** 2;
+        const reach = s.halfA + (s.halfB - s.halfA) * t + BARRIER_DECK_MARGIN_M;
+        if (distSq <= reach * reach && distSq < best) {
+          best = distSq;
+          height = s.yA + (s.yB - s.yA) * t + (s.level ? 0 : ground);
+        }
+      }
+      return height;
+    };
+    return barrierDecks.size ? { ...mesh, deckHeight } : mesh;
   };
 
   const railGroundHidden: LeftOut = (si, _lifts, f) => {
@@ -2275,7 +2317,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   flushLoose();
   for (const p of data.points) buildPoint(p);
   buildPortals();
-  const bridges = buildBridges();
+  const { deckHeight, ...bridges } = buildBridges();
   if (tin) for (const line of data.lines) buildLine(line);
   const railInfrastructure = opts.detail === 'full'
     ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, (line, [lon, lat], d) => {
@@ -2313,6 +2355,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     roadAttrs: new Float32Array(roads.attrs!),
     water: { vertices: new Float32Array(water.verts), ramps: new Uint32Array(water.ramps), vertexCount: water.ramps.length },
     bridges: { ...bridges, vertexCount: bridges.ramps.length },
+    deckHeight,
     railInfrastructure,
     roadLines: new Float32Array(roadLines),
     pitchLines: new Float32Array(pitchLines),

@@ -9,7 +9,8 @@ import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
-import { CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { BUILDING_TEXTURE, FENCE_GRID } from './palette';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -1399,15 +1400,40 @@ vec3 sunShaded() {
 }
 `;
 /** a caster in the shadow map: the world's faces (terrain with its stitched edges, objects, clouds) */
+/** Coordinates in metres along the original fence segment and above its base. */
+const FENCE_GRID_GLSL = `
+bool fencePanel(vec2 edge) {
+  return edge.x > 0.0 && edge.y < 0.0;
+}
+
+bool fenceBars(vec2 uv, vec2 edge) {
+  float span = edge.x, height = -edge.y;
+  if (min(uv.x, span - uv.x) <= ${FENCE_GRID.POST_HALF_M}) return true;
+  if (uv.y < 0.0) return false;
+  float divisions = max(1.0, floor(span / ${FENCE_GRID.PICKET_STEP_M} + 0.5));
+  float pitch = span / divisions;
+  float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
+  vec3 rails = abs(uv.y - height * vec3(${FENCE_GRID.RAIL_HEIGHTS.join(', ')}));
+  float rail = min(rails.x, min(rails.y, rails.z));
+  return picket <= ${FENCE_GRID.PICKET_HALF_M} || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
+}
+`;
+
 export const SHADOW_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
+layout(location=3) in vec2 aWinUV;
+layout(location=4) in vec3 aWinEdge;
 layout(location=5) in vec2 aMorph;
 uniform int uCoarse;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
+out vec2 vFenceUV;
+flat out vec2 vFenceEdge;
 ${PLACE_VS}${SHADOW_CLIP_GLSL}
 void main() {
+  vFenceUV = aWinUV;
+  vFenceEdge = aWinEdge.xy;
   vec3 wp = toWorld(aPos);
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec2 r = wp.xz - uCamPos.xz;
@@ -1463,6 +1489,16 @@ precision mediump float;
 void main() {}
 `;
 
+export const SHADOW_WORLD_FS = `#version 300 es
+precision highp float;
+in vec2 vFenceUV;
+flat in vec2 vFenceEdge;
+${FENCE_GRID_GLSL}
+void main() {
+  if (fencePanel(vFenceEdge) && !fenceBars(vFenceUV, vFenceEdge)) discard;
+}
+`;
+
 /**
  * Wooden boards (palette.ts BOARDS) at height y over the wall's base (the facade's v), fwy its change
  * per pixel: each board a tone of its own, the seam at its bottom darker; fading out where a board
@@ -1479,6 +1515,73 @@ vec3 boardsAt(vec3 c, float y, float fwy, float fog) {
   // the seam: the board's bottom share, a pixel at least
   float seam = fract(k) < max(${BOARDS.SEAM.toFixed(3)}, 1.0 / px) ? ${BOARDS.SEAM_SHADE.toFixed(3)} : 1.0;
   return mix(c, min(c * tone * seam, vec3(1.0)), show);
+}
+`;
+
+/** Material relief changes the brightness of the face colour, including painted surfaces. */
+const SURFACE_TEXTURE_GLSL = `
+float textureVisibility(vec2 fw) {
+  return 1.0 - smoothstep(0.16, 0.40, max(fw.x, fw.y));
+}
+
+float textureGrain(vec2 uv, vec2 fw, float scale) {
+  float show = textureVisibility(fw / scale);
+  if (show <= 0.0) return 0.0;
+  vec2 cell = floor(uv / scale);
+  vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(uv / scale));
+  float a = mix(glitterHash(cell), glitterHash(cell + vec2(1.0, 0.0)), f.x);
+  float b = mix(glitterHash(cell + vec2(0.0, 1.0)), glitterHash(cell + vec2(1.0, 1.0)), f.x);
+  return (mix(a, b, f.y) - 0.5) * show;
+}
+
+vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
+  float clear = 1.0 - fog;
+  if (textureKind == ${BUILDING_TEXTURE.PLASTER}) {
+    float grain = 0.14 * textureGrain(uv, fw, 0.08) + 0.08 * textureGrain(uv, fw, 0.34);
+    return c * (1.0 + clear * grain);
+  }
+  if (textureKind == ${BUILDING_TEXTURE.ROOF_TILE}) {
+    vec2 p = uv / vec2(0.27, 0.34);
+    vec2 w = fw / vec2(0.27, 0.34);
+    float ribs = 0.13 * cos(6.283185 * p.x) * textureVisibility(vec2(w.x, 0.0));
+    float lap = (1.0 - smoothstep(0.02, 0.13 + w.y, fract(p.y))) * textureVisibility(vec2(0.0, w.y));
+    float tileTone = (glitterHash(floor(p)) - 0.5) * 0.18 * textureVisibility(w);
+    return c * (1.0 + clear * (ribs - 0.23 * lap + tileTone));
+  }
+  if (textureKind == ${BUILDING_TEXTURE.ROOF_METAL}) {
+    float p = uv.x / 0.61;
+    float w = fw.x / 0.61;
+    float edge = fract(p);
+    float shadow = 1.0 - smoothstep(0.018, 0.06 + w, edge);
+    float lip = 1.0 - smoothstep(0.015, 0.06 + w, 1.0 - edge);
+    float sheetTone = 0.07 * (glitterHash(vec2(floor(p), 0.0)) - 0.5);
+    return c * (1.0 + clear * textureVisibility(vec2(w, 0.0)) * (sheetTone + 0.22 * lip - 0.28 * shadow));
+  }
+  if (textureKind == ${BUILDING_TEXTURE.ROOF_FELT}) {
+    float roll = uv.x / 0.95;
+    float lap = 1.0 - smoothstep(0.025, 0.10 + fw.x / 0.95, fract(roll));
+    float seams = ((glitterHash(vec2(floor(roll), 0.0)) - 0.5) * 0.12 - 0.18 * lap) * textureVisibility(vec2(fw.x / 0.95, 0.0));
+    float grain = 0.26 * textureGrain(uv, fw, 0.085) + 0.08 * textureGrain(uv, fw, 0.32);
+    return c * (1.0 + clear * (seams + grain));
+  }
+  bool block = textureKind == ${BUILDING_TEXTURE.CEMENT_BLOCK};
+  bool masonry = block || textureKind == ${BARRIER_TEXTURE.BRICK} || textureKind == ${BARRIER_TEXTURE.STONE};
+  vec2 size = vec2(1.2, 0.75);
+  if (block) size = vec2(0.40, 0.20);
+  if (textureKind == ${BARRIER_TEXTURE.BRICK}) size = vec2(0.24, 0.08);
+  if (textureKind == ${BARRIER_TEXTURE.STONE}) size = vec2(0.62, 0.28);
+  if (textureKind == ${BARRIER_TEXTURE.METAL}) size = vec2(0.9, 2.0);
+  vec2 p = uv / size, w = max(fw / size, vec2(0.001));
+  float show = textureVisibility(w) * clear;
+  if (show <= 0.0) return c;
+  if (masonry) p.x += 0.5 * mod(floor(p.y), 2.0);
+  vec2 edge = min(fract(p), 1.0 - fract(p));
+  vec2 seam = 1.0 - smoothstep(vec2(0.008), vec2(0.02) + w, edge);
+  float joint = textureKind == ${BARRIER_TEXTURE.METAL} ? seam.x : max(seam.x, seam.y);
+  float grain = fract(sin(dot(floor(p), vec2(127.1, 311.7))) * 43758.5453) - 0.5;
+  float shade = 1.0 + grain * (masonry ? 0.18 : 0.08) - joint * (masonry ? 0.24 : 0.10);
+  if (block) shade += 0.12 * textureGrain(uv, fw, 0.06);
+  return mix(c, c * shade, show);
 }
 `;
 
@@ -1515,6 +1618,8 @@ layout(location=4) in vec3 aWinEdge;
 layout(location=5) in vec2 aMorph;
 // OSM ribbons on the ground's own faces only (zero elsewhere): their depth level (DEPTH_PULL)
 layout(location=6) in float aDepthLevel;
+// The material texture of a building surface (zero on untextured faces).
+layout(location=7) in float aSurfaceTexture;
 uniform int uCoarse;
 uniform mat4 uView;
 uniform mat4 uProj;
@@ -1534,6 +1639,8 @@ out vec3 vHaze;
 out vec3 vRay;
 out vec2 vWinUV;
 flat out vec3 vWinEdge;
+out vec2 vSurfaceUV;
+flat out highp int vSurfaceTexture;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
 flat out float vWood;
 flat out float vSelfLit;
@@ -1573,6 +1680,15 @@ void main() {
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
+  bool snowCover = (aRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
+  vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
+  vSurfaceUV = aWinUV;
+  if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE}) {
+    // Project onto the roof plane: u along the eave and v down the slope, in tile coordinates.
+    vec3 eave = vec3(aNormal.z, 0.0, -aNormal.x);
+    eave = dot(eave, eave) > 1e-8 ? normalize(eave) : vec3(1.0, 0.0, 0.0);
+    vSurfaceUV = vec2(dot(aPos, eave), dot(aPos, cross(eave, aNormal)));
+  }
   uint id = aRamp & ${PAYLOAD_MASK}u;
   bool water = (aRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool open = water && !frozenWater(aRamp, tempC);
@@ -1655,6 +1771,10 @@ in vec3 vHaze;
 in vec3 vRay;
 in vec2 vWinUV;
 flat in vec3 vWinEdge;
+#ifndef NO_WINDOWS
+in vec2 vSurfaceUV;
+flat in highp int vSurfaceTexture;
+#endif
 flat in float vWood;
 flat in float vSelfLit;
 flat in vec3 vRef;
@@ -1713,7 +1833,7 @@ uniform sampler2D uStreetMap;
 uniform vec3 uStreet;
 uniform vec4 uStreetGain;
 out vec4 oColor;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${CLOUD_SUN_GLSL}
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 void main() {
   writeLogDepth();
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
@@ -1744,6 +1864,9 @@ void main() {
   vec2 fw = fwidth(wxz);
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
   vec2 winFw = fwidth(vWinUV);
+#ifndef NO_WINDOWS
+  vec2 surfaceFw = fwidth(vSurfaceUV);
+#endif
   vec3 baryFw = fwidth(vBary);
   // the face's normal from the ray's derivatives (faces are flat), toward the eye; for the windows
   vec3 faceN = cross(dFdx(vRay), dFdy(vRay));
@@ -1751,6 +1874,9 @@ void main() {
   gWinD = -eye / max(length(eye), 1e-4);
   gWinN = dot(faceN, faceN) > 1e-12 ? normalize(faceN) : -gWinD;
   if (dot(gWinN, gWinD) > 0.0) gWinN = -gWinN;
+  // Gaps leave the colour and the depth buffer open to the scene behind the fence.
+  bool fence = fencePanel(vWinEdge.xy);
+  if (fence && !fenceBars(vWinUV, vWinEdge.xy)) discard;
 #ifndef NO_WATER
   if (vWater > 0.5) {
     float dist = length(vRay);
@@ -1789,6 +1915,11 @@ void main() {
 #ifndef NO_WINDOWS
   // wooden boards on walls and pitched roofs, under the windows
   if (vWood > 0.5 && abs(gWinN.y) < ${BOARDS.MAX_UP}) c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
+  if (vSurfaceTexture > 0) {
+    c = surfaceTextureAt(c, vSurfaceUV, surfaceFw, vSurfaceTexture, fogAt(vRay, uCamPos.y));
+  } else if ((fence || vWinEdge.xy == vec2(0.0)) && vWinEdge.z < 0.0 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {
+    c = surfaceTextureAt(c, vWinUV, winFw, int(-vWinEdge.z), fogAt(vRay, uCamPos.y));
+  }
   if (uWindows > 0 && vWinEdge.y > 0.0) {
     float fog = fogAt(vRay, uCamPos.y);
     // a lit window is a light source: alpha 0 keeps the silhouette rim pass off it

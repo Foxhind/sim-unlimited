@@ -1,28 +1,25 @@
-import { colourOf, pointValue, snowy, type RGB } from '../engine/palette';
-import { parseLength } from './building-mesher';
+import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, snowy, type RGB } from '../engine/palette';
+import { parseLength, taggedMaterialRamp, wallTextureOf } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmLine } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
+import { roadLayer } from './way-styles';
 
 /**
  * Walls (barrier=wall | retaining_wall | city_wall): a garden's or a field's wall following the
  * ground; a retaining wall from the lower ground (on the right of the line, as OSM maps it) up to
  * the higher; a town's wall high and thick, crenellated (Gemiler island's Byzantine one). Fences
- * (barrier=fence): a thin panel on the ground, coloured by its fence_type or material, its height
- * within FENCE_MAX_M (a stone one is a dry-stone wall). Each a solid band along the line, its
- * joints mitred; a piece drawn by the tile holding its middle. Along the top of every one a 1 px
- * GL line too (drawn with the power lines' conductors): a fence a few centimetres thick, a garden
- * wall of 30, are under a pixel from above, and the line keeps them in sight at any scale.
- * Hedges are left out.
+ * (barrier=fence): a cutout panel with opaque posts and bars. Each band follows the line with
+ * mitred joints, a piece drawn by the tile holding its middle. A 1 px line along a wall's top or
+ * a fence's upper rail keeps thin barriers visible from above and far away.
+ * Barriers on a raised layer follow the deck where one supports them. Hedges and kerbs are left out.
  */
 export const WALL = {
   /** height, thickness by kind (`height` and `width` tags over them) */
   HEIGHT_M: { wall: 1.8, retaining_wall: 1.5, city_wall: 6, fence: 1.5 } as Record<WallKind, number>,
   THICK_M: { wall: 0.3, retaining_wall: 0.5, city_wall: 2.5, fence: 0.06 } as Record<WallKind, number>,
-  /** a fence's tagged height kept within this (9.9 m on a Fethiye fence is a slip) */
-  FENCE_MAX_M: 4,
   /** a dry-stone wall: lower and thicker */
   DRY: { HEIGHT_M: 1.2, THICK_M: 0.6 },
   /** into the ground under it */
@@ -34,15 +31,15 @@ export const WALL = {
   MERLON: { EVERY_M: 2.6, LONG_M: 1.3, HIGH_M: 0.9, SHARE: 0.45 },
   MITER_LIMIT: 2,
   COLOURS: {
-    concrete: [180, 178, 172], stone: [188, 178, 156], dry_stone: [176, 164, 140], brick: [164, 92, 72], wood: [140, 108, 80],
-    metal: [122, 126, 130], steel: [122, 126, 130], chain_link: [138, 142, 144], bars: [96, 98, 102], railing: [96, 98, 102],
-    wire: [138, 142, 144], mesh: [138, 142, 144], split_rail: [146, 112, 82], pole: [146, 112, 82], picket: [168, 136, 100],
-  } as Record<string, RGB>,
+    dry_stone: [176, 164, 140], chain_link: [138, 142, 144], bars: [96, 98, 102], railing: [96, 98, 102],
+    wire: [138, 142, 144], mesh: [138, 142, 144],
+  } as Readonly<Partial<Record<string, RGB>>>,
   /** the line along a wall's top: its colour × this */
   LINE_SHADE: 0.45,
   /** a fence without a known fence_type or material: painted metal */
   FENCE: [118, 122, 126] as RGB,
   STONE: [184, 174, 152] as RGB,
+  CONCRETE: [180, 178, 172] as RGB,
 } as const;
 
 export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence';
@@ -52,31 +49,43 @@ export function wallKind(tags: Record<string, string>): WallKind | undefined {
   return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' ? b : undefined;
 }
 
-/** a fence of stone (fence_type=stone, material=stone) stands as a dry-stone wall */
-const stoneFence = (tags: Record<string, string>): boolean => tags.barrier === 'fence' && (tags.fence_type === 'stone' || tags.material === 'stone');
-
-function wallColour(tags: Record<string, string>, kind: WallKind): RGB {
-  const m = (kind === 'fence' ? tags.fence_type ?? tags.material ?? '' : tags.material ?? tags.wall ?? '').toLowerCase();
-  return WALL.COLOURS[m] ?? WALL.COLOURS[(tags.material ?? '').toLowerCase()] ?? (kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.COLOURS.concrete : WALL.STONE);
-}
+const COLOUR_KEYS = ['colour', 'color'];
+const MATERIAL_BY_TYPE: Readonly<Partial<Record<string, string>>> = {
+  stone: 'dry_stone', split_rail: 'wood', pole: 'wood', picket: 'wood',
+};
+const TEXTURE_BY_MATERIAL: Readonly<Partial<Record<string, number>>> = {
+  stone: BARRIER_TEXTURE.STONE, dry_stone: BARRIER_TEXTURE.STONE, sandstone: BARRIER_TEXTURE.STONE,
+  limestone: BARRIER_TEXTURE.STONE, granite: BARRIER_TEXTURE.STONE, marble: BARRIER_TEXTURE.STONE,
+  concrete: BARRIER_TEXTURE.CONCRETE, cement: BARRIER_TEXTURE.CONCRETE,
+  metal: BARRIER_TEXTURE.METAL, steel: BARRIER_TEXTURE.METAL, metal_sheet: BARRIER_TEXTURE.METAL,
+  tin: BARRIER_TEXTURE.METAL, aluminium: BARRIER_TEXTURE.METAL, zinc: BARRIER_TEXTURE.METAL, copper: BARRIER_TEXTURE.METAL,
+};
+const tagValue = (value: string | undefined): string => value?.split(';')[0].trim().toLowerCase() ?? '';
 
 export interface WallData {
   /** pos + normal (stride 6) with face colours, as the building mesh */
   vertices: Float32Array;
   ramps: Uint32Array;
-  /** along the top of each: GL line vertex pairs of x, y, z, colour value (palette pointValue) */
+  /** Surface coordinates and texture in the building mesh's attribute layout. */
+  attrs: Float32Array;
+  /** Along the cap or upper rail: GL line vertex pairs of x, y, z, colour value (palette pointValue). */
   lines: Float32Array;
 }
 
 type V3 = [number, number, number];
 type XZ = [number, number];
+export type DeckHeightSampler = (x: number, z: number, layer: number, ground: number) => number | undefined;
+
+/** Resample elevated barriers along the deck grade even if OSM draws a long straight segment. */
+const DECK_SAMPLE_M = 5;
 
 /** the walls among `lines` (the whole lines, not clipped), the pieces whose middle `tile` holds */
-export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface): WallData {
+export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface, deckHeight?: DeckHeightSampler): WallData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
   const verts: number[] = [];
+  const attrs: number[] = [];
   const tops: number[] = [];
   const ramps: number[] = [];
   const rampGrade = tunnelWallGrade(roads);
@@ -85,7 +94,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     return [e, -n];
   };
   /** a flat face of its own plane's normal, turned to the side of `hint` */
-  const face = (p: V3[], hint: V3, ramp: number) => {
+  const face = (p: V3[], uv: XZ[], hint: V3, ramp: number, surface: V3) => {
     const [a, bb, c] = p;
     let nx = (bb[1] - a[1]) * (c[2] - a[2]) - (bb[2] - a[2]) * (c[1] - a[1]);
     let ny = (bb[2] - a[2]) * (c[0] - a[0]) - (bb[0] - a[0]) * (c[2] - a[2]);
@@ -99,37 +108,74 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       const cx = (q[1][1] - q[0][1]) * (q[2][2] - q[0][2]) - (q[1][2] - q[0][2]) * (q[2][1] - q[0][1]);
       const cy = (q[1][2] - q[0][2]) * (q[2][0] - q[0][0]) - (q[1][0] - q[0][0]) * (q[2][2] - q[0][2]);
       const cz = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]);
-      for (const v of cx * nx + cy * ny + cz * nz < 0 ? [q[0], q[2], q[1]] : q) verts.push(v[0], v[1], v[2], nx, ny, nz);
+      for (const at of cx * nx + cy * ny + cz * nz < 0 ? [i, k, j] : [i, j, k]) {
+        verts.push(...p[at], nx, ny, nz);
+        attrs.push(...uv[at], ...surface);
+      }
       ramps.push(ramp, ramp, ramp);
     }
   };
   /** a closed box from its eight corners: bottom then top, each counter-clockwise from above */
-  const block = (c: V3[], ramp: number, top = ramp) => {
-    const [b0, b1, b2, b3, t0, t1, t2, t3] = c;
+  const block = (c: V3[], ramp: number, texture: number, from: number, to: number, baseA: number, baseB: number, fence?: { length: number; height: number }) => {
+    const uv = c.map((p, i): XZ => i % 4 === 0 || i % 4 === 3 ? [from, p[1] - baseA] : [to, p[1] - baseB]);
     const mid: V3 = [c.reduce((s, p) => s + p[0], 0) / 8, c.reduce((s, p) => s + p[1], 0) / 8, c.reduce((s, p) => s + p[2], 0) / 8];
     const out = (p: V3[]): V3 => {
       const m = [p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length, p.reduce((s, q) => s + q[2], 0) / p.length];
       return [m[0] - mid[0], m[1] - mid[1], m[2] - mid[2]];
     };
-    for (const f of [[t0, t1, t2, t3], [b0, b1, b2, b3], [b0, b1, t1, t0], [b1, b2, t2, t1], [b2, b3, t3, t2], [b3, b0, t0, t3]]) {
-      face(f, out(f), f[0] === t0 && f[1] === t1 && f[2] === t2 ? top : ramp);
+    for (const indices of [[4, 5, 6, 7], [0, 1, 2, 3], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) {
+      const f = indices.map((i) => c[i]), top = indices[0] === 4;
+      // A cut inserted to follow the deck grade has no exposed end face.
+      if (fence && (indices[0] === 3 && from > 0 || indices[0] === 1 && to < fence.length)) continue;
+      const surface: V3 = [fence?.length ?? 0, fence ? -fence.height : 0, texture && !top ? -texture : 0];
+      face(f, indices.map((i) => uv[i]), out(f), top && !fence ? snowy(ramp) : ramp, surface);
     }
   };
 
   for (const l of lines) {
     const kind = wallKind(l.tags);
     if (!kind || l.points.length < 2 || l.tags.location === 'underground' || (l.tags.tunnel && l.tags.tunnel !== 'no')) continue;
-    const dry = (l.tags.wall ?? l.tags.material) === 'dry_stone' || stoneFence(l.tags);
-    const tagged = parseLength(l.tags.height);
-    const H = (kind === 'fence' && tagged !== undefined ? Math.min(WALL.FENCE_MAX_M, tagged) : tagged) ?? (dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]);
+    const type = tagValue(kind === 'fence' ? l.tags.fence_type : l.tags.wall);
+    const inferred = kind === 'fence' && Object.hasOwn(MATERIAL_BY_TYPE, type) ? MATERIAL_BY_TYPE[type] : type;
+    const material = tagValue(l.tags.material) || inferred || '';
+    const dry = material === 'dry_stone' || (kind === 'fence' && material === 'stone');
+    const height = parseLength(l.tags.height);
+    const taggedHeight = height && Number.isFinite(height) ? height : undefined;
     const T = parseLength(l.tags.width) ?? (dry ? WALL.DRY.THICK_M : WALL.THICK_M[kind]);
-    const rgb = stoneFence(l.tags) ? WALL.COLOURS.dry_stone : wallColour(l.tags, kind);
-    const ramp = snowy(colourOf(rgb));
+    const fallback = Object.hasOwn(WALL.COLOURS, material) ? WALL.COLOURS[material]! :
+      kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
+    const ramp = taggedMaterialRamp(l.tags, COLOUR_KEYS, material, 0.5) ?? colourOf(fallback);
+    const texture = wallTextureOf(material) || (Object.hasOwn(TEXTURE_BY_MATERIAL, material) ? TEXTURE_BY_MATERIAL[material]! : 0);
+    const rgb = rgbOf(ramp);
     // the line darker than the wall: from above a fence reads as the dark stroke of its shadow
     const shade = (v: number) => Math.round(v * WALL.LINE_SHADE);
     const lineValue = pointValue(colourOf([shade(rgb[0]), shade(rgb[1]), shade(rgb[2])]));
-    const pts = l.points.map(toXZ);
+    const layer = roadLayer(l.tags);
+    const sampleDeck = layer > 0 ? deckHeight : undefined;
+    const points: LonLat[] = [l.points[0]];
+    const segments: { own: boolean; first: number; last: number }[] = [];
+    for (let i = 1; i < l.points.length; i++) {
+      const [alon, alat] = l.points[i - 1], [blon, blat] = l.points[i];
+      const own = owns([(alon + blon) / 2, (alat + blat) / 2]);
+      let steps = 1;
+      if (own && sampleDeck) {
+        const [ax, az] = toXZ(l.points[i - 1]), [bx, bz] = toXZ(l.points[i]);
+        steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / DECK_SAMPLE_M));
+      }
+      const segment = { own, first: points.length - 1, last: points.length - 1 + steps };
+      for (let j = 1; j < steps; j++) points.push([alon + (blon - alon) * j / steps, alat + (blat - alat) * j / steps]);
+      points.push(l.points[i]);
+      for (let j = 0; j < steps; j++) segments.push(segment);
+    }
+    if (!segments.some(({ own }) => own)) continue;
+    const pts = points.map(toXZ);
     const n = pts.length;
+    const along = [0];
+    for (let i = 1; i < n; i++) along.push(along[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const M = WALL.MERLON;
+    const merlonHeight = taggedHeight === undefined ? M.HIGH_M : Math.min(M.HIGH_M, taggedHeight / 3);
+    const crenellated = kind === 'city_wall' && along.some((d, i) => i > 0 && d - along[i - 1] > (M.EVERY_M + M.LONG_M) / 2);
+    const H = taggedHeight === undefined ? dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind] : taggedHeight - (crenellated ? merlonHeight : 0);
     const closed = n > 3 && pts[0][0] === pts[n - 1][0] && pts[0][1] === pts[n - 1][1];
     // per vertex: the unit left of the line (x east, z south: the left of (dx, dz) is (dz, −dx)) mitred at a joint
     const dir = (i: number): XZ => {
@@ -148,31 +194,37 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       const k = Math.min(WALL.MITER_LIMIT, 1 / Math.max(1e-3, mx * l1[0] + mz * l1[1]));
       return [mx * k, mz * k];
     });
-    const ground = l.points.map(([lon, lat]) => Math.max(0, sampleHeight(lon, lat)));
     /** a retaining wall: its bottom on the lower side's ground, its top over the higher side's */
-    const span = l.points.map(([lon, lat], i): [number, number] => {
-      if (kind !== 'retaining_wall') return [ground[i] - WALL.SINK_M, ground[i] + H];
+    const span = points.map(([lon, lat], i): [number, number] => {
+      const ground = Math.max(0, sampleHeight(lon, lat));
+      const deck = sampleDeck?.(pts[i][0], pts[i][1], layer, ground);
+      if (deck !== undefined) return [deck - WALL.SINK_M, deck + H];
+      if (kind !== 'retaining_wall') return [ground - WALL.SINK_M, ground + H];
       const P = WALL.RETAIN_PROBE_M, kx = 1 / (111320 * Math.cos((lat * Math.PI) / 180)), ky = 1 / 111320;
       // world (x east, z south) to lon/lat offsets: z south is −lat
       const side = (s: number) => Math.max(0, sampleHeight(lon + left[i][0] * P * s * kx, lat - left[i][1] * P * s * ky));
       const high = side(1), low = side(-1);
       const cut = rampGrade?.(lon, lat, -left[i][1], -left[i][0]);
-      if (cut) return [Math.min(low, ground[i], cut.floor) - WALL.SINK_M, Math.max(cut.rim, high) + WALL.RETAIN_OVER_M];
-      return [Math.min(low, ground[i]) - WALL.SINK_M, Math.max(high + WALL.RETAIN_OVER_M, low + H)];
+      const base = Math.min(low, ground, cut?.floor ?? Infinity);
+      if (taggedHeight !== undefined) return [base - WALL.SINK_M, base + H];
+      return [base - WALL.SINK_M, cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H)];
     });
     const corner = (i: number, s: number, y: number): V3 => [pts[i][0] + left[i][0] * s * T / 2, y, pts[i][1] + left[i][1] * s * T / 2];
     for (let i = 0; i + 1 < n; i++) {
-      const [alon, alat] = l.points[i], [blon, blat] = l.points[i + 1];
-      if (!owns([(alon + blon) / 2, (alat + blat) / 2])) continue;
-      if (Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) < 0.05) continue;
+      const segment = segments[i];
+      if (!segment.own) continue;
+      const len = along[i + 1] - along[i];
+      if (len < 0.05) continue;
       const [ya0, ya1] = span[i], [yb0, yb1] = span[i + 1];
+      const fence = kind === 'fence' ? { length: along[segment.last] - along[segment.first], height: H } : undefined;
+      const origin = fence ? along[segment.first] : 0;
       block([corner(i, 1, ya0), corner(i + 1, 1, yb0), corner(i + 1, -1, yb0), corner(i, -1, ya0),
-        corner(i, 1, ya1), corner(i + 1, 1, yb1), corner(i + 1, -1, yb1), corner(i, -1, ya1)], ramp);
-      // its top's centre line: in sight from above whatever its thickness
-      tops.push(pts[i][0], ya1, pts[i][1], lineValue, pts[i + 1][0], yb1, pts[i + 1][1], lineValue);
-      if (kind !== 'city_wall') continue;
+        corner(i, 1, ya1), corner(i + 1, 1, yb1), corner(i + 1, -1, yb1), corner(i, -1, ya1)],
+      ramp, texture, along[i] - origin, along[i + 1] - origin, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence);
+      const railOffset = fence ? H * (1 - FENCE_GRID.RAIL_HEIGHTS[2]) : 0;
+      tops.push(pts[i][0], ya1 - railOffset, pts[i][1], lineValue, pts[i + 1][0], yb1 - railOffset, pts[i + 1][1], lineValue);
+      if (!crenellated) continue;
       // merlons on its left half, every EVERY_M from the way's own start along this piece
-      const M = WALL.MERLON, len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
       const [dx, dz] = dir(i), lx = dz, lz = -dx;
       for (let d = M.EVERY_M / 2; d + M.LONG_M / 2 < len; d += M.EVERY_M) {
         const t0 = (d - M.LONG_M / 2) / len, t1 = (d + M.LONG_M / 2) / len;
@@ -182,11 +234,13 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           return [x + lx * s, y + up, z + lz * s];
         };
         const o = T / 2, inner = T / 2 - T * M.SHARE;
+        const from = along[i] + t0 * len, to = along[i] + t1 * len;
         block([at(t0, o, -0.05), at(t1, o, -0.05), at(t1, inner, -0.05), at(t0, inner, -0.05),
-          at(t0, o, M.HIGH_M), at(t1, o, M.HIGH_M), at(t1, inner, M.HIGH_M), at(t0, inner, M.HIGH_M)], ramp);
+          at(t0, o, merlonHeight), at(t1, o, merlonHeight), at(t1, inner, merlonHeight), at(t0, inner, merlonHeight)],
+        ramp, texture, from, to, ya0 + WALL.SINK_M + (yb0 - ya0) * t0, ya0 + WALL.SINK_M + (yb0 - ya0) * t1);
       }
     }
     // the ends of an open wall are its blocks' end faces already
   }
-  return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), lines: new Float32Array(tops) };
+  return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), attrs: new Float32Array(attrs), lines: new Float32Array(tops) };
 }

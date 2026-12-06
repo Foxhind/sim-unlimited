@@ -10,6 +10,7 @@ import { crossings, meshCrossings, roundProfile, roofBreaks, roofCreases, roofFi
 import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
+import { BUILDING_TEXTURE } from '../engine/palette';
 
 /** floats per vertex of BuildingMeshData.windows */
 export const WINDOW_ATTR_FLOATS = 5;
@@ -24,6 +25,8 @@ export const WINDOW_ATTR_FLOATS = 5;
  */
 export interface BuildingMeshData extends TerrainMeshData {
   windows: Float32Array;
+  /** Per-vertex material texture, or an empty array if none of the surfaces uses one. */
+  textures: Float32Array;
   /**
    * the vertices from 0 to here are the buildings without their small parts (parapets, roof plant,
    * doors), which come after: what a far LOD draws (osm-manager BUILDING_DETAIL_M)
@@ -691,17 +694,39 @@ const WOOD_SHADES: Record<string, RGB[]> = {
 /** typical colour of an OSM material value (building:material / roof:material) */
 const MATERIAL_RGB: Record<string, RGB> = {
   brick: [156, 88, 64], concrete: [150, 150, 150], cement: [150, 150, 150], cement_block: [150, 150, 150],
+  concrete_block: [150, 150, 150], cinder_block: [150, 150, 150],
   glass: [150, 190, 210], metal: [128, 132, 138], steel: [128, 132, 138], metal_sheet: [128, 132, 138],
   tin: [150, 154, 158], aluminium: [170, 174, 178], zinc: [140, 146, 152], copper: [96, 160, 140],
   tile: [168, 104, 80], tiles: [168, 104, 80], roof_tiles: [168, 104, 80], clay: [168, 104, 80],
   slate: [72, 76, 84], stone: [150, 140, 125], sandstone: [190, 165, 120], limestone: [200, 190, 165],
   granite: [130, 126, 124], marble: [215, 212, 206],
   timber_framing: [200, 185, 150],
-  plaster: [210, 195, 160], stucco: [210, 195, 160], render: [210, 195, 160], mud: [150, 120, 90],
+  plaster: [210, 195, 160], plastered: [210, 195, 160], stucco: [210, 195, 160], render: [210, 195, 160], mud: [150, 120, 90],
   thatch: [160, 130, 80], reed: [160, 130, 80], bitumen: [60, 62, 66], tar_paper: [60, 62, 66],
   asphalt: [70, 72, 76], eternit: [140, 140, 140], asbestos: [140, 140, 140], plastic: [180, 180, 180],
   grass: [70, 140, 60], gravel: [140, 136, 130], roofing_felt: [60, 62, 66],
 };
+
+const WALL_TEXTURES = new Map<string, number>([
+  ['brick', BUILDING_TEXTURE.BRICK],
+  ['plaster', BUILDING_TEXTURE.PLASTER], ['plastered', BUILDING_TEXTURE.PLASTER],
+  ['stucco', BUILDING_TEXTURE.PLASTER], ['render', BUILDING_TEXTURE.PLASTER],
+  ['cement_block', BUILDING_TEXTURE.CEMENT_BLOCK], ['concrete_block', BUILDING_TEXTURE.CEMENT_BLOCK],
+  ['cinder_block', BUILDING_TEXTURE.CEMENT_BLOCK],
+]);
+const ROOF_TEXTURES = new Map<string, number>([
+  ['roof_tiles', BUILDING_TEXTURE.ROOF_TILE], ['tile', BUILDING_TEXTURE.ROOF_TILE], ['tiles', BUILDING_TEXTURE.ROOF_TILE],
+  ['metal', BUILDING_TEXTURE.ROOF_METAL], ['metal_sheet', BUILDING_TEXTURE.ROOF_METAL],
+  ['steel', BUILDING_TEXTURE.ROOF_METAL], ['tin', BUILDING_TEXTURE.ROOF_METAL], ['aluminium', BUILDING_TEXTURE.ROOF_METAL],
+  ['zinc', BUILDING_TEXTURE.ROOF_METAL], ['copper', BUILDING_TEXTURE.ROOF_METAL],
+  ['tar_paper', BUILDING_TEXTURE.ROOF_FELT], ['roofing_felt', BUILDING_TEXTURE.ROOF_FELT], ['bitumen', BUILDING_TEXTURE.ROOF_FELT],
+]);
+
+const materialValue = (tag: string | undefined): string => tag?.split(';')[0].trim().toLowerCase().replace(/[\s-]+/g, '_') ?? '';
+
+export function wallTextureOf(material: string | undefined): number {
+  return WALL_TEXTURES.get(materialValue(material)) ?? 0;
+}
 
 /**
  * Wall colours of a building with no colour and no material in OSM: a palette per kind of building, each
@@ -830,9 +855,9 @@ export function pastelColour(c: RGB): RGB {
  * Ramp of the first usable colour among the colour tags (a CSS name muted, a hex or rgb() value
  * as tagged unless too saturated: pastelColour), else of the material's colour.
  */
-function taggedRamp(tags: Record<string, string>, colourKeys: string[], materialKey: string, t: number): number | undefined {
-  const mat = tags[materialKey]?.split(';')[0].trim().toLowerCase();
-  const wood = mat ? WOOD_SHADES[mat] : undefined;
+export function taggedMaterialRamp(tags: Record<string, string>, colourKeys: readonly string[], material: string | undefined, t: number): number | undefined {
+  const mat = materialValue(material);
+  const wood = Object.hasOwn(WOOD_SHADES, mat) ? WOOD_SHADES[mat] : undefined;
   // boards whatever the colour: a painted wooden house is still boards
   const boards = (ramp: number) => (wood ? (ramp | WOOD_FLAG) >>> 0 : ramp);
   for (const k of colourKeys) {
@@ -840,7 +865,7 @@ function taggedRamp(tags: Record<string, string>, colourKeys: string[], material
     if (c) return boards(isNamedColor(tags[k]) ? mutedRamp(c) : rgbRamp(pastelColour(c)));
   }
   if (wood) return boards(rgbRamp(wood[Math.min(wood.length - 1, Math.floor(t * wood.length))]));
-  return mat && MATERIAL_RGB[mat] ? rgbRamp(MATERIAL_RGB[mat]) : undefined;
+  return Object.hasOwn(MATERIAL_RGB, mat) ? rgbRamp(MATERIAL_RGB[mat]) : undefined;
 }
 
 /**
@@ -851,7 +876,7 @@ function taggedRamp(tags: Record<string, string>, colourKeys: string[], material
  */
 export function wallRamp(tags: Record<string, string>, seed = 0.5): number {
   const t = (seed * 104729 + 0.5) % 1; // a draw decorrelated from the roof's (roofRamp)
-  const tagged = taggedRamp(tags, ['building:colour', 'building:color', 'colour', 'color'], 'building:material', t);
+  const tagged = taggedMaterialRamp(tags, ['building:colour', 'building:color', 'colour', 'color'], tags['building:material'], t);
   if (tagged !== undefined) return tagged;
   // the parts of one building: one palette (overpass shareStyleInParts)
   const type = tags[STYLE_TYPE_TAG] || tags['building:part'] || tags.building || 'yes';
@@ -916,7 +941,7 @@ function greyRamp(c: RGB): number {
  * more of the low-rise pitched roofs, pale concrete for the rest.
  */
 export function roofRamp(tags: Record<string, string>, seed = 0.5, latDeg?: number): number {
-  const tagged = taggedRamp(tags, ['roof:colour', 'roof:color'], 'roof:material', (seed * 7919) % 1);
+  const tagged = taggedMaterialRamp(tags, ['roof:colour', 'roof:color'], tags['roof:material'], (seed * 7919) % 1);
   if (tagged !== undefined) return tagged;
   // an arched hangar's vault is its body: the walls' colour (wallRamp, same seed)
   if (tags[ARCHED_TAG] === 'yes') return wallRamp(tags, seed);
@@ -1096,6 +1121,11 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const smallKinds = new KindRuns();
   const coreFeet: number[] = [];
   const smallFeet: number[] = [];
+  type TextureRun = { first: number; end: number; id: number };
+  const coreTextures: TextureRun[] = [], smallTextures: TextureRun[] = [];
+  const markTexture = (runs: TextureRun[], first: number, end: number, id: number): void => {
+    if (id && first < end) runs.push({ first, end, id });
+  };
   /** a vertex from `from` on with no window attributes gets v = its height over `foot` (BuildingMeshData.windows) */
   const markFoot = (buf: typeof core, from: number, foot: number): void => {
     for (let v = from; v < buf.ramps.length; v++) {
@@ -1186,6 +1216,8 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const wallTop = wallBase + h.wall;
     const wRamp = wallRamp(tags, styleSeed(b));
     const rRamp = roofRamp(tags, styleSeed(b), outerLL[0][1]);
+    const wallTexture = wallTextureOf(tags['building:material']);
+    let roofTexture = ROOF_TEXTURES.get(materialValue(tags['roof:material'])) ?? 0;
     const canopy = isCanopy(tags);
     const roof = (skeleton && skeletonRoof(skeleton, shape, h.roof)) || roofModel(shape, frame, h.roof, outer, tags, firstEdgeOutward(rawOuter));
     const creases = roof.kind === 'planar' ? roofCreases(roof, bbox(outer)) : [];
@@ -1245,16 +1277,18 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
 
     // walls up to the roof profile (gable ends close themselves); none under a canopy
     if (!canopy) {
+      const firstWall = core.ramps.length;
       for (const ring of [outer, ...holes]) {
         for (let i = 0; i < ring.length; i++) {
           wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile);
         }
       }
+      if (!glassy) markTexture(coreTextures, firstWall, core.ramps.length, wallTexture);
       // doors where OSM marks entrances on the outline, on walls standing on the ground
       if (h.min < 0.5 && h.wall >= 2.4 && !glassy) {
         const mapped = entrances.near(bbox(outer), ENTRANCE_SNAP_M);
         for (const e of mapped) {
-          detail(() => door(e, [outer, ...holes], wallBase, wallTop, wRamp, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile));
+          detail(() => door(e, [outer, ...holes], wallBase, wallTop, wRamp, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, wallTexture));
         }
         // a garage without mapped entrances: its row of doors on the wall facing the road
         if (!mapped.length && GARAGE_TYPES.has(tags.building) && !isBuildingPart(tags)) {
@@ -1285,6 +1319,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const withParapet = !canopy && !glassy && h.wall >= PARAPET.MIN_WALL_M && h.wall > PARAPET.ONE_STOREY_M + 0.01
         && Math.min(bb.maxX - bb.minX, bb.maxZ - bb.minZ) >= PARAPET.MIN_SIDE_M;
       if (withParapet && isChimney(tags)) {
+        roofTexture = 0;
         const soot = rgbRamp(CHIMNEY.SOOT);
         const floorY = wallTop - CHIMNEY.DEPTH * h.wall;
         const inOuter = detail(() => parapet(outer, floorY, wallTop, wRamp, soot, CHIMNEY.WALL_M));
@@ -1312,6 +1347,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     } else {
       planarRoof(outer, holes, wallTop, roof.field, creases, rRamp);
     }
+    if (!glassy) markTexture(coreTextures, roofStart / 6, core.ramps.length, roofTexture);
 
     // A roof part's lower face is at min_height. A standalone canopy has only a roof surface.
     const roofPart = tags['building:part'] === 'roof';
@@ -1610,7 +1646,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * that slot's ground floor is covered by a blind patch of the wall (the edge's facade code with
    * FACADE_BLIND: the ground floor's tint, no openings), so no pane or shop window shows round the door.
    */
-  function door(e: Entrance, rings: XZ[][], wallBase: number, wallTop: number, wRamp: number, windowH: number, winBase: number, residential: boolean, flags: number, uniformSeed: number, profile: number): void {
+  function door(e: Entrance, rings: XZ[][], wallBase: number, wallTop: number, wRamp: number, windowH: number, winBase: number, residential: boolean, flags: number, uniformSeed: number, profile: number, texture: number): void {
     const [w, hgt] = DOOR_SIZE[e.kind] ?? DOOR_SIZE.default;
     let best: { p: XZ; dir: XZ; len: number; u: number; d: number } | undefined;
     for (const ring of rings) {
@@ -1641,7 +1677,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       // the slot's whole ground floor (wallUnderRoof gives the edge the same code)
       const fh = wallH / Math.max(1, Math.floor(wallH / WINDOWS.FLOOR_M));
       const code = edgeCode(p, wallBase, len, residential, uniformSeed) + flags + FACADE_BLIND;
+      const first = ramps.length;
       wallRect(p, dir, n, k * cw + 0.02, (k + 1) * cw - 0.02, wallBase, winBase + fh - 0.02, DOOR_LAYERS_M[0], wRamp, [len, wallH + profile * FACADE_PROFILE_M, code, winBase]);
+      markTexture(smallTextures, first, ramps.length, texture);
     }
     const garage = e.kind === 'garage';
     wallRect(p, dir, n, u - w / 2 - 0.1, u + w / 2 + 0.1, y0, top + 0.1, DOOR_LAYERS_M[1], rgbRamp(DOOR_FRAME_RGB));
@@ -1894,6 +1932,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
 
   const coreVertexCount = core.ramps.length;
   const vertexCount = coreVertexCount + small.ramps.length;
+  const textures = new Float32Array(coreTextures.length || smallTextures.length ? vertexCount : 0);
+  for (const { first, end, id } of coreTextures) textures.fill(id, first, end);
+  for (const { first, end, id } of smallTextures) textures.fill(id, coreVertexCount + first, coreVertexCount + end);
   const join = <T extends Float32Array | Uint32Array>(out: T, a: number[], b: number[]): T => {
     out.set(a);
     out.set(b, a.length);
@@ -1907,6 +1948,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     kinds: (() => { coreKinds.append(smallKinds.pairs, coreVertexCount); return new Uint32Array(coreKinds.pairs); })(),
     footprints: new Float32Array([...coreFeet, ...smallFeet.map((v, i) => (i % 3 === 0 ? v + coreVertexCount : v))]),
     windows: join(new Float32Array(core.win.length + small.win.length), core.win, small.win),
+    textures,
     acs: new Float32Array(acs),
     glass: { vertices: new Float32Array(glass.verts), ramps: new Uint32Array(glass.ramps), vertexCount: glass.ramps.length },
   };
