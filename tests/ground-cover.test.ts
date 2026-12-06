@@ -16,7 +16,7 @@ import { bridgeDecks } from '../src/world/road-pull';
 import { roadSurfaceOf } from '../src/world/surface-tin';
 import { solveRoadHeights } from '../src/world/road-heights';
 import { classifyArea, classifyLine } from '../src/world/way-styles';
-import { ROAD_TAPER_M } from '../src/engine/palette';
+import { ROAD_MARK, ROAD_TAPER_M } from '../src/engine/palette';
 import {
   data, demOf, edgeOffsetAtFork, forkFixture, GRID, M, metresOf, park, parkWithHole, pointOnLiftedApproach, pond, rail, railOverRoad, road,
   roadUnderRailBridge, square, TILE, trunkHalfWidth,
@@ -85,6 +85,28 @@ describe('ground cover', () => {
     const c = buildGroundCover(TILE, GRID, data([road({ highway: 'residential' }, [[4, 32], [60, 32]]), road({ highway: 'primary' }, [[32, 4], [32, 60]])]));
     expect((c.shapes[c.locate(32, 32)].source as OsmLine).tags.highway).toBe('primary');
   });
+  it('gives the overlapping asphalt on Shchyolkovskoye Highway the main carriageway’s paint', () => {
+    const tile = { z: 14, x: 9914, y: 5116 }, node: [number, number] = [37.8440702, 55.8151814];
+    const trunk: OsmLine = { tags: { highway: 'primary', oneway: 'yes', lanes: '2' }, points: [[37.844274, 55.8152537], node] };
+    const main: OsmLine = { tags: { ...trunk.tags, lanes: '3' }, points: [node, [37.8435338, 55.8150126]] };
+    const ramp: OsmLine = { tags: { ...trunk.tags, highway: 'primary_link' }, points: [node, [37.8433245, 55.8150759]] };
+    const to = tileLattice(tile, GRID);
+    for (const merge of [false, true]) {
+      const lines = [ramp, trunk, main].map((line) => merge ? { ...line, points: [...line.points].reverse() } : line);
+      const cover = buildGroundCover(tile, GRID, data(lines));
+      // Both sides of the first metre of asphalt belong to both branches, in either traffic direction.
+      for (const across of [-2, 2]) {
+        const ll = enuToLatLon({ lon: node[0], lat: node[1] }, -0.86 + across * 0.52, -0.52 - across * 0.86, 0);
+        const [x, y] = to([ll.lon, ll.lat]);
+        const owner = cover.locate(x, y), sh = cover.shapes[owner];
+        expect(sh.source).toBe(lines[2]);
+        const [e, n] = latLonToEnu(tileCenter(tile), ll.lat, ll.lon, 0);
+        expect(sh.attr!.segs[sh.attr!.segAt(x, y)]({ x: e, z: -n })[4] & ROAD_MARK.LANES).toBe(3);
+        expect(cover.shapes[cover.locate(x, y, (i) => i === owner)]?.source).toBe(lines[0]);
+      }
+    }
+  });
+
   it('puts the asphalt edge of a fork branch on the trunk’s edge', () => {
     const c = buildGroundCover(TILE, GRID, data(forkFixture()));   // two-way trunk ending where two one-way branches begin
     expect(edgeOffsetAtFork(c, 'branch-right')).toBeCloseTo(trunkHalfWidth, 1);

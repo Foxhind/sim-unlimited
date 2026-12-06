@@ -375,8 +375,9 @@ export interface LineNetwork {
    * wide as the trunk together lie side by side; wider ones overlap in the middle (lanes merging),
    * unless one would be lost under the others (forkWidths: then they start narrowed, side by side);
    * narrower ones leave a gap (a median beginning). A branch mapped as several ways is shifted along
-   * all of them; round a short refuge (fork to fork in less than two tapers) it keeps to the trunks'
-   * edges all along. At the fork's node the shift lies square to the trunk.
+   * all of them; round a short refuge (opposing branches rejoining the same road) it keeps to the trunks'
+   * edges all along. At the fork's node the shift lies square to the trunk. Branches sharing a
+   * full-width mouth keep their mapped centres and meet the trunk across the same cut.
    */
   forkShift(line: OsmLine, pts: { c: P2; e: P2 }[]): { c: P2; e: P2 }[];
   /**
@@ -397,6 +398,10 @@ export interface LineNetwork {
    * one-way-ness ending there), or undefined where there is none or more than one
    */
   continuationWidth(line: OsmLine, at: LonLat): number | undefined;
+  /** Width at the node where a wider one-way carriageway continues with fewer lanes. */
+  laneTransitionWidth(line: OsmLine, at: LonLat): number | undefined;
+  /** Branch width normal to its own axis that spans the common trunk cross-section. */
+  forkMouthWidth(line: OsmLine, at: LonLat): number | undefined;
   /**
    * The widths a road is drawn at at its first and last points where they are not its own, linear
    * between (to 0.5 m): a fork's trunk too short to widen gently (TRUNK_SPLAY) at its continuation's
@@ -452,16 +457,19 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const own = all.filter((o) => o.layer === layer);
     return own.length ? own : all;
   };
-  const sameRoadOn = (line: OsmLine, at: LonLat): number | undefined => {
+  const continuation = (line: OsmLine, at: LonLat) => {
     const own = roadRank(line.tags), oneway = isOnewayRoad(line.tags);
-    let found: number | undefined, n = 0;
+    let found: ReturnType<typeof meeting>[number] | undefined;
     for (const o of meeting(line, at)) {
       if (o.rank !== own) continue;
-      if (!o.end || isOnewayRoad(o.line.tags) !== oneway) return undefined;
-      found = o.half * 2;
-      n++;
+      if (found || !o.end || isOnewayRoad(o.line.tags) !== oneway) return undefined;
+      found = o;
     }
-    return n === 1 ? found : undefined;
+    return found;
+  };
+  const sameRoadOn = (line: OsmLine, at: LonLat) => {
+    const next = continuation(line, at);
+    return next && next.half * 2;
   };
   /**
    * The width a fork's trunk is drawn at where it is not its own: the narrower way's that continues
@@ -474,9 +482,16 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     return w !== undefined && w < own && lengthOf(trunk) < (TRUNK_SPLAY * (own - w)) / 2 ? w : undefined;
   };
   interface ForkBranch { line: OsmLine; half: number; cos: number }
-  interface Fork { at: LonLat; width: number; trunk: OsmLine; branches: ForkBranch[] }
+  interface Fork { at: LonLat; width: number; trunk: OsmLine; branches: ForkBranch[]; sharedMouth: boolean }
+  const forks = new Map<string, Fork>();
+  const entersNode = (line: OsmLine, at: LonLat): boolean =>
+    (nodeKey(line.points.at(-1)!) === nodeKey(at)) !== (line.tags.oneway === '-1');
   const forkAt = (at: LonLat, layer: number): Fork | undefined => {
-    const here = (roadsAtNode.get(nodeKey(at)) ?? []).filter((o) => o.layer === layer);
+    const key = nodeKey(at), roads = roadsAtNode.get(key);
+    if (!roads || roads.length < 3) return undefined;
+    const id = key + '|' + layer, cached = forks.get(id);
+    if (cached) return cached;
+    const here = roads.filter((o) => o.layer === layer);
     if (!here.length) return undefined;
     // roads below this neither count nor spoil the fork
     const floor = Math.min(Math.max(...here.map((o) => o.rank)), LINK_RANK);
@@ -489,7 +504,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     if (twoWay.length === 1) trunk = twoWay[0];
     else if (twoWay.length === 0) {
       // flowing into the node: it is the way's last point (its first, drawn against the flow)
-      const into = (o: (typeof big)[number]) => (nodeKey(o.line.points[o.line.points.length - 1]) === nodeKey(at)) !== (o.line.tags.oneway === '-1');
+      const into = (o: (typeof big)[number]) => entersNode(o.line, at);
       const ins = big.filter(into);
       trunk = ins.length === 1 ? ins[0] : ins.length === big.length - 1 ? big.find((o) => !into(o)) : undefined;
     }
@@ -501,13 +516,21 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       return { line, half, cos: -(tx * bx + tz * bz) };
     });
     if (branches.some((b) => b.cos < FORK_MAX_COS)) return undefined;
-    const fork = { at, width: trunkWidth(trunk.line, at) ?? trunk.half * 2, trunk: trunk.line, branches };
-    if (!big.some((o) => isBridge(o.line.tags))) {
+    // Two one-way branches of different ranks share the trunk's whole end. Their overlapping
+    // ground ribbons already resolve paint by road priority.
+    const trunkAxis = leaving(trunk.line, at, 0);
+    const sharedMouth = !twoWay.length && branches.length === 2
+      && roadRank(branches[0].line.tags) !== roadRank(branches[1].line.tags)
+      && big.every((o) => !isBridge(o.line.tags) && classifyLine(o.line.tags)?.marks)
+      && branches.every((b) => -dot(trunkAxis, leaving(b.line, at, 0)) >= SHARP_TURN_COS);
+    const fork = { sharedMouth, at, width: trunkWidth(trunk.line, at) ?? trunk.half * 2, trunk: trunk.line, branches };
+    if (!sharedMouth && !big.some((o) => isBridge(o.line.tags))) {
       // Test the mapped directions before shifting the branches. A junction keeps their widths
       // and joins their edges with a single surface where they meet.
       const widths = forkWidths(fork, (b) => b.cos);
       if (branches.some((b) => Math.min(fork.width, widths.get(b.line)!) < Math.min(FORK_MIN_BRANCH_M, b.half * 2))) return undefined;
     }
+    forks.set(id, fork);
     return fork;
   };
   /**
@@ -544,29 +567,24 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     for (const { line, cos, span } of spans) widths.set(line, Math.min(span, level) * cos);
     return widths;
   };
-  /**
-   * The direction a branch leaves its fork in as drawn: round a short refuge (the branch reaches
-   * another fork in less than two tapers, forkShift lays it along the chord between them) towards
-   * that fork's node, else as the way leaves (leaving)
-   */
-  const branchDir = (f: NonNullable<ReturnType<typeof forkAt>>, line: OsmLine): [number, number] => {
-    const first = line.points[0], last = line.points[line.points.length - 1];
-    const far = nodeKey(first) === nodeKey(f.at) ? last : first;
-    const w = walkToFork(line, far, roadLayer(line.tags));
-    if (w.fork && nodeKey(w.fork.at) !== nodeKey(f.at) && lengthOf(line) + w.d < 2 * FORK_TAPER_M) {
-      const [ax, az] = enu(f.at[0], f.at[1]), [bx, bz] = enu(w.fork.at[0], w.fork.at[1]), l = Math.hypot(bx - ax, bz - az);
-      if (l > 1e-9) return [(bx - ax) / l, (bz - az) / l];
+  /** At a short refuge the drawn branch follows its chord. Other branches follow their mapped heading. */
+  const branchDir = (f: Fork, line: OsmLine): P2 => {
+    const other = refugePartner(f);
+    if (other) {
+      const [ax, az] = enu(f.at[0], f.at[1]), [bx, bz] = enu(other.at[0], other.at[1]);
+      const length = Math.hypot(bx - ax, bz - az);
+      if (length > 1e-9) return [(bx - ax) / length, (bz - az) / length];
     }
     return leaving(line, f.at);
   };
-  /** the unit direction (x, z) a way leaves the node `at` in, over its first FORK_PROBE_M or so */
-  const leaving = (line: OsmLine, at: LonLat): [number, number] => {
+  /** The outgoing heading over the probe distance, or along the first distinct segment for a mitre. */
+  const leaving = (line: OsmLine, at: LonLat, probe = FORK_PROBE_M): [number, number] => {
     const pts = nodeKey(line.points[0]) === nodeKey(at) ? line.points : [...line.points].reverse();
     const [ax, az] = enu(pts[0][0], pts[0][1]);
     let bx = ax, bz = az;
     for (let i = 1; i < pts.length; i++) {
       [bx, bz] = enu(pts[i][0], pts[i][1]);
-      if (Math.hypot(bx - ax, bz - az) >= FORK_PROBE_M) break;
+      if ((bx !== ax || bz !== az) && Math.hypot(bx - ax, bz - az) >= probe) break;
     }
     const l = Math.hypot(bx - ax, bz - az) || 1;
     return [(bx - ax) / l, (bz - az) / l];
@@ -601,8 +619,8 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const seen = new Set<OsmLine>([line]);
     for (;;) {
       const f = forkAt(node, layer);
-      if (f) return f.branches.some((b) => b.line === cur) ? { d, fork: { f, at: node, branch: cur } } : { d };
-      if (d >= FORK_TAPER_M) return { d };
+      if (f) return !f.sharedMouth && f.branches.some((b) => b.line === cur) ? { d, fork: { f, at: node, branch: cur } } : { d };
+      if (d >= 2 * FORK_TAPER_M) return { d };
       const next = carriedOn(cur, node, layer);
       if (!next || seen.has(next)) return { d };
       seen.add(next);
@@ -610,6 +628,32 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       cur = next;
       node = nodeKey(next.points[0]) === nodeKey(node) ? next.points[next.points.length - 1] : next.points[0];
     }
+  };
+
+  // A refuge splits a two-way carriageway into opposing branches which BOTH rejoin the same
+  // two-way carriageway. A short slip road between unrelated junctions can have two forks too.
+  const partners = new Map<Fork, Fork | null>();
+  const refugeEnd = (f: Fork): boolean => {
+    if (isOnewayRoad(f.trunk.tags) || f.branches.length !== 2) return false;
+    return entersNode(f.branches[0].line, f.at) !== entersNode(f.branches[1].line, f.at);
+  };
+  const refugePartner = (f: Fork): Fork | null => {
+    const cached = partners.get(f);
+    if (cached !== undefined) return cached;
+    let partner: Fork | null = null;
+    if (refugeEnd(f)) {
+      const ends = f.branches.map(({ line }) => {
+        const length = lengthOf(line);
+        if (length >= 2 * FORK_TAPER_M) return undefined;
+        const far = nodeKey(line.points[0]) === nodeKey(f.at) ? line.points.at(-1)! : line.points[0];
+        const next = walkToFork(line, far, roadLayer(line.tags));
+        return length + next.d < 2 * FORK_TAPER_M ? next.fork : undefined;
+      });
+      const [a, b] = ends;
+      if (a && b && a.f === b.f && a.f !== f && a.branch !== b.branch && refugeEnd(a.f)) partner = a.f;
+    }
+    partners.set(f, partner);
+    return partner;
   };
 
   const forkShift = (line: OsmLine, pts: { c: P2; e: [number, number] }[]): { c: P2; e: [number, number] }[] => {
@@ -657,7 +701,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     // a branch from fork to fork shorter than two tapers (round a pedestrian refuge): from one shift to
     // the other all along, not back onto its own line between them (an S each side of the island)
     const chain = back.d + length + on.d, ownWidth = classifyLine(line.tags)?.width ?? 0;
-    const between = !!back.fork && !!on.fork && chain < 2 * FORK_TAPER_M;
+    const between = !!back.fork && !!on.fork && refugePartner(back.fork.f) === on.fork.f;
     // there the branch keeps to the side of the chord between the two forks' nodes, as far out as the
     // trunks' edges put it: its own line only where that lies farther out by more than the branch is
     // wide (a median, not the bulge OSM draws round a refuge), and then only by what it is farther
@@ -743,10 +787,27 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       // there, or to its share of it where it would hide another (forkWidths)
       const b = f.branches.find((x) => x.line === line);
       if (!b) return undefined;
-      const w = Math.min(f.width, forkWidths(f).get(line)!);
+      const w = f.sharedMouth ? f.width : Math.min(f.width, forkWidths(f).get(line)!);
       return w < b.half * 2 ? w : undefined;
     }
     return sameRoadOn(line, at);
+  };
+
+  const laneTransitionWidth = (line: OsmLine, at: LonLat): number | undefined => {
+    if (!isOnewayRoad(line.tags) || forkAt(at, roadLayer(line.tags))) return undefined;
+    const other = continuation(line, at)?.line;
+    if (!other) return undefined;
+    const style = classifyLine(line.tags)!, next = classifyLine(other.tags)!;
+    const lanes = (style.marks ?? 0) & ROAD_MARK.LANES, nextLanes = (next.marks ?? 0) & ROAD_MARK.LANES;
+    if (!nextLanes || lanes <= nextLanes || style.width <= next.width) return undefined;
+    if (entersNode(line, at) === entersNode(other, at) || dot(leaving(line, at), leaving(other, at)) > -FORK_MAX_COS) return undefined;
+    return next.width;
+  };
+
+  const forkMouthWidth = (line: OsmLine, at: LonLat): number | undefined => {
+    const f = forkAt(at, roadLayer(line.tags));
+    if (!f?.sharedMouth || !f.branches.some((b) => b.line === line)) return undefined;
+    return f.width * -dot(leaving(f.trunk, at, 0), leaving(line, at, 0));
   };
 
   const widthsAlong = (line: OsmLine): [number, number] | undefined => {
@@ -767,7 +828,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     if (!isOnewayRoad(line.tags)) return undefined;
     const back = walkToFork(line, first, layer), on = walkToFork(line, last, layer), length = lengthOf(line);
     const chain = back.d + length + on.d;
-    if (!back.fork || !on.fork || chain >= 2 * FORK_TAPER_M) return undefined;
+    if (!back.fork || !on.fork || refugePartner(back.fork.f) !== on.fork.f) return undefined;
     const at = (fork: NonNullable<typeof back.fork>) => Math.min(fork.f.width, forkWidths(fork.f).get(fork.branch)!, own);
     const w0 = at(back.fork), w1 = at(on.fork);
     const wa = Math.min(own, half(w0 + ((w1 - w0) * back.d) / chain)), wb = Math.min(own, half(w0 + ((w1 - w0) * (back.d + length)) / chain));
@@ -788,7 +849,9 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
       if (f && f.branches.some((b) => b.line === line)) {
         // a branch at its fork: mitred onto the trunk's direction mirrored across the trunk's axis,
         // so its end is cut square to the trunk, along the trunk's own end (no wedge nor gap between)
-        const [lx, lz] = leaving(f.trunk, p), [bx, bz] = branchDir(f, line), k = 2 * (lx * bx + lz * bz);
+        const [lx, lz] = leaving(f.trunk, p, f.sharedMouth ? 0 : FORK_PROBE_M);
+        const [bx, bz] = f.sharedMouth ? leaving(line, p, 0) : branchDir(f, line);
+        const k = 2 * (lx * bx + lz * bz);
         const dx = bx - k * lx, dz = bz - k * lz, l = Math.hypot(dx, dz);
         return l > 1e-9 ? { dir: [dx / l, dz / l], cap: false } : { cap: false };
       }
@@ -805,7 +868,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     return { start: s.dir, end: e.dir, capStart: s.cap, capEnd: e.cap };
   };
 
-  return { forkShift, roadEnds, junctionGap, continuationWidth, widthsAlong, isFork: (at, layer) => !!forkAt(at, layer) };
+  return { forkShift, roadEnds, junctionGap, continuationWidth, laneTransitionWidth, forkMouthWidth, widthsAlong, isFork: (at, layer) => !!forkAt(at, layer) };
 }
 
 /**
@@ -846,12 +909,11 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
     if (wa < wb) [n0, t0q, split] = [q(wb - wa, 0.5, 31), whole, length];
     else if (wb < wa) [n1, t1q, split] = [q(wa - wb, 0.5, 31), whole, 0];
   } else {
-    // an end at a junction's surface (holdAt: how far from it the junction takes the road) keeps its
-    // full width there: the junction takes whatever its roads' widths differ by
+    // A continuing one-way road keeps the turn lane up to the junction trim, then tapers
+    // to the narrower section at the mapped node. Other junctions keep their full-width arms.
     const h0 = holdAt?.(line, first), h1 = holdAt?.(line, last);
     const narrow = (at: LonLat, hold: number | undefined) => {
-      if (hold !== undefined) return 0;
-      const w = net.continuationWidth(line, at);
+      const w = hold === undefined ? net.continuationWidth(line, at) : net.laneTransitionWidth(line, at);
       return w !== undefined && w < width ? q(width - w, 0.5, 31) : 0;
     };
     n0 = narrow(first, h0);
@@ -860,8 +922,10 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
     // short of what a junction at the other end takes): a short approach to a roundabout taking a lane
     // more does so over all its length, not in a step
     const taperLen = (n: number, far: number | undefined) => (n ? q(Math.max(0, Math.min(ROAD_TAPER_M, (n0 && n1 ? length / 2 : length) - (far ?? 0) - 1)), 2, 63) : 0);
-    t0q = taperLen(n0, h1);
-    t1q = taperLen(n1, h0);
+    t0q = n0 && h0 !== undefined ? Math.max(1, q(h0, 2, 63)) : taperLen(n0, h1);
+    t1q = n1 && h1 !== undefined ? Math.max(1, q(h1, 2, 63)) : taperLen(n1, h0);
+    // The shader measures distance from the end selected by u. Keep the whole taper on that side.
+    split = Math.max(t0q * 2, Math.min(split, length - t1q * 2));
   }
   const t0 = t0q * 2, t1 = t1q * 2;
   const gap = (at: LonLat) => gapAt?.(line, at) ?? net.junctionGap(line, at);
@@ -872,8 +936,17 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
     if (t1 > 0) w -= n1 * 0.5 * (1 - Math.min(1, Math.max(0, length - d0) / t1));
     return w;
   };
+  // Each branch starts on the full transverse cut of the trunk, even when its own width is
+  // smaller. Keep the shader's lane count and width convention independent of this asphalt taper.
+  const mouth0 = net.forkMouthWidth(line, first), mouth1 = net.forkMouthWidth(line, last);
+  const mouthTaper = Math.min(ROAD_TAPER_M, length / (mouth0 !== undefined && mouth1 !== undefined ? 2 : 1));
+  const delta0 = (mouth0 ?? widthAt(0)) - widthAt(0), delta1 = (mouth1 ?? widthAt(length)) - widthAt(length);
+  const surfaceWidth = !delta0 && !delta1 ? widthAt : (d: number) => widthAt(d)
+    + delta0 * Math.max(0, 1 - Math.max(0, d) / mouthTaper)
+    + delta1 * Math.max(0, 1 - Math.max(0, length - d) / mouthTaper);
   // vertices where the width bends and at the middle: each piece of the ribbon is linear in both
-  const cuts = [t0, split, length - t1].filter((d) => d > 1e-3 && d < length - 1e-3);
+  const cuts = [...new Set([t0, split, length - t1, delta0 ? mouthTaper : 0, delta1 ? length - mouthTaper : 0])]
+    .filter((d) => d > 1e-3 && d < length - 1e-3);
   const pts: { c: P2; e: [number, number]; d: number }[] = [];
   let at = 0;
   for (let i = 0; i < src.length; i++) {
@@ -899,11 +972,13 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
       const d0 = start + (p.x - ax) * dx + (p.z - az) * dz;
       const across = flip * ((p.z - az) * dx - (p.x - ax) * dz);
       const u = secondHalf ? -(ROAD_U_BASE + (length - d0)) : ROAD_U_BASE + d0;
-      return [u, across + widthAt(d0) / 2, ex, ey, ez];
+      const w = widthAt(d0);
+      const v = delta0 || delta1 ? across * w / surfaceWidth(d0) : across;
+      return [u, v + w / 2, ex, ey, ez];
     });
   }
   const breaks = pts.flatMap((p, i) => (cuts.some((d) => Math.abs(p.d - d) <= 1e-3) ? [i] : []));
-  return { c: pts.map((p) => p.c), half: pts.map((p) => widthAt(p.d) / 2), d: pts.map((p) => p.d), segs, breaks };
+  return { c: pts.map((p) => p.c), half: pts.map((p) => surfaceWidth(p.d) / 2), d: pts.map((p) => p.d), segs, breaks };
 }
 
 /**

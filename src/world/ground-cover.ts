@@ -683,9 +683,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
           const arm = out === 1 ? c.slice(iv) : c.slice(0, iv + 1).reverse();
           if (arm.length < 2) continue;
           const reach = ((next ? next.d : out === 1 ? len - dAt[i] : dAt[i]) / len) * total;
+          const joinWidth = i === 0 || i === line.points.length - 1 ? net.laneTransitionWidth(line, at) : undefined;
           arms.push({
             line, out, node: id, nodeIndex: i, dNode: dAt[i], trim: 0, dTrim: 0, next,
-            arm: { c: arm, half: (style.width / 2) * latticePerMetre, shoulder: (style.shoulder ?? 0) * latticePerMetre, maxTrim: Math.min(reach * (next ? 0.45 : 0.8), MAX_TRIM_M * latticePerMetre) },
+            arm: { c: arm, half: ((joinWidth ?? style.width) / 2) * latticePerMetre, taper: joinWidth !== undefined, shoulder: (style.shoulder ?? 0) * latticePerMetre, maxTrim: Math.min(reach * (next ? 0.45 : 0.8), MAX_TRIM_M * latticePerMetre) },
           });
         }
       }

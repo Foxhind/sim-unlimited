@@ -19,7 +19,10 @@
 // 172: keep canopy-scale relief damped on flat terrain.
 // 175: compare fork lifts at matching stations on parallel bridge approaches.
 // 176: share road bridge decks with trams and grade the connected track approaches.
-export const SCHEMA_VERSION = 176;
+// 177: join ranked one-way fork branches across the full carriageway.
+// 178: continue one-way lane tapers through junctions on their mapped centre lines.
+// 179: preserve mapped slip-road bends between independent forks.
+export const SCHEMA_VERSION = 179;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

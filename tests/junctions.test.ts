@@ -92,6 +92,31 @@ describe('junctions in the ground cover', () => {
     expect(Math.abs(a - b)).toBeLessThan(0.05);
   });
 
+  it('joins one-way lane markings from the driving left while keeping the mapped centre at a side street', () => {
+    const node: P2 = [32, 32], side = road({ highway: 'residential' }, [node, [32, 48]]);
+    for (const oneway of ['yes', '-1']) {
+      const wide = road({ highway: 'primary', lanes: '3', oneway }, [[20, 32], node]);
+      const narrow = road({ highway: 'primary', lanes: '2', oneway }, [node, [44, 32]]);
+      const cover = buildGroundCover(TILE, GRID, data([wide, narrow, side]));
+      // Both cross-sections at the seam have two 3.5 m lanes, including for a lane gain in reverse.
+      // At the mapped centre the first divider is 3.5 m from the driving left on both sides.
+      const flip = oneway === '-1' ? -1 : 1;
+      for (const metres of [-0.01, 0.01]) {
+        const x = 32 + metres * M;
+        for (const offset of [-2, 0, 2]) {
+          const y = 32 + offset * M, sh = shapeAt(cover, x, y)!;
+          expect(sh.junction).toBeDefined();
+          const ll = tileLatLonOf(TILE, x, y), [e, n] = latLonToEnu(tileCenter(TILE), ll[1], ll[0], 0);
+          const v = sh.attr!.segs[sh.attr!.segAt(x, y)]({ x: e, z: -n })[1];
+          expect(v).toBeCloseTo(3.5 + flip * offset, 1);
+        }
+      }
+      // The outside kerb on the side without the joining street reaches the narrow cross-section.
+      expect(shapeAt(cover, 32, 32 - 4.5 * M)?.kind).not.toBe('carriageway');
+      expect(shapeAt(cover, 32 - 15 * M, 32 - 4.5 * M)?.kind).toBe('carriageway');
+    }
+  });
+
   it('keeps a one-lane ramp full width where two branches merge into a narrow road', () => {
     const trunk = road({ highway: 'secondary', oneway: 'yes' }, [[32, 32], [36, 32]]);
     const through = road(trunk.tags, [[28, 32], [32, 32]]);

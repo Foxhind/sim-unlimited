@@ -474,7 +474,7 @@ describe('one-way splits and merges', () => {
     expect(s0).toBeCloseTo(0.25, 0); expect(s1).toBeCloseTo(5.25, 0);
   });
 
-  it('a one-way road splitting in two: each branch has its outer edge on the trunk edge', () => {
+  it('joins both ranked one-way branches to the full trunk end, including a narrower branch', () => {
     const m = buildOsmMesh({
       tile: TILE, detail: 'full', sampleHeight: surface, tin,
       data: {
@@ -497,17 +497,13 @@ describe('one-way splits and merges', () => {
       }
       return zs;
     };
-    // the 3.5 m primary south (+z: it heads south-east), shifted 1.75 m: its outer edge on the 7 m
-    // trunk's at +3.5; the 10.5 m link would hide it laid over the whole trunk: it starts narrowed to
-    // the rest of the trunk's width beside it (forkWidths, continuationWidth), no step out of either side
-    const primary = zsOf(3.5), link = zsOf(10.5);
-    expect(primary.length).toBeGreaterThan(0);
-    expect(link.length).toBeGreaterThan(0);
-    expect(Math.min(...primary)).toBeGreaterThan(-0.3);
-    expect(Math.max(...primary)).toBeLessThan(3.5 + 0.3);
-    expect(Math.max(...link)).toBeLessThan(0.3);
-    expect(Math.min(...link)).toBeLessThan(-3.2);
-    expect(Math.min(...link)).toBeGreaterThan(-3.5 - 0.3);
+    // Both ribbons use the same 7 m cross-section even though one widens and the other narrows.
+    for (const width of [3.5, 10.5]) {
+      const z = zsOf(width);
+      expect(z.length).toBeGreaterThan(0);
+      expect(Math.min(...z)).toBeCloseTo(-3.5, 1);
+      expect(Math.max(...z)).toBeCloseTo(3.5, 1);
+    }
     // the trunk keeps its width up to the node (no taper to either branch)
     for (let i = 0; i < m.roads.vertexCount; i++) {
       const a = m.roadAttrs.subarray(i * WINDOW_ATTR_FLOATS, (i + 1) * WINDOW_ATTR_FLOATS);
@@ -749,6 +745,24 @@ describe('a fork branch mapped as several ways', () => {
     // and on it again by the far end
     const end2 = s2[s2.length - 1].e;
     expect(Math.hypot(end2[0] - 100, end2[1] - 4)).toBeLessThan(1e-6);
+  });
+
+  it('keeps the mapped bend between independent forks, including two forks with two-way trunks', () => {
+    const way = (points: [number, number][], oneway: string) => ({
+      points, tags: { highway: 'secondary', lanes: oneway === 'no' ? '2' : '1', oneway },
+    });
+    const bend = way([[0, 0], [15, 5], [35, 12], [55, 5], [70, 0]], 'yes');
+    const start = way([[-80, 0], [0, 0]], 'no');
+    const otherAtStart = way([[50, 35], [0, 0]], 'yes');
+    for (const twoWay of [true, false]) {
+      const end = way([[70, 0], [150, 0]], twoWay ? 'no' : 'yes');
+      end.tags.lanes = '2';
+      const otherAtEnd = way([[70, 0], [20, 35]], twoWay ? 'yes' : '-1');
+      const n = lineNetwork([start, end, bend, otherAtStart, otherAtEnd], enu, (p) => enu(...p), 1);
+      for (const at of [bend.points[0], bend.points.at(-1)!]) expect(n.isFork(at, 0)).toBe(true);
+      expect(n.forkShift(bend, pts(bend)).map((p) => p.e)).toContainEqual([35, -12]);
+      expect(n.widthsAlong(bend)).toBeUndefined();
+    }
   });
 
   it('round a short pedestrian refuge: on the trunks\' edges all along, square to the trunk at each fork', () => {

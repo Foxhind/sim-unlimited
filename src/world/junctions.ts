@@ -15,6 +15,8 @@ export interface JunctionArm {
   c: P2[];
   /** half its carriageway's width (lattice) */
   half: number;
+  /** The arm opens from its node width to its full trimmed cross-section. */
+  taper?: boolean;
   /** its shoulder beyond that (lattice), 0 for none */
   shoulder: number;
   /** at most this far along c it may be trimmed (lattice) */
@@ -254,14 +256,18 @@ export function junctionPieces(
     if (t <= 1e-9) return;
     // its segments to the trim, each a quad on its own parallels, the last one to the exact corners
     const last = segOf(tr, t);
+    const [r, l] = ends[k];
+    const endHalf = a.taper ? Math.hypot(l[0] - r[0], l[1] - r[1]) / 2 : w;
+    const widthAt = (d: number) => w + (endHalf - w) * d / t;
     for (let i = 0; i <= last; i++) {
-      const n = mul(left(tr.dir[i]), w), p = tr.c[i];
+      const n = mul(left(tr.dir[i]), widthAt(tr.at[i])), p = tr.c[i];
       const q = i === last ? add(tr.c[i], mul(tr.dir[i], t - tr.at[i])) : tr.c[i + 1];
-      const [r1, l1] = i === last ? ends[k] : [sub(q, n), add(q, n)];
+      const next = i === last ? n : mul(left(tr.dir[i]), widthAt(tr.at[i + 1]));
+      const [r1, l1] = i === last ? ends[k] : [sub(q, next), add(q, next)];
       push([sub(p, n), r1, l1, add(p, n)]);
       // the wedges at a bend, outside either quad
       if (i > 0) {
-        const m = mul(left(tr.dir[i - 1]), w);
+        const m = mul(left(tr.dir[i - 1]), widthAt(tr.at[i]));
         push([p, add(p, m), add(p, n)]);
         push([p, sub(p, n), sub(p, m)]);
       }
