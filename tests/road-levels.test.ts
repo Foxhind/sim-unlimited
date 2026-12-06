@@ -296,6 +296,25 @@ describe('a bridge over nothing that the levels know of', () => {
     expect(levels([b]).maxLift(b)).toBe(0);
   });
 
+  it('keeps a rising fork continuous at a nearby side road with unevenly spaced samples', () => {
+    const street = { highway: 'tertiary', lanes: '2', oneway: 'yes' };
+    const bridge = { ...street, bridge: 'yes', layer: '1' };
+    const trunk = way(street, [-100, 0], [0, 0]);
+    const southApproach = way(street, [0, 0], [9, -2.7], [35, -13]);
+    const northApproach = way(street, [24, 0], [7, 0], [0, 0]);
+    const continuation = way(street, [50, 0], [24, 0]);
+    const sideRoad = way({ highway: 'tertiary_link' }, [24, 0], [17, 7], [0, 14], [-100, 20]);
+    const southDeck = way(bridge, [35, -13], [45, -16], [160, -16]);
+    const northDeck = way(bridge, [50, 0], [160, 0]);
+    const crossing = way({ highway: 'secondary' }, [61, -50], [105, 50]);
+    const l = levels([trunk, southApproach, northApproach, continuation, sideRoad, southDeck, northDeck, crossing]);
+
+    const height = l.liftAt(sideRoad, 0);
+    expect(height).toBeGreaterThan(1);
+    expect(l.liftAt(northApproach, 0)).toBeCloseTo(height, 6);
+    expect(l.liftAt(continuation, 26)).toBeCloseTo(height, 6);
+  });
+
   it('a fork\'s branches start in its plane: the one climbing to a bridge only once clear of the other', () => {
     // a railway from the west forks at x = 0: one branch on east over a road at x = 55 (a bridge),
     // the other leaving it at 10° on the ground. The first climbed from the fork itself, its deck

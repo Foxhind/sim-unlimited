@@ -662,8 +662,18 @@ export function buildRoadLevels(
         const mine = rawLift(sol, pt.w, pt.d);
         for (let b = 0; b < legs.length && !split; b++) {
           if (!close[a][b]) continue;
-          const other = pathOf(b), q = other.find((o) => o.s >= pt.s) ?? other[other.length - 1];
-          if (Math.abs(mine - rawLift(sol, q.w, q.d)) > FORK_SPLIT_M) split = true;
+          // Compare the lifts at the same distance from the fork. Rounding up to the next
+          // sample on a rising branch can make a shared uphill grade look like a split.
+          const other = pathOf(b);
+          const next = other.findIndex((o) => o.s >= pt.s);
+          const after = other[next < 0 ? other.length - 1 : next];
+          let paired = rawLift(sol, after.w, after.d);
+          if (next > 0 && after.s > pt.s) {
+            const before = other[next - 1];
+            const prior = rawLift(sol, before.w, before.d);
+            paired = prior + (paired - prior) * (pt.s - before.s) / (after.s - before.s);
+          }
+          if (Math.abs(mine - paired) > FORK_SPLIT_M) split = true;
         }
       }
       if (!split) return;
