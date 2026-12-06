@@ -63,7 +63,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 143: give fences cutouts in their original OSM segment coordinates.
 // 144: keep the surface textures of building walls and roofs alongside the facade attributes.
 // 145: instanced daytime building silhouettes.
-export const OSM_MESH_SCHEMA = 145;
+// 146: cap inferred roof heights when zero roof levels are mapped.
+export const OSM_MESH_SCHEMA = 146;
 
 export interface OsmRequest {
   type: 'osm';

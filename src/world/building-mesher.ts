@@ -292,7 +292,8 @@ const DEFAULT_PITCH_DEG = 30;
  * S3DB heights of a building or part: min_height (else building:min_level), the facade, and the roof.
  * `height` runs from the ground to the roof top; the facade is height − roof:height. The roof height is
  * roof:height, else from roof:angle over `run` (the horizontal run of a slope: roofRun), else
- * roof:levels × 3 m, else a default for the shape (30° pitch, a hemisphere for a dome). Without
+ * positive roof:levels × 3 m, else a default for the shape (30° pitch, a hemisphere for a dome).
+ * With zero roof levels, the default is capped at one storey's height. Without
  * `height`: building:levels × 3 m plus that roof; without levels either, the facade from the footprint
  * (FOOTPRINT_WALL_TAG, set by withDefaultTags for building=residential) plus that roof; else
  * DEFAULT_LEVELS (2) × 3 m plus that roof. Levels counted from tags (building:levels, the default) get
@@ -311,7 +312,7 @@ export function computeHeights(tags: Record<string, string>, run?: number): { mi
     roof = parseLength(tags['roof:height'])
       ?? (Number.isFinite(angle) && angle > 0 && angle < 89 && run ? Math.tan((angle * Math.PI) / 180) * run : undefined)
       ?? (roofLevels ? roofLevels * LEVEL_M : undefined)
-      ?? defaultRoofHeight(shape, run);
+      ?? Math.min(defaultRoofHeight(shape, run), roofLevels === 0 ? LEVEL_M : Infinity);
   }
 
   const part = isBuildingPart(tags);

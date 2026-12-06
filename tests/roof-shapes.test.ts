@@ -141,6 +141,15 @@ describe('roof shapes (S3DB)', () => {
     expect(computeHeights({ height: '10', 'building:min_level': '2' }).min).toBe(6);
   });
 
+  it('keeps a wide conical roof without storeys low unless its height or pitch is mapped', () => {
+    const tags = { building: 'office', 'building:levels': '6', 'roof:shape': 'cone', 'roof:levels': '0' };
+    const footprint = ring([[-17, -17], [17, -17], [17, 17], [-17, 17]]);
+    expect(computeHeights(tags, 17)).toEqual({ min: 0, wall: 19, roof: 3 });
+    expect(maxY(mesh([{ rings: [footprint], tags }]))).toBeCloseTo(GROUND + 22, 3);
+    expect(computeHeights({ ...tags, 'roof:height': '6' }, 17).roof).toBe(6);
+    expect(computeHeights({ ...tags, 'roof:angle': '45' }, 17).roof).toBeCloseTo(17, 6);
+  });
+
   it('keeps the sides of a canopy open around its pylons', () => {
     const m = mesh([{ rings: [RECT], tags: { building: 'roof', height: '5', 'roof:shape': 'gabled', 'roof:height': '1' } }]);
     let roofMin = Infinity, pylonBase = Infinity;
