@@ -21,7 +21,7 @@ export const DEPTH_FAR = 200000;
  * bright panel.
  */
 export const HDR_PEAK = 12;
-/** XDR gain of the city lights (renderer.ts HDR_EMISSION.cityLights; windowGlow takes it in SDR too) */
+/** XDR gain of the city lights (renderer.ts HDR_EMISSION.cityLights). */
 export const CITY_LIGHTS_EMIT = 48;
 /** the projections' near plane, m (main.ts, camera.ts): reversed-Z depth is REVERSED_NEAR / w (LOG_DEPTH_FS) */
 export const REVERSED_NEAR = 0.5;
@@ -848,17 +848,9 @@ vec3 windowLightColour(float t, float kMin) {
 float windowFade(float d) {
   return ${WINDOW_LIGHT.FADE_MIN.toFixed(3)} + ${(1 - WINDOW_LIGHT.FADE_MIN).toFixed(3)} / (1.0 + max(d, 0.0) / ${WINDOW_LIGHT.FADE_HALF_M.toFixed(1)});
 }
-/**
- * A lit window's colour c at XDR gain g (uWinEmit / uEmit), dimmed by the distance fade.
- * XDR: the gained light times the fade, which leaves a far window still above paper white. SDR
- * (g 1): the same light the XDR canvas would get, brought down to paper white (hue kept) where it is
- * above it, so the fade only shows where XDR too goes under white. Fading the plain SDR colour
- * instead left far windows at about a tenth of paper white (and redder: the fade is on encoded values).
- */
-vec3 windowGlow(vec3 c, float g, float fade) {
-  if (g != 1.0) return emitLight(c, g) * fade;
-  vec3 lin = srgbToLinear(emitLight(c, ${CITY_LIGHTS_EMIT.toFixed(1)}) * fade);
-  return linearToSrgb(lin / max(1.0, max(lin.r, max(lin.g, lin.b))));
+// Apply distance and fog to the visible light, including on SDR where the emission gain is 1.
+vec3 windowGlow(vec3 c, float g, float d, float fog) {
+  return mix(uHaze, emitLight(c, g), windowFade(d) * (1.0 - 0.5 * fog));
 }
 `;
 
@@ -955,7 +947,7 @@ bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh
   // shops are lit more often than flats, mostly white; they close at night with the flats going dark
   float open = allNight ? 0.85 * uLitFade : 0.5 * uLitShare / ${WINDOWS.LIT_SHARE.toFixed(2)};
   bool lit = uWindows == 2 && r < open;
-  vec3 shop = windowGlow(mix(windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)}), uHaze, 0.5 * fog), uWinEmit, windowFade(eyeDist(vRay)));
+  vec3 shop = windowGlow(windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)}), uWinEmit, eyeDist(vRay), fog);
   vec3 glass = paneGlass(c, seed, r, fog);
   if (winRand(seed * 5u + 11u) < (resid ? 0.15 : 0.4)) {
     // the whole floor glazed along the edge, mullions every half slot
@@ -1116,7 +1108,7 @@ bool deckAt(inout vec3 c, float x, float dv, float fh, float len, vec2 fw, float
     // the lamps under the ceiling: brightest there, dimmer down to the parapet
     float k = ${DECKS.LAMP.toFixed(2)} * mix(${DECKS.LAMP_LOW.toFixed(2)}, 1.0, smoothstep(sill, head, dv)) * uLitFade;
     // (windowGlow brings a window's colour to full brightness: the lamps' dimmer light scales its result)
-    c = windowGlow(mix(${glslRgb(DECKS.LAMP_RGB)}, uHaze, 0.5 * fog), uWinEmit, windowFade(eyeDist(vRay))) * k;
+    c = windowGlow(${glslRgb(DECKS.LAMP_RGB)}, uWinEmit, eyeDist(vRay), fog) * k;
     return true;
   }
   c *= mix(vec3(${DECKS.SHADE.toFixed(2)}), vec3(1.0), fog);
@@ -1169,7 +1161,7 @@ bool windowAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   bool grow = winRand(seed * 0x2c1b3c6du ^ winHash(uint(k) * 0x297a2d39u + uint(f) * 0x6c8e9cf5u + 101u)) < ${WINDOW_LIGHT.GROW_SHARE} * uLitFade;
   bool lit = uWindows == 2 && (r < share || grow);
   vec3 lc = grow ? ${glslRgb(WINDOW_LIGHT.GROW)} : windowLightColour(r / max(share, 1e-6), allNight ? ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)} : ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
-  vec3 light = windowGlow(mix(lc, uHaze, 0.5 * fog), uWinEmit, windowFade(eyeDist(vRay)));
+  vec3 light = windowGlow(lc, uWinEmit, eyeDist(vRay), fog);
   // the window's own style: the wall's, a whole floor refitted alike (any building), or one window
   // changed by its owner (residential only), so frames and glass vary up a wall and along it
   uint ws = seed;
@@ -1947,12 +1939,14 @@ uniform float uLitFade;
 // far window dots: the framebuffer height (pixels) and the width of a dot's facade cell (metres)
 uniform float uFbH;
 uniform float uCell;
-// and the fog they run into the haze with, like the near panes (renderer.pointFog)
+// Weather fog for the point lights, matching the near panes and lamp lenses.
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform bool uRoofLights;
 // far street lamps (palette.ts FAR_LAMP_FREE_PATH_M): the free path among the buildings that are not
 // drawn there, metres; 0: every lamp is drawn (near: the buildings' bodies hide what they hide)
 uniform float uLampFree;
+uniform float uLampRange;
 ${FOG_GLSL}flat out vec3 vColor;
 out float vLogW;
 ${COLOUR_GLSL}${SUNLIGHT_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
@@ -2013,42 +2007,49 @@ void main() {
     uint ramp = li / 16u;
     shines = emits || ramp == ${MAT.EMISSIVE}u || ramp == ${MAT.HUD_GREEN}u || ramp == ${MAT.HUD_AMBER}u;
   }
-  vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : min(hazeMix(vColor, uHaze, fog) * mix(tint, vec3(1.0), clamp(fog, 0.0, 1.0)), 1.0);
-  if (emits) vColor = emitLight(vColor, uEmit);
+  if (uRoofLights && aIndex == ${LIGHT.RED}.0) {
+    vColor = windowGlow(vColor, uEmit, eyeDist(rel), fog);
+  } else {
+    vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : min(hazeMix(vColor, uHaze, fog) * mix(tint, vec3(1.0), clamp(fog, 0.0, 1.0)), 1.0);
+    if (emits) vColor = emitLight(vColor, uEmit);
+  }
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
   gl_PointSize = uPointSize;
-  // a street lamp whose lens (props-mesher LAMP_SHAPE, drawn near: osm-manager) is larger on screen
-  // than its point: the lens alone
-  if (lamp && ${LAMP_SHAPE.LENS_LEN.toFixed(2)} * uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3) > uPointSize) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
+  float pxPerM = uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3);
+  if (lamp) {
+    // Shrink and dim before the far ring. Below one pixel, thin the dots by their remaining area.
+    float area = uLampRange > 0.0 ? 1.0 - smoothstep(${STREET_LAMP.FADE_START_SHARE.toFixed(2)} * uLampRange, uLampRange, eyeDist(rel)) : 1.0;
+    float fade = sqrt(area);
+    float lampPx = uPointSize * fade;
+    float seen = uLampFree > 0.0 ? 1.0 / (1.0 + canopyRun(wp, d) / uLampFree) : 1.0;
+    float hash = float(pointHash(aPos) & 0xffffu) / 65536.0;
+    bool useLens = uLampFree <= 0.0 && ${LAMP_SHAPE.LENS_LEN.toFixed(2)} * pxPerM > uPointSize;
+    if (useLens || hash >= seen * min(1.0, lampPx * lampPx)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
+    } else {
+      gl_PointSize = max(1.0, lampPx);
+      vColor = mix(uHaze, vColor, fade);
+    }
   }
-  // a far street lamp among buildings that are dots: seen with the chance its ray clears them
-  if (lamp && uLampFree > 0.0 && float(pointHash(aPos) & 0xffffu) / 65536.0 >= 1.0 / (1.0 + canopyRun(wp, d) / uLampFree)) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
-  }
-  // a far facade cell of windows (palette.ts FAR_WINDOWS): the cell's size on screen; under a pixel
-  // only about one cell per pixel is kept, and a kept cell is lit with the near facades' mean light
+  // Sample the facade with pane-sized dots. Account for each cell's area in the lit probability
+  // so changing the grid size does not change the size or expected coverage of the visible lights.
   if (aIndex == ${LIGHT.WINDOW_YELLOW}.0 || aIndex == ${LIGHT.WINDOW_WHITE}.0) {
     bool allNight = aIndex == ${LIGHT.WINDOW_WHITE}.0;
     uint hx = pointHash(aPos);
     float hLit = float(hx & 0xffffu) / 65536.0;
-    float hKeep = float((hx >> 16u) & 0xffu) / 256.0 + 0.5 / 256.0;
     float hCol = float(((hx * 0x9e3779b9u) >> 8u) & 0xffffu) / 65536.0;
     float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
-    float cellPx = uCell * uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3);
-    bool keep = cellPx >= 1.0 || hKeep < cellPx * cellPx;
+    float panePx = clamp(${FAR_WINDOWS.PANE_M.toFixed(1)} * pxPerM, 1.0, ${FAR_WINDOWS.MAX_PX.toFixed(1)});
+    float cellToPane = uCell * pxPerM / panePx;
     // the buildings likely in front of it along the view ray (FAR_WINDOWS.CANOPY_M, FREE_PATH_M)
     float seen = 1.0 / (1.0 + canopyRun(wp, d) / ${FAR_WINDOWS.FREE_PATH_M.toFixed(1)});
-    if (!keep || hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; }
-    // at least one framebuffer pixel, as small as a near pane: on a supersampled frame it averages
-    // into the screen pixel like the panes do, rather than a whole over-bright pixel clipped to yellow
-    else gl_PointSize = clamp(cellPx, 1.0, ${FAR_WINDOWS.MAX_PX.toFixed(1)});
-    // its colour (the WINDOW_LIGHT mix), above white on XDR like the near panes, dimmer the farther from the eye
+    if (hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen * cellToPane * cellToPane) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
+    } else gl_PointSize = panePx;
     vec3 lc = windowLightColour(hCol, allNight ? ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)} : ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
-    // half-way into the haze with the fog (WORLD_FS windowAt)
-    vColor = windowGlow(mix(lc, uHaze, 0.5 * fog), uEmit, windowFade(eyeDist(rel)));
+    vColor = windowGlow(lc, uEmit, eyeDist(rel), fog);
   }
   if (uStackH > 0.0 && (gl_VertexID & 1) == 1) gl_Position.y += uPointSize * 2.0 / uStackH * gl_Position.w;
 }

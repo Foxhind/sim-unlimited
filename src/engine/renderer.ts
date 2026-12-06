@@ -31,6 +31,16 @@ export interface Wireframe {
   fill: [number, number, number];
 }
 
+interface CityPointLighting {
+  fog: readonly [number, number];
+  windowCellM?: number;
+  roofLights?: boolean;
+  /** Distance at which street-lamp points vanish. */
+  lampRangeM?: number;
+  /** Mean free path through buildings for lamp points drawn beyond the building meshes. */
+  lampFreePathM?: number;
+}
+
 export class Renderer {
   readonly gl: WebGL2RenderingContext;
   width = 0;
@@ -202,12 +212,6 @@ export class Renderer {
   litShare: number = WINDOWS.LIT_SHARE;
   /** how far the windows are on round dusk and dawn (palette.ts windowsOn), 0..1: the all-night ones with it */
   litFade = 1;
-  /** the facade cell width of the far window dots drawLights draws next (palette.ts FAR_WINDOWS; the far OSM ring sets its own) */
-  windowCellM: number = FAR_WINDOWS.CELL_M;
-  /** the fog range (metres) the far window dots drawLights draws next run into the haze over; none by default */
-  pointFog: readonly [number, number] = [1e9, 2e9];
-  /** street lamps drawn next stand among buildings that are not drawn: the free path among them, m (POINTS_VS uLampFree); 0: all drawn */
-  lampFreePathM = 0;
   /** the air's haze density at sea level, per metre (shaders.ts AIR_HAZE; 0: none) */
   hazeDensity: number = AIR_HAZE.DEFAULT_DENSITY;
   /** the haze this frame: none in an orthographic view, which has no single distance to the ground */
@@ -321,7 +325,7 @@ export class Renderer {
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uLampFree', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', ...SUNLIGHT_UNIFORMS,
     ]);
     this.wiresProg = createProgram(gl, depthed(WIRES_VS), depthed(WIRES_FS));
@@ -1129,6 +1133,7 @@ export class Renderer {
     stacked = false,
     /** pull toward the eye, metres: [constant, per metre of distance] (POINTS_VS uPull) */
     pull: readonly [number, number] = [0, 0],
+    lighting?: CityPointLighting,
   ): void {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
@@ -1138,10 +1143,12 @@ export class Renderer {
     const fbHeight = this.height * (this.msaa ? 2 : 1);
     gl.uniform1f(this.pointsU.uStackH, stacked ? fbHeight : 0);
     gl.uniform1f(this.pointsU.uFbH, fbHeight);
-    gl.uniform1f(this.pointsU.uCell, this.windowCellM);
-    gl.uniform1f(this.pointsU.uLampFree, this.lampFreePathM);
-    gl.uniform1f(this.pointsU.uFogStart, this.pointFog[0]);
-    gl.uniform1f(this.pointsU.uFogEnd, this.pointFog[1]);
+    gl.uniform1f(this.pointsU.uCell, lighting?.windowCellM ?? FAR_WINDOWS.CELL_M);
+    gl.uniform1i(this.pointsU.uRoofLights, lighting?.roofLights ? 1 : 0);
+    gl.uniform1f(this.pointsU.uLampFree, lighting?.lampFreePathM ?? 0);
+    gl.uniform1f(this.pointsU.uLampRange, lighting?.lampRangeM ?? 0);
+    gl.uniform1f(this.pointsU.uFogStart, lighting?.fog[0] ?? 1e9);
+    gl.uniform1f(this.pointsU.uFogEnd, lighting?.fog[1] ?? 2e9);
     gl.uniform1f(this.pointsU.uHazeK, this.hazeK());
     gl.uniform2f(this.pointsU.uPull, pull[0], pull[1]);
     gl.uniform1f(this.pointsU.uOrthoFar, this.orthoFar);

@@ -921,6 +921,10 @@ export class OsmManager {
     const lights = lightsOn && L.lights;
     const buildingsOn = this.shows(STRUCTURE.BUILDING);
     const mastsOn = this.shows(STRUCTURE.MAST);
+    const fog = [fogStart, fogEnd] as const;
+    const buildingLights = { fog, roofLights: true };
+    const lampLights = { fog, lampRangeM: detail.detailRadiusM };
+    const farLampLights = { ...lampLights, lampFreePathM: FAR_LAMP_FREE_PATH_M };
     for (const c of this.renderList) {
       if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium && !c.sleepers?.medium && !c.rails?.medium)) continue;
       c.mediumSurfaces = !renderer.wire && useMediumSurface(c.bounds, c.offset, camPos, view, proj, renderer.height, c.mediumSurfaces ?? false);
@@ -965,7 +969,8 @@ export class OsmManager {
       const dx = camPos[0] - c.centerEnu[0];
       const dz = camPos[2] - c.centerEnu[2];
       const slant = slantTo(c, camPos);
-      if (slant < detail.houseRadiusM) {
+      const housesDrawn = slant < detail.houseRadiusM;
+      if (housesDrawn) {
         if (c.rmesh && L.roads) {
           renderer.roads = true; // the season on their ramps (renderer.roadShift)
           renderer.drawWorld((c.mediumSurfaces && c.rmesh.medium) || c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
@@ -987,19 +992,16 @@ export class OsmManager {
           renderer.rimWeight = 0;
           renderer.windows = 'off';
         }
-        if (c.lamps && lights) {
-          // the lenses under the lamp heads; their points only where a lens is smaller (POINTS_VS)
-          if (c.lampLenses) {
-            renderer.selfLit = true;
-            renderer.selfLitGain = renderer.emission('cityLights');
-            renderer.drawWorld(c.lampLenses, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
-            renderer.selfLit = false;
-            renderer.selfLitGain = 1;
-          }
-          renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true);
+        if (c.lamps && c.lampLenses && lights) {
+          // The point pass hides a lamp's dot where its lens is larger on screen.
+          renderer.selfLit = true;
+          renderer.selfLitGain = renderer.emission('cityLights');
+          renderer.drawWorld(c.lampLenses, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          renderer.selfLit = false;
+          renderer.selfLitGain = 1;
         }
         if (c.roofLights && lights && buildingsOn) {
-          renderer.drawLights(c.roofLights.vao, c.roofLights.count, c.offset, view, proj, camPos, Math.max(2, pointSize * 0.67), true);
+          renderer.drawLights(c.roofLights.vao, c.roofLights.count, c.offset, view, proj, camPos, Math.max(2, pointSize * 0.67), true, 'points', false, undefined, buildingLights);
         }
         if (detail.simpleProps && slant - c.radius * 0.71 < detail.lineRadiusM) {
           // a phone (detail.ts): masts, pylons and poles, lamp posts and traffic lights as 1 px lines,
@@ -1020,26 +1022,20 @@ export class OsmManager {
           renderer.drawLights(c.dots.vao, c.dots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', true);
         }
         if ((lightsOn ? lights : farDayWindows) && c.nightDots && buildingsOn) {
-          renderer.pointFog = [fogStart, fogEnd];
-          renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points');
-          renderer.pointFog = [1e9, 2e9];
+          renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', false, undefined, buildingLights);
         }
-        // far roads: 1 px asphalt lines on the terrain by day; at night only the street-lit ones, as a
-        // dotted line of their lamps: the same lamps, the same size as near
-        if (lightsOn) {
-          if (c.lamps && lights && L.roads) {
-            // no bodies here to hide a lamp behind: as many of them as would show among the buildings
-            renderer.lampFreePathM = FAR_LAMP_FREE_PATH_M;
-            renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true);
-            renderer.lampFreePathM = 0;
-          }
-        } else if (c.roadLines && L.roads) {
+        if (!lightsOn && c.roadLines && L.roads) {
           renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines');
         }
         // far lines: the masts' and the minarets' (not on a phone: its simple props are near only)
         if (c.mastLines && !detail.simpleProps && (mastsOn || this.shows(STRUCTURE.MINARET))) {
           renderer.drawLights(c.mastLines.vao, c.mastLines.count, c.offset, view, proj, camPos, 1, true, 'lines');
         }
+      }
+      if (c.lamps && lights && (housesDrawn || L.roads)) {
+        // Beyond the buildings' meshes, estimate how many lamps the missing buildings would hide.
+        const lampLighting = housesDrawn ? lampLights : farLampLights;
+        renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true, 'points', false, undefined, lampLighting);
       }
       if (c.beacons && lights && mastsOn) {
         renderer.drawLights(c.beacons.vao, c.beacons.count, c.offset, view, proj, camPos, pointSize, true);

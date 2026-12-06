@@ -1106,20 +1106,20 @@ export function kelvinRgb(k: number): RGB {
 /**
  * Far lit windows (building-mesher buildingNightLights, POINTS_VS): beyond the buildings' radius (the
  * detailed tiles' far buildings, and the far OSM ring) a building's windows are dots, one per facade cell CELL_M wide and CELL_M × CELL_ASPECT high (8 × 6 m:
- * two window slots by two floors; FAR_RING_SCALE times that in the far OSM ring). A dot covers its
- * cell on screen (at least a framebuffer pixel, like a near pane) and, where cells get under a pixel, only about one per
- * pixel is kept, so the screen keeps the near facades' mean light: a cell is lit with LIT_FACTOR ×
- * the window share — the near panes fill PANE_FILL of a slot once a slot is about a pixel, and dots on
- * the far side of a building land on the same pixels as those on the near side (halved).
+ * two window slots by two floors; FAR_RING_SCALE times that in the far OSM ring). The dot is sized
+ * like a pane at either LOD. Its chance of lighting accounts for the area of its cell, so a coarser
+ * grid carries the same mean light. Far-side dots can land on the same pixels as near-side dots.
  */
 export const FAR_WINDOWS = {
   CELL_M: 8,
   CELL_ASPECT: 0.75,
   FAR_RING_SCALE: 2,
   PANE_FILL: 0.72,
+  /** The screen footprint represents a pane, independently of the facade cell it samples. */
+  PANE_M: 2,
   /** the dot sits this far out of its wall */
   OUT_M: 0.3,
-  /** a dot is never drawn larger than this (framebuffer pixels) */
+  /** A dot is never drawn larger than this (framebuffer pixels). */
   MAX_PX: 32,
   /**
    * No walls hide the far dots, so a dot is lit less the more buildings likely stand in front of
@@ -1159,7 +1159,7 @@ export function windowLightColour(t: number, kMin: number = WINDOW_LIGHT.KELVIN_
  * street's name), so the lamps of a street match in every tile it crosses. A lamp's point value is
  * BASE + that byte (above every LUT index; POINTS_VS turns it into kelvinRgb and lets it shine).
  */
-export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256 } as const;
+export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256, FADE_START_SHARE: 0.35 } as const;
 /** FNV-1a of a string's UTF-16 code units, its last byte */
 export function lastHashByte(key: string): number {
   let h = 0x811c9dc5;

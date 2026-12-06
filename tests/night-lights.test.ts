@@ -104,8 +104,8 @@ describe('building night lights', () => {
     expect(WORLD_FS).toContain('bool windowAt(');
     expect(WORLD_FS).toContain('vec3 windowLightColour(float t, float kMin)');
     expect(WORLD_FS).toContain('bool lit = uWindows == 2 && (r < share || grow);');
-    expect(WORLD_FS).toContain('windowFade(eyeDist(vRay))');
-    expect(POINTS_VS).toContain('windowFade(eyeDist(rel))');
+    expect(WORLD_FS).toContain('windowGlow(lc, uWinEmit, eyeDist(vRay), fog)');
+    expect(POINTS_VS).toContain('windowGlow(lc, uEmit, eyeDist(rel), fog)');
     // an orthographic view (relief inspector) has no distance to its eye: nothing dims round the simulator camera
     expect(POINTS_VS).toContain('float eyeDist(vec3 rel) { return uOrthoFar > 0.0 ? 0.0 : length(rel); }');
     expect(WORLD_VS).toContain('layout(location=3) in vec2 aWinUV;');
@@ -334,19 +334,22 @@ describe('building night lights', () => {
     expect(hospital.every((q) => q[3] === LIGHT.WINDOW_WHITE)).toBe(true);
   });
 
-  it('far window dots match the near facades: lit with the near mean, about one per pixel, sized to their cell', () => {
+  it('far window dots keep a pane-sized footprint and weight the chance of lighting by cell area', () => {
     expect(FAR_WINDOW_LIT_FACTOR).toBeCloseTo(FAR_WINDOWS.PANE_FILL / 2, 6);
-    expect(POINTS_VS).toContain(`hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share`);
-    expect(POINTS_VS).toContain('bool keep = cellPx >= 1.0 || hKeep < cellPx * cellPx;');
-    // as small as a near pane (one framebuffer pixel), not the far light size: no clipped over-bright pixels
-    expect(POINTS_VS).toContain('gl_PointSize = clamp(cellPx, 1.0, ');
-    // into the haze with the fog like the near panes
-    expect(POINTS_VS).toContain('vColor = windowGlow(mix(lc, uHaze, 0.5 * fog), uEmit, windowFade(eyeDist(rel)));');
-    // fewer lit the more buildings likely stand in front along a low view ray (no walls hide them)
+    expect(POINTS_VS).toContain(`float panePx = clamp(${FAR_WINDOWS.PANE_M.toFixed(1)} * pxPerM, 1.0, `);
+    expect(POINTS_VS).toContain('float cellToPane = uCell * pxPerM / panePx;');
+    expect(POINTS_VS).toContain(`hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen * cellToPane * cellToPane`);
+    expect(POINTS_VS).toContain('gl_PointSize = panePx;');
     expect(POINTS_VS).toContain(`float seen = 1.0 / (1.0 + canopyRun(wp, d) / ${FAR_WINDOWS.FREE_PATH_M.toFixed(1)});`);
-    // the far street lamps by the same canopy, over their own free path (palette.ts FAR_LAMP_FREE_PATH_M)
+  });
+
+  it('window emission fades into the haze in both passes, and lamp points narrow before the far ring', () => {
+    const transmission = 'mix(uHaze, emitLight(c, g), windowFade(d) * (1.0 - 0.5 * fog))';
+    expect(WORLD_FS).toContain(transmission);
+    expect(POINTS_VS).toContain(transmission);
     expect(POINTS_VS).toContain('1.0 / (1.0 + canopyRun(wp, d) / uLampFree)');
-    expect(WORLD_FS).toContain('vec3 light = windowGlow(mix(lc, uHaze, 0.5 * fog), uWinEmit, windowFade(eyeDist(vRay)));');
+    expect(POINTS_VS).toContain(`smoothstep(${STREET_LAMP.FADE_START_SHARE.toFixed(2)} * uLampRange, uLampRange, eyeDist(rel))`);
+    expect(POINTS_VS).toContain('seen * min(1.0, lampPx * lampPx)');
   });
 
   it(`buildings over ${TALL_BUILDING_M} m get red lights on the roof (near) and in the air at roof height (far)`, () => {
