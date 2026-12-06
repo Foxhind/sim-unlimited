@@ -9,8 +9,7 @@ A browser flight simulator whose world is the real Earth, built on the fly from 
 an elevation model. Take off anywhere and fly anywhere: tiles stream in and out as you fly, with no
 loading screens.
 
-The look is early-90s flight sims: flat-shaded polygons without textures, stepped lighting and haze,
-a vector HUD. It renders at the screen's native resolution on a custom WebGL2 engine (no Three.js).
+The early-90s flight sim look comes from flat-shaded polygons, atmospheric haze and a vector HUD. It renders at the screen's native resolution on a custom WebGL2 engine (no Three.js).
 
 Aircraft: Cessna 150, F-16, Su-27, F-117, An-225. Also: an autopilot with autoland, NAV/ADF
 radios, time of day with sun, moon and stars, real or preset weather (clouds, rain, snow,

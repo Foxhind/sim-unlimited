@@ -63,6 +63,8 @@ const ANTISUN_STEPS = 4;
 const ANTISUN_FULL = 0.08;
 const ANTISUN_END = 0.14;
 const ANTISUN_TINT = 'vec3(0.42, 0.48, 0.72)';
+/** Additional diffuse light on a face fully exposed to the bright side of a clear sky. */
+const SKY_FILL = 0.16;
 
 /**
  * The air's haze (aerial perspective): the farther a point, the more of the sky-coloured air
@@ -134,9 +136,8 @@ const EARTH_R = 6371000;
  * World colour (palette.ts): the world passes write RGB, not palette indices. A face colour is a
  * packed uint: an RGB colour, or (MATERIAL_FLAG) a material ramp looked up in the LUT; bits 24..26
  * the night glow level, SNOW_FLAG: snow can lie on the face.
- * Lighting stays stepped (12 lit steps; the haze toward the horizon smooth) for both kinds: a
- * material takes its ramp's LUT entry at the step, an RGB colour is shaded by the same law in place
- * (palette.ts shadeColour) with the light of its glow level (uLight) — any colour, no palette snap.
+ * Face lighting is continuous. Materials sample their LUT ramp with linear filtering, while RGB
+ * faces use their own colour scaled by the lighting and their glow level (uLight).
  * With uGlow on, a glowing face is shaded at least at step GLOW_STEP_BASE + level, in that level's
  * street-lit light. The climate at the face (climateTemp, palette.ts CLIMATE) decides snow and ice:
  * a face flagged SNOW_FLAG is drawn in the snow ramp at CLIMATE.SNOW_C and below, inland water and
@@ -184,9 +185,10 @@ vec3 seasonal(vec3 c) {
   return c * (1.0 + mix(uEarthShift, uGreenShift, green));
 }
 vec3 imageryShade(vec3 c, float s, uint lvl) { return vivid(min(seasonal(c) * (0.4 + 0.8 * s / 11.0), 1.0)) * uLight[lvl]; }
-vec3 shadeRgb(vec3 c, uint s, uint lvl) {
-  if (s < 12u) return imageryShade(c, float(s), lvl);
-  return mix(imageryShade(c, 11.0, lvl), uHaze, float(s - 11u) / 4.0);
+// The 16 entries of each material ramp lie in one texture row. The lit range ends at entry 11.
+vec3 litRamp(uint base, float light) {
+  vec2 texel = vec2(float(base & 255u) + light, float(base >> 8u)) + 0.5;
+  return textureLod(uLut, texel / vec2(textureSize(uLut, 0)), 0.0).rgb;
 }
 `;
 /**
@@ -198,7 +200,7 @@ vec3 shadeRgb(vec3 c, uint s, uint lvl) {
  * uSun / uMoon: the true directions; uSky rgb the skylight's hue, a its share; uDirect x the sun's
  * strength through the weather, y the moon's, z how strongly the colours tint the faces, w the gain
  * on the sun's direct light.
- * sceneLight → rgb the tint (luminance 1), a the brightness 0..1 (the lighting step / 11).
+ * sceneLight → rgb the tint, a the continuous brightness from direct light and skylight (0..1).
  */
 /**
  * The sun through an overcast deck seen from below (palette.ts CLOUD_SUN), per pixel: uCloudSun its
@@ -251,27 +253,40 @@ vec4 sunlightAt(float height) {
   vec3 t = exp(-vec3(${SUN_TAU.map((v) => v.toFixed(3)).join(', ')}) * max(m - 1.0, 0.0));
   return vec4(t / t.r, vis * (0.8 + 0.2 * dot(t, LUMA)));
 }
+// The sky keeps its bright side below the horizon until the twilight bands fade.
+float twilightContrast(vec3 sun) {
+  return clamp((sun.y + ${ANTISUN_END.toFixed(2)}) / ${(ANTISUN_END - ANTISUN_FULL).toFixed(2)}, 0.0, 1.0);
+}
+// The bright sky covers a broad angle around the sun and stays above the horizon at dusk.
+float skyFill(vec3 n, float clearSky) {
+  vec3 brightSky = vec3(uSun.x, max(uSun.y, 0.0), uSun.z);
+  float facing = sqrt(max(dot(n, brightSky), 0.0));
+  return ${SKY_FILL.toFixed(2)} * facing * clearSky * twilightContrast(uSun);
+}
 vec4 sceneLight(vec3 n, float height) {
   vec4 sun = sunlightAt(height);
   float a = uSky.a;
+  float clearSky = directSunAt(height);
   // Lift grazing sunlight on winter snow while retaining the direction of the light.
   float incidence = max(dot(n, uSun), 0.0);
   incidence = mix(incidence, sqrt(incidence), uWinterSun);
-  float ds = (1.0 - a) * incidence * sun.a * directSunAt(height) * uDirect.w;
+  float ds = (1.0 - a) * incidence * sun.a * clearSky * uDirect.w;
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
   // the hue goes from the sky's (shade) to the direct light's as a face turns to it
   vec3 dir = (ds * sun.rgb + vec3(dm)) / max(ds + dm, 1e-4);
   dir /= max(dot(dir, LUMA), 1e-3);
   dir = mix(dir, vec3(1.0), 0.60 * uWinterSun);
   vec3 c = mix(uSky.rgb, dir, sqrt(clamp((ds + dm) / (1.0 - a), 0.0, 1.0)));
-  return vec4(mix(vec3(1.0), c, uDirect.z), min(a + ds + dm, 1.0));
+  float brightness = min(a + skyFill(n, clearSky) + ds + dm, 1.0);
+  return vec4(mix(vec3(1.0), c, uDirect.z), brightness);
 }
 ${CLOUD_SUN_GLSL}// the same face in a cast shadow (SHADOW_RECEIVE_VS): the sun blocked, the skylight (and the moon) left
-vec4 sceneShade(vec3 n) {
+vec4 sceneShade(vec3 n, float clearSky) {
   float a = uSky.a;
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
   vec3 c = mix(uSky.rgb, vec3(1.0), sqrt(clamp(dm / (1.0 - a), 0.0, 1.0)));
-  return vec4(mix(vec3(1.0), c, uDirect.z), min(a + dm, 1.0));
+  float brightness = min(a + skyFill(n, clearSky) + dm, 1.0);
+  return vec4(mix(vec3(1.0), c, uDirect.z), brightness);
 }
 `;
 /**
@@ -333,7 +348,7 @@ vec3 skyAt(vec3 dir, vec3 sun) {
   vec2 dh = dir.xz, sh = sun.xz;
   if (dot(dh, dh) > 1e-8 && dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
-    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + ${ANTISUN_END.toFixed(2)}) / ${(ANTISUN_END - ANTISUN_FULL).toFixed(2)}, 0.0, 1.0);
+    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
     float d = away * pow(1.0 - t, 0.8);
     d = floor(d * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
@@ -369,7 +384,7 @@ vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
   vec2 sh = sun.xz;
   if (dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(dh, normalize(sh)));
-    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * clamp((sun.y + ${ANTISUN_END.toFixed(2)}) / ${(ANTISUN_END - ANTISUN_FULL).toFixed(2)}, 0.0, 1.0);
+    float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
     float d = floor(away * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
@@ -425,7 +440,7 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
   if (lvl > 0u) litStep = max(litStep, ${GLOW_STEP_BASE}.0 + float(lvl));
   // the face as lit, then the air in front of it: the haze over it by the fog's share (smooth: in steps
   // a face's haze would jump as the eye moves), so a sunlit slope fades into the haze as much as a shaded one does
-  uint sl = uint(clamp(litStep + 0.5, 0.0, 11.0));
+  float sl = clamp(litStep, 0.0, 11.0);
   float f = clamp(fog, 0.0, 1.0);
   vec3 k = lvl > 0u ? vec3(1.0) : mix(tint, vec3(1.0), f);
   uint id = packedRamp & ${PAYLOAD_MASK}u;
@@ -436,9 +451,9 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
   vec3 lit;
   if (snow || (packedRamp & ${MATERIAL_FLAG}u) != 0u) {
     uint ramp = snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id;
-    lit = lutColor(lvl * ${LUT_SIZE}u + ramp * 16u + sl);
+    lit = litRamp(lvl * ${LUT_SIZE}u + ramp * 16u, sl);
   } else {
-    lit = shadeRgb(rgbOf(packedRamp), sl, lvl);
+    lit = imageryShade(rgbOf(packedRamp), sl, lvl);
   }
   return min(hazeMix(lit, haze, f) * k, 1.0);
 }
@@ -461,13 +476,13 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   uint ramp = lvl * ${LUT_SIZE}u + (snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id) * 16u;
   vec3 rgb = rgbOf(packedRamp);
   if (lvl > 0u) litA = max(litA, ${GLOW_STEP_BASE}.0 + float(lvl));
-  uint sa = uint(clamp(litA + 0.5, 0.0, 11.0));
-  vec3 la = ramped ? lutColor(ramp + sa) * (1.0 + uRampShift) : shadeRgb(rgb, sa, lvl);
+  float sa = clamp(litA, 0.0, 11.0);
+  vec3 la = ramped ? litRamp(ramp, sa) * (1.0 + uRampShift) : imageryShade(rgb, sa, lvl);
   a = min(mix(la, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintA, vec3(1.0), f)), 1.0);
   if (!both) { b = a; return; }
   if (lvl > 0u) litB = max(litB, ${GLOW_STEP_BASE}.0 + float(lvl));
-  uint sb = uint(clamp(litB + 0.5, 0.0, 11.0));
-  vec3 lb = ramped ? lutColor(ramp + sb) * (1.0 + uRampShift) : shadeRgb(rgb, sb, lvl);
+  float sb = clamp(litB, 0.0, 11.0);
+  vec3 lb = ramped ? litRamp(ramp, sb) * (1.0 + uRampShift) : imageryShade(rgb, sb, lvl);
   b = min(mix(lb, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintB, vec3(1.0), f)), 1.0);
 }`;
 
@@ -1695,7 +1710,7 @@ void main() {
   float faceFog = open ? 0.0 : fog;
   vHaze = hazeAt(rel);
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
-  vec4 shade = sceneShade(n);
+  vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
   shadeColours(aRamp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
@@ -2027,7 +2042,7 @@ void main() {
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos));
-  vec4 shade = sceneShade(n);
+  vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
   shadeColours(packed, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, hazeAt(rel), tempC, lit, dim);
@@ -2105,7 +2120,7 @@ void main() {
   // from STREET_LAMP.BASE a street lamp's colour temperature (palette.ts streetLampRgb)
   bool lamp = aIndex >= ${STREET_LAMP.BASE.toFixed(1)};
   vColor = lamp ? kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, (aIndex - ${STREET_LAMP.BASE.toFixed(1)}) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)}))
-    : aIndex >= 0.0 ? lutColor(uint(aIndex)) : shadeRgb(rgbOf(uint(-aIndex - 1.0)), ${POINT_STEP}u, 0u);
+    : aIndex >= 0.0 ? lutColor(uint(aIndex)) : imageryShade(rgbOf(uint(-aIndex - 1.0)), ${POINT_STEP}.0, 0u);
   // the air between: as over the faces round them (wires, mast stays, far roads
   // fade into the haze with the hill behind them)
   float fog = fogAt(rel, uCamPos.y);
@@ -2206,8 +2221,8 @@ out float vLogW;
 
 vec3 faceColour(float value, vec3 normal, float height, float fog) {
   vec4 light = sceneLight(normal, height);
-  uint s = uint(clamp(light.a * 11.0 + 0.5, 0.0, 11.0));
-  vec3 colour = value >= 0.0 ? lutColor(uint(value) / 16u * 16u + s) : shadeRgb(rgbOf(uint(-value - 1.0)), s, 0u);
+  float s = light.a * 11.0;
+  vec3 colour = value >= 0.0 ? litRamp(uint(value) / 16u * 16u, s) : imageryShade(rgbOf(uint(-value - 1.0)), s, 0u);
   return min(hazeMix(colour, uHaze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
 }
 
@@ -2309,7 +2324,7 @@ void main() {
   vRelative = rel;
   vFade = 1.0 - smoothstep(0.72 * uRange, uRange, length(rel));
   float value = end ? aEnd.w : aStart.w;
-  vec3 c = value >= 0.0 ? lutColor(uint(value)) : shadeRgb(rgbOf(uint(-value - 1.0)), ${POINT_STEP}u, 0u);
+  vec3 c = value >= 0.0 ? lutColor(uint(value)) : imageryShade(rgbOf(uint(-value - 1.0)), ${POINT_STEP}.0, 0u);
   vColour = hazeMix(c, hazeAt(rel), fogAt(rel, uCamPos.y));
   // The shared buffer uses packed RGB for wall edges and palette entries for cables.
   vWall = aStart.w < 0.0 ? 1 : 0;

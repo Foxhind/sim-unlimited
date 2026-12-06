@@ -228,6 +228,12 @@ describe('face colours', () => {
     const c = [38, 58, 32] as const;
     const lum = (v: readonly number[]) => v[0] + v[1] + v[2];
     for (let s = 1; s < 12; s++) expect(lum(shadeColour(c, s, day))).toBeGreaterThan(lum(shadeColour(c, s - 1, day)));
+    const full = shadeColour(c, 11, day);
+    const fractional = shadeColour(c, 4.25, day);
+    for (let i = 0; i < 3; i++) {
+      expect(fractional[i]).toBeCloseTo(0.75 * shadeColour(c, 4, day)[i] + 0.25 * shadeColour(c, 5, day)[i]);
+      expect(shadeColour(c, 11.5, day)[i]).toBeCloseTo(full[i] + (day.horizon[i] - full[i]) * 0.125);
+    }
     expect(shadeColour(c, 15, day)).toEqual(day.horizon);
     expect(lum(shadeColour(c, 9, night))).toBeLessThan(lum(shadeColour(c, 9, day)));
     // a street-lit level lights it better than the night sky does

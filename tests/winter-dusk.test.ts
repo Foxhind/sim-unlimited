@@ -107,7 +107,7 @@ describe('a winter dusk on the ground', () => {
       expect(v).toBeLessThan(-0.4);
       expect(v).toBeGreaterThan(-0.6);
     }
-    expect(WORLD_VS).toContain('lutColor(ramp + sa) * (1.0 + uRampShift)');
-    expect(WORLD_VS).toContain('lutColor(ramp + sb) * (1.0 + uRampShift)');
+    expect(WORLD_VS).toContain('litRamp(ramp, sa) * (1.0 + uRampShift)');
+    expect(WORLD_VS).toContain('litRamp(ramp, sb) * (1.0 + uRampShift)');
   });
 });

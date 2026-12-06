@@ -34,7 +34,7 @@ describe('skylight in the shade', () => {
 describe('sun shadows', () => {
   it('world faces and trees carry their colour in shade and their place in the shadow map', () => {
     for (const vs of [WORLD_VS, TREE_VS]) {
-      expect(vs).toContain('vec4 shade = sceneShade(n);');
+      expect(vs).toContain('vec4 shade = sceneShade(n, vDirectSun);');
       expect(vs).toContain('shadowCoord(wp, n);');
     }
     expect(WORLD_FS).toContain('vec3 c = sunShaded();');

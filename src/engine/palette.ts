@@ -924,7 +924,7 @@ export const FLASH_LIGHT: LightUniforms = {
 export function shadeColour(c: RGB, s: number, p: PaletteParams, k = 0): RGB {
   const q = k === 0 ? p : glowParams(p, k);
   const lit = (t: number) => scaleRGB(imageryShade(c, t), q);
-  if (s < LIT_STEPS) return lit(s);
+  if (s <= LIT_STEPS - 1) return lit(s);
   return lerpRGB(lit(LIT_STEPS - 1), p.horizon, (s - LIT_STEPS + 1) / (RAMP_STEPS - LIT_STEPS));
 }
 
