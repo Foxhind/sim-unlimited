@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RAMP, ROAD_EDGE_OFF, withGlow } from '../src/engine/palette';
+import { RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, withGlow } from '../src/engine/palette';
 import { WORLD_FS } from '../src/engine/shaders';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
@@ -423,7 +423,7 @@ describe('dual carriageway forks', () => {
       const a = m.roadAttrs.subarray(i * WINDOW_ATTR_FLOATS, (i + 1) * WINDOW_ATTR_FLOATS);
       const x = m.roads.vertices[i * 6], z = m.roads.vertices[i * 6 + 2];
       if (a[2] > ROAD_EDGE + 0.5 || (a[3] & 1023) * 0.25 !== 5.5 || Math.abs(x - nx) > 3) continue;
-      expect(a[4] >> 7).toBe(0); // no junction gaps at a fork
+      expect((a[4] >> 7) & 4095).toBe(0); // no junction gaps at a fork
       near.push({ z: z - nz });
     }
     expect(near.length).toBeGreaterThan(0);
@@ -443,6 +443,75 @@ describe('one-way splits and merges', () => {
   const centre = tileCenter(TILE);
   const dLon = (b.east - b.west) * 0.15, dLat = (b.north - b.south) * 0.03;
   const node: [number, number] = [(b.west + b.east) / 2, c.lat];
+  it('measures edge paint in metres throughout a widening fork mouth', () => {
+    const ll = (x: number, y: number): [number, number] => [x, y];
+    const trunk = { points: [ll(-80, 0), ll(0, 0)], tags: { highway: 'tertiary', oneway: 'yes', lanes: '2' } };
+    const branch = { points: [ll(0, 0), ll(100, 0)], tags: { highway: 'tertiary', oneway: 'yes', lanes: '1' } };
+    const ramp = { points: [ll(0, 0), ll(100, 35)], tags: { highway: 'tertiary_link', oneway: 'yes', lanes: '1' } };
+    const net = lineNetwork([trunk, branch, ramp], ll, (p) => ll(...p), 1);
+    const style = classifyLine(branch.tags)!;
+    const ribbon = painted(branch, branch.points.map((p) => ({ c: p, e: p })), style.width / 2, style.marks!, net);
+    for (const [x, width] of [[0, 7], [30, 5.25], [75, 3.5]]) {
+      const seg = ribbon.d.findIndex((d, i) => d <= x && x < ribbon.d[i + 1]);
+      const at = (z: number) => ribbon.segs[seg]({ x, z });
+      expect(ROAD_FORK_WIDTH - at(0)[2]).toBeCloseTo(width, 6);
+      expect(at(-width / 2 + 0.35)[1]).toBeCloseTo(0.35, 6);
+      expect(at(0.075)[1] - at(-0.075)[1]).toBeCloseTo(0.15, 6);
+    }
+  });
+
+  it.each([false, true])('continues all five lanes across a 3 + 2 fork cut (merging: %s)', (merge) => {
+    const xy = (x: number, z: number): [number, number] => [x, z];
+    const way = (highway: string, lanes: number, width: number, points: [number, number][]) => ({
+      points, tags: { highway, lanes: String(lanes), width: String(width), oneway: merge ? '-1' : 'yes' },
+    });
+    const trunk = way('trunk', 5, 19, [xy(-100, 0), xy(0, 0)]);
+    const main = way('trunk', 3, 11.3, [xy(0, 0), xy(100, -6)]);
+    const side = way('primary', 2, 7.8, [xy(0, 0), xy(100, 18)]);
+    const net = lineNetwork([trunk, main, side], xy, (p) => xy(...p), 1);
+    for (const branch of [main, side]) {
+      const style = classifyLine(branch.tags)!;
+      const pts = branch.points.map((p) => ({ c: p, e: p }));
+      const road = painted(branch, pts, style.width / 2, style.marks!, net);
+      // Every trunk divider lands on the same line in either overlapping branch.
+      for (let k = 1; k < 5; k++) {
+        const [, v, ex, ey] = road.segs[0]({ x: 0, z: (k / 5 - 0.5) * 19 });
+        const fromRight = !!(ey & ROAD_FORK_FROM_RIGHT);
+        expect(fromRight).toBe((branch === side) !== merge);
+        const across = fromRight ? ROAD_FORK_WIDTH - ex - v : v;
+        expect(across / (ey % ROAD_SHARED_CUT)).toBeCloseTo(branch === side ? 5 - k : k, 1);
+      }
+      const [x, z] = pts[1].e;
+      const [, , ex, ey] = road.segs.at(-1)!({ x, z });
+      expect((ROAD_FORK_WIDTH - ex) / (ey % ROAD_SHARED_CUT)).toBeCloseTo(Number(branch.tags.lanes), 5);
+    }
+  });
+
+  it('keeps the whole merge open when a slip road curves into alignment just before the node', () => {
+    const xy = (x: number, y: number): [number, number] => [x, y];
+    const node = xy(0, 0);
+    const tags = { highway: 'tertiary', oneway: 'yes', lanes: '1' };
+    const trunk = { points: [node, xy(50, 0)], tags: { ...tags, lanes: '2' } };
+    const main = { points: [xy(-40, -5), node], tags };
+    const ramp = { points: [xy(-4, 18), xy(-5, 7), xy(-3, 2), node], tags: { ...tags, highway: 'tertiary_link' } };
+    const net = lineNetwork([trunk, main, ramp], xy, (p) => xy(...p), 1);
+    expect(net.laneTransitionWidth(trunk, node)).toBeUndefined();
+    for (const branch of [main, ramp]) {
+      const pts = branch.points.map((p) => ({ c: p, e: p }));
+      const style = classifyLine(branch.tags)!;
+      const ribbon = painted(branch, pts, style.width / 2, style.marks!, net);
+      const cut = ribbonGeom(ribbon.c, ribbon.half, net.roadEnds(branch), 1).outline.at(-1)!;
+      expect(cut).toHaveLength(2);
+      for (const [x] of cut) expect(x).toBeCloseTo(0, 8);
+      const sides = cut.map((p) => p[1]).sort((a, b) => a - b);
+      expect(sides[0]).toBeCloseTo(-3.5, 8);
+      expect(sides[1]).toBeCloseTo(3.5, 8);
+      const attr = ribbon.segs.at(-1)!({ x: 0, z: 0 });
+      expect(attr[3] & ROAD_SHARED_CUT).toBe(ROAD_SHARED_CUT);
+      expect(ribbon.segs[0]({ x: pts[0].e[0], z: pts[0].e[1] })[3] & ROAD_SHARED_CUT).toBe(0);
+    }
+  });
+
   it('a one-way road splitting in three: the branches lie across it in order, outer edges on its edges', () => {
     // a 10.5 m trunk from the west; 3 m, 4 m and 5 m branches fan out north-east, east and south-east
     const branch = (dl: number, width: string) => ({ points: [node, [node[0] + dLon, c.lat + dl]] as [number, number][], tags: { highway: 'primary', oneway: 'yes', lanes: '1', width } });
@@ -487,19 +556,19 @@ describe('one-way splits and merges', () => {
       },
     });
     const [nx, nn] = latLonToEnu(centre, node[1], node[0], 0);
-    const zsOf = (w: number) => {
+    const zsOf = (lanes: number) => {
       const zs: number[] = [];
       for (let i = 0; i < m.roads.vertexCount; i++) {
         const a = m.roadAttrs.subarray(i * WINDOW_ATTR_FLOATS, (i + 1) * WINDOW_ATTR_FLOATS);
         const x = m.roads.vertices[i * 6];
-        if (a[2] > ROAD_EDGE + 0.5 || (a[3] & 1023) * 0.25 !== w || Math.abs(x - nx) > 2) continue;
+        if (a[2] >= ROAD_FORK_WIDTH || (a[4] & ROAD_MARK.LANES) !== lanes || Math.abs(x - nx) > 2) continue;
         zs.push(m.roads.vertices[i * 6 + 2] + nn);
       }
       return zs;
     };
     // Both ribbons use the same 7 m cross-section even though one widens and the other narrows.
-    for (const width of [3.5, 10.5]) {
-      const z = zsOf(width);
+    for (const lanes of [1, 3]) {
+      const z = zsOf(lanes);
       expect(z.length).toBeGreaterThan(0);
       expect(Math.min(...z)).toBeCloseTo(-3.5, 1);
       expect(Math.max(...z)).toBeCloseTo(3.5, 1);
@@ -897,12 +966,18 @@ describe('a fork branch\'s end', () => {
       const pts = net.forkShift(b, b.points.map(([lon, lat]) => ({ c: enu(lon, lat), e: enu(lon, lat) })));
       const half = classifyLine(b.tags)!.width / 2;
       const { tris } = ribbonGeom(pts.map((p) => p.c), half, net.roadEnds(b), 1);
-      // the ribbon's points by how far east of the trunk's end (x = 0) they lie
-      // (within a few centimetres: the fork's shift turns the first stretch a little off the way's own)
-      expect(Math.min(...tris.map((p) => p[0]))).toBeGreaterThan(-0.15);
-      // its corners at the trunk's end line, the span across it as wide as the branch cut askew
-      const on = tris.filter((p) => Math.abs(p[0]) < 0.15).map((p) => p[1]);
-      expect(Math.max(...on) - Math.min(...on)).toBeCloseTo((2 * half) / Math.cos(Math.PI / 6), 0);
+      const style = classifyLine(b.tags)!;
+      const paint = painted(b, pts, half, style.marks!, net);
+      const seg = b === north ? paint.segs[0] : paint.segs.at(-1)!;
+      const [u, v, , , mark] = seg({ x: 0, z: 0 });
+      expect(Math.abs(u)).toBe(ROAD_U_BASE);
+      const inner = v < half ? ROAD_FORK_MARK.LEFT : ROAD_FORK_MARK.RIGHT;
+      expect(mark & (ROAD_FORK_MARK.LEFT | ROAD_FORK_MARK.RIGHT)).toBe(inner);
+      expect(Math.min(v, 2 * half - v)).toBeCloseTo(0, 8);
+      expect(Math.min(...tris.map((p) => p[0]))).toBeCloseTo(0, 8);
+      const on = tris.filter((p) => Math.abs(p[0]) < 1e-8).map((p) => p[1]);
+      expect(Math.min(...on)).toBeCloseTo(b === north ? -2 * half : 0, 8);
+      expect(Math.max(...on)).toBeCloseTo(b === north ? 0 : 2 * half, 8);
     }
   });
 });

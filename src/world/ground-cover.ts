@@ -19,7 +19,7 @@ import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, trim
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
-import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, exitTurn, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
+import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
 
@@ -591,7 +591,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
    * keeps its paint across the surface but for its edge line on the sides the others join.
    */
   interface JArm { line: OsmLine; out: 1 | -1; node: string; nodeIndex: number; dNode: number; trim: number; dTrim: number; arm: JunctionArm; next?: { node: string; d: number }; corners?: [P2, P2] }
-  interface Junction { at: LonLat; nodes: P2[]; keys: string[]; arms: JArm[]; inner: { line: OsmLine; c: P2[] }[]; shape: JunctionShape; through: Map<OsmLine, number> }
+  interface Junction { turnExit: boolean; at: LonLat; nodes: P2[]; keys: string[]; arms: JArm[]; inner: { line: OsmLine; c: P2[] }[]; shape: JunctionShape; through: Map<OsmLine, number> }
   const junctions: Junction[] = [];
   const signalGroups: Junction[][] = [];
   const litJunctions = new Set<Junction>();
@@ -655,7 +655,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         const big = (o: { line: OsmLine; i: number }) => { const st = classifyLine(o.line.tags)!; return roadLayer(o.line.tags) === layer && !st.minor; };
         const standing = here.filter(big).reduce((n, o) => n + (o.i === 0 || o.i === o.line.points.length - 1 ? 1 : 2), 0);
         const paint = here.some((o) => big(o) && classifyLine(o.line.tags)!.marks);
-        if (standing >= 3 && paint && !net.isFork(at, layer)) candidates.add(nodeId(k, layer));
+        if (standing >= 3 && paint && (!net.isFork(at, layer) || net.isTurnLaneExit(at, layer))) candidates.add(nodeId(k, layer));
       }
     }
     const nodes = new Map<string, { at: LonLat; p: P2; layer: number; arms: JArm[] }>();
@@ -670,7 +670,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         if (!pts || len <= 0 || lifted(line, dAt[i])) { ok = false; break; }
         const c = pts.map((p) => p.c), cum = cumulative(c), total = cum[cum.length - 1];
         // the node on the drawn line (a fork's shift elsewhere on the way leaves it where it is)
-        const iv = c.findIndex((p) => Math.abs(p[0] - node[0]) < 1e-7 && Math.abs(p[1] - node[1]) < 1e-7);
+        const iv = net.isTurnLaneExit(at, layer) ? (i === 0 ? 0 : c.length - 1) : c.findIndex((p) => Math.abs(p[0] - node[0]) < 1e-7 && Math.abs(p[1] - node[1]) < 1e-7);
         if (iv < 0 || total <= 0) { ok = false; break; }
         for (const out of [1, -1] as const) {
           if (out === 1 ? i === line.points.length - 1 : i === 0) continue;
@@ -697,7 +697,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     const root = (id: string): string => { let r = id; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(id, r); return r; };
     for (const id of nodes.keys()) parent.set(id, id);
     const widest = (id: string) => Math.max(...nodes.get(id)!.arms.map((a) => a.arm.half)) / latticePerMetre;
-    const inner = (a: JArm) => !!a.next && nodes.has(a.next.node) && a.line.tags.junction !== 'roundabout' && a.next.d < widest(a.node) + widest(a.next.node) + CLUSTER_PAD_M;
+    const turnExit = (id: string) => { const n = nodes.get(id)!; return net.isTurnLaneExit(n.at, n.layer); };
+    const inner = (a: JArm) => !!a.next && nodes.has(a.next.node) && !turnExit(a.node) && !turnExit(a.next.node) && a.line.tags.junction !== 'roundabout' && a.next.d < widest(a.node) + widest(a.next.node) + CLUSTER_PAD_M;
     for (const [id, n] of nodes) for (const a of n.arms) if (inner(a)) parent.set(root(id), root(a.next!.node));
     const clusters = new Map<string, string[]>();
     for (const id of nodes.keys()) { const r = root(id); clusters.set(r, [...(clusters.get(r) ?? []), id]); }
@@ -772,9 +773,12 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
           through.set(w, off);
         }
       }
-      const j: Junction = { at: nodes.get(ids[0])!.at, nodes: pts, keys: ids.map((id) => id.split('|')[0]), arms: ext, inner: innerWays, shape, through };
+      const j: Junction = { turnExit: turnExit(ids[0]), at: nodes.get(ids[0])!.at, nodes: pts, keys: ids.map((id) => id.split('|')[0]), arms: ext, inner: innerWays, shape, through };
       junctions.push(j);
       for (const id of ids) junctionNodes.add(id.split('|')[0]);
+      // These ribbons already meet along the lane boundaries. Keep the junction for
+      // approach arrows, signs and signals without trimming a second hole in the road.
+      if (j.turnExit) continue;
       for (const a of all) {
         const at = nodes.get(a.node)!.at;
         hold(a.line, at, inner(a) ? a.next!.d : Math.abs(a.dTrim - a.dNode));
@@ -1106,11 +1110,14 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
       const style = classifyLine(a.line.tags)!, ow = onewayOf(a.line.tags);
       if (style.minor || (ow !== 0 && ow === a.out)) continue;
       const painted = (style.marks ?? 0) & ROAD_MARK.LANES;
-      const tagged = taggedTurns(a.line.tags, a.out === -1, ow !== 0);
+      const laneTags = net.laneTags(a.line);
+      const tagged = taggedTurns(laneTags, a.out === -1, ow !== 0);
+      const forward = ow === 0 ? forwardLaneCount(laneTags, painted) : undefined;
+      const count = forward !== undefined ? (a.out === -1 ? forward : painted - forward) : undefined;
       let turns = tagged;
       if (!turns) {
-        const lanes = ow !== 0 ? painted : Math.floor(painted / 2);
-        if (round || lanes < 2) continue;
+        const lanes = count ?? (ow !== 0 ? painted : Math.floor(painted / 2));
+        if (round || j.turnExit || lanes < 2) continue;
         const u = armOut(a), heading: P2 = [-u[0], -u[1]];
         let exits = 0;
         for (const b of j.arms) {
@@ -1122,7 +1129,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         if (!turns.length) continue;
       }
       const c = a.arm.c, cum = cumulative(c), total = cum[cum.length - 1];
-      const tip = a.trim + ARROW_GAP_M * lpm, tail = tip + LANE_ARROW.LENGTH * lpm;
+      const trim = j.turnExit ? 0 : a.trim;
+      const tip = trim + ARROW_GAP_M * lpm, tail = tip + LANE_ARROW.LENGTH * lpm;
       if (tail > (a.next ? Math.min(total, a.next.d * lpm * 0.55) : total)) continue;
       if (lifted(a.line, a.dNode + a.out * ((tip + tail) / 2 / lpm))) continue;
       const at = (d: number): P2 => {
@@ -1134,7 +1142,17 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
       // the arrow's frame: from its tail toward the junction, the traffic's right
       const o = at(tail), e = at(tip), l = Math.hypot(e[0] - o[0], e[1] - o[1]) || 1;
       const f: P2 = [(e[0] - o[0]) / l, (e[1] - o[1]) / l], r: P2 = [-f[1], f[0]];
-      const bands = laneBands(style.width, ow !== 0, painted, tagged ? tagged.length : undefined);
+      const p = paintOf(a.line);
+      const station = a.dNode + a.out * (tail / lpm);
+      let width = style.width;
+      if (p && p.d.length > 1) {
+        let i = 0;
+        while (i + 2 < p.d.length && p.d[i + 1] < station) i++;
+        const t = Math.max(0, Math.min(1, (station - p.d[i]) / (p.d[i + 1] - p.d[i] || 1)));
+        width = 2 * (p.half[i] + t * (p.half[i + 1] - p.half[i]));
+      }
+      const bands = count === undefined ? laneBands(width, ow !== 0, painted, tagged?.length)
+        : directionalBands(width, style.width, painted, count);
       let any = false;
       bands.forEach(([b0, b1], n) => {
         // a narrow lane's arrow narrower with it
@@ -1207,6 +1225,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     const corners = j.arms.map((a) => a.corners ?? trimCorners(a.arm, a.trim, 0));
     placeSigns(j, corners, litJunctions.has(j));
     paintArrows(j);
+    if (j.turnExit) return;
     // Enclosed gaps between kerbs in a tree of connected nodes are part of the junction.
     // A loop of internal roads can enclose a traffic island.
     const fillHoles = j.nodes.length > 1 && j.inner.length === j.nodes.length - 1;

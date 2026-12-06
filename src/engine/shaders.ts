@@ -9,7 +9,7 @@ import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
-import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, FENCE_GRID } from './palette';
 
 export const DEPTH_FAR = 200000;
@@ -1289,36 +1289,49 @@ float paintLine(float d, float fw) {
 float roadDash(float u, float fwu) {
   return mix(0.25, step(fract(u / 12.0), 0.25), clamp(2.0 - fwu / 1.5, 0.0, 1.0));
 }
-vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
+vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
   bool atEnd = uv.x < 0.0;
   float d = abs(uv.x) - ${ROAD_U_BASE.toFixed(1)};
-  uint code = uint(edge.z + 0.5), wp = uint(edge.y + 0.5), tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
+  bool metric = edge.x < ${ROAD_FORK_WIDTH}.0;
+  highp uint code = uint(round(edge.z)), wp = metric ? uint(edge.y) : uint(round(edge.y)), tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
   float gap = float(atEnd ? (code >> 13u) & 63u : (code >> 7u) & 63u) * 0.5;
+  // A skew cut extends beyond the branch endpoint on one side. Its polygon clips the paint there.
+  if (metric && (wp & ${ROAD_SHARED_CUT}u) != 0u) d = max(d, 0.0);
   if (d < gap) return c;
   float full = float(wp & 1023u) * 0.25;
   float narrow = float(atEnd ? (wp >> 15u) & 31u : (wp >> 10u) & 31u) * 0.5;
   float taper = float(atEnd ? tp & 63u : tp >> 6u) * 2.0;
-  float w = taper > 0.0 ? full - narrow * (1.0 - min(1.0, d / taper)) : full;
+  float w = metric ? forkSize.x : taper > 0.0 ? full - narrow * (1.0 - min(1.0, d / taper)) : full;
   float vl = uv.y, a = 0.0;
   float lanes = float(code & ${ROAD_MARK.LANES}u);
   float lw = full / max(lanes, 1.0);
   float dash = roadDash(d, fw.x);
   if ((code & ${ROAD_MARK.EDGES}u) != 0u) {
-    if ((code & ${ROAD_EDGE_OFF.LEFT}u) == 0u) a = paintLine(vl - 0.35, fw.y);
-    if ((code & ${ROAD_EDGE_OFF.RIGHT}u) == 0u) a = max(a, paintLine(w - 0.35 - vl, fw.y));
+    float inner = mix((code & ${ROAD_FORK_MARK.DOUBLE}u) != 0u ? 0.15 : 0.0, 0.35, clamp(d / 6.0, 0.0, 1.0));
+    float left = (code & ${ROAD_FORK_MARK.LEFT}u) != 0u ? inner : 0.35;
+    float right = (code & ${ROAD_FORK_MARK.RIGHT}u) != 0u ? inner : 0.35;
+    if ((code & ${ROAD_EDGE_OFF.LEFT}u) == 0u) a = paintLine(vl - left, fw.y);
+    if ((code & ${ROAD_EDGE_OFF.RIGHT}u) == 0u) a = max(a, paintLine(w - right - vl, fw.y));
   }
   if ((code & ${ROAD_MARK.ONEWAY}u) != 0u) {
+    float across = metric && (wp & ${ROAD_FORK_FROM_RIGHT}u) != 0u ? w - vl : vl;
+    float pitch = metric ? forkSize.y : lw;
     for (float k = 1.0; k < 15.0; k++) {
-      if (k >= lanes || k * lw > w - 0.5) break;
-      a = max(a, paintLine(vl - k * lw, fw.y) * dash);
+      if ((!metric && k >= lanes) || k * pitch > w - 0.5) break;
+      a = max(a, paintLine(across - k * pitch, fw.y) * dash);
     }
   } else if (lanes >= 2.0) {
+    float forward = float(wp >> 20u);
+    float backward = lanes - forward;
     float mid = 0.5 * w;
+    if (forward > 0.0) mid = forward > backward ? min(mid, backward * lw) : w - min(mid, forward * lw);
     if ((code & ${ROAD_MARK.DOUBLE}u) != 0u) a = max(a, max(paintLine(vl - mid - 0.15, fw.y), paintLine(vl - mid + 0.15, fw.y)));
     else a = max(a, paintLine(vl - mid, fw.y) * dash);
-    for (float k = 1.0; k < 8.0; k++) {
-      if (k >= floor(lanes * 0.5)) break;
-      a = max(a, max(paintLine(vl - mid - k * lw, fw.y), paintLine(vl - mid + k * lw, fw.y)) * dash);
+    if (forward == 0.0) forward = backward = floor(lanes * 0.5);
+    for (float k = 1.0; k < 15.0; k++) {
+      if (k >= max(forward, backward)) break;
+      if (k < forward && mid + k * lw < w - 0.35) a = max(a, paintLine(vl - mid - k * lw, fw.y) * dash);
+      if (k < backward && mid - k * lw > 0.35) a = max(a, paintLine(vl - mid + k * lw, fw.y) * dash);
     }
   }
   return mix(c, min(c * 3.0, vec3(0.92)), a * (1.0 - fog));
@@ -1652,6 +1665,7 @@ flat out float vWater;
 out vec3 vHaze;
 out vec3 vRay;
 out vec2 vWinUV;
+out vec2 vForkSize;
 flat out vec3 vWinEdge;
 out vec2 vSurfaceUV;
 flat out highp int vSurfaceTexture;
@@ -1674,6 +1688,9 @@ void main() {
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
+  vForkSize = aWinEdge.x < ${ROAD_FORK_WIDTH}.0
+    ? vec2(${ROAD_FORK_WIDTH}.0 - aWinEdge.x, mod(aWinEdge.y, ${ROAD_SHARED_CUT}.0))
+    : vec2(0.0);
   vWinEdge = aWinEdge;
   vWood = (aRamp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
   vSelfLit = (aRamp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
@@ -1784,6 +1801,7 @@ in vec3 vHaze;
 #endif
 in vec3 vRay;
 in vec2 vWinUV;
+in vec2 vForkSize;
 flat in vec3 vWinEdge;
 #ifndef NO_WINDOWS
 in vec2 vSurfaceUV;
@@ -1915,7 +1933,7 @@ void main() {
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
-    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog);
+    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
     else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
     else {
       // The rail band writes only pixels covered by steel.
@@ -1996,6 +2014,7 @@ flat out float vWater;
 out vec3 vRay;
 // no windows or boards on trees (WORLD_FS reads them)
 out vec2 vWinUV;
+out vec2 vForkSize;
 flat out vec3 vWinEdge;
 flat out float vWood;
 flat out float vSelfLit;
@@ -2014,6 +2033,7 @@ void main() {
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = vec2(0.0);
+  vForkSize = vec2(0.0);
   vWinEdge = vec3(0.0);
   vWood = 0.0;
   vSelfLit = 0.0;

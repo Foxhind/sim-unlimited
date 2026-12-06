@@ -1279,6 +1279,14 @@ export const ROAD_MARK = { LANES: 15, ONEWAY: 16, EDGES: 32, DOUBLE: 64 } as con
 export const ROAD_EDGE_OFF = { LEFT: 1 << 19, RIGHT: 1 << 20 } as const;
 /** aWinEdge.x of a painted road vertex (WORLD_FS roadMarkAt, osm-mesher roadMarks) */
 export const ROAD_EDGE = -2;
+/** Below every packed road taper. The distance below this value is the actual asphalt width in metres. */
+export const ROAD_FORK_WIDTH = -4098;
+/** In a shared mouth's width word, the selected end clips paint on the trunk's transverse cut. */
+export const ROAD_SHARED_CUT = 256;
+/** Measure lane dividers from the right edge of a right-hand fork branch. */
+export const ROAD_FORK_FROM_RIGHT = 512;
+/** On the selected end, bring the median-side edge stripe onto the trunk centre marking. */
+export const ROAD_FORK_MARK = { LEFT: 1 << 21, RIGHT: 1 << 22, DOUBLE: 1 << 23 } as const;
 /** at a junction a yielding road's paint stops this far short of the widest road it meets (osm-mesher junctionGap) */
 export const ROAD_MARK_END_M = 1;
 /** a painted road's u is offset by this (sign: which end it counts from; osm-mesher paintedRibbon) */

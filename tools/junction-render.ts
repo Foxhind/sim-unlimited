@@ -25,6 +25,8 @@ import type { OsmLine } from '../src/world/osm-types';
 import * as palette from '../src/engine/palette';
 
 const { ROAD_MARK, ROAD_U_BASE } = palette;
+const ROAD_FORK_WIDTH = palette.ROAD_FORK_WIDTH ?? -Infinity;
+const ROAD_FORK_MARK = palette.ROAD_FORK_MARK ?? { LEFT: 0, RIGHT: 0, DOUBLE: 0 };
 /** the edge-off bits of the paint code (palette ROAD_EDGE_OFF; none before them: renders older revisions too) */
 const EDGE_OFF = (palette as { ROAD_EDGE_OFF?: { LEFT: number; RIGHT: number } }).ROAD_EDGE_OFF ?? { LEFT: 0, RIGHT: 0 };
 
@@ -45,25 +47,34 @@ const paintLine = (d: number, fw: number) => { const hw = Math.max(0.075, 0.5 * 
 const roadDash = (u: number, fwu: number) => { const f = u / 12 - Math.floor(u / 12); const s = f <= 0.25 ? 1 : 0; const k = Math.max(0, Math.min(1, 2 - fwu / 1.5)); return 0.25 + (s - 0.25) * k; };
 /** WORLD_FS roadMarkAt's paint share at (u, v) with edge attributes */
 function paintAt(u: number, v: number, ex: number, ey: number, ez: number, fw: number): number {
-  const atEnd = u < 0, d = Math.abs(u) - ROAD_U_BASE;
-  const code = Math.round(ez), wp = Math.round(ey), tp = Math.round(-2 - ex);
+  const atEnd = u < 0, metric = ex < ROAD_FORK_WIDTH;
+  const code = Math.round(ez), wp = metric ? Math.floor(ey) : Math.round(ey), tp = Math.round(-2 - ex);
   const gap = (atEnd ? (code >> 13) & 63 : (code >> 7) & 63) * 0.5;
+  const station = Math.abs(u) - ROAD_U_BASE;
+  const d = metric && (wp & palette.ROAD_SHARED_CUT) ? Math.max(station, 0) : station;
   if (d < gap) return 0;
   const full = (wp & 1023) * 0.25, narrow = (atEnd ? (wp >> 15) & 31 : (wp >> 10) & 31) * 0.5, taper = (atEnd ? tp & 63 : tp >> 6) * 2;
-  const w = taper > 0 ? full - narrow * (1 - Math.min(1, d / taper)) : full;
+  const w = metric ? ROAD_FORK_WIDTH - ex : taper > 0 ? full - narrow * (1 - Math.min(1, d / taper)) : full;
   let a = 0;
   const lanes = code & ROAD_MARK.LANES, lw = full / Math.max(lanes, 1), dash = roadDash(d, fw);
   if (code & ROAD_MARK.EDGES) {
     const noL = code & EDGE_OFF.LEFT, noR = code & EDGE_OFF.RIGHT;
-    a = Math.max(noL ? 0 : paintLine(v - 0.35, fw), noR ? 0 : paintLine(w - 0.35 - v, fw));
+    const target = code & ROAD_FORK_MARK.DOUBLE ? 0.15 : 0;
+    const inner = target + (0.35 - target) * Math.max(0, Math.min(1, d / 6));
+    const left = code & ROAD_FORK_MARK.LEFT ? inner : 0.35, right = code & ROAD_FORK_MARK.RIGHT ? inner : 0.35;
+    a = Math.max(noL ? 0 : paintLine(v - left, fw), noR ? 0 : paintLine(w - right - v, fw));
   }
   if (code & ROAD_MARK.ONEWAY) {
-    for (let k = 1; k < 15; k++) { if (k >= lanes || k * lw > w - 0.5) break; a = Math.max(a, paintLine(v - k * lw, fw) * dash); }
+    const across = metric && (wp & palette.ROAD_FORK_FROM_RIGHT) ? w - v : v;
+    const pitch = metric ? ey % palette.ROAD_SHARED_CUT : lw;
+    for (let k = 1; k < 15; k++) { if ((!metric && k >= lanes) || k * pitch > w - 0.5) break; a = Math.max(a, paintLine(across - k * pitch, fw) * dash); }
   } else if (lanes >= 2) {
-    const mid = 0.5 * w;
+    const f = wp >> 20, b = lanes - f, half = w / 2;
+    const mid = !f ? half : f > b ? Math.min(half, b * lw) : w - Math.min(half, f * lw);
     if (code & ROAD_MARK.DOUBLE) a = Math.max(a, paintLine(v - mid - 0.15, fw), paintLine(v - mid + 0.15, fw));
     else a = Math.max(a, paintLine(v - mid, fw) * dash);
-    for (let k = 1; k < 8; k++) { if (k >= Math.floor(lanes * 0.5)) break; a = Math.max(a, Math.max(paintLine(v - mid - k * lw, fw), paintLine(v - mid + k * lw, fw)) * dash); }
+    for (let k = 1; k < (f || Math.floor(lanes / 2)) && mid + k * lw < w - 0.35; k++) a = Math.max(a, paintLine(v - mid - k * lw, fw) * dash);
+    for (let k = 1; k < (f ? b : Math.floor(lanes / 2)) && mid - k * lw > 0.35; k++) a = Math.max(a, paintLine(v - mid + k * lw, fw) * dash);
   }
   return a;
 }

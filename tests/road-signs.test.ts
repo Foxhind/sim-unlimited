@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildGroundCover, ZEBRA_WHITE, type CoverShape, type GroundCover, type RoadSign } from '../src/world/ground-cover';
-import { ARROW_GAP_M, arrowTris, defaultTurns, exitTurn, LANE_ARROW, laneBands, SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_RGB, SIGN_SHAPE, SIGN_STRIDE, signFaces, signPlate, SIGN_KINDS, taggedTurns, TURN, turnBits } from '../src/world/road-signs';
+import { ARROW_GAP_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_RGB, SIGN_SHAPE, SIGN_STRIDE, signFaces, signPlate, SIGN_KINDS, taggedTurns, TURN, turnBits } from '../src/world/road-signs';
 import { classifyLine } from '../src/world/way-styles';
 import { data, GRID, M, osmMeshOf, road, TILE } from './roads-helpers';
 
@@ -33,6 +33,14 @@ describe('lane arrows: the turns', () => {
     expect(turnBits('reverse')).toBe(LEFT);
     expect(turnBits('none')).toBe(0);
     expect(turnBits('')).toBe(0);
+  });
+  it('uses explicit directional counts ahead of a repeated turn list, including asymmetric approaches', () => {
+    const turns = { 'turn:lanes:forward': 'through|through|right' };
+    expect(forwardLaneCount(turns, 5)).toBe(3);
+    expect(forwardLaneCount({ ...turns, 'lanes:backward': '2' }, 4)).toBe(2);
+    expect(forwardLaneCount({ ...turns, 'lanes:both_ways': '1' }, 5)).toBeUndefined();
+    expect(directionalBands(17.5, 17.5, 5, 3)).toEqual([[-1.75, 1.75], [1.75, 5.25], [5.25, 8.75]]);
+    expect(directionalBands(14, 17.5, 5, 3)).toEqual([[0, 3.5], [3.5, 7]]);
   });
   it('takes the lanes of the traffic’s own direction, a one-way road’s plain turn:lanes', () => {
     const two = { 'turn:lanes:forward': 'left|through;right', 'turn:lanes:backward': 'through|right' };
@@ -117,6 +125,23 @@ describe('lane arrows on the ground', () => {
     // what holds the road under an arrow is still the carriageway
     const [ax, ay] = west[0];
     expect(cover.shapes[cover.locate(32 + ax * M, 32 + ay * M)].kind).toBe('carriageway');
+  });
+  it.each([false, true])('continues the right-turn lane onto the link and keeps both through lanes (reversed way: %s)', (reverse) => {
+    const dir = reverse ? 'backward' : 'forward';
+    const tags = { highway: 'primary', ['turn:lanes:' + dir]: 'through|through|right' };
+    const wide = road({ ...tags, lanes: '5' }, [[24, 32], [32, 32]]);
+    const through = road({ ...tags, lanes: '4' }, [[32, 32], [38, 32]]);
+    const link = road({ highway: 'primary_link', oneway: reverse ? '-1' : 'yes', lanes: '1' }, [[32, 32], [38, 35]]);
+    if (reverse) for (const line of [wide, through, link]) line.points.reverse();
+    const cover = buildGroundCover(TILE, GRID, data([wide, through, link]));
+    const at = (x: number, y: number) => cover.shapes[cover.locate(32 + x * M, 32 + y * M)];
+    for (const y of [-7, -3.5, 0, 3.5, 7]) {
+      expect(at(-0.1, y).source).toBe(wide);
+      expect(at(0.1, y).source).toBe(y === 7 ? link : through);
+    }
+    const arrows = centres(arrowsOf(cover)[0]);
+    expect(arrows).toHaveLength((2 * arrowTris(THROUGH).length + arrowTris(RIGHT).length) / 3);
+    for (const [x, y] of arrows) expect(at(x, y).source).toBe(wide);
   });
   it('a single lane each way: no arrows of its own, the mapped ones painted', () => {
     const street = road({ highway: 'tertiary' }, [[8, 32], [32, 32], [56, 32]]);

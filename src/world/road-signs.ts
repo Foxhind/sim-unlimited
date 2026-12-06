@@ -59,6 +59,21 @@ export function taggedTurns(tags: Record<string, string>, along: boolean, oneway
   return lanes.length <= 12 && lanes.some((b) => b) ? lanes : undefined;
 }
 
+/** Directional counts on a two-way road, including lane lists with empty turn indications. */
+export function forwardLaneCount(tags: Record<string, string>, total: number): number | undefined {
+  if (tags['lanes:both_ways'] || tags['turn:lanes:both_ways']) return undefined;
+  const explicit = tags['lanes:forward'] !== undefined || tags['lanes:backward'] !== undefined;
+  const count = (direction: string) => {
+    if (!explicit) return tags['turn:lanes:' + direction]?.split('|').length;
+    const value = tags['lanes:' + direction];
+    return value === undefined ? undefined : Number(value);
+  };
+  const f = count('forward'), b = count('backward');
+  if (f !== undefined && b !== undefined && f + b !== total) return undefined;
+  const n = f ?? (b !== undefined ? total - b : 0);
+  return Number.isInteger(n) && n > 0 && n < total ? n : undefined;
+}
+
 /**
  * The turn a junction's exit is from a heading (unit vectors on the lattice: x east, y south): TURN
  * bit, or 0 for the way back
@@ -107,6 +122,15 @@ export function laneBands(width: number, oneway: boolean, painted: number, count
   }
   const all = Math.max(1, painted), n = oneway ? all : Math.max(1, Math.floor(all / 2)), lw = width / all;
   return Array.from({ length: n }, (_, i): [number, number] => [from + i * lw, i === n - 1 ? to : from + (i + 1) * lw]);
+}
+
+/** Lane bounds in the incoming driver's frame, using the same separator and spacing as roadMarkAt. */
+export function directionalBands(width: number, full: number, total: number, incoming: number): [number, number][] {
+  const lw = full / total, other = total - incoming, half = width / 2;
+  const from = incoming > other ? Math.min(half, other * lw) - half : half - Math.min(half, incoming * lw);
+  return Array.from({ length: incoming }, (_, i): [number, number] => [
+    from + i * lw, Math.min(half, i === incoming - 1 ? half : from + (i + 1) * lw),
+  ]).filter(([lo, hi]) => hi > lo);
 }
 
 /**

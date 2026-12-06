@@ -22,7 +22,11 @@
 // 177: join ranked one-way fork branches across the full carriageway.
 // 178: continue one-way lane tapers through junctions on their mapped centre lines.
 // 179: preserve mapped slip-road bends between independent forks.
-export const SCHEMA_VERSION = 179;
+// 180: keep fork paint metric and share the transverse cut of paired carriageways.
+// 181: join curved slip roads using their tangent at the shared cut.
+// 182: carry directional turn lanes onto their slip roads and align their paint and arrows.
+// 184: store metric divider spacing independently of the asphalt at shared fork mouths.
+export const SCHEMA_VERSION = 184;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
