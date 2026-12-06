@@ -53,7 +53,7 @@ export const FULL_DETAIL: Readonly<DetailProfile> = {
 
 /**
  * A phone: the detailed ring cut to about a third of its area, the buildings and the drape to about
- * half, the far dots to under half, half the trees out to 1.5 km, and the street furniture, masts
+ * half, the far OSM ring to under half, half the trees out to 1.5 km, and the street furniture, masts
  * and pylons as lines near and not at all farther. From 1–2 km up a phone's screen shows little more anyway.
  */
 export const PHONE_DETAIL: Readonly<DetailProfile> = {

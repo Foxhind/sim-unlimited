@@ -5,7 +5,7 @@ import { demSampler } from '../world/terrain-source';
 import { getCachedMesh, putCachedMesh } from '../world/tile-cache';
 
 /**
- * Far OSM ring tiles (far-osm.ts): an OpenFreeMap z14 vector tile → building dots, their night
+ * Far OSM ring tiles (far-osm.ts): an OpenFreeMap z14 vector tile → building silhouettes, their night
  * lights and road lines, at heights from the Terrarium DEM. Built tiles are cached like meshes.
  */
 
@@ -17,7 +17,7 @@ export interface FarOsmRequest {
 export interface FarOsmResponse {
   type: 'far';
   id: number;
-  dots: ArrayBuffer;
+  silhouettes: ArrayBuffer;
   nightDots: ArrayBuffer;
   roadLines: ArrayBuffer;
 }
@@ -49,24 +49,24 @@ async function fetchMvt(tile: Tile): Promise<Uint8Array> {
 ctx.onmessage = async (e: MessageEvent<FarOsmRequest>) => {
   const { id, tile } = e.data;
   const key = tileKey('farosm', tile, FAR_OSM_SCHEMA);
-  const send = (dots: ArrayBuffer, nightDots: ArrayBuffer, roadLines: ArrayBuffer) => {
-    const res: FarOsmResponse = { type: 'far', id, dots, nightDots, roadLines };
-    ctx.postMessage(res, [dots, nightDots, roadLines]);
+  const send = (silhouettes: ArrayBuffer, nightDots: ArrayBuffer, roadLines: ArrayBuffer) => {
+    const res: FarOsmResponse = { type: 'far', id, silhouettes, nightDots, roadLines };
+    ctx.postMessage(res, [silhouettes, nightDots, roadLines]);
   };
   try {
     const cached = await getCachedMesh(key).catch(() => undefined);
     if (cached) {
-      send(cached.dots ?? new ArrayBuffer(0), cached.nightDots ?? new ArrayBuffer(0), cached.roadLines ?? new ArrayBuffer(0));
+      send(cached.silhouettes ?? new ArrayBuffer(0), cached.nightDots ?? new ArrayBuffer(0), cached.roadLines ?? new ArrayBuffer(0));
       return;
     }
     const k = 2 ** (tile.z - DEM_Z);
     const demTile = { z: DEM_Z, x: Math.floor(tile.x / k), y: Math.floor(tile.y / k) };
     const [mvt, sample] = await Promise.all([fetchMvt(tile), demSampler(demTile)]);
     const data = buildFarOsm(mvt, tile, sample);
-    const out = { dots: data.dots.slice().buffer, nightDots: data.nightDots.slice().buffer, roadLines: data.roadLines.slice().buffer };
+    const out = { silhouettes: data.silhouettes.slice().buffer, nightDots: data.nightDots.slice().buffer, roadLines: data.roadLines.slice().buffer };
     const empty = new ArrayBuffer(0);
     await putCachedMesh({ key, ts: Date.now(), vertices: empty, ramps: empty, ...out }).catch(() => {});
-    send(out.dots, out.nightDots, out.roadLines);
+    send(out.silhouettes, out.nightDots, out.roadLines);
   } catch (err) {
     ctx.postMessage({
       type: 'error',

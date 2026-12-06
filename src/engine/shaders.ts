@@ -2051,11 +2051,6 @@ ${PLACE_VS}${ORTHO_VS}
 uniform vec3 uCamPos;
 uniform float uPointSize;
 /**
- * Far building dots (wall + roof pairs) when > 0: the framebuffer height. Odd vertices (roofs) are
- * lifted on screen by one point size, onto the even one (walls) before them.
- */
-uniform float uStackH;
-/**
  * Pull toward the eye along the view ray, metres: x + y × distance. The point stays where it is on
  * screen; only its depth comes nearer, so terrain a little above it (the far OSM ring's heights are
  * from the DEM, the coarse terrain under it is a simplified TIN) no longer hides it.
@@ -2098,7 +2093,6 @@ void main() {
   vec3 wp = toWorld(aPos);
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
-  float height = wp.y;
   wp.y -= (d * d) / (2.0 * 6371000.0);
   if (uPull.x + uPull.y > 0.0) {
     vec3 ray = wp - uCamPos;
@@ -2115,19 +2109,6 @@ void main() {
   // the air between: as over the faces round them (wires, mast stays, far roads
   // fade into the haze with the hill behind them)
   float fog = fogAt(rel, uCamPos.y);
-  // a far building's dots (uStackH): lit as its faces would be (WORLD_VS). The wall one is a wall
-  // turned to the eye: looking into the sun its shaded side, the sun behind the eye its sunlit one;
-  // the roof one a flat roof. Their step of the ramp and the light's tint, as on a face.
-  vec3 tint = vec3(1.0);
-  if (uStackH > 0.0) {
-    vec3 te = toEye(wp);
-    float run = length(te.xz);
-    vec3 n = (gl_VertexID & 1) == 1 || run < 1e-4 ? vec3(0.0, 1.0, 0.0) : vec3(te.x, 0.0, te.z) / run;
-    vec4 light = sceneLight(n, height);
-    uint s = uint(clamp(light.a * 11.0 + 0.5, 0.0, 11.0));
-    vColor = aIndex >= 0.0 ? lutColor(uint(aIndex) / 16u * 16u + s) : shadeRgb(rgbOf(uint(-aIndex - 1.0)), s, 0u);
-    tint = light.rgb;
-  }
   // light sources (windows, street lamps, beacons, runway lights) shine above white on XDR, and
   // through half the haze, as self-lit faces do (shadeColour)
   bool emits = lamp, shines = lamp;
@@ -2141,7 +2122,7 @@ void main() {
   if (uRoofLights && aIndex == ${LIGHT.RED}.0) {
     vColor = windowGlow(vColor, uEmit, eyeDist(rel), fog);
   } else {
-    vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : min(hazeMix(vColor, uHaze, fog) * mix(tint, vec3(1.0), clamp(fog, 0.0, 1.0)), 1.0);
+    vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : hazeMix(vColor, uHaze, fog);
     if (emits) vColor = emitLight(vColor, uEmit);
   }
   gl_Position = uProj * uView * vec4(wp, 1.0);
@@ -2182,7 +2163,6 @@ void main() {
     vec3 lc = windowLightColour(hCol, allNight ? ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)} : ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
     vColor = windowGlow(lc, uEmit, eyeDist(rel), fog);
   }
-  if (uStackH > 0.0 && (gl_VertexID & 1) == 1) gl_Position.y += uPointSize * 2.0 / uStackH * gl_Position.w;
 }
 `;
 
@@ -2202,6 +2182,79 @@ void main() {
     if (dot(c, c) > 0.25) discard;
   }
   oColor = vec4(vColor, 0.0); // alpha 0: no silhouette rim on lights, dots and lines
+}
+`;
+
+/** One upright rectangle per building or part, with the footprint's width from the current view. */
+export const BUILDING_SILHOUETTE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 aSpan; // centre x, bottom, centre z, top
+layout(location=1) in vec4 aFootprint; // long axis xz and two half-extents
+layout(location=2) in vec3 aRoofAndColours; // roof base, facade colour, roof colour
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec4 uOffset;
+uniform vec3 uCamPos;
+uniform vec2 uPull;
+uniform float uFogStart;
+uniform float uFogEnd;
+${PLACE_VS}${ORTHO_VS}${FOG_GLSL}${COLOUR_GLSL}${SUNLIGHT_GLSL}${EYE_GLSL}
+flat out vec3 vWall;
+flat out vec3 vRoof;
+out float vAboveRoofBase;
+out float vLogW;
+
+vec3 faceColour(float value, vec3 normal, float height, float fog) {
+  vec4 light = sceneLight(normal, height);
+  uint s = uint(clamp(light.a * 11.0 + 0.5, 0.0, 11.0));
+  vec3 colour = value >= 0.0 ? lutColor(uint(value) / 16u * 16u + s) : shadeRgb(rgbOf(uint(-value - 1.0)), s, 0u);
+  return min(hazeMix(colour, uHaze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
+}
+
+void main() {
+  vec3 centre = toWorld(vec3(aSpan.x, 0.5 * (aSpan.y + aSpan.w), aSpan.z));
+  vec3 rel = centre - uCamPos;
+  float drop = dot(rel.xz, rel.xz) / ${(2 * EARTH_R).toFixed(1)};
+  centre.y -= drop;
+  vec2 axis = toWorldDir(vec3(aFootprint.x, 0.0, aFootprint.y)).xz;
+  vec2 eye = toEye(centre).xz;
+  float run = length(eye);
+  vec2 right = run > 1e-4 ? vec2(eye.y, -eye.x) / run : normalize(vec2(uView[0][0], uView[2][0]));
+  float halfWidth = dot(abs(vec2(dot(right, axis), dot(right, vec2(-axis.y, axis.x)))), aFootprint.zw);
+  float side = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
+  float height = gl_VertexID < 2 ? aSpan.y : aSpan.w;
+  vec3 wp = toWorld(vec3(aSpan.x, height, aSpan.z));
+  wp.xz += right * (side * halfWidth);
+  wp.y -= drop;
+
+  // The far ring's DEM can lie below the simplified terrain. Apply its existing depth pull.
+  if (uPull.x + uPull.y > 0.0) {
+    vec3 ray = wp - uCamPos;
+    float len = length(ray);
+    wp = uOrthoFar > 0.0
+      ? wp + normalize(toEye(wp)) * (uPull.x + uPull.y * len)
+      : uCamPos + ray * max(0.0, 1.0 - (uPull.x + uPull.y * len) / max(len, 1.0));
+  }
+  float fog = fogAt(rel, uCamPos.y);
+  vWall = faceColour(aRoofAndColours.y, vec3(-right.y, 0.0, right.x), centre.y + drop, fog);
+  vRoof = faceColour(aRoofAndColours.z, vec3(0.0, 1.0, 0.0), aSpan.w + uOffset.y, fog);
+  vAboveRoofBase = height - aRoofAndColours.x;
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+}
+`;
+
+export const BUILDING_SILHOUETTE_FS = `#version 300 es
+precision highp float;
+flat in vec3 vWall;
+flat in vec3 vRoof;
+in float vAboveRoofBase;
+out vec4 oColor;
+${LOG_DEPTH_FS}
+void main() {
+  writeLogDepth();
+  oColor = vec4(vAboveRoofBase > 0.0 ? vRoof : vWall, 0.0);
 }
 `;
 

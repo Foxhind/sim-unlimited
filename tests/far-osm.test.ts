@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildFarOsm, FAR_OSM_RADIUS_M, farOsmTiles, mvtBuildings, mvtRoads } from '../src/world/far-osm';
+import { BUILDING_SILHOUETTE_STRIDE } from '../src/world/building-silhouettes';
 import { tileBounds, tileForLatLon, type Tile } from '../src/world/geodesy';
 import { decodeMvt, ringArea, type MvtValue } from '../src/world/mvt';
 import { DETAIL_RADIUS_M, DETAIL_Z, selectLeaves } from '../src/world/chunks';
@@ -96,15 +97,23 @@ describe('far OSM ring data', () => {
     expect(mvtRoads(l, TILE)).toHaveLength(2);
   });
 
-  it('builds wall + roof dot pairs, night lights and road segments on the DEM', () => {
+  it('builds raised silhouettes, night lights and road segments on the DEM', () => {
     const data = mvt(
-      layer('building', [{ type: 3, props: { render_height: 10 }, parts: [square(100, 100, 40)] }]),
+      layer('building', [
+        { type: 3, props: { render_height: 10 }, parts: [square(100, 100, 40)] },
+        { type: 3, props: { render_min_height: 4, render_height: 10 }, parts: [square(300, 300, 20)] },
+        { type: 3, props: { render_height: 20, hide_3d: true }, parts: [square(280, 280, 60)] },
+      ]),
       layer('transportation', [{ type: 2, props: { class: 'primary' }, parts: [[[0, 2000], [4096, 2000]]] }]),
     );
     const out = buildFarOsm(data, TILE, () => 600);
-    expect(out.dots.length).toBe(8); // two points
-    expect(out.dots[1]).toBeCloseTo(605); // half-way up the 10 m building
-    expect(out.nightDots.length).toBe(16); // a window cell dot on each of the 4 walls (cells of FAR_RING_CELL_M)
+    expect(out.silhouettes).toHaveLength(2 * BUILDING_SILHOUETTE_STRIDE);
+    expect(out.silhouettes[1]).toBeCloseTo(600);
+    expect(out.silhouettes[3]).toBeCloseTo(610);
+    expect(out.silhouettes[BUILDING_SILHOUETTE_STRIDE + 1]).toBeCloseTo(604);
+    expect(out.silhouettes[BUILDING_SILHOUETTE_STRIDE + 3]).toBeCloseTo(610);
+    expect(out.silhouettes[6]).toBeCloseTo(2 * out.silhouettes[BUILDING_SILHOUETTE_STRIDE + 6]);
+    expect(out.nightDots).toHaveLength(32); // One window cell dot per wall on both visible features.
     // the 1.6 km road split into ≤ 150 m pieces, each a vertex pair at the DEM height
     expect(out.roadLines.length / 8).toBeGreaterThanOrEqual(11);
     for (let i = 1; i < out.roadLines.length; i += 4) expect(out.roadLines[i]).toBe(600);

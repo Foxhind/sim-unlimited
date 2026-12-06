@@ -1,5 +1,5 @@
 import earcut from 'earcut';
-import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, pointValue, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
+import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter, type Tile } from './geodesy';
 import { outlineKey, PAD_BASE_TAG, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmPoint } from './osm-types';
 import type { Pad } from './aerodrome';
@@ -11,6 +11,7 @@ import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
 import { BUILDING_TEXTURE } from '../engine/palette';
+import { pushBuildingSilhouette } from './building-silhouettes';
 
 /** floats per vertex of BuildingMeshData.windows */
 export const WINDOW_ATTR_FLOATS = 5;
@@ -44,6 +45,8 @@ export interface BuildingMeshData extends TerrainMeshData {
   acs: Float32Array;
   /** see-through faces (greenhouse walls and roofs, GREENHOUSE): pos+normal with face colours, drawn blended */
   glass: TerrainMeshData;
+  /** Optional daytime silhouettes, emitted with the same footing and roof as the mesh. */
+  silhouettes: Float32Array;
 }
 
 /** building values whose walls carry air-conditioner units */
@@ -90,6 +93,7 @@ export interface BuildingMeshOptions {
   /** aprons' outlines and taxiways: a hangar's doors face them (hangarDoor) */
   aprons?: LonLat[][];
   taxiways?: LonLat[][];
+  includeSilhouettes?: boolean;
 }
 
 /** a wall edge at least this long may carry balconies (one slot of WINDOWS.SPACING_M) */
@@ -662,7 +666,7 @@ export function buildingTags(b: OsmBuilding): Record<string, string> {
   return t;
 }
 
-/** computeHeights with the roof run taken from the footprint (dots, collision, lit windows) */
+/** computeHeights with the roof run taken from the footprint (silhouettes, collision, lit windows) */
 const heightsCache = new WeakMap<OsmBuilding, Readonly<{ min: number; wall: number; roof: number }>>();
 /** buildingHeights' own work (computed once a building: a pitched roof's run takes its straight skeleton) */
 function heightsOf(b: OsmBuilding): { min: number; wall: number; roof: number } {
@@ -1046,7 +1050,7 @@ const PLINTH_EARTH = snowy(colour(112, 94, 70));
  * (both at least sea level)
  */
 const footingCache = new WeakMap<HeightSampler, WeakMap<ReadonlyArray<LonLat>, { base: number; low: number }>>();
-/** buildingFooting of a building's own outline, once per sampler (the far dots and the night lights both ask) */
+/** buildingFooting of a building's own outline, once per sampler (silhouettes and night lights) */
 function outlineFooting(ring: ReadonlyArray<LonLat>, sampleHeight: HeightSampler): { base: number; low: number } {
   let of = footingCache.get(sampleHeight);
   if (!of) footingCache.set(sampleHeight, (of = new WeakMap()));
@@ -1108,6 +1112,7 @@ export function buildingFooting(ring: ReadonlyArray<LonLat>, sampleHeight: Heigh
 export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const { tile, buildings, sampleHeight } = opts;
   const center = tileCenter(tile);
+  const silhouettes: number[] = [];
   // the small parts go to their own arrays, appended after the rest (coreVertexCount)
   const core = { verts: [] as number[], ramps: [] as number[], win: [] as number[] };
   const small = { verts: [] as number[], ramps: [] as number[], win: [] as number[] };
@@ -1258,7 +1263,8 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       + ((arch ? arch.panoramic : hasPanoramicWindows(tags, styleSeed(b))) ? FACADE_PANORAMIC : 0);
 
     // a plinth of the ground's colour from under the lowest ground up to the walls: a house on a slope
-    if (!canopy && h.min < 0.5 && base - low > 0.05) {
+    const hasPlinth = !canopy && h.min < 0.5 && base - low > 0.05;
+    if (hasPlinth) {
       for (const ring of [outer, ...holes]) {
         for (let i = 0; i < ring.length; i++) {
           const a = ring[i], c = ring[(i + 1) % ring.length];
@@ -1346,6 +1352,12 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       for (const t of roof.tris) emitTri([t[0][0], wallTop + t[0][1], t[0][2]], [t[1][0], wallTop + t[1][1], t[1][2]], [t[2][0], wallTop + t[2][1], t[2][2]], rRamp, true);
     } else {
       planarRoof(outer, holes, wallTop, roof.field, creases, rRamp);
+    }
+    if (opts.includeSilhouettes) {
+      let top = wallTop;
+      for (let i = roofStart + 1; i < verts.length; i += 6) top = Math.max(top, verts[i]);
+      const bottom = hasPlinth ? low - PLINTH_SINK_M : wallBase;
+      pushBuildingSilhouette(silhouettes, frame, bottom, top, canopy ? bottom : wallTop, wRamp, rRamp);
     }
     if (!glassy) markTexture(coreTextures, roofStart / 6, core.ramps.length, roofTexture);
 
@@ -1950,6 +1962,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     windows: join(new Float32Array(core.win.length + small.win.length), core.win, small.win),
     textures,
     acs: new Float32Array(acs),
+    silhouettes: new Float32Array(silhouettes),
     glass: { vertices: new Float32Array(glass.verts), ramps: new Uint32Array(glass.ramps), vertexCount: glass.ramps.length },
   };
 }
@@ -2028,27 +2041,29 @@ function entranceGrid(points: OsmPoint[], toXZ: (ll: LonLat) => XZ, sampleHeight
 }
 
 /**
- * Far stand-in for buildings: two points per building at its centroid, half-way up the building:
- * first in its wall colour, then in its roof colour. The renderer draws them as square dots of one
- * size, the roof one stacked on screen right above the wall one (draw order: even vertex = wall,
- * odd = roof), each lit as that face would be: the wall as one turned to the eye, the roof as a flat
- * one (POINTS_VS; the step in the value is not used). Per point: x, y, z (tile-centre ENU like the meshes), palette index.
+ * Build far-ring silhouettes without generating meshes. Use the source footprint and the same
+ * footing and height rules as the building mesh.
  */
-export function buildingDots(buildings: OsmBuilding[], tile: Tile, sampleHeight: HeightSampler): Float32Array {
+export function buildingSilhouettes(buildings: OsmBuilding[], tile: Tile, sampleHeight: HeightSampler): Float32Array {
   const center = tileCenter(tile);
   const out: number[] = [];
   for (const b of buildings) {
     const ring = b.rings[0];
-    if (!ring?.length) continue;
-    let lon = 0, lat = 0;
-    for (const [lo, la] of ring) { lon += lo; lat += la; }
-    lon /= ring.length;
-    lat /= ring.length;
+    if (!ring || ring.length < 3) continue;
+    const outer = dedupe(ring.map(([lon, lat]) => {
+      const [e, n] = latLonToEnu(center, lat, lon, 0);
+      return [e, -n] as XZ;
+    }));
+    if (outer.length < 3) continue;
+    const tags = buildingTags(b);
     const h = buildingHeights(b);
-    const [e, n] = latLonToEnu(center, lat, lon, 0);
-    const y = standingOf(b.tags, ring, sampleHeight).base + h.min + (h.wall + h.roof) * 0.5;
-    out.push(e, y, -n, pointValue(wallRamp(buildingTags(b), styleSeed(b))));
-    out.push(e, y, -n, pointValue(roofRamp(buildingTags(b), styleSeed(b), lat)));
+    const { base, low } = standingOf(tags, ring, sampleHeight);
+    const canopy = isCanopy(tags);
+    const bottom = !canopy && h.min < 0.5 && base - low > 0.05 ? low - PLINTH_SINK_M : base + h.min;
+    const wallTop = base + h.min + h.wall;
+    const seed = styleSeed(b);
+    pushBuildingSilhouette(out, roofFrame(outer, tags), bottom, wallTop + h.roof, canopy ? bottom : wallTop,
+      wallRamp(tags, seed), roofRamp(tags, seed, ring[0][1]));
   }
   return new Float32Array(out);
 }
@@ -2169,15 +2184,15 @@ export interface NightLights {
   /** near (with the building mesh): red lights on the roof corners of tall buildings; the windows are on the walls (WORLD_FS) */
   roofLights: Float32Array;
   /**
-   * far (instead of the roof-coloured dots): window cell dots on the facades (FAR_WINDOWS; palette
+   * far at night: window cell dots on the facades (FAR_WINDOWS; palette
    * index WINDOW_YELLOW, WINDOW_WHITE on a building lit all night), red at roof height for tall ones
    */
   dots: Float32Array;
 }
 
 /**
- * Night lights of buildings as points; per point x, y, z (tile-centre ENU), palette index, like
- * buildingDots. Near buildings show lit windows on their walls instead of points (WORLD_FS); far, the
+ * Night lights of buildings as points with x, y, z (tile-centre ENU) and a palette index.
+ * Near buildings show lit windows on their walls (WORLD_FS); far, the
  * same facades carry a dot per cell `cellM` wide (FAR_WINDOWS), over the band the near windows take:
  * edges of at least WINDOWS.MIN_EDGE_M, between the plinth and the technical floor (none when `cellM`
  * is 0).

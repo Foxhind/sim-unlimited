@@ -3,6 +3,8 @@ import { buildingFooting, isRuin, LEVEL_M, parseLength } from './building-mesher
 import { latLonToEnu, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmBuilding } from './osm-types';
 import type { HeightSampler } from './terrain-source';
+import { pushBuildingSilhouette } from './building-silhouettes';
+import { roofFrame } from './roof-shapes';
 
 /**
  * Ruins (building-mesher isRuin): roofless stone walls, as Kayaköy's hundreds of houses above
@@ -38,6 +40,7 @@ export interface RuinMeshData {
   /** interleaved pos + normal (stride 6), as the building mesh */
   vertices: Float32Array;
   ramps: Uint32Array;
+  silhouettes: Float32Array;
 }
 
 type V3 = [number, number, number];
@@ -61,10 +64,11 @@ export function ruinHeight(tags: Record<string, string>): number {
 }
 
 /** the ruins among a tile's buildings (its own share), in its ENU frame (x east, z south) */
-export function buildRuins(tile: Tile, buildings: ReadonlyArray<OsmBuilding>, sampleHeight: HeightSampler): RuinMeshData {
+export function buildRuins(tile: Tile, buildings: ReadonlyArray<OsmBuilding>, sampleHeight: HeightSampler, includeSilhouettes = false): RuinMeshData {
   const center = tileCenter(tile);
   const verts: number[] = [];
   const ramps: number[] = [];
+  const silhouettes: number[] = [];
   const toXZ = ([lon, lat]: LonLat): XZ => {
     const [e, n] = latLonToEnu(center, lat, lon, 0);
     return [e, -n];
@@ -137,6 +141,7 @@ export function buildRuins(tile: Tile, buildings: ReadonlyArray<OsmBuilding>, sa
     const gable = n === 4 && lens[0] + lens[2] < lens[1] + lens[3] ? [0, 2] : n === 4 ? [1, 3] : [];
     const cornerTop = pts.map((_, i) => base + full * kept(100 + i));
 
+    const start = verts.length;
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
       const p = pts[i], q = pts[j], pi = inner[i], qi = inner[j];
@@ -163,6 +168,14 @@ export function buildRuins(tile: Tile, buildings: ReadonlyArray<OsmBuilding>, sa
         a = c;
       }
     }
+    if (includeSilhouettes && verts.length > start) {
+      let bottom = Infinity, top = -Infinity;
+      for (let i = start + 1; i < verts.length; i += 6) {
+        bottom = Math.min(bottom, verts[i]);
+        top = Math.max(top, verts[i]);
+      }
+      pushBuildingSilhouette(silhouettes, roofFrame(pts, {}), bottom, top, top, ramp, ramp);
+    }
   }
-  return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps) };
+  return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), silhouettes: new Float32Array(silhouettes) };
 }

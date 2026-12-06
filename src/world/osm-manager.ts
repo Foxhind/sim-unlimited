@@ -13,6 +13,7 @@ import { useMediumSurface } from './surface-lod';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
+import { uploadBuildingSilhouettes } from './building-silhouettes';
 import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
@@ -24,7 +25,7 @@ import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
 /** pitch markings toward the eye: metres, plus per metre of distance (renderer.drawLights pull) */
 const PITCH_LINE_PULL = [0.05, 0.0004] as const;
 
-/** within this slant distance a detailed tile draws its buildings and road ribbons; beyond, wall + roof dots and 1 px road lines (at night its lit buildings still) */
+/** within this slant distance a detailed tile draws its buildings and road ribbons; beyond, building silhouettes and 1 px road lines (at night its lit buildings still) */
 /** trees cast shadows while a shadow-map texel is no coarser than this, m (a crown is a few metres) */
 const SHADOW_TREE_TEXEL_M = 1.5;
 /** an instanced prop stands at most this high over its foot, m, or 1.4 of its scale (a tree its height, a yacht its length: the mast 1.35 of it) */
@@ -107,7 +108,7 @@ interface OsmChunk {
   lampData?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
-  /** buildings, and their far stand-in dots */
+  /** buildings, and their far silhouettes */
   bmesh?: Mesh;
   /** the same buildings without their small parts (the same VAO, its first vertices): the far LOD */
   bcore?: Mesh;
@@ -117,7 +118,7 @@ interface OsmChunk {
   bKinds?: Uint32Array;
   /** bmesh and bcore cut to the shown structure kinds, for the mask they were cut for */
   bParts?: { mask: number; near: Mesh[]; far: Mesh[] };
-  dots?: PropSet;
+  silhouettes?: PropSet;
   /** one set per tree type present */
   trees?: TreeSet[];
   lights?: PropSet;
@@ -187,7 +188,7 @@ interface MeshPayload {
   gVertices: ArrayBuffer;
   gRamps: ArrayBuffer;
   bKinds: ArrayBuffer;
-  dots: ArrayBuffer;
+  silhouettes: ArrayBuffer;
   trees: ArrayBuffer;
   lights: ArrayBuffer;
   roofLights: ArrayBuffer;
@@ -355,7 +356,7 @@ export class OsmManager {
             midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
             levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
             bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures),
-            bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), dots: buf(msg.dots),
+            bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
             trees: buf(msg.trees), lights: buf(msg.lights),
             roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
@@ -385,7 +386,7 @@ export class OsmManager {
       if (c.status === 'error') errors++;
     }
     for (const c of this.renderList) {
-      draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.dots ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
+      draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.silhouettes ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
         (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
         (c.railWires ? 1 : 0) + (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
     }
@@ -753,7 +754,12 @@ export class OsmManager {
     chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
     chunk.bKinds = new Uint32Array(data.bKinds);
     chunk.bParts = undefined;
-    chunk.dots = this.points(chunk, data.dots);
+    const silhouettes = uploadBuildingSilhouettes(gl, data.silhouettes, bounds);
+    if (silhouettes) {
+      chunk.buffers.push(silhouettes.buffer);
+      chunk.vaos.push(silhouettes.vao);
+    }
+    chunk.silhouettes = silhouettes;
     chunk.lights = this.points(chunk, data.lights);
     chunk.roofLights = this.points(chunk, data.roofLights);
     chunk.nightDots = this.points(chunk, data.nightDots);
@@ -869,7 +875,7 @@ export class OsmManager {
     chunk.vaos = [];
     chunk.mesh = chunk.bmesh = chunk.bcore = undefined;
     chunk.bKinds = chunk.bParts = undefined;
-    chunk.dots = chunk.trees = chunk.lights = undefined;
+    chunk.silhouettes = chunk.trees = chunk.lights = undefined;
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
     chunk.railWires = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
@@ -987,7 +993,7 @@ export class OsmManager {
           renderer.roads = false;
         }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them
-        if (c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', false, PITCH_LINE_PULL);
+        if (c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', PITCH_LINE_PULL);
         const near = slant - c.radius * 0.71 < detail.buildingDetailM;
         const houses = this.houseParts(c, near);
         if (houses.length) {
@@ -1011,7 +1017,7 @@ export class OsmManager {
           renderer.selfLitGain = 1;
         }
         if (c.roofLights && lights && buildingsOn) {
-          renderer.drawLights(c.roofLights.vao, c.roofLights.count, c.offset, view, proj, camPos, Math.max(2, pointSize * 0.67), true, 'points', false, undefined, buildingLights);
+          renderer.drawLights(c.roofLights.vao, c.roofLights.count, c.offset, view, proj, camPos, Math.max(2, pointSize * 0.67), true, 'points', undefined, buildingLights);
         }
         if (detail.simpleProps && slant - c.radius * 0.71 < detail.lineRadiusM) {
           // a phone (detail.ts): masts, pylons and poles, lamp posts and traffic lights as 1 px lines,
@@ -1023,16 +1029,13 @@ export class OsmManager {
           }
         }
       } else {
-        // far buildings are dots, no bodies: by day a 1 px roof-coloured dot over a 1 px wall-coloured
-        // one; by night the dots of their windows, one a cell of a facade, lit by the hour (nightDots:
-        // building-mesher buildingNightLights, POINTS_VS; as the far ring's, FarOsmManager.draw), a
-        // red one on a tall roof. While the windows come on before the dusk, or go off after the
-        // dawn, the window dots over the day's.
-        if (!lightsOn && c.dots && buildingsOn) {
-          renderer.drawLights(c.dots.vao, c.dots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', true);
+        // Far buildings use silhouettes by day and lit facade cells by night. At dusk and dawn,
+        // both passes can be visible as the windows come on or go off.
+        if (!lightsOn && c.silhouettes && buildingsOn) {
+          renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd);
         }
         if ((lightsOn ? lights : farDayWindows) && c.nightDots && buildingsOn) {
-          renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', false, undefined, buildingLights);
+          renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', undefined, buildingLights);
         }
         if (!lightsOn && c.roadLines && L.roads) {
           renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines');
@@ -1045,7 +1048,7 @@ export class OsmManager {
       if (c.lamps && lights && (housesDrawn || L.roads)) {
         // Beyond the buildings' meshes, estimate how many lamps the missing buildings would hide.
         const lampLighting = housesDrawn ? lampLights : farLampLights;
-        renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true, 'points', false, undefined, lampLighting);
+        renderer.drawLights(c.lamps.vao, c.lamps.count, c.offset, view, proj, camPos, lampSize(pointSize), true, 'points', undefined, lampLighting);
       }
       if (c.beacons && lights && mastsOn) {
         renderer.drawLights(c.beacons.vao, c.beacons.count, c.offset, view, proj, camPos, pointSize, true);

@@ -173,7 +173,7 @@ let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
-/** the far ring round the simulator camera, as in flight: building dots by day, window lights by night */
+/** the far ring round the simulator camera, as in flight: building silhouettes by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
 osm.onTileReady = (tile, runways, coast, roads) => {
   // as in the simulator: terrain under a runway, by the coast or under roads is rebuilt once its OSM is known

@@ -6,7 +6,7 @@ import { FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } from './palette
 import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
-import { AIR_HAZE, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
@@ -67,6 +67,7 @@ export class Renderer {
   private treeU: Uniforms;
   private pointsProg: WebGLProgram;
   private pointsU: Uniforms;
+  private buildingSilhouette: { prog: WebGLProgram; u: Uniforms };
   private wiresProg: WebGLProgram;
   private wiresU: Uniforms;
   private lighthouseBeam: { prog: WebGLProgram; u: Uniforms; vao: WebGLVertexArrayObject; buffer: WebGLBuffer };
@@ -325,9 +326,17 @@ export class Renderer {
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uStackH', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', ...SUNLIGHT_UNIFORMS,
     ]);
+    const silhouetteProg = createProgram(gl, depthed(BUILDING_SILHOUETTE_VS), depthed(BUILDING_SILHOUETTE_FS));
+    this.buildingSilhouette = {
+      prog: silhouetteProg,
+      u: uniformMap(gl, silhouetteProg, [
+        'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
+        'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS,
+      ]),
+    };
     this.wiresProg = createProgram(gl, depthed(WIRES_VS), depthed(WIRES_FS));
     this.wiresU = uniformMap(gl, this.wiresProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uViewport', 'uPixelScale', 'uRange', 'uFogStart', 'uFogEnd', 'uHazeK',
@@ -398,6 +407,7 @@ export class Renderer {
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
       ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.pointsProg, this.pointsU],
+      [this.buildingSilhouette.prog, this.buildingSilhouette.u],
       [this.lighthouseBeam.prog, this.lighthouseBeam.u], [this.wiresProg, this.wiresU],
       [this.skyProg, this.skyU], [this.resolveProg, this.resolveU],
     ] as [WebGLProgram, Uniforms][]) {
@@ -1129,8 +1139,6 @@ export class Renderer {
     pointSize: number,
     on: boolean,
     mode: 'points' | 'lines' = 'points',
-    /** far building dots: square, each roof point stacked on screen over its wall point (building-mesher buildingDots) */
-    stacked = false,
     /** pull toward the eye, metres: [constant, per metre of distance] (POINTS_VS uPull) */
     pull: readonly [number, number] = [0, 0],
     lighting?: CityPointLighting,
@@ -1139,9 +1147,8 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.useProgram(this.pointsProg);
-    gl.uniform1i(this.pointsU.uRound, mode === 'points' && !stacked ? 1 : 0);
+    gl.uniform1i(this.pointsU.uRound, mode === 'points' ? 1 : 0);
     const fbHeight = this.height * (this.msaa ? 2 : 1);
-    gl.uniform1f(this.pointsU.uStackH, stacked ? fbHeight : 0);
     gl.uniform1f(this.pointsU.uFbH, fbHeight);
     gl.uniform1f(this.pointsU.uCell, lighting?.windowCellM ?? FAR_WINDOWS.CELL_M);
     gl.uniform1i(this.pointsU.uRoofLights, lighting?.roofLights ? 1 : 0);
@@ -1165,6 +1172,29 @@ export class Renderer {
     gl.bindVertexArray(vao);
     gl.drawArrays(mode === 'points' ? gl.POINTS : gl.LINES, 0, count);
     gl.depthMask(true);
+  }
+
+  drawBuildingSilhouettes(
+    instances: { vao: WebGLVertexArrayObject; count: number }, offset: vec4, view: mat4, proj: mat4, camPos: vec3,
+    fogStart: number, fogEnd: number, pull: readonly [number, number] = [0, 0],
+  ): void {
+    const gl = this.gl, { prog, u } = this.buildingSilhouette;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    setPlacement(gl, u.uOffset, offset);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform1f(u.uOrthoFar, this.orthoFar);
+    gl.uniform2f(u.uPull, pull[0], pull[1]);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    this.setLight(u);
+    gl.bindVertexArray(instances.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.count);
+    this.trianglesDrawn += instances.count * 2;
   }
 
   /** Conductors as thin antialiased strokes with interpolated world fog. */

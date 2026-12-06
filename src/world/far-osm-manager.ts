@@ -6,6 +6,7 @@ import { frustumPlanes, sphereInFrustum, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { farLightSize } from './osm-manager';
 import { FAR_WINDOWS } from '../engine/palette';
+import { uploadBuildingSilhouettes } from './building-silhouettes';
 
 const UNLOAD_DELAY_MS = 15000;
 const RETRY_DELAY_MS = 10000;
@@ -24,7 +25,7 @@ interface FarChunk {
   tile: Tile;
   key: string;
   status: 'pending' | 'ready' | 'error';
-  dots?: PointSet;
+  silhouettes?: PointSet;
   nightDots?: PointSet;
   roadLines?: PointSet;
   buffers: WebGLBuffer[];
@@ -38,13 +39,13 @@ interface FarChunk {
 }
 
 interface Payload {
-  dots: ArrayBuffer;
+  silhouettes: ArrayBuffer;
   nightDots: ArrayBuffer;
   roadLines: ArrayBuffer;
 }
 
 /**
- * The far OSM ring (far-osm.ts): wall + roof dots, night lights and road lines of the z14 tiles
+ * The far OSM ring (far-osm.ts): building silhouettes, night lights and road lines of the z14 tiles
  * beyond the detailed ones, out to FAR_OSM_RADIUS_M, over the coarse terrain.
  */
 export class FarOsmManager {
@@ -68,7 +69,7 @@ export class FarOsmManager {
         if (!w) return;
         this.waiting.delete(msg.id);
         const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
-        if (msg.type === 'far') w.resolve({ dots: buf(msg.dots), nightDots: buf(msg.nightDots), roadLines: buf(msg.roadLines) });
+        if (msg.type === 'far') w.resolve({ silhouettes: buf(msg.silhouettes), nightDots: buf(msg.nightDots), roadLines: buf(msg.roadLines) });
         else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
         else w.reject(new Error(msg.message));
       };
@@ -126,7 +127,7 @@ export class FarOsmManager {
     const planes = frustumPlanes(this.vp);
     this.renderList = [];
     for (const [key, c] of this.chunks) {
-      // a tile that turned detailed keeps its far dots until its detailed OSM is drawn
+      // a tile that turned detailed keeps its far silhouettes until its detailed OSM is drawn
       if (c.status === 'ready' && !shownDetail.has(key) && now - c.lastUsed <= UNLOAD_DELAY_MS &&
         sphereInFrustum(planes, c.centerEnu, c.radius + 2000)) {
         this.renderList.push(c);
@@ -180,7 +181,12 @@ export class FarOsmManager {
   private upload(c: FarChunk, p: Payload): void {
     if (this.chunks.get(c.key) !== c) return; // unloaded while in flight
     this.dispose(c);
-    c.dots = this.points(c, p.dots);
+    const silhouettes = uploadBuildingSilhouettes(this.gl, p.silhouettes);
+    if (silhouettes) {
+      c.buffers.push(silhouettes.buffer);
+      c.vaos.push(silhouettes.vao);
+    }
+    c.silhouettes = silhouettes;
     c.nightDots = this.points(c, p.nightDots);
     c.roadLines = this.points(c, p.roadLines);
     c.status = 'ready';
@@ -191,11 +197,11 @@ export class FarOsmManager {
     for (const v of c.vaos) this.gl.deleteVertexArray(v);
     c.buffers = [];
     c.vaos = [];
-    c.dots = c.nightDots = c.roadLines = undefined;
+    c.silhouettes = c.nightDots = c.roadLines = undefined;
   }
 
   /**
-   * as the detailed tiles' far mode (OsmManager.draw): 1 px wall + roof dots and road lines by day,
+   * as the detailed tiles' far mode (OsmManager.draw): building silhouettes and road lines by day,
    * window cell dots by night; `dayWindows`: the window dots over the day's while the windows come
    * on before the dusk or go off after the dawn (palette.ts windowsOn, the share in renderer.litShare)
    */
@@ -208,18 +214,18 @@ export class FarOsmManager {
     };
     for (const c of this.renderList) {
       if (!lightsOn) {
-        if (c.roadLines) renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines', false, FAR_PULL);
-        if (c.dots) renderer.drawLights(c.dots.vao, c.dots.count, c.offset, view, proj, camPos, px, true, 'points', true, FAR_PULL);
+        if (c.roadLines) renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines', FAR_PULL);
+        if (c.silhouettes) renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd, FAR_PULL);
       }
       if ((lightsOn || dayWindows) && c.nightDots) {
-        renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, px, true, 'points', false, FAR_PULL, lighting);
+        renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, px, true, 'points', FAR_PULL, lighting);
       }
     }
   }
 
   /** draw calls this frame (HUD) */
   get drawCalls(): number {
-    return this.renderList.reduce((n, c) => n + (c.dots ? 1 : 0) + (c.roadLines ? 1 : 0), 0);
+    return this.renderList.reduce((n, c) => n + (c.silhouettes ? 1 : 0) + (c.roadLines ? 1 : 0), 0);
   }
 
   /** Drop the GPU mesh so the next update requests it again. */

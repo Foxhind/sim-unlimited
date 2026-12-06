@@ -5,7 +5,7 @@ import { buildOsmMesh } from '../world/osm-mesher';
 import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
 import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
-import { applyBuildingFootings, buildBuildingMesh, buildingDots, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
+import { applyBuildingFootings, buildBuildingMesh, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
 import { buildProps } from '../world/props-mesher';
@@ -62,7 +62,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 142: keep the tagged heights, colours and surface materials of barriers.
 // 143: give fences cutouts in their original OSM segment coordinates.
 // 144: keep the surface textures of building walls and roofs alongside the facade attributes.
-export const OSM_MESH_SCHEMA = 144;
+// 145: instanced daytime building silhouettes.
+export const OSM_MESH_SCHEMA = 145;
 
 export interface OsmRequest {
   type: 'osm';
@@ -90,7 +91,7 @@ export interface OsmMeshResponse {
   levels: ArrayBuffer;
   rLevels: ArrayBuffer;
   wLevels: ArrayBuffer;
-  /** buildings (near), their facade window attributes (building-mesher BuildingMeshData.windows) and their dots (far: x, y, z, palette index) */
+  /** buildings (near), their facade window attributes (building-mesher BuildingMeshData.windows) and their far silhouettes */
   bVertices: ArrayBuffer;
   bRamps: ArrayBuffer;
   /**
@@ -113,7 +114,7 @@ export interface OsmMeshResponse {
   gRamps: ArrayBuffer;
   /** the structure kind of each building vertex: Uint32 pairs (first vertex, kind), structure-kinds KindRuns */
   bKinds: ArrayBuffer;
-  dots: ArrayBuffer;
+  silhouettes: ArrayBuffer;
   trees: ArrayBuffer;
   lights: ArrayBuffer;
   /** night: roof obstruction lights (near; lit windows are on the walls), building lights (far), mast beacons (any distance) */
@@ -203,7 +204,7 @@ async function cachedTerrainFlags(tile: Tile): Promise<{ runways: number; coast:
   }
 }
 
-function concatF32(a: Float32Array, b: Float32Array): Float32Array {
+function concatF32(a: Float32Array, b: Float32Array) {
   const out = new Float32Array(a.length + b.length);
   out.set(a);
   out.set(b, a.length);
@@ -232,7 +233,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     ctx.postMessage(res, [
-      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bKinds, res.gVertices, res.gRamps, res.dots, res.trees, res.lights,
+      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
     ]);
@@ -264,7 +265,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         bCore: cached.bCore ?? (cached.bRamps?.byteLength ?? 0) / 4,
         gVertices: cached.gVertices ?? empty(), gRamps: cached.gRamps ?? empty(),
         bKinds: cached.bKinds ?? empty(),
-        dots: cached.dots ?? empty(),
+        silhouettes: cached.silhouettes ?? empty(),
         trees: cached.trees ?? empty(), lights: cached.lights ?? empty(),
         roofLights: cached.roofLights ?? empty(), nightDots: cached.nightDots ?? empty(),
         beacons: cached.beacons ?? empty(), mastLines: cached.mastLines ?? empty(), poleLines: cached.poleLines ?? empty(),
@@ -318,7 +319,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the whole fetch's roads: a garage by the border faces a road of the next tile
     const garageRoads = data.lines.filter((l) => isCarriageway(l.tags)).map((l) => l.points);
     // and its aprons and taxiways: a hangar by the border faces the next tile's apron
-    const houses = buildBuildingMesh({ tile, buildings: own, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
+    const houses = buildBuildingMesh({ tile, buildings: own, includeSilhouettes: true, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
     // antenna trusses are drawn with the buildings (near), as lines far away
     const masts = buildMasts(clipped.points, tile, drape);
     // bridge bodies and embankments (bridge-mesher.ts) are solid like the buildings and drawn with
@@ -335,7 +336,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // and the power lines' pylons and poles (power-mesher.ts), from the whole lines; their conductors are GL lines
     const power = buildPower(tile, data.lines, drape);
     // and the ruins (ruin-mesher.ts): roofless walls, left out of the houses (building-mesher isRuin)
-    const ruins = buildRuins(tile, own, drape);
+    const ruins = buildRuins(tile, own, drape, true);
     // and the cable cars and chair lifts (aerialway-mesher.ts) from the whole lines: their ropes with the conductors
     const lifts = buildAerialways(tile, data.lines, data.points, drape);
     // and the lighthouses and the sea's lights (lighthouse-mesher.ts): their towers, their lights flashing at night
@@ -421,8 +422,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     }
     kinds.mark(houses.vertexCount + decks, STRUCTURE.MAST);
     if (railway?.ramps.length) kinds.mark(houses.vertexCount + decks + masts.ramps.length, STRUCTURE.RAIL_INFRASTRUCTURE);
-    const dotData = buildingDots(own, tile, drape);
-    // the far window dots: beyond the buildings' radius a tile's buildings are dots by night as by day (OsmManager.draw)
+    // The far window dots use facade cells once the building meshes are out of range.
     const night = buildingNightLights(own, tile, drape);
     const props = buildProps({
       tile, detail, data, sampleHeight: drape, treeRamp, treeDensity,
@@ -457,7 +457,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       // the masts come after the houses: small parts too
       bCore: core + decks,
       gVertices: glass.streams[0], gRamps: glass.streams[1], gIndex: glass.index,
-      dots: dotData.slice().buffer,
+      silhouettes: concatF32(houses.silhouettes, ruins.silhouettes).buffer,
       // instances sorted by type: trees, then air conditioners, then lamp posts (props-mesher INSTANCE)
       trees: instances.buffer as ArrayBuffer, lights: props.lights.slice().buffer,
       roofLights: night.roofLights.slice().buffer, nightDots: night.dots.slice().buffer,

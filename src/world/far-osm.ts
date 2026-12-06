@@ -1,10 +1,10 @@
 /**
  * The far OSM ring: z14 tiles between the detailed radius (DETAIL_RADIUS_M) and FAR_OSM_RADIUS_M,
  * over the coarse terrain, from OpenFreeMap vector tiles (OpenMapTiles schema) instead of Overpass.
- * Only what the detailed tiles show at that distance: buildings as wall + roof dots (and their
- * night lights), roads as 1 px lines. No meshes, no trees, no lamps.
+ * Only what the detailed tiles show at that distance: building silhouettes by day, window
+ * lights by night, and roads as 1 px lines.
  */
-import { buildingDots, buildingNightLights } from './building-mesher';
+import { buildingSilhouettes, buildingNightLights } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, tileForLatLon, type LatLon, type Tile } from './geodesy';
 import { decodeMvt, ringArea, type MvtLayer } from './mvt';
 import type { LonLat, OsmBuilding } from './osm-types';
@@ -12,11 +12,11 @@ import { FAR_WINDOWS, rampIndex, RAMP } from '../engine/palette';
 import type { HeightSampler } from './terrain-source';
 import { detail as detailProfile, FULL_DETAIL } from './detail';
 
-/** OSM is drawn (as dots and lines) out to this slant distance (the full profile's: detail.ts); within DETAIL_RADIUS_M the detailed tiles take over */
+/** OSM is drawn out to this slant distance (the full profile's: detail.ts); within DETAIL_RADIUS_M the detailed tiles take over */
 export const FAR_OSM_RADIUS_M = FULL_DETAIL.farOsmRadiusM;
 export const FAR_OSM_Z = 14;
 /** bump when what a far tile is built from or into changes (cached far tiles are rebuilt) */
-export const FAR_OSM_SCHEMA = 5;
+export const FAR_OSM_SCHEMA = 6;
 /** far window dots here cover larger facade cells than on the detailed tiles (palette.ts FAR_WINDOWS) */
 export const FAR_RING_CELL_M = FAR_WINDOWS.CELL_M * FAR_WINDOWS.FAR_RING_SCALE;
 
@@ -31,8 +31,8 @@ const ROAD_LINE_INDEX = rampIndex(RAMP.ASPHALT, 8);
 const ROAD_STEP_M = 150;
 
 export interface FarOsmData {
-  /** wall + roof pairs (buildingDots) */
-  dots: Float32Array;
+  /** Instanced building silhouettes with dimensions in metres. */
+  silhouettes: Float32Array;
   /** night lights (buildingNightLights dots) */
   nightDots: Float32Array;
   /** GL line vertex pairs: x, y, z, palette index */
@@ -123,7 +123,7 @@ export function buildFarOsm(mvt: Uint8Array, tile: Tile, sampleHeight: HeightSam
   }
 
   return {
-    dots: buildingDots(buildings, tile, sampleHeight),
+    silhouettes: buildingSilhouettes(buildings, tile, sampleHeight),
     nightDots: buildingNightLights(buildings, tile, sampleHeight, FAR_RING_CELL_M).dots,
     roadLines: new Float32Array(lines),
   };
