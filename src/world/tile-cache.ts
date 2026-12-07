@@ -26,7 +26,8 @@
 // 181: join curved slip roads using their tangent at the shared cut.
 // 182: carry directional turn lanes onto their slip roads and align their paint and arrows.
 // 184: store metric divider spacing independently of the asphalt at shared fork mouths.
-export const SCHEMA_VERSION = 184;
+// 185: grade trails that join footbridges with the rest of the approach network.
+export const SCHEMA_VERSION = 185;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

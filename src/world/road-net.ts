@@ -29,7 +29,7 @@ export interface NetWay {
   weight: number;
   bridge: boolean;
   /**
-   * an urban path (not tagged a bridge) connected to a footbridge, its link, ramp or steps: a structure like
+   * a path (not tagged a bridge) connected to a footbridge, its link, ramp or steps: a structure like
    * the bridge (`bridge` set too): where it lies over the ground a deck on walls, the ground under
    * it left as it was (pulled up to it, a wall 6 m high in a heightfield was a ragged bank). Only
    * where the bridge's lift holds it over the ground is it a deck (road-pull liftDecks): the rest
@@ -66,12 +66,15 @@ export interface RoadNet {
  * The urban paths: footways, cycleways and steps take the roads' rules (heights of their own from
  * the network, a bed the ground is pulled to): a footway's bridge lifted over the drawn ground stood
  * its clearance on the banks, 6–7 m up beside the street's at 4 m (14/9517/6398). Bridges mapped
- * as paths or bridleways also need that profile. Their unbridged trails follow the relief.
+ * as paths or bridleways also need that profile. Trails away from a bridge approach follow the relief.
  */
 const URBAN_PATHS = new Set(['footway', 'cycleway', 'steps']);
+const isTrail = (tags: Record<string, string>): boolean =>
+  tags.area !== 'yes' && (tags.highway === 'path' || tags.highway === 'bridleway');
+
 export function isUrbanPath(tags: Record<string, string>): boolean {
   if (tags.area === 'yes') return false;
-  return URBAN_PATHS.has(tags.highway ?? '') || ((tags.highway === 'path' || tags.highway === 'bridleway') && isBridge(tags));
+  return URBAN_PATHS.has(tags.highway ?? '') || (isTrail(tags) && isBridge(tags));
 }
 
 /** a way the OSM layer draws as a road with a carriageway (not a path, railway or area) */
@@ -208,14 +211,15 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     next[i].push([j, m]);
     next[j].push([i, m]);
   };
-  const pathApproaches = bridgeApproaches(lines.filter((l) => isUrbanPath(l.tags)));
+  const pathApproaches = bridgeApproaches(lines.filter((l) => isUrbanPath(l.tags) || isTrail(l.tags)));
   // Approaches carry the bridge's grade on the terrain; ordinary street tracks drape on it.
   const tramApproaches = bridgeApproaches(lines.filter((l) => !l.tags.highway && l.tags.railway === 'tram'));
   for (const line of lines) {
     const water = isWaterWay(line.tags);
     const tram = !line.tags.highway && line.tags.railway === 'tram';
     const rail = !water && (isRailWay(line.tags) || tramApproaches.has(line));
-    const path = isUrbanPath(line.tags), bridge = isBridge(line.tags);
+    const approach = pathApproaches.has(line);
+    const path = approach || isUrbanPath(line.tags), bridge = isBridge(line.tags);
     if ((!water && !rail && !isCarriageway(line.tags) && !path) || !line.points.length) continue;
     const way = ways.length;
     const first = samples.length;
@@ -249,7 +253,6 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       continue;
     }
     const style = classifyLine(line.tags)!;
-    const approach = pathApproaches.has(line);
     ways.push({
       line,
       prio: rail && !tram ? RAIL_PRIO : roadPriority(line.tags, style.width),

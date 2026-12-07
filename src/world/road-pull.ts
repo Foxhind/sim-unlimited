@@ -684,6 +684,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const w = ways[wi];
     const shared = roads.deckGroups?.has(w.line);
     const rail = !!w.line.tags.railway;
+    const path = w.approach || isUrbanPath(w.line.tags);
     if (!runs.length || (!shared && !rail && !isCarriageway(w.line.tags))) continue;
     const first = w.first, last = first + w.count - 1;
     for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
@@ -692,7 +693,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const grounds = net.next[end].filter(([other, distance]) => {
         if (distance !== 0) return false;
         const v = ways[net.samples[other].way];
-        if (v.water || v.tunnel || !!v.line.tags.railway !== !!w.line.tags.railway || isUrbanPath(v.line.tags) !== isUrbanPath(w.line.tags)) return false;
+        if (v.water || v.tunnel || !!v.line.tags.railway !== rail || (v.approach || isUrbanPath(v.line.tags)) !== path) return false;
         return !v.bridge || (v.approach && !decks.get(net.samples[other].way)?.some(([a, b]) => net.samples[other].d >= a && net.samples[other].d <= b));
       });
       if (!grounds.length) continue;

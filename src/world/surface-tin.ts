@@ -838,18 +838,19 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   for (const w of net.ways) {
     if (deck(w) || w.water || w.tunnel || w.count < 2) continue;
     const first = w.first, last = first + w.count - 1, len = net.samples[last].d;
+    const path = w.approach || isUrbanPath(w.line.tags);
     const connection = (i: number): number => {
       let height = z[i];
       for (const [other, length] of net.next[i]) {
         if (length !== 0 || !adjusted.has(other)) continue;
         const bridge = net.ways[net.samples[other].way];
-        if (isUrbanPath(bridge.line.tags) === isUrbanPath(w.line.tags) && !!bridge.line.tags.railway === !!w.line.tags.railway) height = Math.max(height, z[other]);
+        if (isUrbanPath(bridge.line.tags) === path && !!bridge.line.tags.railway === !!w.line.tags.railway) height = Math.max(height, z[other]);
       }
       return height - z[i];
     };
     const start = connection(first), end = connection(last);
     if (!(start > 0 || end > 0)) continue;
-    const grade = isUrbanPath(w.line.tags) ? PATH_GRADE : LIFT_GRADE;
+    const grade = path ? PATH_GRADE : LIFT_GRADE;
     for (let i = first; i <= last; i++) {
       const d = net.samples[i].d;
       const up = Math.max(0, start - d * Math.max(grade, start / len), end - (len - d) * Math.max(grade, end / len));

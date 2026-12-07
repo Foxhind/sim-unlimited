@@ -7,6 +7,7 @@ import { LEVEL_M, LIFT_GRADE } from '../src/world/road-levels';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin } from '../src/world/surface-tin';
+import { PARAPET_M } from '../src/world/bridge-mesher';
 import { TREE_STRIDE, lampHead } from '../src/world/props-mesher';
 import { streetLightMap } from '../src/world/street-light';
 import { GRID as COVER_GRID, M as COVER_CELLS_PER_M, osmMeshOf, road, seeded, TILE as COVER_TILE } from './roads-helpers';
@@ -376,6 +377,30 @@ describe('lifted roads in the mesh', () => {
     // the roads with their heights: the approaches on the ground pulled up to the bridge
     const { opts: bridgeOpts, cover } = osmMeshOf({ lines: deckStepLines(), areas: [], points: [] }, deckRelief);
     expect(deckEndStep(buildOsmMesh({ ...bridgeOpts, cover }))).toBeLessThan(0.02);
+  });
+
+  it('shares a footbridge landing height with its stairs and sandy trail', () => {
+    const at = (x: number, y: number): [number, number] => [32 + x * COVER_CELLS_PER_M, 32 + y * COVER_CELLS_PER_M];
+    const landing = at(20, 0);
+    const elevated = { bridge: 'yes', layer: '1' };
+    const bridge = road({ ...elevated, highway: 'footway' }, [at(-40, 0), landing]);
+    const stairs = road({ ...elevated, highway: 'steps' }, [landing, at(20, 20)]);
+    const trail = road({ highway: 'path', surface: 'sand' }, [landing, at(26, 1.5)]);
+    const crossing = road({ highway: 'secondary' }, [at(0, -40), at(0, 40)]);
+    const { opts, cover } = osmMeshOf({ lines: [bridge, stairs, trail, crossing], areas: [], points: [] }, () => GROUND);
+    const { net, z } = opts.roads!;
+    const [span, steps, approach] = net.ways;
+    const y = z[span.first + span.count - 1];
+    expect(approach.line).toBe(trail);
+    expect(approach.approach).toBe(true);
+    expect(z[steps.first]).toBeCloseTo(y, 5);
+    expect(z[approach.first]).toBeCloseTo(y, 5);
+
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const [x, south] = coverEnu(...landing);
+    const body = heights(mesh.bridges, x + 0.4, x + 7, south - 2, south + 2);
+    expect(body.length).toBeGreaterThan(0);
+    expect(Math.max(...body)).toBeLessThanOrEqual(y - GROUND + PARAPET_M + 0.01);
   });
 
   it('carries a street tram on the road bridge and grades its connected tracks into the deck', () => {

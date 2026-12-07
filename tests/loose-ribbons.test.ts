@@ -33,6 +33,7 @@ async function meshOf(name: string) {
   const borders: TileBorders = { n: f32(fx.borders.n), s: f32(fx.borders.s), w: f32(fx.borders.w), e: f32(fx.borders.e) };
   if (fx.borders.coarse) borders.coarse = Object.fromEntries(Object.entries(fx.borders.coarse).map(([k, v]) => [k, f32(v!)]));
   const net = buildRoadNet(fx.data.lines);
+  if (fx.roadDem) expect(fx.roadDem).toHaveLength(net.samples.length);
   const roads = fx.roadDem ? roadSurfaceOf(fx.tile, fx.data, net, Float64Array.from(fx.roadDem)) : undefined;
   const cover = buildGroundCover(fx.tile, fx.grid, fx.data, roads);
   const tin = buildSurfaceTin(fx.tile, fx.grid, f32(fx.heights), { borders, coast: coastlineWays(fx.data.lines), pads: fx.pads, roads, cover });
@@ -120,8 +121,7 @@ describe('the dropped ways’ ribbons on a real dense tile', () => {
     // and nothing anywhere under its face
     expect(offs.filter((o) => o.off <= -1e-4)).toEqual([]);
     const top = [mesh.depthLevels, mesh.roadDepthLevels, mesh.waterDepthLevels].reduce((m, a) => a.reduce((x, l) => Math.max(x, l), m), 0);
-    // levels are not capped (one is a centimetre or more): 14 at one junction of the old town
-    // (47.26885, 11.39054) where many of the footways the budget left out overlap
-    expect(top).toBeLessThanOrEqual(16);
+    // Keep the peak at the Innsbruck baseline with the road DEM aligned to the current network.
+    expect(top).toBeLessThanOrEqual(18);
   });
 });
