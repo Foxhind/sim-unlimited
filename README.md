@@ -70,6 +70,10 @@ Rebuild older archives with the current profile to include subway and tram track
 electrification, and mapped railway signals and switches. With older archives the simulator can
 still place inferred signals at turnouts visible in the track geometry. The Overpass and OSM API
 sources use the infrastructure tags directly.
+Wind turbines also require archives built with the current profile. To try the Aliağa wind farm
+with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open
+[the low-altitude flight over Aliağa](http://localhost:5173/?wind=290,9#38.815,27.007778,175,325,c150,2026-06-21T09:00:00Z,,,clear).
+
 Rebuilding also generates `<region>.water.json` with the complete shorelines of eligible lakes, ponds
 and reservoirs. The simulator uses this index to flatten their surface across detail tiles and at z13.
 The same build writes `<region>.footings.json` with IDs and complete outlines for eligible large

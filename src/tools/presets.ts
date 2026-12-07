@@ -9,6 +9,7 @@ export const PRESETS: Array<[string, number, number, number]> = [
   ['Долина По (равнина)', 45.43, 9.5, 12],
   ['Эльбрус', 43.35, 42.44, 11],
   ['Килиманджаро', -3.07, 37.35, 10],
+  ['Алиага, ветрогенераторы', 38.815, 27.007778, 13],
 ];
 
 /** names of the map services a pasted link may come from */

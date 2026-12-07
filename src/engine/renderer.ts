@@ -161,6 +161,8 @@ export class Renderer {
   underDeck = false;
   /** seconds, for the glitter path's flicker (GLITTER_GLSL) */
   time = 0;
+  turbineAngle = 0;
+  turbineYaw = 0;
   /** far plane of an orthographic projection (near 0); 0 = perspective (see ORTHO_VS) */
   orthoFar = 0;
   /** rim light this frame (rim.ts rimFrame) */
@@ -326,7 +328,7 @@ export class Renderer {
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
@@ -456,7 +458,7 @@ export class Renderer {
     this.shadowProg = createProgram(gl, depthed(SHADOW_VS), depthed(SHADOW_WORLD_FS));
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
     this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_FS));
-    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount']);
+    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine']);
     for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
@@ -640,6 +642,7 @@ export class Renderer {
     gl.useProgram(this.shadowTreeProg);
     setPlacement(gl, this.shadowTreeU.uOffset, offset);
     gl.uniform1f(this.shadowTreeU.uThinCount, thinCount);
+    gl.uniform2f(this.shadowTreeU.uTurbine, this.turbineAngle, this.turbineYaw);
     gl.bindVertexArray(vao);
     gl.drawArraysInstanced(gl.TRIANGLES, first, vertexCount, count);
   }
@@ -1125,6 +1128,7 @@ export class Renderer {
     gl.depthMask(true);
     gl.useProgram(this.treeProg);
     gl.uniform1f(this.treeU.uThinCount, thinCount);
+    gl.uniform2f(this.treeU.uTurbine, this.turbineAngle, this.turbineYaw);
     gl.uniform1f(this.treeU.uOrthoFar, this.orthoFar);
     gl.uniformMatrix4fv(this.treeU.uView, false, view);
     gl.uniformMatrix4fv(this.treeU.uProj, false, proj);

@@ -113,6 +113,7 @@ public class SimProfile implements Profile {
     "denomination",
     // a crane's kind (crane-mesher craneKind), a dock's (way-styles dockKind)
     "crane:type", "dock",
+    "generator:source", "generator:type", "height:hub", "rotor:diameter",
     // the year a building was built (building-mesher hasPanoramicWindows, arch-styles inferArchitecture;
     // amenity=place_of_worship there too)
     "start_date");
@@ -203,7 +204,7 @@ public class SimProfile implements Profile {
   }
 
   static boolean nodeWanted(SourceFeature f) {
-    return "helipad".equals(s(f, "aeroway")) || isMast(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
+    return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
@@ -211,6 +212,11 @@ public class SimProfile implements Profile {
       "stop".equals(s(f, "highway")) || "give_way".equals(s(f, "highway")) ||
       "signal".equals(s(f, "railway")) || "switch".equals(s(f, "railway")) ||
       "crane".equals(s(f, "man_made"));
+  }
+
+  static boolean isWindTurbine(SourceFeature f) {
+    return "generator".equals(s(f, "power")) && "wind".equals(s(f, "generator:source")) &&
+      !"vertical_axis".equals(s(f, "generator:type"));
   }
 
   /** overpass.ts: lighthouses, beacons, buoys and the charted lights */
@@ -250,6 +256,10 @@ public class SimProfile implements Profile {
     }
     // not !canBeLine(): a closed way with area=yes cannot be a line either
     boolean relation = f instanceof OsmSourceFeature<?> o && o.originalElement().type() == OsmElement.Type.RELATION;
+    if (!relation && isWindTurbine(f)) {
+      withTags(fc.centroid("points"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
+      return;
+    }
     if (relation ? !relationWanted(f) : !wayWanted(f)) return;
     Map<String, Object> tags = keptTags(f);
     String aeroway = s(f, "aeroway");

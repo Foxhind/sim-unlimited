@@ -5,6 +5,7 @@ import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildProps, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import type { HeightSampler } from '../src/world/terrain-source';
+import { TURBINE_PART, turbineDimensions, turbineSpin } from '../src/world/wind-turbine';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 
@@ -34,7 +35,7 @@ function props(data: OsmTileData, detail: 'full' | 'large' = 'full', sample: Hei
 
 describe('tree geometry', () => {
   it('packs one unit-height silhouette per tree type (then the props), with unit normals', () => {
-    expect(TREE_MESHES.length).toBe(TREE_TYPES + 5);
+    expect(TREE_MESHES.length).toBe(TREE_TYPES + Object.keys(INSTANCE).length);
     let next = 0;
     for (const m of TREE_MESHES) {
       expect(m.first).toBe(next);
@@ -46,6 +47,7 @@ describe('tree geometry', () => {
     for (let i = 0; i < next; i++) {
       const v = TREE_GEOMETRY.subarray(i * TREE_VERTEX_FLOATS, (i + 1) * TREE_VERTEX_FLOATS);
       expect(Math.hypot(v[3], v[4], v[5])).toBeCloseTo(1, 5);
+      if (i >= TREE_MESHES[INSTANCE.TURBINE].first) continue;
       expect(v[1]).toBeGreaterThanOrEqual(0);
       if (i < TREE_MESHES[TREE_TYPES].first) expect(v[1]).toBeLessThanOrEqual(1);
       expect([0, 1]).toContain(v[6]);
@@ -60,6 +62,33 @@ describe('tree geometry', () => {
     };
     expect([TREE.BROADLEAF, TREE.PINE, TREE.PALM].every(hasTrunk)).toBe(true);
     expect([TREE.SPRUCE, TREE.CYPRESS].some(hasTrunk)).toBe(false);
+  });
+});
+
+describe('wind turbines', () => {
+  it('uses mapped hub height and rotor diameter, or derives the hub from total height', () => {
+    expect(turbineDimensions({ 'height:hub': '80 m', 'rotor:diameter': '70 m' })).toEqual({ hub: 80, radius: 35 });
+    expect(turbineDimensions({ height: '115', 'rotor:diameter': '70' })).toEqual({ hub: 80, radius: 35 });
+    expect(turbineDimensions({})).toEqual({ hub: 80, radius: 45 });
+  });
+
+  it('has three blade tips a third of a turn apart', () => {
+    const { first, count } = TREE_MESHES[INSTANCE.TURBINE];
+    const sectors = new Set<number>();
+    for (let i = first; i < first + count; i++) {
+      const j = i * TREE_VERTEX_FLOATS;
+      if (TREE_GEOMETRY[j + 6] !== TURBINE_PART.ROTOR) continue;
+      const y = TREE_GEOMETRY[j + 1], z = TREE_GEOMETRY[j + 2];
+      if (Math.hypot(y, z) > 0.99) sectors.add(Math.round(Math.atan2(z, y) / (2 * Math.PI / 3)));
+    }
+    expect([...sectors].sort()).toEqual([-1, 0, 1]);
+  });
+
+  it('spins faster with working wind and stops in calm or storm winds', () => {
+    expect(turbineSpin(0)).toBe(0);
+    expect(turbineSpin(6)).toBeGreaterThan(0);
+    expect(turbineSpin(12)).toBeGreaterThan(turbineSpin(6));
+    expect(turbineSpin(25)).toBe(0);
   });
 });
 

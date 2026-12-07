@@ -3,6 +3,8 @@ import { BARRIER_TEXTURE, BUILDING_TEXTURE, rgbOf } from '../src/engine/palette'
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
 import type { SurfaceTin } from '../src/world/surface-tin';
+import { INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
+import { tileBounds, tileCenter } from '../src/world/geodesy';
 
 const relief = (x: number, y: number) => 500 + 0.2 * x + 0.05 * y;
 const store = new Map<string, unknown>();
@@ -61,6 +63,24 @@ async function osmReply(detail: 'full' | 'large' = 'full'): Promise<{ res: Recor
 
 /** the cached entry whose key starts so: the OSM worker's mesh (osmmesh), the terrain's (dem) */
 const cachedOf = (prefix: string) => [...store.entries()].find(([k]) => k.startsWith(prefix))?.[1] as Record<string, any> | undefined;
+
+it('streams the tile’s mapped wind turbines as terrain-aligned instances and restores them from cache', async () => {
+  const { lat, lon } = tileCenter(TILE);
+  const { east } = tileBounds(TILE);
+  const tags = { power: 'generator', 'generator:source': 'wind', 'height:hub': '80', 'rotor:diameter': '90' };
+  osmJson = JSON.stringify({ elements: [
+    { type: 'node', id: 1, lat, lon, tags },
+    { type: 'node', id: 2, lat, lon: east, tags },
+    { type: 'node', id: 3, lat, lon, tags: { ...tags, 'generator:source': 'solar' } },
+  ] });
+  const first = new Float32Array((await osmReply()).res.trees);
+  expect(first).toHaveLength(TREE_STRIDE);
+  expect(first[1]).toBeGreaterThan(500);
+  expect(first[3]).toBe(80);
+  expect(first[5]).toBe(INSTANCE.TURBINE);
+  expect(first[8]).toBeCloseTo(45 / 80);
+  expect(new Float32Array((await osmReply()).res.trees)).toEqual(first);
+});
 
 beforeEach(() => {
   cacheFull = false;

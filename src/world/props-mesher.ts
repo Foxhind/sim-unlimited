@@ -1,11 +1,12 @@
 import { colourOf, GLOW_SHIFT, LIGHT, PAYLOAD_MASK, RAMP, rampIndex, selfLit, snowy, streetLampRgb } from '../engine/palette';
 import { latLonToEnu, tileBounds, tileCenter, type Tile, type TileBounds } from './geodesy';
 import { clipTileData } from './clip';
-import type { LonLat, OsmDetail, OsmLine, OsmTileData } from './osm-types';
+import type { LonLat, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
 import { treeClearance, type TreeRoadCover } from './tree-clearance';
 import { isWaterArea } from './way-styles';
+import { isWindTurbine, TURBINE_BLADE_SECTIONS, TURBINE_BLADE_STEP, TURBINE_BLADE_X, TURBINE_HUB, TURBINE_NACELLE, TURBINE_PART, TURBINE_TOWER, turbineDimensions } from './wind-turbine';
 
 export interface PropsOptions {
   tile: Tile;
@@ -132,7 +133,7 @@ export const TREE_TYPES = 5;
  */
 export const TREE_STRIDE = 9;
 /** instanced props drawn with the trees, by their type (after the tree types) */
-export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4 } as const;
+export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5 } as const;
 
 /** appends one instance (TREE_STRIDE floats) */
 export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number, widthLimit = MAX_TREE_WIDTH_SCALE): void {
@@ -143,6 +144,21 @@ export function pushInstance(out: number[], x: number, y: number, z: number, sca
 function yawAt(x: number, z: number): number {
   const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
   return (v - Math.floor(v)) * Math.PI * 2;
+}
+
+/** One row per mapped turbine owned by the tile. The yaw and width slots carry rotor phase and radius/hub. */
+export function turbineInstances(points: OsmPoint[], tile: Tile, heightAt: HeightSampler): Float32Array {
+  const out: number[] = [];
+  const center = tileCenter(tile);
+  for (const { at: [lon, lat], tags } of points) {
+    if (!isWindTurbine(tags)) continue;
+    const y = heightAt(lon, lat);
+    if (y === undefined || !Number.isFinite(y)) continue;
+    const [x, north] = latLonToEnu(center, lat, lon, 0);
+    const { hub, radius } = turbineDimensions(tags);
+    pushInstance(out, x, y, -north, hub, RAMP.HULL_LIGHT, INSTANCE.TURBINE, yawAt(x, -north), radius / hub);
+  }
+  return new Float32Array(out);
 }
 
 /** the face colour of tree instance i (its first float) */
@@ -351,6 +367,33 @@ function yacht(sail: boolean): Shape {
 /** a yacht's proportions to its length: half beam, freeboard, a cabin's height, the mast's top */
 const YACHT_HULL = { BEAM: 0.16, FREEBOARD: 0.1, CABIN: 0.14, MAST: 1.35 } as const;
 
+/** The tower is modelled in hub heights, the nacelle and blades in rotor radii from the hub. */
+function turbine(): Shape {
+  const { TOWER, NACELLE, ROTOR } = TURBINE_PART;
+  const n = TURBINE_NACELLE, hub = TURBINE_HUB;
+  const shape = new Shape().lathe([[TURBINE_TOWER.FOOT_RADIUS, -TURBINE_TOWER.FOOT_DEPTH], [TURBINE_TOWER.TOP_RADIUS, 1]], TURBINE_TOWER.SIDES, TOWER)
+    .box(n.X_MIN, n.Y_MIN, -n.HALF_WIDTH, n.X_MAX, n.Y_MAX, n.HALF_WIDTH, NACELLE)
+    .hull((i) => {
+      const front = (i & 1) !== 0;
+      const half = front ? hub.FRONT_HALF : hub.BACK_HALF;
+      return [front ? hub.FRONT : hub.BACK, i & 2 ? half : -half, i & 4 ? half : -half];
+    }, ROTOR);
+  // Each blade widens past the root, then sweeps back and narrows towards its tip.
+  const sections = TURBINE_BLADE_SECTIONS;
+  for (let blade = 0; blade < 3; blade++) {
+    const angle = blade * TURBINE_BLADE_STEP;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    for (let k = 1; k < sections.length; k++) {
+      shape.hull((i) => {
+        const { span, sweep, chord, depth } = sections[i & 2 ? k : k - 1];
+        const edge = sweep + (i & 4 ? chord / 2 : -chord / 2);
+        return [TURBINE_BLADE_X + (i & 1 ? depth / 2 : -depth / 2), c * span - s * edge, s * span + c * edge];
+      }, ROTOR);
+    }
+  }
+  return shape;
+}
+
 const SHAPES: Shape[] = [
   // spruce: the old pyramid, as a narrow four-sided cone
   new Shape().lathe([[0.3 * Math.SQRT2, 0], [0, 1]], 4, CROWN, Math.PI / 4),
@@ -376,6 +419,7 @@ const SHAPES: Shape[] = [
   new Shape()
     .box(-SIGNAL_SHAPE.POLE_HALF, 0, -SIGNAL_SHAPE.POLE_HALF, SIGNAL_SHAPE.POLE_HALF, SIGNAL_SHAPE.HEAD_BOTTOM, SIGNAL_SHAPE.POLE_HALF, CROWN)
     .box(-SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_BOTTOM, -SIGNAL_SHAPE.HEAD_HALF, SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_TOP, SIGNAL_SHAPE.HEAD_HALF, CROWN),
+  turbine(),
 ];
 
 /** all silhouettes in one buffer (TREE_VERTEX_FLOATS per vertex) */

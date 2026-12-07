@@ -1,5 +1,5 @@
 import { FramePacer } from './engine/frame-pace';
-import { mat4, vec3 } from 'gl-matrix';
+import { mat4, vec3, type quat } from 'gl-matrix';
 import unsciiHex from '../assets/fonts/unscii-16.hex?raw';
 import uaPatchHex from '../assets/fonts/unscii-16-ua-patch.hex?raw';
 import { Renderer, type BaseGround } from './engine/renderer';
@@ -27,6 +27,8 @@ import { buildSkyPoints, limitingMagnitude, PLANETS_OFFSET, planetPoints, skyMat
 import { moonPosition, sunPosition } from './world/sun';
 import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
+import { turbineSpin } from './world/wind-turbine';
+import { collideTurbines } from './flight/turbine-collision';
 import { StreetLightFeed, streetGain } from './world/street-light';
 import { CLOUD_RGB, deckHorizon, cloudLayers, sunBlockingDeck, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
@@ -124,6 +126,14 @@ rig.groundAt = (x, z) => {
 const aircraftRenderer = new AircraftRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
 const osm = new OsmManager(gl, start.latLon);
+let rotorSpeed = 0;
+function turbineStep(previous: vec3, attitude: quat, dt: number): void {
+  const turn = rotorSpeed * dt;
+  if (osm.turbineTiles.size) {
+    collideTurbines(model, previous, attitude, osm.turbineTiles.values(), renderer.turbineYaw, renderer.turbineAngle, turn);
+  }
+  renderer.turbineAngle = (renderer.turbineAngle + turn) % (2 * Math.PI);
+}
 const farOsm = new FarOsmManager(gl, start.latLon);
 const clouds = new CloudField(gl, start.latLon);
 const ground = new GroundProbe(() => chunks.origin);
@@ -934,6 +944,10 @@ function frame(now: number): void {
   if (state === 'flying' && spawned && !rimLab.frozen) {
     // feed the air model whenever new weather arrives; until then it is the calm standard atmosphere
     const wNow = weatherInForce();
+    if (wNow) {
+      renderer.turbineYaw = ((wNow.windFromDeg - 90) * Math.PI) / 180;
+      rotorSpeed = turbineSpin(wNow.windMs);
+    } else rotorSpeed = 0;
     if (wNow !== airSource && (wNow !== undefined || !airForced)) {
       if (wNow) {
         airSource = wNow;
@@ -946,7 +960,7 @@ function frame(now: number): void {
       }
     }
     const damageBefore = model.damage.length;
-    model.update(dt, flight, (p, surfaceOnly) => ground.probe(p, surfaceOnly), air);
+    model.update(dt, flight, (p, surfaceOnly) => ground.probe(p, surfaceOnly), air, turbineStep);
     if (model.damage.length > damageBefore) {
       audio.touchdown(true); // the bang of a part letting go
     }
@@ -1045,6 +1059,10 @@ function frame(now: number): void {
 
   profiler.stage('осадки, видимость, гроза');
   const wx = weatherInForce();
+  if (wx && state === 'menu') {
+    renderer.turbineYaw = ((wx.windFromDeg - 90) * Math.PI) / 180;
+    renderer.turbineAngle = (renderer.turbineAngle + turbineSpin(wx.windMs) * dt) % (2 * Math.PI);
+  }
   const falling = wx?.precipKind ?? 'none';
   const fallRate = wx?.precipMmH ?? 0;
   let cloudBase: number | undefined;

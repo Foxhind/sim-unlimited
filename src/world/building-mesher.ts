@@ -12,6 +12,9 @@ import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHal
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
 import { BUILDING_TEXTURE } from '../engine/palette';
 import { pushBuildingSilhouette } from './building-silhouettes';
+import { parseLength } from './osm-length';
+
+export { parseLength } from './osm-length';
 
 /** floats per vertex of BuildingMeshData.windows */
 export const WINDOW_ATTR_FLOATS = 5;
@@ -205,22 +208,6 @@ export function parseColor(v: string | undefined): RGB | undefined {
     return [parseInt(hex[0] + hex[0], 16), parseInt(hex[1] + hex[1], 16), parseInt(hex[2] + hex[2], 16)];
   }
   return undefined;
-}
-
-/** Parse OSM length values: "12", "12 m", "3,7", "40 ft", "40'", '12\'6"'. Returns meters. */
-export function parseLength(v: string | undefined): number | undefined {
-  if (!v) return undefined;
-  // a decimal comma ("3,7") is common in European data
-  const s = v.trim().toLowerCase().replace(/^(\d+),(\d+)/, '$1.$2');
-  const feetInch = s.match(/^(\d+(?:\.\d+)?)'\s*(\d+(?:\.\d+)?)?"?$/);
-  if (feetInch) return parseFloat(feetInch[1]) * 0.3048 + (feetInch[2] ? parseFloat(feetInch[2]) * 0.0254 : 0);
-  const m = s.match(/^(\d+(?:\.\d+)?)\s*(m|ft|'|")?$/);
-  if (!m) return undefined;
-  const n = parseFloat(m[1]);
-  const unit = m[2];
-  if (unit === 'ft' || unit === "'") return n * 0.3048;
-  if (unit === '"') return n * 0.0254;
-  return n;
 }
 
 /**

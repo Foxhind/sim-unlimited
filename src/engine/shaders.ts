@@ -12,6 +12,7 @@ import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, FENCE_GRID } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
+import { TURBINE_PART } from '../world/wind-turbine';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -1486,25 +1487,47 @@ vec2 treeThin(vec3 at, float widthLimit) {
 }
 `;
 
+const PROP_TRANSFORM_GLSL = `
+uniform vec2 uTurbine; // rotor angle and nacelle yaw
+vec3 propLocal(vec3 p, bool normal) {
+  float yaw = aInstYaw;
+  if (aPart >= ${TURBINE_PART.TOWER}.0) {
+    if (aPart == ${TURBINE_PART.TOWER}.0) return p;
+    if (aPart == ${TURBINE_PART.ROTOR}.0) {
+      float angle = uTurbine.x + aInstYaw;
+      float c = cos(angle), s = sin(angle);
+      p.yz = vec2(c * p.y - s * p.z, s * p.y + c * p.z);
+    }
+    if (!normal) {
+      p *= aInstWidthLimit; // radius in hub heights
+      p.y += 1.0;
+    }
+    yaw = uTurbine.y;
+  }
+  float c = cos(yaw), s = sin(yaw);
+  return vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
+}
+`;
+
 /** a caster in the shadow map: instanced trees (TREE_VS) */
 export const SHADOW_TREE_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
+layout(location=2) in float aPart;
 layout(location=3) in vec3 aInstPos;
 layout(location=4) in vec2 aInstSR;
 layout(location=6) in float aInstYaw;
 layout(location=7) in float aInstWidthLimit;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
-${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}
+${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
 void main() {
-  vec2 thin = treeThin(toWorld(aInstPos), aInstWidthLimit);
+  vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  float cy = cos(aInstYaw), sy = sin(aInstYaw);
-  vec3 lp = vec3(cy * aPos.x - sy * aPos.z, aPos.y, sy * aPos.x + cy * aPos.z) * thin.xyx;
+  vec3 lp = propLocal(aPos, false) * thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
   vec2 r = wp.xz - uCamPos.xz;
   wp.y -= dot(r, r) / (2.0 * 6371000.0);
@@ -2027,10 +2050,10 @@ flat out vec3 vRef;
 flat out float vCloudSun;
 out float vDirectSun;
 out vec3 vBary;
-${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}
+${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
 void main() {
   // a far tree thinned out (TREE_THIN): off the screen, before any of the lighting
-  vec2 thin = treeThin(toWorld(aInstPos), aInstWidthLimit);
+  vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
@@ -2043,10 +2066,9 @@ void main() {
   vWood = 0.0;
   vSelfLit = 0.0;
   vRef = vec3(0.0);
-  float cy = cos(aInstYaw), sy = sin(aInstYaw);
-  vec3 lp = vec3(cy * aPos.x - sy * aPos.z, aPos.y, sy * aPos.x + cy * aPos.z) * thin.xyx;
+  vec3 lp = propLocal(aPos, false) * thin.xyx;
   // widened more than raised: the normal by the inverse
-  vec3 ln = vec3(cy * aNormal.x - sy * aNormal.z, aNormal.y, sy * aNormal.x + cy * aNormal.z) / thin.xyx;
+  vec3 ln = propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
   vWater = 0.0;
   vRay = vec3(0.0, 1.0, 0.0);
@@ -2063,7 +2085,7 @@ void main() {
   vec4 light = sceneLight(n, height);
   float fog = fogAt(rel, uCamPos.y);
   uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);
-  if (aPart > 0.5) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
+  if (aPart == 1.0) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos));

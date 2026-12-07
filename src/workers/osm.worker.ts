@@ -8,7 +8,7 @@ import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
 import { applyBuildingFootings, buildBuildingMesh, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
-import { buildProps } from '../world/props-mesher';
+import { buildProps, turbineInstances } from '../world/props-mesher';
 import { insertAt } from '../world/bridge-mesher';
 import { buildPiers } from '../world/pier-mesher';
 import { buildRuins } from '../world/ruin-mesher';
@@ -66,7 +66,7 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 146: cap inferred roof heights when zero roof levels are mapped.
 // 155: align bridge slabs at tile edges and close cuts in the roadway at landings.
 // 157: match power pylon crossarm thickness to the tower members.
-export const OSM_MESH_SCHEMA = 157;
+export const OSM_MESH_SCHEMA = 159;
 
 export interface OsmRequest {
   type: 'osm';
@@ -436,8 +436,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     if (!liveAreaColours) applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);
-    // sorted by type: trees, air conditioners, lamp posts, then the marinas' yachts (props-mesher INSTANCE)
-    const instances = concatF32(concatF32(concatF32(props.trees, houses.acs), mesh.lampPosts), props.yachts);
+    const turbines = turbineInstances(clipped.points, tile, drape);
+    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines].reduce(concatF32);
     applyGlowToTrees(instances, tile, locate, levels);
     // each mesh welded into an index (weld.ts): its ranges (the core, the kinds' runs) are the index's
     const welded = (vertices: Float32Array, ramps: Uint32Array, ...more: [Float32Array, number][]) => {

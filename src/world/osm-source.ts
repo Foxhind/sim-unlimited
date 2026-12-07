@@ -16,7 +16,8 @@ import { STANDING_WATER_TAG, type BuildingFootprint, type OsmArea, type OsmDetai
 // 45: limit outline loading to the relevant spatial shards.
 // 46: railway electrification, signals and switches.
 // 47: shared water references for all fragments of a mapped water body.
-export const OSM_SCHEMA_VERSION = 47;
+// 48: wind generators and their dimensions.
+export const OSM_SCHEMA_VERSION = 48;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

@@ -20,6 +20,8 @@ import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRI
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
+import { TURBINE_TOWER } from './wind-turbine';
+import type { TurbineCollider, TurbineTile } from '../flight/turbine-collision';
 
 /** pitch markings toward the eye: metres, plus per metre of distance (renderer.drawLights pull) */
 const PITCH_LINE_PULL = [0.05, 0.0004] as const;
@@ -296,6 +298,7 @@ export function propLines(inst: Float32Array): ArrayBuffer {
 
 export class OsmManager {
   readonly chunks = new Map<string, OsmChunk>();
+  readonly turbineTiles = new Map<string, TurbineTile>();
   renderList: OsmChunk[] = [];
 
   /** the lamps of the tiles shown, for the street light map (street-light.ts) */
@@ -731,6 +734,7 @@ export class OsmManager {
     const gl = this.gl;
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
+    let turbines: TurbineCollider[] | undefined;
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex);
     let lampCount = 0;
     // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
@@ -738,8 +742,18 @@ export class OsmManager {
       let [lo, hi] = data.bVertices.byteLength > 0 ? heightRange(data.bVertices) : [Infinity, -Infinity];
       for (let i = 0; i + TREE_STRIDE <= inst.length; i += TREE_STRIDE) {
         lo = Math.min(lo, inst[i + 1]);
-        hi = Math.max(hi, inst[i + 1] + Math.max(inst[i + 3] * 1.4, PROP_TOP_M));
         const type = inst[i + 5], scale = inst[i + 3];
+        if (type === INSTANCE.TURBINE) {
+          const rotor = scale * inst[i + 8];
+          (turbines ??= []).push({ x: inst[i], y: inst[i + 1], z: inst[i + 2], hub: scale, radius: rotor, phase: inst[i + 7] });
+          const above = scale + rotor;
+          const below = scale * TURBINE_TOWER.FOOT_DEPTH;
+          bounds.include(inst[i], inst[i + 1], inst[i + 2], Math.max(scale * TURBINE_TOWER.FOOT_RADIUS, rotor * 1.02), below, above);
+          lo = Math.min(lo, inst[i + 1] - below);
+          hi = Math.max(hi, inst[i + 1] + above);
+          continue;
+        }
+        hi = Math.max(hi, inst[i + 1] + Math.max(scale * 1.4, PROP_TOP_M));
         if (type === INSTANCE.LAMP) lampCount++;
         const prop = PROP_BOUNDS[Math.min(PROP_BOUNDS.length - 1, Math.max(0, type | 0))];
         const width = Math.max(0, Math.min(inst[i + 8], type < TREE_TYPES ? 1 / Math.sqrt(TREE_THIN.KEEP) : 1));
@@ -859,6 +873,7 @@ export class OsmManager {
       }
       chunk.trees = sets;
     }
+    if (turbines) this.turbineTiles.set(chunk.key, { offset: chunk.offset, turbines });
     chunk.status = 'ready';
     if (!this.readyFired.has(chunk.key)) {
       this.readyFired.add(chunk.key);
@@ -867,6 +882,7 @@ export class OsmManager {
   }
 
   private dispose(chunk: OsmChunk): void {
+    this.turbineTiles.delete(chunk.key);
     const gl = this.gl;
     for (const b of chunk.buffers) gl.deleteBuffer(b);
     for (const v of chunk.vaos) gl.deleteVertexArray(v);
@@ -914,6 +930,7 @@ export class OsmManager {
 
   /** a prop type (props-mesher: tree types, then INSTANCE) is drawn */
   private showsProp(type: number): boolean {
+    if (type === INSTANCE.TURBINE) return this.shows(STRUCTURE.WIND_TURBINE);
     return type === INSTANCE.AC || type === INSTANCE.LAMP || type === INSTANCE.SIGNAL ? this.layers.props : this.layers.trees;
   }
 
@@ -1062,8 +1079,10 @@ export class OsmManager {
           renderer.drawWires(c.railWires.vao, c.railWires.count, c.offset, view, proj, camPos, wireRange, fogStart, fogEnd);
         }
       }
-      if (c.trees && Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71) {
+      if (c.trees) {
+        const nearProps = Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71;
         for (const t of c.trees) {
+          if (!nearProps && t.type !== INSTANCE.TURBINE) continue;
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
           renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, thinRun(t));
@@ -1142,9 +1161,10 @@ export class OsmManager {
       if (c.yMin === undefined || c.yMax === undefined) continue;
       if (!renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius * 0.71, c.yMin - curvatureDrop(c, camPos), c.yMax)) continue;
       for (const h of this.houseParts(c, !c.bcore)) renderer.shadowMesh(h, c.offset);
-      if (!trees || !c.trees) continue;
+      if (!c.trees) continue;
       const slant = slantTo(c, camPos) - c.radius * 0.71;
       for (const t of c.trees) {
+        if (!trees && t.type !== INSTANCE.TURBINE) continue;
         if (slant > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
         const n = thinned(t, c, camPos);
         renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t));

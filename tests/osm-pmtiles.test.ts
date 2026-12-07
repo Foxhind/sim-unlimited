@@ -173,6 +173,7 @@ describe('our tiles as Overpass JSON', () => {
       layer('points', [
         { type: 1, props: { man_made: 'mast', height: 120 }, parts: [[[2048, 2048]]] },
         { type: 1, props: { railway: 'signal', 'railway:signal:position': 'left' }, parts: [[[750, 500]]] },
+        { type: 1, props: { power: 'generator', 'generator:source': 'wind', 'height:hub': 80, 'rotor:diameter': 90 }, parts: [[[1900, 2000]]] },
       ]),
     );
     const osm = parseOverpass(pmtilesToOverpass(data, TILE, NO_AERODROMES));
@@ -185,6 +186,7 @@ describe('our tiles as Overpass JSON', () => {
     expect(osm.points).toEqual([
       { at: expect.any(Array), tags: { man_made: 'mast', height: '120' } },
       { at: expect.any(Array), tags: { railway: 'signal', 'railway:signal:position': 'left' } },
+      { at: expect.any(Array), tags: { power: 'generator', 'generator:source': 'wind', 'height:hub': '80', 'rotor:diameter': '90' } },
     ]);
 
     const b = tileBounds(TILE);

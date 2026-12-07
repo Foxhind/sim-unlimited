@@ -246,6 +246,8 @@ export class FlightModel {
 
   private rot = mat3.create();
   private tmpQ = quat.create();
+  private stepStartPos = vec3.create();
+  private stepStartAttitude = quat.create();
   private tmpV = vec3.create();
   private tmpP = vec3.create();
   private tmpR = vec3.create();
@@ -428,7 +430,7 @@ export class FlightModel {
   }
 
   /** a design position (from the intact aircraft's centre of gravity) relative to the current one */
-  private here(out: vec3, p: readonly number[]): vec3 {
+  bodyOffset(out: vec3, p: readonly number[]): vec3 {
     return vec3.set(out, p[0] - this.cgShift[0], p[1] - this.cgShift[1], p[2] - this.cgShift[2]);
   }
 
@@ -562,7 +564,9 @@ export class FlightModel {
   }
 
   /** Fixed-step accumulator; returns number of physics steps taken. */
-  update(dt: number, controls: FlightControls, probe: GroundProbe = flatGround, air: Air = CALM_AIR): number {
+  update(dt: number, controls: FlightControls, probe: GroundProbe = flatGround, air: Air = CALM_AIR,
+    afterStep?: (previous: vec3, attitude: quat, dt: number) => void,
+  ): number {
     // fixed gear stays down whatever the gear lever says
     if (this.cfg.fixedGear && !controls.gearDown) controls = { ...controls, gearDown: true };
     this.acc = Math.min(this.acc + dt, PHYSICS_STEP * 10);
@@ -570,7 +574,13 @@ export class FlightModel {
     while (this.acc >= PHYSICS_STEP) {
       this.acc -= PHYSICS_STEP;
       steps++;
-      if (!this.crashed) this.step(PHYSICS_STEP, controls, probe, air);
+      if (this.crashed) continue;
+      if (afterStep) {
+        vec3.copy(this.stepStartPos, this.pos);
+        quat.copy(this.stepStartAttitude, this.quat);
+      }
+      this.step(PHYSICS_STEP, controls, probe, air);
+      if (!this.crashed) afterStep?.(this.stepStartPos, this.stepStartAttitude, PHYSICS_STEP);
     }
     this.touchdownTimer = Math.max(0, this.touchdownTimer - dt);
     return steps;
@@ -596,7 +606,7 @@ export class FlightModel {
     this.damage.push({ part, cause, time: this.time });
     this.basis();
     const R = this.rot;
-    const [tx, ty, tz] = this.here(vec3.create(), slot.tip);
+    const [tx, ty, tz] = this.bodyOffset(vec3.create(), slot.tip);
     if (impulse) {
       const m = this.mass;
       vec3.scaleAndAdd(this.vel, this.vel, impulse, 1 / m);
@@ -702,7 +712,7 @@ export class FlightModel {
     const r = this.tmpR;
     for (let i = 0; i < legs.length + this.skids.length; i++) {
       const l = i < legs.length ? legs[i] : this.skids[i - legs.length];
-      this.here(r, [l.x, l.y, l.z]);
+      this.bodyOffset(r, [l.x, l.y, l.z]);
       const wx = this.pos[0] + R[0] * r[0] + R[3] * r[1] + R[6] * r[2];
       const wy = this.pos[1] + R[1] * r[0] + R[4] * r[1] + R[7] * r[2];
       const wz = this.pos[2] + R[2] * r[0] + R[5] * r[1] + R[8] * r[2];
@@ -798,7 +808,7 @@ export class FlightModel {
         return false;
       }
       // velocity of the point: the aircraft's, plus its rotation about the centre of gravity
-      const [rx, ry, rz] = this.here(r, [l.x, l.y, l.z]);
+      const [rx, ry, rz] = this.bodyOffset(r, [l.x, l.y, l.z]);
       const bx = wy * rz - wz * ry, by = wz * rx - wx * rz, bz = wx * ry - wy * rx;
       const vx = this.vel[0] + R[0] * bx + R[3] * by + R[6] * bz;
       const vy = this.vel[1] + R[1] * bx + R[4] * by + R[7] * bz;
@@ -1108,7 +1118,7 @@ export class FlightModel {
       if (!n.part || !this.lost[n.part - 1]) continue;
       live--;
       const each = thrust / noz.length;
-      const [rx, ry] = this.here(this.tmpV, [n.pos[0] - cfg.cg[0], n.pos[1] - cfg.cg[1], n.pos[2] - cfg.cg[2]]);
+      const [rx, ry] = this.bodyOffset(this.tmpV, [n.pos[0] - cfg.cg[0], n.pos[1] - cfg.cg[1], n.pos[2] - cfg.cg[2]]);
       // take away r x F of F = (0, 0, -each), the push along the body's forward axis
       Mx += ry * each;
       My -= rx * each;
@@ -1180,7 +1190,7 @@ export class FlightModel {
       const slot = turn < this.partSlots.length ? this.partSlots[turn] : null;
       if (!slot || !this.lost[slot.idx]) {
         const t = slot ? slot.tip : turn === this.partSlots.length ? cfg.nose : cfg.tail;
-        const tip = this.here(vec3.create(), t);
+        const tip = this.bodyOffset(vec3.create(), t);
         vec3.transformMat3(tip, tip, R);
         vec3.add(tip, tip, this.pos);
         const hit = probe(tip);

@@ -8,6 +8,7 @@ import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
 import { RAIL_KINDS } from './way-styles';
+import { isWindTurbine } from './wind-turbine';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
@@ -98,6 +99,7 @@ const FULL_FILTER = `
   way["man_made"~"^(mast|antenna)$"]; way["man_made"="tower"]["tower:type"="communication"];
   node["man_made"="tower"]["tower:type"="minaret"]; way["man_made"="tower"]["tower:type"="minaret"];
   way["power"~"^(line|minor_line)$"];
+  node["power"="generator"]["generator:source"="wind"]; way["power"="generator"]["generator:source"="wind"];
   way["aerialway"~"^(gondola|cable_car|chair_lift|mixed_lift)$"]; node["aerialway"~"^(pylon|station)$"];
   node["man_made"~"^(lighthouse|beacon)$"]; way["man_made"="lighthouse"]; node["seamark:type"~"^(light_major|light_minor|beacon_|buoy_)"];
   node["man_made"="crane"]; way["man_made"="crane"];
@@ -238,7 +240,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch')) {
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch' || isWindTurbine(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);
@@ -353,7 +355,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     // and a lighthouse, building or not: its tower is lighthouse-mesher's; a tomb but a built one (tomb-mesher)
     const lighthouse = tags.man_made === 'lighthouse';
     const tomb = tags.tomb !== undefined && !hasBuildingTags(tags);
-    if (!usedWays.has(w.id) && ((!hasBuildingTags(tags) && (isAntenna(tags) || minaret)) || lighthouse || tomb)) {
+    if (!usedWays.has(w.id) && ((!hasBuildingTags(tags) && (isAntenna(tags) || minaret)) || lighthouse || tomb || isWindTurbine(tags))) {
       const n = closed ? geom.length - 1 : geom.length;
       let lon = 0, lat = 0;
       for (let i = 0; i < n; i++) { lon += geom[i][0]; lat += geom[i][1]; }
