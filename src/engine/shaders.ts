@@ -1588,8 +1588,7 @@ vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
     float roll = uv.x / 0.95;
     float lap = 1.0 - smoothstep(0.025, 0.10 + fw.x / 0.95, fract(roll));
     float seams = ((glitterHash(vec2(floor(roll), 0.0)) - 0.5) * 0.12 - 0.18 * lap) * textureVisibility(vec2(fw.x / 0.95, 0.0));
-    float grain = 0.26 * textureGrain(uv, fw, 0.085) + 0.08 * textureGrain(uv, fw, 0.32);
-    return c * (1.0 + clear * (seams + grain));
+    return c * (1.0 + clear * seams);
   }
   bool block = textureKind == ${BUILDING_TEXTURE.CEMENT_BLOCK};
   bool masonry = block || textureKind == ${BARRIER_TEXTURE.BRICK} || textureKind == ${BARRIER_TEXTURE.STONE};
