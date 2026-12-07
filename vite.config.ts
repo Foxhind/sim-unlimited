@@ -79,8 +79,10 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    // the simulator and the tools it links to (relief → inspector, both → the simulator)
-    rollupOptions: { input: { main: 'index.html', relief: 'relief.html', inspector: 'inspector.html' } },
+    // Build the simulator and its browser-based editing and inspection tools.
+    rollupOptions: {
+      input: { main: 'index.html', relief: 'relief.html', inspector: 'inspector.html', areas: 'areas.html' },
+    },
   },
   test: {
     // local agent worktrees hold copies of the tests
