@@ -64,7 +64,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 144: keep the surface textures of building walls and roofs alongside the facade attributes.
 // 145: instanced daytime building silhouettes.
 // 146: cap inferred roof heights when zero roof levels are mapped.
-export const OSM_MESH_SCHEMA = 146;
+// 155: align bridge slabs at tile edges and close cuts in the roadway at landings.
+export const OSM_MESH_SCHEMA = 155;
 
 export interface OsmRequest {
   type: 'osm';

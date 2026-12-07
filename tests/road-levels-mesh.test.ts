@@ -7,7 +7,8 @@ import { LEVEL_M, LIFT_GRADE } from '../src/world/road-levels';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin } from '../src/world/surface-tin';
-import { PARAPET_M } from '../src/world/bridge-mesher';
+import { PARAPET_M, SLAB_THICK_M } from '../src/world/bridge-mesher';
+import { buildRoadNet } from '../src/world/road-net';
 import { TREE_STRIDE, lampHead } from '../src/world/props-mesher';
 import { streetLightMap } from '../src/world/street-light';
 import { GRID as COVER_GRID, M as COVER_CELLS_PER_M, osmMeshOf, road, seeded, TILE as COVER_TILE } from './roads-helpers';
@@ -259,6 +260,31 @@ describe('lifted roads in the mesh', () => {
     expect(west.length).toBeGreaterThan(0);
     expect(Math.min(...west)).toBeGreaterThan(300);
     expect(eastSide).toEqual(west);
+  });
+
+  it('keeps the slab and parapet on the road profile where a bridge crosses a tile edge', () => {
+    const east: Tile = { ...TILE, x: TILE.x + 1 };
+    const border = tileBounds(TILE).east;
+    const span: OsmLine = {
+      tags: { highway: 'primary', bridge: 'yes', layer: '1' },
+      points: [from(border, C.lat, -37, 0), from(border, C.lat, 48, 0)],
+    };
+    const data: OsmTileData = { areas: [], points: [], buildings: [], lines: [span] };
+    const net = buildRoadNet(data.lines);
+    const deck = GROUND + LEVEL_M;
+    const roads = { net, z: new Float64Array(net.samples.length).fill(deck), dem: new Float64Array(net.samples.length).fill(GROUND) };
+    for (const tile of [TILE, east]) {
+      // The edge is level, with a bank rising on the east side under the bridge.
+      const lattice = Float32Array.from({ length: (GRID + 1) ** 2 }, (_, i) => GROUND + (tile === east ? (i % (GRID + 1)) * 24 : 0));
+      const cover = buildGroundCover(tile, GRID, data, roads);
+      const tin = buildSurfaceTin(tile, GRID, lattice, { roads, cover });
+      const mesh = buildOsmMesh({ tile, detail: 'full', data, tin, roads, cover, sampleHeight: tinSampler(tin, tile) });
+      const [x] = latLonToEnu(tileCenter(tile), C.lat, border, 0);
+      const edge = heights(mesh.bridges, x - 0.03, x + 0.03, -20, 20);
+      expect(edge.length).toBeGreaterThan(0);
+      expect(Math.min(...edge)).toBeCloseTo(LEVEL_M - SLAB_THICK_M, 2);
+      expect(Math.max(...edge)).toBeCloseTo(LEVEL_M + PARAPET_M, 2);
+    }
   });
 
   it('the bridge has a body with piers, none of them on the road under it', () => {
@@ -631,5 +657,15 @@ describe('lifted roads in the mesh', () => {
     expect(near).toEqual([]);
     // 10 of some 1700 probes: one or three stations a row at a bank
     expect(brows).toBeLessThanOrEqual(10);
+
+    // The lifted and ground pieces are joined even when the deck clearance leaves a step at the cut.
+    const seamFaces = Array.from({ length: m.vertexCount / 3 }, (_, i) => i * 18).filter((i) => {
+      const v = m.vertices;
+      return [0, 6, 12].some((j) => {
+        const a = i + j, b = i + (j + 6) % 18;
+        return v[a] === v[b] && v[a + 2] === v[b + 2] && Math.abs(v[a + 1] - v[b + 1]) > 0.1;
+      });
+    });
+    expect(seamFaces.length).toBeGreaterThan(0);
   });
 });

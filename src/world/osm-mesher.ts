@@ -341,7 +341,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   /** whether a piece on a face of cover `cover` (−1: none), TIN face `face`, its vertices lifted `lifts`, is left out (onFaces) */
   type LeftOut = (cover: number, lifts: number[] | undefined, face: number) => boolean;
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
-  interface Floor { clear: number | ((p: P2) => number); low: (cover: number) => Out | undefined }
+  interface Floor { clear: number | ((p: P2) => number); low: (cover: number) => Out | undefined; joinRoad?: boolean }
   const main: Out = { verts: [], ramps: [] };
   const railGround: Out = { verts: [], ramps: [] };
   const roads: Out = { verts: [], ramps: [], attrs: [] };
@@ -521,6 +521,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (lifts && floor && margins?.some((m) => m < 0)) {
         // cut where its lift passes the floor along its edges (the piece as drawn is straight along them)
         const high: Pt[] = [], low: Pt[] = [];
+        const on = floor.low(f.cover);
+        const seam = on && floor.joinRoad ? new Map<Pt, Pt>() : undefined;
         for (let k = 0; k < pts.length; k++) {
           const n = (k + 1) % pts.length, la = lifts[k], lb = lifts[n];
           const ma = margins[k], mb = margins[n];
@@ -528,16 +530,25 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           else low.push({ ...pts[k], y: pts[k].y - la });
           if ((ma >= 0) === (mb >= 0)) continue;
           const t = ma / (ma - mb), cut = onFace(f, piece[k][0] + (piece[n][0] - piece[k][0]) * t, piece[k][1] + (piece[n][1] - piece[k][1]) * t, bias);
+          const raised = { ...cut, y: cut.y + la + (lb - la) * t };
           low.push(cut);
-          high.push({ ...cut, y: cut.y + la + (lb - la) * t });
+          high.push(raised);
+          seam?.set(raised, cut);
         }
         // what is under the floor lies on the face itself
-        const on = floor.low(f.cover);
         if (on) {
           for (let k = 1; k + 1 < low.length; k++) emitTri(low[0], low[k], low[k + 1], ramp, on, attr, normalOf(f));
           if (on.faceOf) while (on.faceOf.length < on.ramps.length) on.faceOf.push(f.id);
         }
         if (high.length < 3) continue;
+        // The two pieces of the road must share a surface across the cut, even at different heights.
+        if (seam) for (let k = 0; k < high.length; k++) {
+          const a = high[k], b = high[(k + 1) % high.length];
+          const groundA = seam.get(a), groundB = seam.get(b);
+          if (!groundA || !groundB) continue;
+          emitTri(a, b, groundB, ramp, out, attr, [0, 1, 0]);
+          emitTri(a, groundB, groundA, ramp, out, attr, [0, 1, 0]);
+        }
         pts.length = 0;
         pts.push(...high);
       }
@@ -1488,7 +1499,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (part.c.length < 2) continue;
       // under its floor a deck lies on the ground's faces as a dropped way's ribbon does (a road's, a path's and the water's are their own)
       const low = partOf(out);
-      const floor = deck ? { clear, low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined) } : undefined;
+      const floor = deck ? {
+        clear,
+        low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined),
+        joinRoad: look.road,
+      } : undefined;
       // Lifted ballast needs a tie at overlapping tracks; steel follows the same surface.
       if (!railsOnly) {
         const first = out.ramps.length;
@@ -2152,8 +2167,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             // left of the way's direction (x east, z south)
             const nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l;
             const [x, z] = p.e, ground = groundAt(x, z), half = halfOf(w, p.d);
+            const base = level ? groundAlong(w.line, p.d) : ground;
             return {
-              d: p.d, x, z, y: ground + bias + p.lift, ground,
+              d: p.d, x, z, y: base + bias + p.lift, ground,
               groundL: groundAt(x + nx * half, z + nz * half), groundR: groundAt(x - nx * half, z - nz * half),
               nx, nz, half,
               ...(p.edges ? { l: p.edges.l, r: p.edges.r, li: p.edges.li, ri: p.edges.ri } : {}),
@@ -2181,8 +2197,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           if (lengthSq > 0) supports.push({
             a: a.e, dx, dz, lengthSq, level,
             halfA: halfOf(w, a.d), halfB: halfOf(w, b.d),
-            yA: lifts[i] + bias + (level ? groundAt(...a.e) : 0),
-            yB: lifts[i + 1] + bias + (level ? groundAt(...b.e) : 0),
+            yA: lifts[i] + bias + (level ? groundAlong(w.line, a.d) : 0),
+            yB: lifts[i + 1] + bias + (level ? groundAlong(w.line, b.d) : 0),
           });
         }
         // this tile's part of the segment (Liang–Barsky on the lattice square)
@@ -2195,11 +2211,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           else t1 = Math.min(t1, r);
         }
         if (!inside || t0 >= t1) { flush(); continue; }
-        const at = (t: number): Raw => ({
-          e: [a.e[0] + (b.e[0] - a.e[0]) * t, a.e[1] + (b.e[1] - a.e[1]) * t], d: a.d + (b.d - a.d) * t, lift: lifts[i] + (lifts[i + 1] - lifts[i]) * t,
-          // at a vertex of a structure: its edges as its joint there has them (cut by the tile: square)
-          edges: !path ? undefined : t === 0 ? edgesAt(w, i, i + 1) : t === 1 ? edgesAt(w, i + 1, i) : undefined,
-        });
+        const at = (t: number): Raw => {
+          const d = a.d + (b.d - a.d) * t;
+          // Use the road ribbon's profile at a clipped station. Lift is relative to the ground at that station.
+          const lift = level && t > 0 && t < 1 ? levels.liftAt(w.line, d) : lifts[i] + (lifts[i + 1] - lifts[i]) * t;
+          return {
+            e: [a.e[0] + (b.e[0] - a.e[0]) * t, a.e[1] + (b.e[1] - a.e[1]) * t], d, lift,
+            // at a vertex of a structure: its edges as its joint there has them (cut by the tile: square)
+            edges: !path ? undefined : t === 0 ? edgesAt(w, i, i + 1) : t === 1 ? edgesAt(w, i + 1, i) : undefined,
+          };
+        };
         const from = at(t0);
         const length = Math.hypot(b.e[0] - a.e[0], b.e[1] - a.e[1]);
         // more than two stretches meet at this vertex: each a run of its own, ended at the node
