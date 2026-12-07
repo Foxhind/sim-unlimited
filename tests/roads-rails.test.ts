@@ -238,7 +238,7 @@ describe('railways', () => {
     // the rails' band: only the rails, the rest of it discarded
     expect(WORLD_FS).toContain('vec3 railsAt(');
     expect(WORLD_FS).toMatch(/railCover\(vWinUV, winFw\);\s*if \(a <= 0\.0\) discard;/);
-    expect(WORLD_FS).toContain('if (vWinEdge.x < -0.5)');
+    expect(WORLD_FS).toContain('if (!fence && vWinEdge.x < -0.5)');
   });
 });
 

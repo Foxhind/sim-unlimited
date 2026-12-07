@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pointValue } from '../src/engine/palette';
-import { buildBuildingMesh, buildingTags, roofRamp, styleSeed, wallRamp } from '../src/world/building-mesher';
+import { buildBuildingMesh, buildingSilhouettes, buildingTags, roofRamp, styleSeed, wallRamp } from '../src/world/building-mesher';
 import { BUILDING_SILHOUETTE_STRIDE } from '../src/world/building-silhouettes';
 import { enuToLatLon, tileCenter, type Tile } from '../src/world/geodesy';
 import { type LonLat, type OsmBuilding } from '../src/world/osm-types';
@@ -25,15 +25,20 @@ function mesh(b: OsmBuilding) {
 describe('building silhouettes', () => {
   it.each<OsmBuilding['tags']>([
     { building: 'house', height: '10', 'roof:shape': 'gabled', 'roof:height': '3' },
+    { building: 'house', 'building:levels': '2', 'roof:shape': 'gabled', 'roof:height': '2' },
     { 'building:part': 'yes', min_height: '15', height: '21', 'roof:shape': 'dome' },
     { 'building:part': 'yes', 'building:min_level': '3', 'building:levels': '5' },
     { 'building:part': 'yes', 'building:levels': '3', 'roof:shape': 'hipped', 'roof:angle': '35' },
   ])('matches the mesh vertical span for %j', (tags) => {
-    const { silhouettes, vertices } = mesh({ rings: [footprint(18, 8)], tags });
+    const house = { rings: [footprint(18, 8)], tags };
+    const { silhouettes, vertices } = mesh(house);
+    const far = buildingSilhouettes([house], TILE, () => 100);
     const y = vertices.filter((_, i) => i % 6 === 1);
     expect(silhouettes).toHaveLength(BUILDING_SILHOUETTE_STRIDE);
     expect(silhouettes[1]).toBeCloseTo(Math.min(...y));
     expect(silhouettes[3]).toBeCloseTo(Math.max(...y));
+    expect(far[3]).toBeCloseTo(silhouettes[3]);
+    expect(far[8]).toBeCloseTo(silhouettes[8]);
   });
 
   it('stores the oriented dimensions and the mesh wall and roof colours per building', () => {

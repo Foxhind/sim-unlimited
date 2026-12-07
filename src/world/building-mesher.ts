@@ -1,3 +1,4 @@
+import { joinMeshes, packMesh, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
 import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter, type Tile } from './geodesy';
@@ -6,7 +7,7 @@ import type { Pad } from './aerodrome';
 import type { HeightSampler } from './terrain-source';
 import type { TerrainMeshData } from './terrain-mesher';
 import { AC_SIZE, INSTANCE, pushInstance } from './props-mesher';
-import { crossings, meshCrossings, roundProfile, roofBreaks, roofCreases, roofField, roofFrame, roofModel, roofRun, roofShape, roofSkeleton, skeletonRoof, splitConvex, type Plane, type RoofFrame, type RoofModel, type XZ } from './roof-shapes';
+import { crossings, evalPlane, isPitchedRoof, meshCrossings, roundProfile, roofBreaks, roofCreases, roofField, roofFrame, roofModel, roofRun, roofShape, roofSkeleton, skeletonRoof, splitConvex, type PlanarRoof, type Plane, type RoofFrame, type RoofModel, type XZ } from './roof-shapes';
 import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
@@ -31,6 +32,8 @@ export interface BuildingMeshData extends TerrainMeshData {
   windows: Float32Array;
   /** Per-vertex material texture, or an empty array if none of the surfaces uses one. */
   textures: Float32Array;
+  /** Per-vertex position in the shading band under an eave. Zero or negative leaves the colour alone. */
+  eaveShade: Float32Array;
   /**
    * the vertices from 0 to here are the buildings without their small parts (parapets, roof plant,
    * doors), which come after: what a far LOD draws (osm-manager BUILDING_DETAIL_M)
@@ -80,6 +83,11 @@ export const ROOFTOP = {
     [4.5, 2, 1.4, [96, 98, 102]],
   ] as [number, number, number, RGB][],
 } as const;
+
+/** Horizontal overhang from the wall, with a thin fascia at its outer edge. */
+const EAVES = { STEEP_SLOPE: Math.tan(Math.PI / 6), STEEP_M: 0.5, SHALLOW_M: 0.8, FASCIA_M: 0.08 } as const;
+/** Vertical fade below the underside where the roof meets the wall. */
+const EAVE_SHADE_M = 0.35;
 
 export interface BuildingMeshOptions {
   tile: Tile;
@@ -147,6 +155,17 @@ export const GARAGES = { WALL_M: 2.8, BOX_M: 3.3, DOOR_W: 2.5, DOOR_H: 2.2, LONG
 const GARAGE_TYPES = new Set(['garage', 'garages']);
 /** a garage door's paint, picked per door by its hash: grey, green, brown, blue-grey, rust */
 const GARAGE_LEAF_RGB: RGB[] = [GARAGE_DOOR_RGB, [74, 96, 72], [104, 78, 58], [92, 104, 116], [126, 74, 52]];
+const TANK_WALL_M = 9;
+const SILO_WALL_M = 13.5;
+const WAREHOUSE = {
+  WALL_M: 6, ROOF_PITCH_DEG: 10, ROOF_MAX_M: 4, DOOR_W: 3.2, DOOR_H: 3.6, BAY_M: 8, FRAME_M: 0.12,
+  DOOR_RGB: [103, 115, 123] as RGB,
+} as const;
+
+function isWarehouse(tags: Record<string, string>): boolean {
+  const type = tags['building:part'] || tags.building;
+  return type === 'warehouse' || (type === 'industrial' && tags.industrial === 'warehouse');
+}
 /**
  * building=hangar (not a part): Simple 3D Buildings as tagged when OSM gives its roof:shape, or both
  * its height and roof:height; else an arch from the ground (ARCHED_TAG): roof:shape round over a wall
@@ -212,14 +231,14 @@ export function parseColor(v: string | undefined): RGB | undefined {
 
 /**
  * Facade zones of a building with windows (isLitBuilding, not a booth): a windowless plinth PLINTH_M
- * high on the ground, then the floors with windows, then under a flat roof a windowless technical
- * floor TECH_FLOOR_M high. A booth (footprint under BOOTH_MAX_AREA_M2) has no windows at all.
+ * high on the ground, then the floors with windows, then a windowless technical floor under a
+ * flat roof or a pitched roof with eaves. A booth (footprint under BOOTH_MAX_AREA_M2) has no windows.
  * Without a technical floor, a style's crowning cornice (arch-styles) takes a windowless frieze of its
  * own height under the wall top (friezeHeight), so it does not cover the top floor's windows, and
  * the top windows of a style keep TOP_GAP_M of plain wall over their surrounds (the ceiling is about
  * at the eaves: a lintel and the wall plate lie between it and the opening).
  */
-export const FACADE_ZONES = { PLINTH_M: 1, TECH_FLOOR_M: 1.5, BOOTH_MAX_AREA_M2: 20, TOP_GAP_M: 0.3 } as const;
+export const FACADE_ZONES = { PLINTH_M: 1, TECH_FLOOR_M: 1.5, PITCHED_TECH_FLOOR_M: 0.5, BOOTH_MAX_AREA_M2: 20, TOP_GAP_M: 0.3 } as const;
 /** internal tag (not OSM): the footprint is a booth's (FACADE_ZONES.BOOTH_MAX_AREA_M2) */
 export const BOOTH_TAG = 'sim:booth';
 
@@ -238,9 +257,11 @@ export const EXPOSED_PART_TAG = 'sim:exposed_part';
 /** The roof surface is below the parapet, so only the space below that surface counts. */
 export const FLAT_ROOF_BAND_M = FACADE_ZONES.TECH_FLOOR_M + PARAPET.HEIGHT_M;
 
-function hasTechFloor(tags: Record<string, string>, shape: string): boolean {
-  return shape === 'flat' && hasFacadeZones(tags) && (!isBuildingPart(tags) || tags[EXPOSED_PART_TAG] === 'yes')
-    && !isCarPark(tags) && SMALL_WALL_M[tags.building] === undefined;
+function roofBandHeight(tags: Record<string, string>, shape: string, eaves: boolean): number {
+  if (isCarPark(tags) || (isBuildingPart(tags) && tags[EXPOSED_PART_TAG] !== 'yes')) return 0;
+  if (shape === 'flat') return hasFacadeZones(tags) && SMALL_WALL_M[tags.building] === undefined ? FLAT_ROOF_BAND_M : 0;
+  // A mapped height fixes the ridge. Only lift roofs whose total height is inferred.
+  return eaves && parseLength(tags.height) === undefined ? FACADE_ZONES.PITCHED_TECH_FLOOR_M : 0;
 }
 
 /** a multi-storey car park: open decks (FACADE.OPEN_DECKS) from the ground up, no plinth nor technical floor */
@@ -259,10 +280,10 @@ export const SMALL_WALL_M: Record<string, number> = { kiosk: 2.8, pavilion: 3.5,
 /**
  * The frieze a style's crowning cornice sits on, on top of the floors with windows: the cornice's
  * height, and what the top windows lack of TOP_GAP_M of wall over them (headroomLack), on a zoned building with no technical floor above its windows (that floor holds the cornice)
- * and not a building:part (parts stack: hasTechFloor), else 0.
+ * and not a building:part, else 0.
  */
-function friezeHeight(tags: Record<string, string>, shape: string): number {
-  if (!hasFacadeZones(tags) || isBuildingPart(tags) || hasTechFloor(tags, shape)) return 0;
+function friezeHeight(tags: Record<string, string>): number {
+  if (!hasFacadeZones(tags) || isBuildingPart(tags)) return 0;
   const arch = archProfile(tags);
   return arch ? (arch.cornice?.h ?? 0) + headroomLack(arch, LEVEL_M) : 0;
 }
@@ -284,12 +305,12 @@ const DEFAULT_PITCH_DEG = 30;
  * `height`: building:levels × 3 m plus that roof; without levels either, the facade from the footprint
  * (FOOTPRINT_WALL_TAG, set by withDefaultTags for building=residential) plus that roof; else
  * DEFAULT_LEVELS (2) × 3 m plus that roof. Levels counted from tags (building:levels, the default) get
- * the facade zones added (hasFacadeZones): the plinth on the ground and, under a flat roof, the
- * technical floor, else a styled building's frieze (friezeHeight), so the levels keep their full 3 m. A building:part counts its levels from the ground
+ * the facade zones added (hasFacadeZones): the plinth on the ground and the technical floor under
+ * a flat roof or pitched roof with eaves, otherwise a styled building's frieze. A building:part counts its levels from the ground
  * like the parts around it, so every part lifts its levels by the plinth (its top always, its bottom
  * when building:min_level is above the ground). Only exposed parts add the roof band.
  */
-export function computeHeights(tags: Record<string, string>, run?: number): { min: number; wall: number; roof: number } {
+export function computeHeights(tags: Record<string, string>, run?: number, eaves?: boolean): { min: number; wall: number; roof: number } {
   const shape = roofShape(tags);
 
   let roof = 0;
@@ -313,10 +334,12 @@ export function computeHeights(tags: Record<string, string>, run?: number): { mi
     // roof levels under a flat roof are still storeys on top of the facade levels
     const flatRoofLevels = shape === 'flat' ? (parseLength(tags['roof:levels']) ?? 0) * LEVEL_M : 0;
     const footprintWall = parseLength(tags[FOOTPRINT_WALL_TAG]);
-    if (footprintWall !== undefined && levels === undefined) height = footprintWall + roof + flatRoofLevels;
-    else {
+    const band = roofBandHeight(tags, shape, roof >= 0.01 && (eaves ?? supportsEaves(tags, shape)));
+    if (footprintWall !== undefined && levels === undefined) {
+      height = footprintWall + roof + flatRoofLevels + (shape === 'flat' ? 0 : band);
+    } else {
       const plinth = part || (hasFacadeZones(tags) && min < 0.5) ? FACADE_ZONES.PLINTH_M : 0;
-      const crown = hasTechFloor(tags, shape) ? FLAT_ROOF_BAND_M : friezeHeight(tags, shape);
+      const crown = band || friezeHeight(tags);
       const zones = isCarPark(tags) ? 0 : plinth + crown;
       height = (levels ?? DEFAULT_LEVELS) * LEVEL_M + zones + roof + flatRoofLevels;
     }
@@ -448,6 +471,17 @@ export function withDefaultTags(tags: Record<string, string>, outer: XZ[] | unde
   }
   // half the farm buildings of no told material are wooden (a draw decorrelated from the colour's: wallRamp)
   const type = tags['building:part'] || tags.building;
+  const vessel = tags.man_made === 'silo' || tags.man_made === 'storage_tank' ? tags.man_made : type;
+  if (!isPart && (vessel === 'storage_tank' || vessel === 'silo')) {
+    if (untold) out[FOOTPRINT_WALL_TAG] = String(vessel === 'silo' ? SILO_WALL_M : TANK_WALL_M);
+    if (vessel === 'silo' && tags['roof:shape'] === undefined) {
+      out['roof:shape'] = 'cone';
+      if (tags['roof:height'] === undefined && tags['roof:angle'] === undefined && tags['roof:levels'] === undefined) {
+        const radius = area !== undefined ? Math.sqrt(area / Math.PI) : 3.5;
+        out['roof:height'] = String(Math.min(Math.max(radius * 0.55, 0.45), 3, (parseLength(tags.height) ?? Infinity) * 0.3));
+      }
+    }
+  }
   if (FARM_TYPES.has(type) && tags['building:material'] === undefined && seed !== undefined && (seed * 7907 + 0.31) % 1 < FARM.WOOD_SHARE) {
     out['building:material'] = 'wood';
   }
@@ -462,6 +496,16 @@ export function withDefaultTags(tags: Record<string, string>, outer: XZ[] | unde
   }
   if (tags.building === 'greenhouse' && !isPart) greenhouseDefaults(tags, out, levels);
   if (GARAGE_TYPES.has(tags.building) && untold && !isPart) out[FOOTPRINT_WALL_TAG] = String(GARAGES.WALL_M);
+  if (isWarehouse(tags) && !isPart) {
+    if (untold) out[FOOTPRINT_WALL_TAG] = String(WAREHOUSE.WALL_M);
+    if (tags['roof:shape'] === undefined) out['roof:shape'] = 'gabled';
+    if (tags['roof:material'] === undefined && roofShape(out) === 'gabled') out['roof:material'] = 'metal';
+    if (roofShape(out) === 'gabled' && tags['roof:height'] === undefined && tags['roof:angle'] === undefined && tags['roof:levels'] === undefined) {
+      const run = outer && outer.length >= 3 ? roofRun('gabled', roofFrame(outer, out)) : WAREHOUSE.WALL_M;
+      const height = parseLength(tags.height) ?? Infinity;
+      out['roof:height'] = String(Math.min(Math.tan(WAREHOUSE.ROOF_PITCH_DEG * Math.PI / 180) * run, WAREHOUSE.ROOF_MAX_M, height / 4));
+    }
+  }
   if (tags.building === 'hangar' && !isPart && isArchedHangar(tags)) {
     // the arch is the building: no wall under it, its levels mean nothing to its shape
     const min = parseLength(tags.min_height) ?? 0;
@@ -654,23 +698,34 @@ export function buildingTags(b: OsmBuilding): Record<string, string> {
   return t;
 }
 
-/** computeHeights with the roof run taken from the footprint (silhouettes, collision, lit windows) */
-const heightsCache = new WeakMap<OsmBuilding, Readonly<{ min: number; wall: number; roof: number }>>();
-/** buildingHeights' own work (computed once a building: a pitched roof's run takes its straight skeleton) */
-function heightsOf(b: OsmBuilding): { min: number; wall: number; roof: number } {
+/** Heights and window band shared by silhouettes, collision and night lights. */
+type HeightLayout = { h: Readonly<ReturnType<typeof computeHeights>>; band: number };
+const heightsCache = new WeakMap<OsmBuilding, HeightLayout>();
+
+function heightsOf(b: OsmBuilding): HeightLayout {
+  const cached = heightsCache.get(b);
+  if (cached) return cached;
   const tags = buildingTags(b);
   const ring = b.rings[0];
-  if (!ring || ring.length < 3 || roofShape(tags) === 'flat') return computeHeights(tags);
-  const outer = normalizeRing(dedupe(localXZ(ring)), true);
-  const holes = b.rings.slice(1).map((r) => normalizeRing(dedupe(localXZ(r)), false)).filter((r) => r.length >= 3);
   const shape = roofShape(tags);
-  const frame = roofFrame(outer, tags);
-  return computeHeights(tags, roofSkeleton(shape, frame, outer, holes)?.tMax ?? roofRun(shape, frame));
+  const raw = ring && ring.length >= 3 && shape !== 'flat' ? dedupe(localXZ(ring)) : [];
+  let layout: HeightLayout;
+  if (raw.length >= 3) {
+    const outer = normalizeRing(raw, true);
+    const holes = b.rings.slice(1).map((r) => normalizeRing(dedupe(localXZ(r)), false)).filter((r) => r.length >= 3);
+    const frame = roofFrame(outer, tags);
+    const run = roofSkeleton(shape, frame, outer, holes)?.tMax ?? roofRun(shape, frame);
+    const { h, band } = roofLayout(tags, shape, run, frame, outer, holes, firstEdgeOutward(raw));
+    layout = { h, band };
+  } else {
+    layout = { h: computeHeights(tags, undefined, false), band: roofBandHeight(tags, shape, false) };
+  }
+  Object.freeze(layout.h);
+  heightsCache.set(b, layout);
+  return layout;
 }
-export function buildingHeights(b: OsmBuilding): Readonly<{ min: number; wall: number; roof: number }> {
-  let h = heightsCache.get(b);
-  if (!h) heightsCache.set(b, (h = Object.freeze(heightsOf(b))));
-  return h;
+export function buildingHeights(b: OsmBuilding): HeightLayout['h'] {
+  return heightsOf(b).h;
 }
 
 /**
@@ -1021,6 +1076,107 @@ function normalizeRing(ring: XZ[], ccw: boolean): XZ[] {
   return ring;
 }
 
+/** The outer ring is CCW and courtyard rings are CW, so the wall's exterior is to the right. */
+function outwardNormal(p: XZ, q: XZ): XZ {
+  const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
+  return [dz / len, -dx / len];
+}
+
+function offsetCorner(p: XZ, a: XZ, b: XZ, width: number): XZ {
+  const denom = 1 + a[0] * b[0] + a[1] * b[1];
+  // Cap the miter at near-reversal corners.
+  if (denom < 0.2) return [p[0] + b[0] * width, p[1] + b[1] * width];
+  const k = width / denom;
+  return [p[0] + (a[0] + b[0]) * k, p[1] + (a[1] + b[1]) * k];
+}
+
+function segmentsMeet(a: XZ, b: XZ, c: XZ, d: XZ): boolean {
+  for (const k of [0, 1] as const) {
+    if (Math.max(a[k], b[k]) < Math.min(c[k], d[k]) || Math.max(c[k], d[k]) < Math.min(a[k], b[k])) return false;
+  }
+  const side = (p: XZ, q: XZ, r: XZ) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  return side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0;
+}
+
+/** Skip a contour if the offset would fold over in a narrow courtyard or across a recess. */
+function offsetEaves(ring: XZ[], width: number): XZ[] | undefined {
+  const n = ring.length;
+  const normals = ring.map((p, i) => outwardNormal(p, ring[(i + 1) % n]));
+  const outline = ring.map((p, i) => offsetCorner(p, normals[(i + n - 1) % n], normals[i], width));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [a, b] = [outline[i], outline[j]];
+    const [nx, nz] = normals[i];
+    if ((b[0] - a[0]) * -nz + (b[1] - a[1]) * nx <= 0) return undefined;
+    for (let k = 0; k < n; k++) {
+      const next = (k + 1) % n;
+      if (segmentsMeet(a, b, ring[k], ring[next])) return undefined;
+      if (k >= i + 2 && next !== i && segmentsMeet(a, b, outline[k], outline[next])) return undefined;
+    }
+  }
+  return outline;
+}
+
+function planarEaveSurface(roof: PlanarRoof, shape: string, rise: number): Pick<PlanarRoof, 'planes' | 'field'> {
+  const planes = roof.planes.slice(0, -1);
+  if (shape !== 'skillion' && shape !== 'butterfly') return { planes, field: roof.extendedField };
+  // Preserve the mapped top height where a roof slopes up toward its edge.
+  planes.push([0, 0, rise]);
+  return { planes, field: (p) => Math.min(rise, roof.extendedField(p)) };
+}
+
+/** On a convex pyramid, each edge and the apex determine one of the roof planes. */
+function pyramidSurface(ring: XZ[], apex: XZ, rise: number): Pick<PlanarRoof, 'planes' | 'field'> | undefined {
+  const planes: Plane[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i];
+    const [nx, nz] = outwardNormal(p, ring[(i + 1) % ring.length]);
+    const c = nx * p[0] + nz * p[1];
+    const run = c - nx * apex[0] - nz * apex[1];
+    if (run <= 0.001 || ring.some(([x, z]) => nx * x + nz * z > c + 0.001)) return undefined;
+    planes.push([-nx * rise / run, -nz * rise / run, c * rise / run]);
+  }
+  return { planes, field: (p) => Math.min(...planes.map((pl) => evalPlane(pl, p))) };
+}
+
+function supportsEaves(tags: Record<string, string>, shape: string): boolean {
+  return isPitchedRoof(shape) && tags[BOOTH_TAG] !== 'yes' && !isGlasshouse(tags)
+    && !isCanopy(tags) && tags['building:part'] !== 'roof' && !isRuin(tags);
+}
+
+type EavesLayout = {
+  rings: { wall: XZ[]; outline: XZ[] }[];
+  drop: number;
+  pyramid?: ReturnType<typeof pyramidSurface>;
+};
+
+function eavesLayout(tags: Record<string, string>, shape: string, rise: number, run: number, frame: RoofFrame, outer: XZ[], holes: XZ[][], firstEdgeOut?: XZ): EavesLayout | undefined {
+  let slope = rise / run;
+  if (shape === 'skillion') {
+    const roof = roofModel(shape, frame, rise, outer, tags, firstEdgeOut);
+    if (roof.kind === 'planar') slope = Math.hypot(roof.planes[0][0], roof.planes[0][1]);
+  }
+  const pyramid = shape === 'pyramidal' ? pyramidSurface(outer, areaCentroid(outer), rise) : undefined;
+  if (shape === 'pyramidal' && !pyramid) return undefined;
+
+  const width = slope >= EAVES.STEEP_SLOPE - 1e-6 ? EAVES.STEEP_M : EAVES.SHALLOW_M;
+  const rings: EavesLayout['rings'] = [];
+  for (const wall of [outer, ...holes]) {
+    const outline = offsetEaves(wall, width);
+    if (outline) rings.push({ wall, outline });
+  }
+  return rings.length ? { rings, drop: width * slope, pyramid } : undefined;
+}
+
+/** Decide the band from the same outlines that will actually produce eaves. */
+function roofLayout(tags: Record<string, string>, shape: string, run: number, frame: RoofFrame, outer: XZ[], holes: XZ[][], firstEdgeOut?: XZ) {
+  const eligible = supportsEaves(tags, shape);
+  let h = computeHeights(tags, run, eligible);
+  const eaves = eligible && h.roof >= 0.01 ? eavesLayout(tags, shape, h.roof, run, frame, outer, holes, firstEdgeOut) : undefined;
+  if (!eaves && eligible && roofBandHeight(tags, shape, true)) h = computeHeights(tags, run, false);
+  return { h, band: roofBandHeight(tags, shape, eaves !== undefined), eaves };
+}
+
 /**
  * A house on a slope stands at the highest ground under its outline, on a plinth down to the lowest
  * (nothing of it buried in the hill), but never more than this over the lowest ground: on steeper
@@ -1102,10 +1258,17 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const center = tileCenter(tile);
   const silhouettes: number[] = [];
   // the small parts go to their own arrays, appended after the rest (coreVertexCount)
-  const core = { verts: [] as number[], ramps: [] as number[], win: [] as number[] };
-  const small = { verts: [] as number[], ramps: [] as number[], win: [] as number[] };
-  // see-through faces (greenhouses): their own mesh; window attributes are kept only to be dropped
-  const glass = { verts: [] as number[], ramps: [] as number[], win: [] as number[] };
+  const batch = () => ({ verts: [] as number[], ramps: [] as number[], win: [] as number[], packed: [] as PackedMesh[], count: 0 });
+  const core = batch(), small = batch(), glass = batch();
+  // Keep doubles while a roof or footing still reads its own geometry. Pack completed
+  // buildings in batches so the worker heap only holds a small part of the tile at once.
+  const batchVertices = 8192;
+  const pack = (buf: typeof core): void => {
+    if (!buf.ramps.length) return;
+    buf.packed.push(packMesh({ verts: buf.verts, ramps: buf.ramps, attrs: buf === glass ? undefined : buf.win }));
+    buf.count += buf.ramps.length;
+    buf.verts.length = buf.ramps.length = buf.win.length = 0;
+  };
   let verts = core.verts;
   let ramps = core.ramps;
   let win = core.win;
@@ -1116,6 +1279,8 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const smallFeet: number[] = [];
   type TextureRun = { first: number; end: number; id: number };
   const coreTextures: TextureRun[] = [], smallTextures: TextureRun[] = [];
+  const eaveShades: { first: number; bottomA: number; bottomC: number }[] = [];
+  const eaveShadeTop = 1 + EAVES.FASCIA_M / EAVE_SHADE_M;
   const markTexture = (runs: TextureRun[], first: number, end: number, id: number): void => {
     if (id && first < end) runs.push({ first, end, id });
   };
@@ -1149,7 +1314,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     }
     return projected;
   };
-  const entrances = entranceGrid((opts.points ?? []).filter((p) => p.tags.entrance !== undefined && p.tags.entrance !== 'no'), toXZ, sampleHeight);
+  const entrances = entranceGrid((opts.points ?? []).filter(({ tags }) => tags.amenity === 'loading_dock' || (tags.entrance !== undefined && tags.entrance !== 'no')), toXZ, sampleHeight);
   const boxed = (lines: LonLat[][] | undefined) => (lines ?? []).map((r) => {
     const pts = r.map(toXZ);
     return { pts, box: bbox(pts) };
@@ -1179,8 +1344,8 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     if (isRuin(b.tags)) continue;
     const tags = buildingTags(b);
     const kind = structureKind(tags);
-    coreKinds.mark(core.ramps.length, kind);
-    smallKinds.mark(small.ramps.length, kind);
+    coreKinds.mark(core.count + core.ramps.length, kind);
+    smallKinds.mark(small.count + small.ramps.length, kind);
     if (!b.rings.length || !b.rings[0].length) continue;
     const outerLL = b.rings[0];
     const rawOuter = dedupe(outerLL.map(toXZ));
@@ -1196,7 +1361,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const coreStart = core.ramps.length, smallStart = small.ramps.length;
     const shape = roofShape(tags);
     // a hangar's door wall (HANGAR), chosen first: an arch turns its end to it
-    const hangar = tags.building === 'hangar' && !isBuildingPart(tags) && !entrances.near(bbox(outer), ENTRANCE_SNAP_M).length;
+    const hangar = tags.building === 'hangar' && !isBuildingPart(tags) && !entrances.near(bbox(outer), ENTRANCE_SNAP_M).some((e) => e.kind !== 'loading_dock');
     const archedHangar = hangar && tags[ARCHED_TAG] === 'yes';
     const doorEdge = hangar ? hangarDoorEdge(outer, roofFrame(outer, tags).u, archedHangar, ...hangarTargetsNear(bbox(outer))) : undefined;
     const frame = archedHangar && doorEdge !== undefined
@@ -1204,7 +1369,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       : roofFrame(outer, tags);
     // an L, a T or a courtyard: the roof follows the footprint's straight skeleton
     const skeleton = roofSkeleton(shape, frame, outer, holes);
-    const h = computeHeights(tags, skeleton?.tMax ?? roofRun(shape, frame));
+    const run = skeleton?.tMax ?? roofRun(shape, frame);
+    const firstEdgeOut = firstEdgeOutward(rawOuter);
+    const { h, band, eaves } = roofLayout(tags, shape, run, frame, outer, holes, firstEdgeOut);
     const wallBase = base + h.min;
     const wallTop = wallBase + h.wall;
     const wRamp = wallRamp(tags, styleSeed(b));
@@ -1212,19 +1379,18 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const wallTexture = wallTextureOf(tags['building:material']);
     let roofTexture = ROOF_TEXTURES.get(materialValue(tags['roof:material'])) ?? 0;
     const canopy = isCanopy(tags);
-    const roof = (skeleton && skeletonRoof(skeleton, shape, h.roof)) || roofModel(shape, frame, h.roof, outer, tags, firstEdgeOutward(rawOuter));
+    const roof = (skeleton && skeletonRoof(skeleton, shape, h.roof)) || roofModel(shape, frame, h.roof, outer, tags, firstEdgeOut);
     const creases = roof.kind === 'planar' ? roofCreases(roof, bbox(outer)) : [];
     const centroid = areaCentroid(outer);
-    coreFeet.push(core.ramps.length, centroid[0], centroid[1]);
-    smallFeet.push(small.ramps.length, centroid[0], centroid[1]);
+    coreFeet.push(core.count + core.ramps.length, centroid[0], centroid[1]);
+    smallFeet.push(small.count + small.ramps.length, centroid[0], centroid[1]);
     // windows on the facades of buildings people live or work in, below the roof (not in gables)
-    // between the plinth and (under a flat roof) the technical floor (FACADE_ZONES)
+    // between the plinth and the technical floor where the roof has one (FACADE_ZONES)
     const zoned = hasFacadeZones(tags);
     const carPark = isCarPark(tags);
     const winBase = wallBase + (zoned && h.min < 0.5 && !carPark ? FACADE_ZONES.PLINTH_M : 0);
-    const tech = roof.kind === 'flat' && hasTechFloor(tags, shape);
     // in steps a float32 keeps under a style's profile (FACADE_PROFILE_M): the shader counts the same floors
-    let winH = Math.round((wallTop - winBase - (tech ? FLAT_ROOF_BAND_M : 0)) * 1024) / 1024;
+    let winH = Math.round((wallTop - winBase - band) * 1024) / 1024;
     // an architectural style: its windows and wall paint (the profile rides on the wall height), its cornice and belts
     const arch = archProfile(tags);
     const profile = arch?.id ?? 0;
@@ -1232,10 +1398,10 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // wall top (computeHeights adds it to counted levels); where that would cost a floor (a wall of a
     // told height, a building:part), the cornice shrinks to the wall left above the top windows
     let corniceMax = Infinity;
-    if (arch && zoned && !tech && winH >= WINDOWS.MIN_WALL_M) {
+    if (arch && zoned && (!band || eaves) && winH >= WINDOWS.MIN_WALL_M) {
       const frieze = corniceHeight(arch, h.wall) + headroomLack(arch, LEVEL_M);
-      if (winH - frieze >= WINDOWS.MIN_WALL_M && facadeFloors(winH - frieze) === facadeFloors(winH)) winH = Math.round((winH - frieze) * 1024) / 1024;
-      else corniceMax = Math.max(0, wallAboveWindows(arch, winH / facadeFloors(winH)) - FACADE_ZONES.TOP_GAP_M);
+      if (!band && winH - frieze >= WINDOWS.MIN_WALL_M && facadeFloors(winH - frieze) === facadeFloors(winH)) winH = Math.round((winH - frieze) * 1024) / 1024;
+      else corniceMax = Math.max(0, band + wallAboveWindows(arch, winH / facadeFloors(winH)) - FACADE_ZONES.TOP_GAP_M);
     }
     const windowed = zoned && winH >= WINDOWS.MIN_WALL_M;
     // residential: balconies on some edges (none on a pre-1900 style), rare signs on the ground floor
@@ -1273,20 +1439,35 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     if (!canopy) {
       const firstWall = core.ramps.length;
       for (const ring of [outer, ...holes]) {
+        const underEaves = eaves?.rings.some(({ wall }) => wall === ring) ?? false;
         for (let i = 0; i < ring.length; i++) {
-          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile);
+          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, underEaves);
         }
       }
-      if (!glassy) markTexture(coreTextures, firstWall, core.ramps.length, wallTexture);
+      if (!glassy) markTexture(coreTextures, core.count + firstWall, core.count + core.ramps.length, wallTexture);
       // doors where OSM marks entrances on the outline, on walls standing on the ground
       if (h.min < 0.5 && h.wall >= 2.4 && !glassy) {
         const mapped = entrances.near(bbox(outer), ENTRANCE_SNAP_M);
+        const rings = [outer, ...holes];
+        const warehouse = isWarehouse(tags);
+        let dock = false;
         for (const e of mapped) {
-          detail(() => door(e, [outer, ...holes], wallBase, wallTop, wRamp, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, wallTexture));
+          if (warehouse && (e.kind === 'loading_dock' || e.kind === 'garage')) {
+            const wall = doorWall(e.at, rings, e.width ?? WAREHOUSE.DOOR_W);
+            if (wall) {
+              detail(() => loadingDoor(wall, Math.max(wallBase, e.ground), wallTop, e.width, e.height));
+              dock = true;
+            }
+          } else if (e.kind !== 'loading_dock') {
+            detail(() => door(e, rings, wallBase, wallTop, wRamp, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, wallTexture));
+          }
         }
         // a garage without mapped entrances: its row of doors on the wall facing the road
-        if (!mapped.length && GARAGE_TYPES.has(tags.building) && !isBuildingPart(tags)) {
+        if (GARAGE_TYPES.has(tags.building) && !isBuildingPart(tags) && !mapped.some((e) => e.kind !== 'loading_dock')) {
           detail(() => garageRow(outer, tags.building === 'garages', wallBase, wallTop));
+        }
+        if (warehouse && !isBuildingPart(tags) && !dock) {
+          detail(() => warehouseBays(outer, mapped, wallBase, wallTop));
         }
       }
       // a hangar's door (an arch has no wall: it stands in its end)
@@ -1310,7 +1491,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       // a flat roof holds snow in winter
       // a parapet along the edges, the roof sunk behind it (not on a canopy or a too small building)
       const bb = bbox(outer);
-      const withParapet = !canopy && !glassy && h.wall >= PARAPET.MIN_WALL_M && h.wall > PARAPET.ONE_STOREY_M + 0.01
+      const vessel = tags['building:part'] || tags.building;
+      const tank = tags.man_made === 'storage_tank' || tags.man_made === 'silo' || vessel === 'storage_tank' || vessel === 'silo';
+      const withParapet = !tank && !canopy && !glassy && h.wall >= PARAPET.MIN_WALL_M && h.wall > PARAPET.ONE_STOREY_M + 0.01
         && Math.min(bb.maxX - bb.minX, bb.maxZ - bb.minZ) >= PARAPET.MIN_SIDE_M;
       if (withParapet && isChimney(tags)) {
         roofTexture = 0;
@@ -1347,10 +1530,21 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const bottom = hasPlinth ? low - PLINTH_SINK_M : wallBase;
       pushBuildingSilhouette(silhouettes, frame, bottom, top, canopy ? bottom : wallTop, wRamp, rRamp);
     }
-    if (!glassy) markTexture(coreTextures, roofStart / 6, core.ramps.length, roofTexture);
+    if (!glassy) markTexture(coreTextures, core.count + roofStart / 6, core.count + core.ramps.length, roofTexture);
 
-    // A roof part's lower face is at min_height. A standalone canopy has only a roof surface.
     const roofPart = tags['building:part'] === 'roof';
+    if (eaves) {
+      const surface = roof.kind === 'planar' ? planarEaveSurface(roof, shape, h.roof) : eaves.pyramid;
+      const first = small.count + small.ramps.length;
+      detail(() => {
+        for (const { wall, outline } of eaves.rings) {
+          if (surface) planarEaves(wall, outline, wallTop, surface, rRamp);
+          else if (roof.kind === 'mesh') skeletonEaves(wall, outline, wallTop, roof, eaves.drop, rRamp);
+        }
+      });
+      markTexture(smallTextures, first, small.count + small.ramps.length, roofTexture);
+    }
+    // A roof part's lower face is at min_height. A standalone canopy has only a roof surface.
     if (!glassy && (roofPart ? h.min > 0.01 : tags.building === 'roof')) {
       const field = roofField(roof);
       const roofEnd = verts.length;
@@ -1386,6 +1580,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // the ground the walls stand on: snow on the roof as on that ground (WORLD_VS climate at the foot)
     markFoot(core, coreStart, base);
     markFoot(small, smallStart, base);
+    if (core.ramps.length >= batchVertices) pack(core);
+    if (small.ramps.length >= batchVertices) pack(small);
+    if (glass.ramps.length >= batchVertices) pack(glass);
   }
 
   function meshHeightAt([x, z]: XZ, start: number, end: number): number | undefined {
@@ -1535,7 +1732,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * profile: the architectural style (arch-styles), carried above the wall height (FACADE_PROFILE_M)
    */
   function wallUnderRoof(
-    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number,
+    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean,
   ): void {
     const field = roofField(roof);
     const ts = [0, ...roofBreaks(roof, creases, p, q), 1];
@@ -1548,6 +1745,11 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const c: XZ = [p[0] + (q[0] - p[0]) * ts[k + 1], p[1] + (q[1] - p[1]) * ts[k + 1]];
       const ya = yTop + field(a), yc = yTop + field(c);
       if (ya - yBase < 0.01 && yc - yBase < 0.01) continue;
+      if (underEaves) eaveShades.push({
+        first: core.count + core.ramps.length,
+        bottomA: eaveShadeTop - (ya - yBase) / EAVE_SHADE_M,
+        bottomC: eaveShadeTop - (yc - yBase) / EAVE_SHADE_M,
+      });
       emitWallQuad([a[0], yBase, a[1]], [a[0], ya, a[1]], [c[0], yc, c[1]], [c[0], yBase, c[1]], ramp, centroid);
       // where each of the six vertices is on the facade (emitWallQuad order: a0, c0, c1, a0, c1, a1)
       const ua = ts[k] * len, uc = ts[k + 1] * len;
@@ -1575,6 +1777,63 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       for (const cell of cells) {
         const lifted = cell.map((p): V3 => [p[0], wallTop + field(p), p[1]]);
         for (let k = 1; k + 1 < lifted.length; k++) emitTri(lifted[0], lifted[k], lifted[k + 1], ramp, true);
+      }
+    }
+  }
+
+  function eavePanel(points: V3[], ramp: number): void {
+    const underside = points.map(lowerEave);
+    for (let k = 1; k + 1 < points.length; k++) {
+      emitTri(points[0], points[k], points[k + 1], ramp, true);
+      emitTri(underside[0], underside[k], underside[k + 1], ramp, false);
+    }
+  }
+
+  function lowerEave([x, y, z]: V3): V3 {
+    return [x, y - EAVES.FASCIA_M, z];
+  }
+
+  function eaveFascia(a: V3, b: V3, nx: number, nz: number, ramp: number): void {
+    flatQuad(a, b, lowerEave(b), lowerEave(a), [nx, 0, nz], ramp);
+  }
+
+  function along(a: XZ, b: XZ, t: number): XZ {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  }
+
+  function planarEaves(ring: XZ[], outline: XZ[], y: number, surface: Pick<PlanarRoof, 'planes' | 'field'>, ramp: number): void {
+    const creases = roofCreases(surface, bbox([...ring, ...outline]));
+    const lift = ([x, z]: XZ): V3 => [x, y + surface.field([x, z]), z];
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      const a = outline[i], b = outline[j];
+      const [nx, nz] = outwardNormal(a, b);
+      let cells = [[ring[i], ring[j], b, a]];
+      for (const line of creases) cells = cells.flatMap((cell) => splitConvex(cell, line));
+      for (const cell of cells) eavePanel(cell.map(lift), ramp);
+      const outer = [0, ...crossings(a, b, creases), 1].map((t) => lift(along(a, b, t)));
+      for (let k = 1; k < outer.length; k++) eaveFascia(outer[k - 1], outer[k], nx, nz, ramp);
+    }
+  }
+
+  function skeletonEaves(ring: XZ[], outline: XZ[], y: number, roof: Extract<RoofModel, { kind: 'mesh' }>, drop: number, ramp: number): void {
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      const a = outline[i], b = outline[j];
+      const [nx, nz] = outwardNormal(a, b);
+      const ts = [0, ...roofBreaks(roof, [], ring[i], ring[j]), 1];
+      const inner: V3[] = [], outer: V3[] = [];
+      for (const t of ts) {
+        const p = along(ring[i], ring[j], t);
+        const q = along(a, b, t);
+        const top = y + roof.field(p);
+        inner.push([p[0], top, p[1]]);
+        // Only the low corners descend along the slope. A gable's ridge carries out at its height.
+        outer.push([q[0], t === 0 || t === 1 ? y - drop : top, q[1]]);
+      }
+      for (let k = 1; k < ts.length; k++) {
+        eavePanel([inner[k - 1], inner[k], outer[k], outer[k - 1]], ramp);
+        eaveFascia(outer[k - 1], outer[k], nx, nz, ramp);
       }
     }
   }
@@ -1648,19 +1907,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    */
   function door(e: Entrance, rings: XZ[][], wallBase: number, wallTop: number, wRamp: number, windowH: number, winBase: number, residential: boolean, flags: number, uniformSeed: number, profile: number, texture: number): void {
     const [w, hgt] = DOOR_SIZE[e.kind] ?? DOOR_SIZE.default;
-    let best: { p: XZ; dir: XZ; len: number; u: number; d: number } | undefined;
-    for (const ring of rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const p = ring[i], q = ring[(i + 1) % ring.length];
-        const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-        if (len < w + 0.4) continue;
-        const dir: XZ = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
-        const u = Math.max(0, Math.min(len, (e.at[0] - p[0]) * dir[0] + (e.at[1] - p[1]) * dir[1]));
-        const d = Math.hypot(p[0] + dir[0] * u - e.at[0], p[1] + dir[1] * u - e.at[1]);
-        // on a corner vertex, the longer of its two edges
-        if (d <= ENTRANCE_SNAP_M && (!best || d < best.d - 0.05 || (Math.abs(d - best.d) <= 0.05 && len > best.len))) best = { p, dir, len, u, d };
-      }
-    }
+    const best = doorWall(e.at, rings, w);
     if (!best) return;
     const { p, dir, len } = best;
     const n: XZ = [dir[1], -dir[0]];
@@ -1679,7 +1926,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const code = edgeCode(p, wallBase, len, residential, uniformSeed) + flags + FACADE_BLIND;
       const first = ramps.length;
       wallRect(p, dir, n, k * cw + 0.02, (k + 1) * cw - 0.02, wallBase, winBase + fh - 0.02, DOOR_LAYERS_M[0], wRamp, [len, wallH + profile * FACADE_PROFILE_M, code, winBase]);
-      markTexture(smallTextures, first, ramps.length, texture);
+      markTexture(smallTextures, small.count + first, small.count + ramps.length, texture);
     }
     const garage = e.kind === 'garage';
     wallRect(p, dir, n, u - w / 2 - 0.1, u + w / 2 + 0.1, y0, top + 0.1, DOOR_LAYERS_M[1], rgbRamp(DOOR_FRAME_RGB));
@@ -1701,6 +1948,43 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       if (rb.maxX >= b.minX - pad && rb.minX <= b.maxX + pad && rb.maxZ >= b.minZ - pad && rb.minZ <= b.maxZ + pad) out.push(r.pts);
     }
     return out;
+  }
+
+  function loadingDoor({ p, dir, len, u }: DoorWall, y0: number, wallTop: number, width: number = WAREHOUSE.DOOR_W, height: number = WAREHOUSE.DOOR_H): void {
+    const frame = WAREHOUSE.FRAME_M;
+    const center = Math.max(width / 2 + frame, Math.min(len - width / 2 - frame, u));
+    const left = center - width / 2, right = center + width / 2;
+    const top = Math.min(wallTop - 2 * frame, y0 + height);
+    if (top - y0 < 1.8) return;
+    const n: XZ = [dir[1], -dir[0]];
+    wallRect(p, dir, n, left - frame, right + frame, y0, top + frame, DOOR_LAYERS_M[1], rgbRamp(DOOR_FRAME_RGB));
+    const first = ramps.length;
+    wallRect(p, dir, n, left, right, y0, top, DOOR_LAYERS_M[2], rgbRamp(WAREHOUSE.DOOR_RGB));
+    markTexture(smallTextures, small.count + first, small.count + ramps.length, BUILDING_TEXTURE.SHUTTER);
+  }
+
+  function warehouseBays(outer: XZ[], mapped: Entrance[], wallBase: number, wallTop: number): void {
+    const lengths = outer.map(([x, z], i) => {
+      const next = outer[(i + 1) % outer.length];
+      return Math.hypot(next[0] - x, next[1] - z);
+    });
+    const longest = lengths.reduce((best, len, i) => len > lengths[best] ? i : best, 0);
+    if (lengths[longest] < WAREHOUSE.DOOR_W + 0.4) return;
+    const roads = roadsNear(bbox(outer), GARAGES.ROAD_REACH_M);
+    const edge = facingEdge(outer, (_, len) => len >= WAREHOUSE.DOOR_W + 0.4, [], roads, GARAGES.ROAD_REACH_M) ?? longest;
+    const p = outer[edge], q = outer[(edge + 1) % outer.length], len = lengths[edge];
+    const dir: XZ = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    const count = Math.max(1, Math.floor(len / WAREHOUSE.BAY_M));
+    const step = len / count;
+    const occupied = mapped.map((e) => doorWall(e.at, [outer], (DOOR_SIZE[e.kind] ?? DOOR_SIZE.default)[0]))
+      .filter((wall): wall is DoorWall => wall !== undefined && wall.p === p);
+    for (let i = 0; i < count; i++) {
+      const u = (i + 0.5) * step;
+      // The pedestrian door can move by half a window slot from its mapped location.
+      if (occupied.some((wall) => Math.abs(wall.u - u) < WAREHOUSE.DOOR_W / 2 + WINDOWS.SPACING_M)) continue;
+      const ll = enuToLatLon(center, p[0] + dir[0] * u, -(p[1] + dir[1] * u), 0);
+      loadingDoor({ p, dir, len, u }, Math.max(wallBase, sampleHeight(ll.lon, ll.lat)), wallTop);
+    }
   }
 
   /** a garage's doors (garageDoors): frame and leaf, each on the ground under it */
@@ -1849,23 +2133,14 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    */
   function moulding(ring: XZ[], y0: number, y1: number, out: number, ramp: number, slope: number): void {
     const n = ring.length;
-    // outward of an edge: the right side (the inside is on the left of every ring edge, as for parapet)
-    const right = (p: XZ, q: XZ): XZ => {
-      const ex = q[0] - p[0], ez = q[1] - p[1], len = Math.hypot(ex, ez) || 1;
-      return [ez / len, -ex / len];
-    };
-    const off = ring.map((p, i): XZ => {
-      const n1 = right(ring[(i + n - 1) % n], p), n2 = right(p, ring[(i + 1) % n]);
-      const denom = 1 + n1[0] * n2[0] + n1[1] * n2[1];
-      const k = denom < 0.2 ? 0 : out / denom;
-      return k ? [p[0] + (n1[0] + n2[0]) * k, p[1] + (n1[1] + n2[1]) * k] : [p[0] + n2[0] * out, p[1] + n2[1] * out];
-    });
+    const normals = ring.map((p, i) => outwardNormal(p, ring[(i + 1) % n]));
+    const off = ring.map((p, i) => offsetCorner(p, normals[(i + n - 1) % n], normals[i], out));
     const yc = y0 + slope * (y1 - y0);
     const top = snowy(ramp);
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
       const p = ring[i], q = ring[j], po = off[i], qo = off[j];
-      const [ox, oz] = right(p, q);
+      const [ox, oz] = normals[i];
       // the underside: from the wall at y0 out to the front at yc, facing out and down
       const dy = yc - y0;
       const nl = Math.hypot(dy, out) || 1;
@@ -1930,28 +2205,34 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     }
   }
 
-  const coreVertexCount = core.ramps.length;
-  const vertexCount = coreVertexCount + small.ramps.length;
+  pack(core);
+  pack(small);
+  pack(glass);
+  const mesh = joinMeshes(core.packed.concat(small.packed));
+  const glazing = joinMeshes(glass.packed);
+  const coreVertexCount = core.count;
+  const vertexCount = core.count + small.count;
   const textures = new Float32Array(coreTextures.length || smallTextures.length ? vertexCount : 0);
   for (const { first, end, id } of coreTextures) textures.fill(id, first, end);
   for (const { first, end, id } of smallTextures) textures.fill(id, coreVertexCount + first, coreVertexCount + end);
-  const join = <T extends Float32Array | Uint32Array>(out: T, a: number[], b: number[]): T => {
-    out.set(a);
-    out.set(b, a.length);
-    return out;
-  };
+  const eaveShade = new Float32Array(eaveShades.length ? vertexCount : 0);
+  for (const { first, bottomA, bottomC } of eaveShades) {
+    // Same corner order as emitWallQuad. Interpolation keeps the fade parallel to a sloped roof edge.
+    eaveShade.set([bottomA, bottomC, eaveShadeTop, bottomA, eaveShadeTop, eaveShadeTop], first);
+  }
   return {
-    vertices: join(new Float32Array(core.verts.length + small.verts.length), core.verts, small.verts),
-    ramps: join(new Uint32Array(vertexCount), core.ramps, small.ramps),
+    vertices: mesh.vertices,
+    ramps: mesh.ramps,
     vertexCount,
     coreVertexCount,
     kinds: (() => { coreKinds.append(smallKinds.pairs, coreVertexCount); return new Uint32Array(coreKinds.pairs); })(),
     footprints: new Float32Array([...coreFeet, ...smallFeet.map((v, i) => (i % 3 === 0 ? v + coreVertexCount : v))]),
-    windows: join(new Float32Array(core.win.length + small.win.length), core.win, small.win),
+    windows: mesh.attrs!,
     textures,
+    eaveShade,
     acs: new Float32Array(acs),
     silhouettes: new Float32Array(silhouettes),
-    glass: { vertices: new Float32Array(glass.verts), ramps: new Uint32Array(glass.ramps), vertexCount: glass.ramps.length },
+    glass: { vertices: glazing.vertices, ramps: glazing.ramps, vertexCount: glass.count },
   };
 }
 
@@ -1992,10 +2273,35 @@ function edgeCode(p: XZ, yBase: number, len: number, residential: boolean, unifo
   return (residential ? FACADE_RESIDENTIAL : 0) + style * (1 << FACADE_SEED_BITS) + seed;
 }
 
+type DoorWall = { p: XZ; dir: XZ; len: number; u: number };
+
+function doorWall(at: XZ, rings: XZ[][], width: number): DoorWall | undefined {
+  let best: DoorWall | undefined;
+  let distance = Infinity;
+  for (const ring of rings) {
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (len < width + 0.4) continue;
+      const dir: XZ = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+      const u = Math.max(0, Math.min(len, (at[0] - p[0]) * dir[0] + (at[1] - p[1]) * dir[1]));
+      const d = Math.hypot(p[0] + dir[0] * u - at[0], p[1] + dir[1] * u - at[1]);
+      // A corner entrance goes on the longer edge.
+      if (d <= ENTRANCE_SNAP_M && (!best || d < distance - 0.05 || (Math.abs(d - distance) <= 0.05 && len > best.len))) {
+        best = { p, dir, len, u };
+        distance = d;
+      }
+    }
+  }
+  return best;
+}
+
 interface Entrance {
   at: XZ;
   /** the entrance tag: main, garage, service, … */
   kind: string;
+  width?: number;
+  height?: number;
   /** terrain height under it */
   ground: number;
 }
@@ -2006,7 +2312,11 @@ function entranceGrid(points: OsmPoint[], toXZ: (ll: LonLat) => XZ, sampleHeight
   const cells = new Map<string, Entrance[]>();
   for (const pt of points) {
     const at = toXZ(pt.at);
-    const e: Entrance = { at, kind: pt.tags.entrance, ground: sampleHeight ? Math.max(0, sampleHeight(pt.at[0], pt.at[1])) : -Infinity };
+    const e: Entrance = {
+      at, kind: pt.tags.amenity === 'loading_dock' ? 'loading_dock' : pt.tags.entrance,
+      width: parseLength(pt.tags['door:width']) || undefined, height: parseLength(pt.tags['door:height']) || undefined,
+      ground: sampleHeight ? Math.max(0, sampleHeight(pt.at[0], pt.at[1])) : -Infinity,
+    };
     const key = `${Math.floor(at[0] / CELL)},${Math.floor(at[1] / CELL)}`;
     const list = cells.get(key);
     if (list) list.push(e);
@@ -2155,7 +2465,7 @@ const UNLIT_MAN_MADE = new Set([
   'chimney', 'tower', 'water_tower', 'silo', 'storage_tank', 'gasometer', 'kiln', 'bunker_silo', 'mast', 'reservoir_covered',
 ]);
 export function isLitBuilding(tags: Record<string, string>): boolean {
-  return !isRuin(tags) && !UNLIT_TYPES.has(tags['building:part'] || tags.building || 'yes') && !UNLIT_MAN_MADE.has(tags.man_made);
+  return !isRuin(tags) && !isWarehouse(tags) && !UNLIT_TYPES.has(tags['building:part'] || tags.building || 'yes') && !UNLIT_MAN_MADE.has(tags.man_made);
 }
 
 /** taller than this (top above ground), a building carries red obstruction lights on its roof */
@@ -2206,7 +2516,7 @@ export function buildingNightLights(
     // drop the closing duplicate
     if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
     if (ring.length < 3) continue;
-    const h = buildingHeights(b);
+    const { h, band } = heightsOf(b);
     const { base } = standingOf(b.tags, ringLL, sampleHeight);
     const wallBase = base + h.min;
     const roofTop = wallBase + h.wall + h.roof;
@@ -2218,7 +2528,7 @@ export function buildingNightLights(
     const tags = buildingTags(b);
     if (lit && cellM > 0 && hasFacadeZones(tags)) {
       const winBase = wallBase + (h.min < 0.5 ? FACADE_ZONES.PLINTH_M : 0);
-      const winTop = wallBase + h.wall - (hasTechFloor(tags, roofShape(tags)) ? FLAT_ROOF_BAND_M : 0);
+      const winTop = wallBase + h.wall - band;
       const index = isAllNight(tags) ? LIGHT.WINDOW_WHITE : LIGHT.WINDOW_YELLOW;
       if (winTop - winBase >= WINDOWS.MIN_WALL_M) {
         const rows = Math.max(1, Math.round((winTop - winBase) / (cellM * FAR_WINDOWS.CELL_ASPECT)));

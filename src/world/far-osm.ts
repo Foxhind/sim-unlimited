@@ -16,7 +16,7 @@ import { detail as detailProfile, FULL_DETAIL } from './detail';
 export const FAR_OSM_RADIUS_M = FULL_DETAIL.farOsmRadiusM;
 export const FAR_OSM_Z = 14;
 /** bump when what a far tile is built from or into changes (cached far tiles are rebuilt) */
-export const FAR_OSM_SCHEMA = 6;
+export const FAR_OSM_SCHEMA = 8;
 /** far window dots here cover larger facade cells than on the detailed tiles (palette.ts FAR_WINDOWS) */
 export const FAR_RING_CELL_M = FAR_WINDOWS.CELL_M * FAR_WINDOWS.FAR_RING_SCALE;
 

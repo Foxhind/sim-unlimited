@@ -342,6 +342,13 @@ describe('building night lights', () => {
     expect(hospital.every((q) => q[3] === LIGHT.WINDOW_WHITE)).toBe(true);
   });
 
+  it('keeps the far windows below the technical floor of a pitched roof with eaves', () => {
+    const pitched = { ...house, tags: { ...house.tags, 'roof:shape': 'gabled', 'roof:height': '2' } };
+    const flatDots = buildingNightLights([house], TILE, flat, 4).dots;
+    expect(flatDots.length).toBeGreaterThan(0);
+    expect(buildingNightLights([pitched], TILE, flat, 4).dots).toEqual(flatDots);
+  });
+
   it('far window dots keep a pane-sized footprint and weight the chance of lighting by cell area', () => {
     expect(FAR_WINDOW_LIT_FACTOR).toBeCloseTo(FAR_WINDOWS.PANE_FILL / 2, 6);
     expect(POINTS_VS).toContain(`float panePx = clamp(${FAR_WINDOWS.PANE_M.toFixed(1)} * pxPerM, 1.0, `);

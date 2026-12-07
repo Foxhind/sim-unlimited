@@ -1,3 +1,4 @@
+import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
 import { colour, colourOf, isMaterial, LUT_SIZE, streetLampValue, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -25,6 +26,7 @@ import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
+import { fitBridgeOutlines } from './bridge-outlines';
 
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
@@ -319,13 +321,6 @@ const TUNNEL_LINING = colour(77, 75, 71);
 /** the tube's outside when there is no imagery under it */
 const TUNNEL_EARTH = colour(112, 94, 70);
 
-/** `src` pushed onto `dst` in chunks (one push a number cost the loose ribbons' flush 70–150 ms a dense tile) */
-function appendAll(dst: number[], src: readonly number[]): void {
-  const CHUNK = 8192;
-  if (src.length <= CHUNK) { dst.push(...src); return; }
-  for (let i = 0; i < src.length; i += CHUNK) dst.push(...src.slice(i, i + CHUNK));
-}
-
 export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const { tile, sampleHeight } = opts;
   // only this tile's share: the drape knows no terrain beyond the tile border
@@ -335,9 +330,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   // far 'large' layer sits slightly lower so the near 'full' layer wins depth where they overlap
   const biasScale = opts.detail === 'large' ? 0.4 : 1;
   // attrs: per vertex WINDOW_ATTR_FLOATS (WORLD_VS aWinUV, aWinEdge) where the mesh carries them;
-  // depth: the depth levels (WORLD_VS aDepthLevel) of the vertices from `from` on (before it: 0)
   // faceOf: per vertex the TIN face it lies on (onFaces), where the mesh keeps them (what lies on the ground's faces: flushLoose)
-  interface Out { verts: number[]; ramps: number[]; attrs?: number[]; depth?: { from: number; levels: number[] }; faceOf?: number[] }
+  interface Out extends MeshScratch { faceOf?: number[] }
   /** whether a piece on a face of cover `cover` (−1: none), TIN face `face`, its vertices lifted `lifts`, is left out (onFaces) */
   type LeftOut = (cover: number, lifts: number[] | undefined, face: number) => boolean;
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
@@ -354,7 +348,6 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const deckClearance = new DeckClearance();
   const signals: number[] = [];
   const signs: number[] = [];
-  const { verts, ramps } = main;
 
   const enu = (lon: number, lat: number): [number, number] => {
     const [e, n] = latLonToEnu(center, lat, lon, 0);
@@ -1265,7 +1258,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * its cover's: a dropped area's or water's pieces; a
    * dropped shape's its cover's rank and a share of its index, shapeRank)
    */
-  const loose: { item?: LevelItem; rank?: number; out: Out; part: Out }[] = [];
+  const loose: { item?: LevelItem; rank?: number; out: Out; part: PackedMesh; faceOf: Int32Array }[] = [];
+  const keepLoose = (out: Out, part: Out, order: { item: LevelItem } | { rank: number }): void => {
+    loose.push({ out, part: packMesh(part), faceOf: new Int32Array(part.faceOf!), ...order });
+  };
   /**
    * A dropped shape's place among the ground's pieces on a face: its cover's rank, and among the
    * shapes of one rank its own (the senior, earlier in the cover, over the junior). Two of one rank
@@ -1311,7 +1307,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const widest = typeof half === 'number' ? half : half.reduce((a, b) => Math.max(a, b), 0);
     const reach = (widest * LOOSE_REACH + LOOSE_MARGIN_M) * latticePerMetre, g = tin!.grid;
     // only what of its centre line can reach into the tile: an overlap beyond it raises nothing here
-    loose.push({ item: { key: bias, lines: clipToBox(c, -reach, -reach, g + reach, g + reach), reach }, out, part });
+    keepLoose(out, part, { item: { key: bias, lines: clipToBox(c, -reach, -reach, g + reach, g + reach), reach } });
   };
   /**
    * A track's rails on the ground (RAIL_BAND_M each side of `c`): without the cover RAIL_TOP_M over
@@ -1385,9 +1381,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         };
       const t = shape.tris;
       for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, colour, undefined, undefined, over);
-      if (part.ramps.length) loose.push({ rank: shapeRank(shape.kind, si), out, part });
+      if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si) });
     }
   };
+  // Preserve the draw order: regular faces already emitted, loose pieces, then portals and lines.
+  const prefixes = new Map<Out, { parts: PackedMesh[]; levels: Float32Array; length: number }>();
   /**
    * What lies on the faces into its mesh, each vertex with its depth level. On a face, the ground's
    * pieces first, the junior cover lowest (level 1 and up, by the ranks of those on that face: pieces
@@ -1399,10 +1397,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const levels = depthLevels(ribbons.map((l) => l.item!));
     /** per face, the ranks of the ground's pieces on it, the junior first */
     const ranks = new Map<number, number[]>();
-    for (const { rank, part } of loose) {
+    for (const { rank, faceOf } of loose) {
       if (rank === undefined) continue;
       let last = -1;
-      for (const f of part.faceOf!) {
+      for (const f of faceOf) {
         if (f === last) continue;
         last = f;
         const of = ranks.get(f);
@@ -1411,15 +1409,18 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
     }
     for (const of of ranks.values()) of.sort((a, b) => b - a);
+    const totals = new Map<Out, number>();
+    for (const { out, part } of loose) totals.set(out, (totals.get(out) ?? out.ramps.length) + part.ramps.length);
+    for (const [out, count] of totals) {
+      prefixes.set(out, { parts: [packMesh(out)], levels: new Float32Array(count), length: out.ramps.length });
+      out.verts.length = out.ramps.length = 0;
+      if (out.attrs) out.attrs.length = 0;
+    }
     let ri = 0;
-    for (const { item, rank, out, part } of loose) {
+    for (const { item, rank, out, part, faceOf } of loose) {
       const own = item ? levels[ri++] : 0;
-      const depth = (out.depth ??= { from: out.ramps.length, levels: [] });
-      while (depth.from + depth.levels.length < out.ramps.length) depth.levels.push(0);
-      appendAll(out.verts, part.verts);
-      appendAll(out.ramps, part.ramps);
-      // a level a vertex, the same over a face's run of vertices (a piece's triangles follow each other)
-      const faceOf = part.faceOf!;
+      const prefix = prefixes.get(out)!;
+      prefix.parts.push(part);
       let face = -1, level = 0;
       for (let v = 0; v < part.ramps.length; v++) {
         if (faceOf[v] !== face) {
@@ -1427,10 +1428,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           const of = ranks.get(face);
           level = rank === undefined ? own + (of?.length ?? 0) : of!.indexOf(rank) + 1;
         }
-        depth.levels.push(level);
+        prefix.levels[prefix.length + v] = level;
       }
-      if (out.attrs) appendAll(out.attrs, part.attrs!);
+      prefix.length += part.ramps.length;
     }
+    loose.length = 0;
   };
 
   /**
@@ -2232,6 +2234,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       flush();
     }
+    fitBridgeOutlines(runs, opts.data.areas, enu);
     const mesh = buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
     const deckHeight: DeckHeightSampler = (x, z, layer, ground) => {
       let best = Infinity, height: number | undefined;
@@ -2361,33 +2364,38 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks)
     : undefined;
 
+  let buildings: PackedMesh | undefined;
   if (opts.buildings !== false && data.buildings.length) {
     // the roads a garage's doors face: road-net isCarriageway (that module imports this one)
     const roads = opts.data.lines.filter((l) => {
       const style = l.tags.highway ? classifyLine(l.tags) : undefined;
       return !!style && !style.path && !style.rail;
     }).map((l) => l.points);
-    const bm = buildBuildingMesh({ tile, buildings: data.buildings, nearbyBuildings: opts.data.buildings, sampleHeight, points: data.points, roads, ...hangarTargets(opts.data.areas, opts.data.lines) });
-    for (let i = 0; i < bm.vertices.length; i++) verts.push(bm.vertices[i]);
-    for (let i = 0; i < bm.ramps.length; i++) ramps.push(bm.ramps[i]);
+    buildings = buildBuildingMesh({ tile, buildings: data.buildings, nearbyBuildings: opts.data.buildings, sampleHeight, points: data.points, roads, ...hangarTargets(opts.data.areas, opts.data.lines) });
   }
 
-  /** per vertex of a mesh its depth level (0 but the dropped ways' ribbons), or none at all when it has none */
-  const depthOf = (out: Out): Float32Array => {
-    if (!out.depth) return new Float32Array(0);
-    const a = new Float32Array(out.ramps.length);
-    a.set(out.depth.levels, out.depth.from);
-    return a;
+  const finish = (out: Out, tail?: PackedMesh) => {
+    const prefix = prefixes.get(out);
+    const parts = prefix?.parts ?? [];
+    if (out.ramps.length || !parts.length) parts.push(packMesh(out));
+    if (tail) parts.push(tail);
+    const mesh = joinMeshes(parts);
+    let levels = prefix?.levels ?? new Float32Array(0);
+    if (prefix && levels.length < mesh.ramps.length) {
+      levels = new Float32Array(mesh.ramps.length);
+      levels.set(prefix.levels);
+    }
+    return { ...mesh, levels, vertexCount: mesh.ramps.length };
   };
-
+  const ground = finish(main, buildings), ribbons = finish(roads), lakes = finish(water);
   return {
-    vertices: new Float32Array(verts),
-    ramps: new Uint32Array(ramps), // face colours (palette.ts)
-    vertexCount: ramps.length,
+    vertices: ground.vertices,
+    ramps: ground.ramps,
+    vertexCount: ground.vertexCount,
     railGround: new Float32Array(railGround.verts),
-    roads: { vertices: new Float32Array(roads.verts), ramps: new Uint32Array(roads.ramps), vertexCount: roads.ramps.length },
-    roadAttrs: new Float32Array(roads.attrs!),
-    water: { vertices: new Float32Array(water.verts), ramps: new Uint32Array(water.ramps), vertexCount: water.ramps.length },
+    roads: { vertices: ribbons.vertices, ramps: ribbons.ramps, vertexCount: ribbons.vertexCount },
+    roadAttrs: ribbons.attrs!,
+    water: { vertices: lakes.vertices, ramps: lakes.ramps, vertexCount: lakes.vertexCount },
     bridges: { ...bridges, vertexCount: bridges.ramps.length },
     deckHeight,
     railInfrastructure,
@@ -2397,8 +2405,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     lampPosts: new Float32Array(lampPosts),
     signals: new Float32Array(signals),
     signs: new Float32Array(signs),
-    depthLevels: depthOf(main),
-    roadDepthLevels: depthOf(roads),
-    waterDepthLevels: depthOf(water),
+    depthLevels: ground.levels,
+    roadDepthLevels: ribbons.levels,
+    waterDepthLevels: lakes.levels,
   };
 }

@@ -16,6 +16,8 @@ import { buildAerialways } from '../world/aerialway-mesher';
 import { buildLighthouses } from '../world/lighthouse-mesher';
 import { buildTombs } from '../world/tomb-mesher';
 import { buildWalls } from '../world/wall-mesher';
+import { buildRoadBarriers } from '../world/road-barriers';
+import { buildManMade } from '../world/man-made-mesher';
 import { buildStadiums } from '../world/stadium-mesher';
 import { buildDams } from '../world/dam-mesher';
 import { buildCranes } from '../world/crane-mesher';
@@ -64,9 +66,19 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 144: keep the surface textures of building walls and roofs alongside the facade attributes.
 // 145: instanced daytime building silhouettes.
 // 146: cap inferred roof heights when zero roof levels are mapped.
+// 147: add pitch-dependent roof eaves to the close building mesh.
+// 148: keep pitched booth roofs within their footprints.
+// 149: raise inferred roofs with eaves over a technical floor.
+// 150: lower the technical floor under pitched roofs to 50 cm.
+// 152: give facade vertices a local shade under close eaves.
 // 155: align bridge slabs at tile edges and close cuts in the roadway at landings.
+// 156: keep eave-shaded meshes distinct from bridge-only meshes.
 // 157: match power pylon crossarm thickness to the tower members.
-export const OSM_MESH_SCHEMA = 159;
+// 158: keep eave-shaded meshes distinct after the pylon update.
+// 160: fence gates and warehouse roof and facade geometry.
+// 161: roadside and access barriers.
+// 162: additional man-made structures, forest clearings and fitted bridge slabs.
+export const OSM_MESH_SCHEMA = 162;
 
 export interface OsmRequest {
   type: 'osm';
@@ -111,6 +123,7 @@ export interface OsmMeshResponse {
   wIndex: ArrayBuffer;
   bWindows: ArrayBuffer;
   bTextures: ArrayBuffer;
+  bEaveShade: ArrayBuffer;
   /** the first bCore building vertices: the buildings without their small parts (the far LOD) */
   bCore: number;
   /** see-through faces: greenhouse glass (building-mesher BuildingMeshData.glass), drawn blended */
@@ -198,13 +211,12 @@ function terrainFlags(data: Pick<OsmTileData, 'areas' | 'lines'>, lattice?: Floa
   return { runways: neighbourPads(data).length, coast: coastlineWays(data.lines).length > 0 || demSea };
 }
 
-async function cachedTerrainFlags(tile: Tile): Promise<{ runways: number; coast: boolean }> {
-  const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
-  if (!raw) return { runways: 0, coast: false };
+/** Recover the runway count from raw OSM for meshes cached before the count was saved. */
+function cachedRunways(raw?: { json: string }): number {
   try {
-    return { runways: terrainFlags(parseOverpass(JSON.parse(raw.json))).runways, coast: false };
+    return raw ? neighbourPads(parseOverpass(JSON.parse(raw.json))).length : 0;
   } catch {
-    return { runways: 0, coast: false };
+    return 0;
   }
 }
 
@@ -238,7 +250,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     ctx.postMessage(res, [
-      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
+      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
     ]);
@@ -267,6 +279,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
         bVertices: cached.bVertices ?? empty(), bRamps: cached.bRamps ?? empty(), bWindows: cached.bWindows ?? empty(),
         bTextures: cached.bTextures ?? empty(),
+        bEaveShade: cached.bEaveShade ?? empty(),
         bCore: cached.bCore ?? (cached.bRamps?.byteLength ?? 0) / 4,
         gVertices: cached.gVertices ?? empty(), gRamps: cached.gRamps ?? empty(),
         bKinds: cached.bKinds ?? empty(),
@@ -278,7 +291,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         railGround: cached.railGround ?? empty(),
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
         lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), railWires: cached.railWires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
-        ...(detail === 'full' ? await cachedTerrainFlags(tile) : { runways: 0, coast: false }),
+        runways: cached.runways ?? cachedRunways(raw),
+        coast: false,
         roads: false,
       });
       return;
@@ -348,8 +362,10 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const lighthouses = buildLighthouses(tile, data.points, drape);
     // and the tombs (tomb-mesher.ts): Lycia's rock-cut fronts, sarcophagi and pillar tombs
     const tombs = buildTombs(tile, data.points, drape);
-    // and the walls (wall-mesher.ts) from the whole lines: garden and field walls, retaining walls, town walls
-    const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight);
+    // Use the whole fetch so a gate at a tile edge can still be matched to its fence.
+    const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight, data.points);
+    const barriers = buildRoadBarriers(tile, { lines: data.lines, points: data.points, areas: clipped.areas }, drape, mesh.deckHeight);
+    const manMade = buildManMade(tile, data, drape);
     // and the stadiums' stands (stadium-mesher.ts), along their long sides, on their level pads
     const stadiums = buildStadiums(tile, data.areas, drape);
     // and the dams and weirs (dam-mesher.ts) from the whole lines
@@ -360,7 +376,9 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // each part of the solids with its structure kind (structure-kinds), in this order
     const parts = [
       [mesh.bridges, STRUCTURE.BRIDGE], [piers, STRUCTURE.PIER], [minarets, STRUCTURE.MINARET], [power, STRUCTURE.POWER],
-      [ruins, STRUCTURE.RUINS], [lifts, STRUCTURE.LIFT], [lighthouses, STRUCTURE.LIGHTHOUSE], [tombs, STRUCTURE.TOMB], [walls, STRUCTURE.WALL], [stadiums, STRUCTURE.STADIUM], [dams, STRUCTURE.DAM], [cranes, STRUCTURE.CRANE], [docks, STRUCTURE.DOCK],
+      [ruins, STRUCTURE.RUINS], [lifts, STRUCTURE.LIFT], [lighthouses, STRUCTURE.LIGHTHOUSE], [tombs, STRUCTURE.TOMB],
+      [walls, STRUCTURE.WALL], [barriers, STRUCTURE.WALL], [stadiums, STRUCTURE.STADIUM], [dams, STRUCTURE.DAM], [cranes, STRUCTURE.CRANE], [docks, STRUCTURE.DOCK],
+      ...manMade.parts,
     ] as const;
     const solid = {
       vertices: parts.map(([p]) => p.vertices).reduce(concatF32),
@@ -408,17 +426,19 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     let at = core;
     const solidAttrs = new Float32Array(decks * WINDOW_ATTR_FLOATS);
     for (const [p, kind] of parts) {
-      if (kind === STRUCTURE.WALL) solidAttrs.set(walls.attrs, (at - core) * WINDOW_ATTR_FLOATS);
+      if (p === walls) solidAttrs.set(walls.attrs, (at - core) * WINDOW_ATTR_FLOATS);
       kinds.mark(at, kind);
       at += p.ramps.length;
     }
+    const withStructurePadding = (attr: Float32Array): Float32Array => attr.length
+      ? concatF32(insertAt(attr, new Float32Array(decks), core), new Float32Array(small.ramps.length))
+      : attr;
     const bmesh = {
       vertices: concatF32(insertAt(houses.vertices, solid.vertices, core * 6), small.vertices),
       ramps: concatU32(insertAt(houses.ramps, solid.ramps, core), small.ramps),
       windows: concatF32(insertAt(houses.windows, solidAttrs, core * WINDOW_ATTR_FLOATS), new Float32Array(small.ramps.length * WINDOW_ATTR_FLOATS)),
-      textures: houses.textures.length
-        ? concatF32(insertAt(houses.textures, new Float32Array(decks), core), new Float32Array(small.ramps.length))
-        : houses.textures,
+      textures: withStructurePadding(houses.textures),
+      eaveShade: withStructurePadding(houses.eaveShade),
     };
     for (let i = 0; i < houses.kinds.length; i += 2) {
       const first = houses.kinds[i], end = i + 2 < houses.kinds.length ? houses.kinds[i + 2] : houses.vertexCount;
@@ -447,7 +467,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const ground = welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1]);
     const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
-    const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1]);
+    const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
     const midIndex = detail === 'full' ? surfaceLod(tile, ground.streams[0], ground.index, ground.streams[1], ground.streams[2]) : empty();
     const rMidIndex = detail === 'full'
@@ -458,6 +478,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],
       bVertices: solids.streams[0], bRamps: solids.streams[1], bWindows: solids.streams[2], bIndex: solids.index,
       bTextures: solids.streams[3],
+      bEaveShade: solids.streams[4],
       bKinds: new Uint32Array(kinds.pairs).buffer,
       // the masts come after the houses: small parts too
       bCore: core + decks,
@@ -474,7 +495,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       roadLines: mesh.roadLines.slice().buffer,
       pitchLines: mesh.pitchLines.slice().buffer,
       lamps: mesh.lamps.slice().buffer,
-      wires: [power.wires, lifts.ropes, walls.lines].reduce(concatF32).slice().buffer,
+      wires: [power.wires, lifts.ropes, walls.lines, barriers.lines, manMade.lines].reduce(concatF32).slice().buffer,
       railWires: railway ? railway.wires.buffer as ArrayBuffer : empty(),
       flashes: lighthouses.flashes.slice().buffer,
       signals: mesh.signals.slice().buffer,
@@ -482,11 +503,12 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     };
     // under the raw it was built from (just fetched, or kept)
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
+    const flags = detail === 'full' ? terrainFlags(data, lattice) : { runways: 0, coast: false };
     if (useCache) {
       const key = keyOf(await rawNow());
-      await putCachedMesh({ key, ts: Date.now(), surfaceLodVersion: SURFACE_LOD_VERSION, ...out }).catch((err) => console.warn(`[osm] ${key} not cached: ${err}`));
+      await putCachedMesh({ key, ts: Date.now(), surfaceLodVersion: SURFACE_LOD_VERSION, runways: flags.runways, ...out }).catch((err) => console.warn(`[osm] ${key} not cached: ${err}`));
     }
-    send({ ...out, ...(detail === 'full' ? terrainFlags(data, lattice) : { runways: 0, coast: false }), roads: cover !== undefined });
+    send({ ...out, ...flags, roads: cover !== undefined });
   } catch (err) {
     const res: OsmErrorResponse = {
       type: 'error',

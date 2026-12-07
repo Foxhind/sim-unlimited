@@ -22,8 +22,8 @@ function mesh(b: OsmBuilding[]) {
   return buildBuildingMesh({ tile: TILE, buildings: b, sampleHeight: () => GROUND });
 }
 
-/** edges above the foundation used by an odd number of triangles: holes in the shell (vertices matched within 1 mm) */
-function openEdges(m: { vertices: Float32Array; vertexCount: number }): number {
+/** Edges above the foundation used by an odd number of shell triangles (matched within 1 mm). */
+function openEdges(m: ReturnType<typeof mesh>, shellVertices: number): number {
   const ids: [number, number, number][] = [];
   const id = (i: number) => {
     const x = m.vertices[i * 6], y = m.vertices[i * 6 + 1], z = m.vertices[i * 6 + 2];
@@ -32,7 +32,7 @@ function openEdges(m: { vertices: Float32Array; vertexCount: number }): number {
     return k;
   };
   const uses = new Map<string, number>();
-  for (let t = 0; t < m.vertexCount; t += 3) {
+  for (let t = 0; t < shellVertices; t += 3) {
     const v = [id(t), id(t + 1), id(t + 2)];
     for (let e = 0; e < 3; e++) {
       const a = v[e], b = v[(e + 1) % 3];
@@ -58,7 +58,8 @@ describe('roof shapes (S3DB)', () => {
     for (const fp of [RECT, ELL]) {
       const m = mesh([{ rings: [fp], tags: { building: 'yes', height: '14', 'roof:shape': shape, 'roof:height': '4' } }]);
       for (let i = 0; i < m.vertices.length; i++) expect(Number.isFinite(m.vertices[i])).toBe(true);
-      expect(openEdges(m)).toBe(0);
+      // Flat roofs need the parapet to close the shell. Pitched roofs attach eaves to the closed core.
+      expect(openEdges(m, shape === 'flat' ? m.vertexCount : m.coreVertexCount)).toBe(0);
       if (shape !== 'butterfly' && shape !== 'flat') expect(maxY(m)).toBeCloseTo(GROUND + 14, 1);
       // nothing rises above height but an onion's bulge never does either
       expect(maxY(m)).toBeLessThanOrEqual(GROUND + 14.01);
@@ -135,9 +136,9 @@ describe('roof shapes (S3DB)', () => {
     expect(computeHeights({ height: '20', 'roof:shape': 'gabled', 'roof:levels': '2' }, 5).roof).toBe(6);
     expect(computeHeights({ height: '20', 'roof:shape': 'gabled' }, 5).roof).toBeCloseTo(5 * Math.tan(Math.PI / 6), 6);
     expect(computeHeights({ height: '20', 'roof:shape': 'dome' }, 6).roof).toBe(6);
-    // facade levels plus the roof (S3DB: building:levels=3, roof:levels=1 → 12 m, 9 m of it facade), plus the 1 m plinth
-    expect(computeHeights({ 'building:levels': '3', 'roof:levels': '1', 'roof:shape': 'gabled' }, 5)).toEqual({ min: 0, wall: 10, roof: 3 });
-    expect(computeHeights({ 'building:levels': '2', 'roof:height': '2.5', 'roof:shape': 'hipped' })).toEqual({ min: 0, wall: 7, roof: 2.5 });
+    // The occupied levels keep their full height. The facade includes the plinth and technical floor.
+    expect(computeHeights({ 'building:levels': '3', 'roof:levels': '1', 'roof:shape': 'gabled' }, 5)).toEqual({ min: 0, wall: 10.5, roof: 3 });
+    expect(computeHeights({ 'building:levels': '2', 'roof:height': '2.5', 'roof:shape': 'hipped' })).toEqual({ min: 0, wall: 7.5, roof: 2.5 });
     expect(computeHeights({ height: '10', 'building:min_level': '2' }).min).toBe(6);
   });
 
@@ -170,7 +171,7 @@ describe('roof shapes (S3DB)', () => {
   it('every roof face is planar and faces up (no twisted quads across a crease)', () => {
     for (const shape of PLANAR) {
       const m = mesh([{ rings: [ELL], tags: { building: 'yes', height: '14', 'roof:shape': shape, 'roof:height': '4' } }]);
-      for (let t = 0; t < m.vertexCount; t += 3) {
+      for (let t = 0; t < m.coreVertexCount; t += 3) {
         const ny = m.vertices[t * 6 + 4];
         if (Math.abs(ny) < 1e-6) continue; // wall
         expect(ny).toBeGreaterThan(0);
@@ -197,7 +198,7 @@ describe('roof shapes (S3DB)', () => {
       for (const rings of [[ELL], [BRACKET], [YARD, YARD_IN]]) {
         const m = mesh([{ rings, tags: { building: 'yes', height: '14', 'roof:shape': shape, 'roof:height': '4' } }]);
         for (let i = 0; i < m.vertices.length; i++) expect(Number.isFinite(m.vertices[i])).toBe(true);
-        expect(openEdges(m)).toBe(0);
+        expect(openEdges(m, m.coreVertexCount)).toBe(0);
         expect(maxY(m)).toBeCloseTo(GROUND + 14, 1);
       }
     });

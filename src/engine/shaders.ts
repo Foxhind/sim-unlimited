@@ -10,7 +10,7 @@ import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, FENCE_GRID } from './palette';
+import { BUILDING_TEXTURE, FENCE_GRID, GATE_GRID } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 
@@ -1432,16 +1432,26 @@ vec3 sunShaded() {
 /** Coordinates in metres along the original fence segment and above its base. */
 const FENCE_GRID_GLSL = `
 bool fencePanel(vec2 edge) {
-  return edge.x > 0.0 && edge.y < 0.0;
+  return edge.x != 0.0 && edge.y < 0.0;
 }
 
 bool fenceBars(vec2 uv, vec2 edge) {
-  float span = edge.x, height = -edge.y;
-  if (min(uv.x, span - uv.x) <= ${FENCE_GRID.POST_HALF_M}) return true;
+  float span = abs(edge.x), height = -edge.y;
+  float rim = min(uv.x, span - uv.x);
+  bool gate = edge.x < 0.0;
+  if (rim <= (gate ? ${GATE_GRID.POST_HALF_M} : ${FENCE_GRID.POST_HALF_M})) return true;
   if (uv.y < 0.0) return false;
   float divisions = max(1.0, floor(span / ${FENCE_GRID.PICKET_STEP_M} + 0.5));
   float pitch = span / divisions;
   float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
+  if (gate) {
+    float low = height * ${GATE_GRID.LOW}, high = height * ${GATE_GRID.HIGH};
+    float rail = min(abs(uv.y - low), abs(uv.y - high));
+    float slope = (high - low) * 2.0 / span;
+    float brace = abs(uv.y - low - rim * slope) / sqrt(1.0 + slope * slope);
+    return rail <= ${GATE_GRID.RAIL_HALF_M} || brace <= ${GATE_GRID.BRACE_HALF_M} ||
+      (uv.y > low && uv.y < high && picket <= ${FENCE_GRID.PICKET_HALF_M});
+  }
   vec3 rails = abs(uv.y - height * vec3(${FENCE_GRID.RAIL_HEIGHTS.join(', ')}));
   float rail = min(rails.x, min(rails.y, rails.z));
   return picket <= ${FENCE_GRID.PICKET_HALF_M} || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
@@ -1599,9 +1609,10 @@ vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
     float tileTone = (glitterHash(floor(p)) - 0.5) * 0.18 * textureVisibility(w);
     return c * (1.0 + clear * (ribs - 0.23 * lap + tileTone));
   }
-  if (textureKind == ${BUILDING_TEXTURE.ROOF_METAL}) {
-    float p = uv.x / 0.61;
-    float w = fw.x / 0.61;
+  if (textureKind == ${BUILDING_TEXTURE.ROOF_METAL} || textureKind == ${BUILDING_TEXTURE.SHUTTER}) {
+    bool shutter = textureKind == ${BUILDING_TEXTURE.SHUTTER};
+    float p = shutter ? uv.y / 0.16 : uv.x / 0.61;
+    float w = shutter ? fw.y / 0.16 : fw.x / 0.61;
     float edge = fract(p);
     float shadow = 1.0 - smoothstep(0.018, 0.06 + w, edge);
     float lip = 1.0 - smoothstep(0.015, 0.06 + w, 1.0 - edge);
@@ -1670,6 +1681,8 @@ layout(location=5) in vec2 aMorph;
 layout(location=6) in float aDepthLevel;
 // The material texture of a building surface (zero on untextured faces).
 layout(location=7) in float aSurfaceTexture;
+// Position in the fade below a roof eave (zero for other surfaces).
+layout(location=8) in float aEaveShade;
 uniform int uCoarse;
 uniform mat4 uView;
 uniform mat4 uProj;
@@ -1692,6 +1705,7 @@ out vec2 vForkSize;
 flat out vec3 vWinEdge;
 out vec2 vSurfaceUV;
 flat out highp int vSurfaceTexture;
+out float vEaveShade;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
 flat out float vWood;
 flat out float vSelfLit;
@@ -1716,6 +1730,7 @@ void main() {
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
+  vEaveShade = aEaveShade;
   vForkSize = aWinEdge.x < ${ROAD_FORK_WIDTH}.0
     ? vec2(${ROAD_FORK_WIDTH}.0 - aWinEdge.x, mod(aWinEdge.y, ${ROAD_SHARED_CUT}.0))
     : vec2(0.0);
@@ -1834,6 +1849,8 @@ flat in vec3 vWinEdge;
 #ifndef NO_WINDOWS
 in vec2 vSurfaceUV;
 flat in highp int vSurfaceTexture;
+in float vEaveShade;
+uniform bool uEaveShading;
 #endif
 flat in float vWood;
 flat in float vSelfLit;
@@ -1959,7 +1976,7 @@ void main() {
   float alpha = vDirectSun * uOutlined * (1.0 - selfLit);
 #ifndef NO_ROADS
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
-  if (vWinEdge.x < ${TRACK_EDGE + 0.5}) {
+  if (!fence && vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
     if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
     else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
@@ -1980,6 +1997,12 @@ void main() {
     c = surfaceTextureAt(c, vSurfaceUV, surfaceFw, vSurfaceTexture, fogAt(vRay, uCamPos.y));
   } else if ((fence || vWinEdge.xy == vec2(0.0)) && vWinEdge.z < 0.0 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {
     c = surfaceTextureAt(c, vWinUV, winFw, int(-vWinEdge.z), fogAt(vRay, uCamPos.y));
+  }
+  // Tint the wall and its material below the eave before adding window lighting.
+  if (uEaveShading && vEaveShade > 0.0) {
+    float shade = 0.12 * smoothstep(0.0, 1.0, vEaveShade) * (1.0 - fogAt(vRay, uCamPos.y));
+    c *= 1.0 - shade;
+    wallBase *= 1.0 - shade;
   }
   if (uWindows > 0 && vWinEdge.y > 0.0) {
     float fog = fogAt(vRay, uCamPos.y);

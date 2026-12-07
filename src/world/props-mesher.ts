@@ -721,10 +721,11 @@ export function buildProps(opts: PropsOptions): PropsData {
   }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
   let crownRoom: ReturnType<typeof treeClearance> | undefined;
-  const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number): boolean => {
+  const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number, mapped = false): boolean => {
     const [x, z] = enu(lon, lat);
     crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
-    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z) / (height * TREE_RADII[type]));
+    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z, mapped) / (height * TREE_RADII[type]));
+    if (!mapped && widthLimit === 0 && crownRoom(x, z, true) > 0) return true;
     if (widthLimit < minWidth) return false;
     // A submerged slot still counts toward the scatter budget so the shore keeps its density.
     if (water.some((area) => containsPoint(area, lon, lat))) return true;
@@ -771,7 +772,7 @@ export function buildProps(opts: PropsOptions): PropsData {
     const tagged = parseFloat(tags.height);
     const [h0, h1] = TREE_HEIGHT[type];
     const h = Number.isFinite(tagged) ? Math.max(LONE_TREE.HEIGHT_M[0], Math.min(LONE_TREE.HEIGHT_M[1], tagged)) : h0 + hash2(hi, hj, 2) * (h1 - h0);
-    plant(lon, lat, y, type, h, MIN_MAPPED_TREE_WIDTH_SCALE);
+    plant(lon, lat, y, type, h, MIN_MAPPED_TREE_WIDTH_SCALE, true);
   };
   for (const p of data.points) if (p.tags.natural === 'tree') plantOne(p.at[0], p.at[1], p.tags);
   for (const l of data.lines) {

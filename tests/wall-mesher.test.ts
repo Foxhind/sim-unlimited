@@ -34,16 +34,31 @@ function windingAgrees(v: Float32Array): void {
 }
 
 describe('wallKind', () => {
-  it('recognizes walls and fences and skips hedges, gates and kerbs', () => {
+  it('recognizes walls, fences and gates and skips hedges and kerbs', () => {
     expect(wallKind({ barrier: 'wall' })).toBe('wall');
     expect(wallKind({ barrier: 'retaining_wall' })).toBe('retaining_wall');
     expect(wallKind({ barrier: 'city_wall' })).toBe('city_wall');
     expect(wallKind({ barrier: 'fence' })).toBe('fence');
-    for (const b of ['hedge', 'gate', 'kerb']) expect(wallKind({ barrier: b })).toBeUndefined();
+    expect(wallKind({ barrier: 'gate' })).toBe('gate');
+    for (const b of ['hedge', 'kerb']) expect(wallKind({ barrier: b })).toBeUndefined();
   });
 });
 
 describe('buildWalls', () => {
+  it.each([true, false])('replaces the fence over a mapped gate width (shared vertex: %s)', (shared) => {
+    const points = shared ? [at(-10, 0), at(0, 0), at(10, 0)] : [at(-10, 0), at(10, 0)];
+    const tags = { barrier: 'gate', height: '2.2', width: '6', colour: '#46644f' };
+    const mesh = buildWalls(TILE, [{ tags: { barrier: 'fence' }, points }], flat, undefined, undefined, [{ at: at(0, shared ? 0 : 0.25), tags }]);
+    const gate = col(mesh.vertices, 0).filter((_, i) => mesh.attrs[i * WINDOW_ATTR_FLOATS + 2] < 0);
+    const fence = col(mesh.vertices, 0).filter((_, i) => mesh.attrs[i * WINDOW_ATTR_FLOATS + 2] > 0);
+    expect(Math.min(...gate)).toBeCloseTo(-3, 3);
+    expect(Math.max(...gate)).toBeCloseTo(3, 3);
+    expect(fence.every((x) => Math.abs(x) >= 2.99)).toBe(true);
+    expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(22.2, 4);
+    expect(mesh.ramps).toContain(taggedMaterialRamp(tags, ['colour'], '', 0.5));
+    windingAgrees(mesh.vertices);
+  });
+
   it('a garden wall round a corner: on the ground, HEIGHT_M high, THICK_M thick, mitred (no gap at the corner)', () => {
     const l: OsmLine = { tags: { barrier: 'wall' }, points: [at(0, 0), at(20, 0), at(20, 20)] };
     const m = buildWalls(TILE, [l], flat);
@@ -222,5 +237,21 @@ describe('fetching the walls', () => {
     const mesh = buildWalls(TILE, osm.lines, flat);
     expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(27.5, 4);
     expect(mesh.ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
+  });
+
+  it('reads a linear gate and a separate gate node from PMTiles', () => {
+    const tags = { barrier: 'gate', height: '2.5', width: '6' };
+    const tileData = mvt(
+      layer('lines', [{ type: 2, props: tags, parts: [[[2000, 2000], [2010, 2000]]] }]),
+      layer('points', [{ type: 1, props: tags, parts: [[[2005, 2000]]] }]),
+    );
+    const osm = parseOverpass(pmtilesToOverpass(tileData, TILE, { aerodromes: [], runways: [] }));
+    expect(osm.lines[0].tags).toEqual(tags);
+    expect(osm.points[0].tags).toEqual(tags);
+    const mesh = buildWalls(TILE, osm.lines, flat, undefined, undefined, osm.points);
+    expect(mesh.lines).toHaveLength(8);
+    expect(mesh.attrs[2]).toBeLessThan(0);
+    expect(Math.max(...col(mesh.vertices, 2)) - Math.min(...col(mesh.vertices, 2))).toBeCloseTo(WALL.THICK_M.gate, 3);
+    expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(22.5, 4);
   });
 });

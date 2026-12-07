@@ -185,6 +185,7 @@ interface MeshPayload {
   bRamps: ArrayBuffer;
   bWindows: ArrayBuffer;
   bTextures: ArrayBuffer;
+  bEaveShade: ArrayBuffer;
   bCore: number;
   gVertices: ArrayBuffer;
   gRamps: ArrayBuffer;
@@ -330,7 +331,6 @@ export class OsmManager {
   /** one tile in flight per worker */
   private queue: RequestQueue;
   private workers: WorkerSlot[] = [];
-  private rr = 0;
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
@@ -357,7 +357,7 @@ export class OsmManager {
             index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
             midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
             levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
-            bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures),
+            bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures), bEaveShade: buf(msg.bEaveShade),
             bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
             trees: buf(msg.trees), lights: buf(msg.lights),
@@ -479,7 +479,8 @@ export class OsmManager {
   }
 
   private buildInWorker(chunk: OsmChunk): Promise<MeshPayload> {
-    const slot = this.workers[this.rr++ % this.workers.length];
+    // The queue admits one request per worker. A dense tile can outlive several neighbours.
+    const slot = this.workers.find((w) => !w.waiting.size)!;
     const id = slot.nextId++;
     return new Promise((resolve, reject) => {
       slot.waiting.set(id, { resolve, reject });
@@ -492,7 +493,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -526,21 +527,14 @@ export class OsmManager {
       gl.vertexAttribPointer(4, 3, gl.FLOAT, false, stride, 8);
       chunk.buffers.push(wb);
     }
-    if (levels && levels.byteLength / 4 === vertexCount) {
-      const lb = must(gl.createBuffer(), 'osm depth levels');
-      gl.bindBuffer(gl.ARRAY_BUFFER, lb);
-      gl.bufferData(gl.ARRAY_BUFFER, levels, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(6);
-      gl.vertexAttribPointer(6, 1, gl.FLOAT, false, 4, 0);
-      chunk.buffers.push(lb);
-    }
-    if (textures?.byteLength === vertexCount * 4) {
-      const tb = must(gl.createBuffer(), 'osm surface textures');
-      gl.bindBuffer(gl.ARRAY_BUFFER, tb);
-      gl.bufferData(gl.ARRAY_BUFFER, textures, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(7);
-      gl.vertexAttribPointer(7, 1, gl.FLOAT, false, 4, 0);
-      chunk.buffers.push(tb);
+    for (const [location, data, label] of [[6, levels, 'depth levels'], [7, textures, 'surface textures'], [8, eaveShade, 'eave shade']] as const) {
+      if (data?.byteLength !== vertexCount * 4) continue;
+      const buffer = must(gl.createBuffer(), `osm ${label}`);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 4, 0);
+      chunk.buffers.push(buffer);
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
     const count = index?.byteLength ? index.byteLength / 4 : vertexCount;
@@ -762,7 +756,7 @@ export class OsmManager {
       chunk.yMin = lo <= hi ? lo : undefined;
       chunk.yMax = lo <= hi ? hi : undefined;
     }
-    chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex, undefined, data.bTextures);
+    chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex, undefined, data.bTextures, data.bEaveShade);
     chunk.gmesh = this.worldMesh(chunk, data.gVertices, data.gRamps, undefined, undefined, data.gIndex);
     chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
     chunk.bKinds = new Uint32Array(data.bKinds);
@@ -1017,10 +1011,12 @@ export class OsmManager {
           renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
           renderer.rimWeight = houseRim;
           renderer.outlined = true;
+          renderer.eaveShading = near;
           renderer.streetTopM = STREET_LIGHT.TOP_M; // the street lamps light the foot of a house
           for (const h of houses) renderer.drawWorld(h, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
           renderer.streetTopM = 0;
           renderer.outlined = false;
+          renderer.eaveShading = false;
           renderer.rimWeight = 0;
           renderer.windows = 'off';
         }

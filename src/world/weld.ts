@@ -48,7 +48,8 @@ export function weld(count: number, streams: WeldStream[]): Welded {
   let cap = 1;
   while (cap < count * 2) cap <<= 1;
   const table = new Int32Array(cap); // a kept vertex + 1, or 0
-  const out = streams.map((s, i) => (used[i] ? new Uint32Array(count * s.size) : undefined));
+  // Keep the first source vertex of each group. Allocate its attribute streams once the size is known.
+  const first = new Uint32Array(count);
   let unique = 0;
   for (let v = 0; v < count; v++) {
     let k = 0;
@@ -80,26 +81,23 @@ export function weld(count: number, streams: WeldStream[]): Welded {
         keys = grown;
       }
       keys.set(key, id * K);
-      for (let s = 0; s < streams.length; s++) {
-        if (!used[s]) continue;
-        const n = streams[s].size;
-        out[s]!.set(words[s].subarray(v * n, v * n + n), id * n);
-      }
+      first[id] = v;
     }
     index[v] = id;
   }
+  const kept = first.subarray(0, unique);
   return {
     index,
     unique,
     streams: streams.map((s, i) => {
       if (!used[i]) return s.data;
-      const bits = out[i]!.slice(0, unique * s.size);
+      const bits = unweld(words[i], s.size, kept);
       return s.data instanceof Float32Array ? new Float32Array(bits.buffer) : bits;
     }),
   };
 }
 
-/** a welded stream back to the list (tests, and a list wanted again) */
+/** Gather complete vertices in index order. */
 export function unweld<T extends Float32Array | Uint32Array>(data: T, size: number, index: Uint32Array): T {
   const out = new (data.constructor as { new (n: number): T })(index.length * size);
   for (let v = 0; v < index.length; v++) for (let i = 0; i < size; i++) out[v * size + i] = data[index[v] * size + i];

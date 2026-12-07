@@ -9,11 +9,21 @@ import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
 import { RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
+import { isPointBarrier, POINT_BARRIERS, WAY_BARRIERS, WAY_BARRIER_VALUES } from './barrier-tags';
+import { isSurfacePipeline, MAN_MADE_AREAS, MAN_MADE_POINTS, manMadeAreaKinds } from './man-made-tags';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
 const RAIL_SELECTOR = `way["railway"~"^(${[...RAIL_KINDS].join('|')})$"]`;
 const RAIL_POINT_SELECTOR = 'node["railway"~"^(signal|switch)$"]';
+const GATE_NODE_SELECTOR = 'node["barrier"="gate"]';
+const BARRIER_NODE_SELECTOR = `node["barrier"~"^(${POINT_BARRIERS.join('|')})$"]`;
+const BARRIER_WAY_SELECTOR = `way["barrier"~"^(${WAY_BARRIERS.join('|')})$"]`;
+const LOADING_DOCK_SELECTOR = 'node["amenity"="loading_dock"]';
+const MAN_MADE_AREA_PATTERN = `^(${MAN_MADE_AREAS.join('|')})$`;
+const BRIDGE_AND_CLEARCUT_PATTERN = '^(bridge|clearcut)$';
+const CUTLINE_SELECTOR = 'way["man_made"="cutline"]';
+const PIPELINE_SELECTOR = 'way["man_made"="pipeline"]["location"~"^(overground|overhead|surface)$"]';
 /**
  * A near tile also gets the drawn roads this far round it: how a road's ribbon starts or ends
  * (a fork's branches shifted onto the trunk over FORK_TAPER_M, a lane tapering over ROAD_TAPER_M,
@@ -49,6 +59,13 @@ export const REACH_SELECTORS = [
   'node["highway"="crossing"]',
   // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
   'node["highway"~"^(stop|give_way)$"]',
+  GATE_NODE_SELECTOR,
+  BARRIER_WAY_SELECTOR,
+  LOADING_DOCK_SELECTOR,
+  CUTLINE_SELECTOR,
+  PIPELINE_SELECTOR,
+  `way["man_made"~"${BRIDGE_AND_CLEARCUT_PATTERN}"]`,
+  `relation["man_made"~"${BRIDGE_AND_CLEARCUT_PATTERN}"]["type"="multipolygon"]`,
 ];
 
 /** a tile's bounds grown by ROAD_REACH_M */
@@ -103,12 +120,18 @@ const FULL_FILTER = `
   way["aerialway"~"^(gondola|cable_car|chair_lift|mixed_lift)$"]; node["aerialway"~"^(pylon|station)$"];
   node["man_made"~"^(lighthouse|beacon)$"]; way["man_made"="lighthouse"]; node["seamark:type"~"^(light_major|light_minor|beacon_|buoy_)"];
   node["man_made"="crane"]; way["man_made"="crane"];
+  node["man_made"~"^(${MAN_MADE_POINTS.join('|')})$"];
+  way["man_made"~"${MAN_MADE_AREA_PATTERN}"]; relation["man_made"~"${MAN_MADE_AREA_PATTERN}"]["type"="multipolygon"];
+  ${CUTLINE_SELECTOR}; ${PIPELINE_SELECTOR};
   way["waterway"="dock"]; relation["waterway"="dock"];
   node["tomb"]; way["tomb"];
   way["barrier"~"^(wall|retaining_wall|city_wall|fence)$"];
+  way["barrier"="gate"]; ${GATE_NODE_SELECTOR};
+  ${BARRIER_NODE_SELECTOR}; ${BARRIER_WAY_SELECTOR};
+  relation["barrier"="block"]["type"="multipolygon"];
   way["waterway"~"^(dam|weir)$"];
   node["natural"="tree"]; way["natural"="tree_row"];
-  node["entrance"];
+  node["entrance"]; ${LOADING_DOCK_SELECTOR};
   way["natural"="cliff"]; node["natural"="peak"];
   way["man_made"~"^(pier|breakwater|groyne)$"]; node["leisure"="marina"]; way["leisure"="marina"];
 `;
@@ -184,7 +207,7 @@ function isAreaTags(tags: Record<string, string>): boolean {
   // so is a cliff round a plateau: the low side on its right (cliffs.ts)
   if (tags.natural === 'coastline' || tags.natural === 'cliff') return false;
   // a closed pier or breakwater is its outline (pier-mesher.ts)
-  return AREA_KEYS.some((k) => tags[k] !== undefined) || tags.amenity === 'parking' || tags.amenity === 'grave_yard' || isPierTags(tags);
+  return AREA_KEYS.some((k) => tags[k] !== undefined) || tags.amenity === 'parking' || tags.amenity === 'grave_yard' || tags.barrier === 'block' || isPierTags(tags) || manMadeAreaKinds.has(tags.man_made);
 }
 
 function isPierTags(tags: Record<string, string>): boolean {
@@ -193,8 +216,9 @@ function isPierTags(tags: Record<string, string>): boolean {
 
 function isLineTags(tags: Record<string, string>): boolean {
   return tags.highway !== undefined || tags.railway !== undefined || tags.waterway !== undefined || tags.aeroway !== undefined ||
+    tags.man_made === 'cutline' || isSurfacePipeline(tags) ||
     tags.natural === 'coastline' || tags.natural === 'cliff' || isPierTags(tags) || tags.power === 'line' || tags.power === 'minor_line' || tags.aerialway !== undefined ||
-    tags.barrier === 'wall' || tags.barrier === 'retaining_wall' || tags.barrier === 'city_wall' || tags.barrier === 'fence' || tags.natural === 'tree_row';
+    tags.barrier === 'wall' || tags.barrier === 'retaining_wall' || tags.barrier === 'city_wall' || tags.barrier === 'fence' || tags.barrier === 'gate' || WAY_BARRIER_VALUES.has(tags.barrier) || tags.natural === 'tree_row';
 }
 
 function hasBuildingTags(tags: Record<string, string>): boolean {
@@ -240,7 +264,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch' || isWindTurbine(el.tags))) {
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.barrier === 'gate' || isPointBarrier(el.tags.barrier) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch' || isWindTurbine(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);

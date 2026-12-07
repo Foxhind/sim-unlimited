@@ -179,7 +179,7 @@ export const BARRIER_TEXTURE = { BRICK: 1, STONE: 2, CONCRETE: 3, METAL: 4 } as 
 
 /** Building textures. IDs from ROOF_TILE onwards use coordinates projected along the slope. */
 export const BUILDING_TEXTURE = {
-  BRICK: BARRIER_TEXTURE.BRICK, PLASTER: 5, CEMENT_BLOCK: 6, ROOF_TILE: 7, ROOF_METAL: 8, ROOF_FELT: 9,
+  BRICK: BARRIER_TEXTURE.BRICK, PLASTER: 5, CEMENT_BLOCK: 6, ROOF_TILE: 7, ROOF_METAL: 8, ROOF_FELT: 9, SHUTTER: 10,
 } as const;
 
 /** Dimensions of the cutout used by the fence's visible and shadow passes. */
@@ -187,6 +187,8 @@ export const FENCE_GRID = {
   POST_HALF_M: 0.065, PICKET_STEP_M: 0.18, PICKET_HALF_M: 0.018, RAIL_HALF_M: 0.027,
   RAIL_HEIGHTS: [0.1, 0.2, 0.9],
 } as const;
+
+export const GATE_GRID = { POST_HALF_M: 0.08, RAIL_HALF_M: 0.045, BRACE_HALF_M: 0.035, LOW: 0.12, HIGH: 0.94 } as const;
 
 /** an RGB face colour that shines by itself (a light source) */
 export function selfLit(packed: number): number {

@@ -1,25 +1,26 @@
-import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, snowy, type RGB } from '../engine/palette';
+import { BARRIER_TEXTURE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, type RGB } from '../engine/palette';
 import { parseLength, taggedMaterialRamp, wallTextureOf } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
-import type { LonLat, OsmLine } from './osm-types';
+import type { LonLat, OsmLine, OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
 import { roadLayer } from './way-styles';
+import { isSurfaceBarrier } from './barrier-tags';
 
 /**
  * Walls (barrier=wall | retaining_wall | city_wall): a garden's or a field's wall following the
  * ground; a retaining wall from the lower ground (on the right of the line, as OSM maps it) up to
  * the higher; a town's wall high and thick, crenellated (Gemiler island's Byzantine one). Fences
- * (barrier=fence): a cutout panel with opaque posts and bars. Each band follows the line with
+ * (barrier=fence) and gates: cutout panels with opaque posts and bars. Each band follows the line with
  * mitred joints, a piece drawn by the tile holding its middle. A 1 px line along a wall's top or
  * a fence's upper rail keeps thin barriers visible from above and far away.
  * Barriers on a raised layer follow the deck where one supports them. Hedges and kerbs are left out.
  */
 export const WALL = {
   /** height, thickness by kind (`height` and `width` tags over them) */
-  HEIGHT_M: { wall: 1.8, retaining_wall: 1.5, city_wall: 6, fence: 1.5 } as Record<WallKind, number>,
-  THICK_M: { wall: 0.3, retaining_wall: 0.5, city_wall: 2.5, fence: 0.06 } as Record<WallKind, number>,
+  HEIGHT_M: { wall: 1.8, retaining_wall: 1.5, city_wall: 6, fence: 1.5, gate: 1.5 } as Record<WallKind, number>,
+  THICK_M: { wall: 0.3, retaining_wall: 0.5, city_wall: 2.5, fence: 0.06, gate: 0.1 } as Record<WallKind, number>,
   /** a dry-stone wall: lower and thicker */
   DRY: { HEIGHT_M: 1.2, THICK_M: 0.6 },
   /** into the ground under it */
@@ -38,15 +39,16 @@ export const WALL = {
   LINE_SHADE: 0.45,
   /** a fence without a known fence_type or material: painted metal */
   FENCE: [118, 122, 126] as RGB,
+  GATE: [76, 85, 82] as RGB,
   STONE: [184, 174, 152] as RGB,
   CONCRETE: [180, 178, 172] as RGB,
 } as const;
 
-export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence';
+export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence' | 'gate';
 
 export function wallKind(tags: Record<string, string>): WallKind | undefined {
   const b = tags.barrier;
-  return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' ? b : undefined;
+  return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' || b === 'gate' ? b : undefined;
 }
 
 const COLOUR_KEYS = ['colour', 'color'];
@@ -61,6 +63,14 @@ const TEXTURE_BY_MATERIAL: Readonly<Partial<Record<string, number>>> = {
   tin: BARRIER_TEXTURE.METAL, aluminium: BARRIER_TEXTURE.METAL, zinc: BARRIER_TEXTURE.METAL, copper: BARRIER_TEXTURE.METAL,
 };
 const tagValue = (value: string | undefined): string => value?.split(';')[0].trim().toLowerCase() ?? '';
+
+function finish(tags: Record<string, string>, material: string, fallback: RGB) {
+  const ramp = taggedMaterialRamp(tags, COLOUR_KEYS, material, 0.5) ?? colourOf(fallback);
+  const texture = wallTextureOf(material) || (Object.hasOwn(TEXTURE_BY_MATERIAL, material) ? TEXTURE_BY_MATERIAL[material]! : 0);
+  const [r, g, b] = rgbOf(ramp);
+  const shade = (v: number) => Math.round(v * WALL.LINE_SHADE);
+  return { ramp, texture, lineValue: pointValue(colourOf([shade(r), shade(g), shade(b)])) };
+}
 
 export interface WallData {
   /** pos + normal (stride 6) with face colours, as the building mesh */
@@ -78,9 +88,62 @@ export type DeckHeightSampler = (x: number, z: number, layer: number, ground: nu
 
 /** Resample elevated barriers along the deck grade even if OSM draws a long straight segment. */
 const DECK_SAMPLE_M = 5;
+const DEFAULT_GATE_WIDTH_M = 4;
+/** Allow for separately quantized point and line coordinates in a vector tile. */
+const GATE_SNAP_M = 0.9;
+
+type Gate = { at: LonLat; width: number; height?: number; finish: ReturnType<typeof finish> };
+type GateStation = { t: number; gate: Gate };
+
+/** Prefer shared vertices. Allow one projected match when a vector tile simplified the fence. */
+function mappedGates(lines: ReadonlyArray<OsmLine>, points: ReadonlyArray<OsmPoint>, toXZ: (at: LonLat) => XZ) {
+  const atVertex = new Map<string, Gate>();
+  const onEdge = new Map<OsmLine, Map<number, GateStation[]>>();
+  for (const { at, tags } of points) {
+    if (tags.barrier !== 'gate' || !isSurfaceBarrier(tags)) continue;
+    atVertex.set(at.join(','), {
+      at,
+      width: parseLength(tags.width) || DEFAULT_GATE_WIDTH_M,
+      height: parseLength(tags.height) || undefined,
+      finish: finish(tags, tagValue(tags.material), WALL.GATE),
+    });
+  }
+  if (!atVertex.size) return { atVertex, onEdge };
+
+  const fences = lines.filter((l) => l.tags.barrier === 'fence' && isSurfaceBarrier(l.tags));
+  const unmatched = new Map(atVertex);
+  for (const line of fences) for (const p of line.points) unmatched.delete(p.join(','));
+  if (!unmatched.size) return { atVertex, onEdge };
+  const paths = fences.map((line) => ({ line, points: line.points.map(toXZ) }));
+  for (const gate of unmatched.values()) {
+    const [x, z] = toXZ(gate.at);
+    let best: { line: OsmLine; i: number; t: number } | undefined;
+    let dist = GATE_SNAP_M;
+    for (const path of paths) {
+      for (let i = 1; i < path.points.length; i++) {
+        const [ax, az] = path.points[i - 1], [bx, bz] = path.points[i];
+        if (x < Math.min(ax, bx) - dist || x > Math.max(ax, bx) + dist || z < Math.min(az, bz) - dist || z > Math.max(az, bz) + dist) continue;
+        const dx = bx - ax, dz = bz - az;
+        const t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz);
+        if (!(t > 0 && t < 1)) continue;
+        const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+        if (d >= dist) continue;
+        dist = d;
+        best = { line: path.line, i, t };
+      }
+    }
+    if (!best) continue;
+    let edges = onEdge.get(best.line);
+    if (!edges) onEdge.set(best.line, edges = new Map());
+    const gates = edges.get(best.i) ?? [];
+    if (!gates.length) edges.set(best.i, gates);
+    gates.push({ t: best.t, gate });
+  }
+  return { atVertex, onEdge };
+}
 
 /** the walls among `lines` (the whole lines, not clipped), the pieces whose middle `tile` holds */
-export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface, deckHeight?: DeckHeightSampler): WallData {
+export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface, deckHeight?: DeckHeightSampler, nodes: ReadonlyArray<OsmPoint> = []): WallData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
@@ -93,6 +156,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const [e, n] = latLonToEnu(center, lat, lon, 0);
     return [e, -n];
   };
+  const gates = mappedGates(lines, nodes, toXZ);
   /** a flat face of its own plane's normal, turned to the side of `hint` */
   const face = (p: V3[], uv: XZ[], hint: V3, ramp: number, surface: V3) => {
     const [a, bb, c] = p;
@@ -116,7 +180,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     }
   };
   /** a closed box from its eight corners: bottom then top, each counter-clockwise from above */
-  const block = (c: V3[], ramp: number, texture: number, from: number, to: number, baseA: number, baseB: number, fence?: { length: number; height: number }) => {
+  const block = (c: V3[], ramp: number, texture: number, from: number, to: number, baseA: number, baseB: number, fence?: { length: number; height: number; gate: boolean }) => {
     const uv = c.map((p, i): XZ => i % 4 === 0 || i % 4 === 3 ? [from, p[1] - baseA] : [to, p[1] - baseB]);
     const mid: V3 = [c.reduce((s, p) => s + p[0], 0) / 8, c.reduce((s, p) => s + p[1], 0) / 8, c.reduce((s, p) => s + p[2], 0) / 8];
     const out = (p: V3[]): V3 => {
@@ -127,45 +191,75 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       const f = indices.map((i) => c[i]), top = indices[0] === 4;
       // A cut inserted to follow the deck grade has no exposed end face.
       if (fence && (indices[0] === 3 && from > 0 || indices[0] === 1 && to < fence.length)) continue;
-      const surface: V3 = [fence?.length ?? 0, fence ? -fence.height : 0, texture && !top ? -texture : 0];
+      const surface: V3 = [fence ? (fence.gate ? -fence.length : fence.length) : 0, fence ? -fence.height : 0, texture && !top ? -texture : 0];
       face(f, indices.map((i) => uv[i]), out(f), top && !fence ? snowy(ramp) : ramp, surface);
     }
   };
 
   for (const l of lines) {
     const kind = wallKind(l.tags);
-    if (!kind || l.points.length < 2 || l.tags.location === 'underground' || (l.tags.tunnel && l.tags.tunnel !== 'no')) continue;
+    if (!kind || l.points.length < 2 || !isSurfaceBarrier(l.tags)) continue;
     const type = tagValue(kind === 'fence' ? l.tags.fence_type : l.tags.wall);
     const inferred = kind === 'fence' && Object.hasOwn(MATERIAL_BY_TYPE, type) ? MATERIAL_BY_TYPE[type] : type;
     const material = tagValue(l.tags.material) || inferred || '';
     const dry = material === 'dry_stone' || (kind === 'fence' && material === 'stone');
     const height = parseLength(l.tags.height);
     const taggedHeight = height && Number.isFinite(height) ? height : undefined;
-    const T = parseLength(l.tags.width) ?? (dry ? WALL.DRY.THICK_M : WALL.THICK_M[kind]);
+    // A gate's width is across the entrance. Its thickness is independent of that width.
+    const T = (kind === 'gate' ? undefined : parseLength(l.tags.width)) ?? (dry ? WALL.DRY.THICK_M : WALL.THICK_M[kind]);
     const fallback = Object.hasOwn(WALL.COLOURS, material) ? WALL.COLOURS[material]! :
-      kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
-    const ramp = taggedMaterialRamp(l.tags, COLOUR_KEYS, material, 0.5) ?? colourOf(fallback);
-    const texture = wallTextureOf(material) || (Object.hasOwn(TEXTURE_BY_MATERIAL, material) ? TEXTURE_BY_MATERIAL[material]! : 0);
-    const rgb = rgbOf(ramp);
-    // the line darker than the wall: from above a fence reads as the dark stroke of its shadow
-    const shade = (v: number) => Math.round(v * WALL.LINE_SHADE);
-    const lineValue = pointValue(colourOf([shade(rgb[0]), shade(rgb[1]), shade(rgb[2])]));
+      kind === 'gate' ? WALL.GATE : kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
+    const surface = finish(l.tags, material, fallback);
     const layer = roadLayer(l.tags);
     const sampleDeck = layer > 0 ? deckHeight : undefined;
+    const cutGates = kind === 'fence' && gates.atVertex.size > 0;
     const points: LonLat[] = [l.points[0]];
-    const segments: { own: boolean; first: number; last: number }[] = [];
+    const segments: { own: boolean; first: number; last: number; gate?: Gate }[] = [];
     for (let i = 1; i < l.points.length; i++) {
       const [alon, alat] = l.points[i - 1], [blon, blat] = l.points[i];
-      const own = owns([(alon + blon) / 2, (alat + blat) / 2]);
-      let steps = 1;
-      if (own && sampleDeck) {
-        const [ax, az] = toXZ(l.points[i - 1]), [bx, bz] = toXZ(l.points[i]);
-        steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / DECK_SAMPLE_M));
+      const at = (t: number): LonLat => t === 1 ? l.points[i] : [alon + (blon - alon) * t, alat + (blat - alat) * t];
+      const append = (from: number, to: number, gate?: Gate) => {
+        if (to <= from) return;
+        const own = owns(at((from + to) / 2));
+        let steps = 1;
+        if (own && sampleDeck) {
+          const [ax, az] = toXZ(at(from)), [bx, bz] = toXZ(at(to));
+          steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / DECK_SAMPLE_M));
+        }
+        const segment = { own, first: points.length - 1, last: points.length - 1 + steps, gate };
+        for (let j = 1; j < steps; j++) points.push(at(from + (to - from) * j / steps));
+        points.push(at(to));
+        for (let j = 0; j < steps; j++) segments.push(segment);
+      };
+      const stations = cutGates ? [...(gates.onEdge.get(l)?.get(i) ?? [])] : [];
+      if (cutGates) {
+        const start = gates.atVertex.get(l.points[i - 1].join(',')), end = gates.atVertex.get(l.points[i].join(','));
+        if (start) stations.push({ t: 0, gate: start });
+        if (end) stations.push({ t: 1, gate: end });
       }
-      const segment = { own, first: points.length - 1, last: points.length - 1 + steps };
-      for (let j = 1; j < steps; j++) points.push([alon + (blon - alon) * j / steps, alat + (blat - alat) * j / steps]);
-      points.push(l.points[i]);
-      for (let j = 0; j < steps; j++) segments.push(segment);
+      if (!stations.length) {
+        append(0, 1);
+        continue;
+      }
+      stations.sort((a, b) => a.t - b.t);
+      const [ax, az] = toXZ(l.points[i - 1]), [bx, bz] = toXZ(l.points[i]);
+      const length = Math.hypot(bx - ax, bz - az);
+      if (length < 0.05) {
+        append(0, 1);
+        continue;
+      }
+      let from = 0;
+      for (let j = 0; j < stations.length; j++) {
+        const { t, gate } = stations[j];
+        const next = stations[j + 1]?.t;
+        const half = gate.width / (2 * length);
+        const start = Math.max(from, t - half);
+        const end = Math.min(next === undefined ? 1 : (t + next) / 2, t + half);
+        append(from, start);
+        append(start, end, gate);
+        from = end;
+      }
+      append(from, 1);
     }
     if (!segments.some(({ own }) => own)) continue;
     const pts = points.map(toXZ);
@@ -209,19 +303,25 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       if (taggedHeight !== undefined) return [base - WALL.SINK_M, base + H];
       return [base - WALL.SINK_M, cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H)];
     });
-    const corner = (i: number, s: number, y: number): V3 => [pts[i][0] + left[i][0] * s * T / 2, y, pts[i][1] + left[i][1] * s * T / 2];
+    const corner = (i: number, s: number, y: number, thick: number): V3 => [pts[i][0] + left[i][0] * s * thick / 2, y, pts[i][1] + left[i][1] * s * thick / 2];
     for (let i = 0; i + 1 < n; i++) {
       const segment = segments[i];
       if (!segment.own) continue;
       const len = along[i + 1] - along[i];
       if (len < 0.05) continue;
-      const [ya0, ya1] = span[i], [yb0, yb1] = span[i + 1];
-      const fence = kind === 'fence' ? { length: along[segment.last] - along[segment.first], height: H } : undefined;
+      const { gate } = segment;
+      const { ramp, texture, lineValue } = gate?.finish ?? surface;
+      const height = gate?.height ?? H;
+      const thick = gate ? WALL.THICK_M.gate : T;
+      const [ya0, topA] = span[i], [yb0, topB] = span[i + 1];
+      const ya1 = topA + (height - H), yb1 = topB + (height - H);
+      const isGate = kind === 'gate' || gate !== undefined;
+      const fence = kind === 'fence' || isGate ? { length: along[segment.last] - along[segment.first], height, gate: isGate } : undefined;
       const origin = fence ? along[segment.first] : 0;
-      block([corner(i, 1, ya0), corner(i + 1, 1, yb0), corner(i + 1, -1, yb0), corner(i, -1, ya0),
-        corner(i, 1, ya1), corner(i + 1, 1, yb1), corner(i + 1, -1, yb1), corner(i, -1, ya1)],
+      block([corner(i, 1, ya0, thick), corner(i + 1, 1, yb0, thick), corner(i + 1, -1, yb0, thick), corner(i, -1, ya0, thick),
+        corner(i, 1, ya1, thick), corner(i + 1, 1, yb1, thick), corner(i + 1, -1, yb1, thick), corner(i, -1, ya1, thick)],
       ramp, texture, along[i] - origin, along[i + 1] - origin, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence);
-      const railOffset = fence ? H * (1 - FENCE_GRID.RAIL_HEIGHTS[2]) : 0;
+      const railOffset = fence ? height * (1 - (isGate ? GATE_GRID.HIGH : FENCE_GRID.RAIL_HEIGHTS[2])) : 0;
       tops.push(pts[i][0], ya1 - railOffset, pts[i][1], lineValue, pts[i + 1][0], yb1 - railOffset, pts[i + 1][1], lineValue);
       if (!crenellated) continue;
       // merlons on its left half, every EVERY_M from the way's own start along this piece

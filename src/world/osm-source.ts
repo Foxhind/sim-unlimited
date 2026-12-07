@@ -17,7 +17,10 @@ import { STANDING_WATER_TAG, type BuildingFootprint, type OsmArea, type OsmDetai
 // 46: railway electrification, signals and switches.
 // 47: shared water references for all fragments of a mapped water body.
 // 48: wind generators and their dimensions.
-export const OSM_SCHEMA_VERSION = 48;
+// 49: fence gates and warehouse loading docks.
+// 50: common point and roadside barriers.
+// 51: mapped tanks, towers, poles, surface pipelines, forest clearings and bridge outlines.
+export const OSM_SCHEMA_VERSION = 51;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

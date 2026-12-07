@@ -151,6 +151,8 @@ export class Renderer {
    */
   streetGain: ArrayLike<number> = [0, 0, 0];
   streetTopM = 0;
+  /** The close building LOD has the eaves that the facade detail follows. */
+  eaveShading = false;
   private streetTex!: WebGLTexture;
   private streetAt = [0, 0, 0];
   /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
@@ -309,7 +311,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
@@ -1096,6 +1098,7 @@ export class Renderer {
     gl.uniform1f(u.uLitShare, this.litShare);
     gl.uniform1f(u.uLitFade, this.litFade);
     gl.uniform1i(u.uSpeckle, this.speckle ? 1 : 0);
+    gl.uniform1i(u.uEaveShading, this.eaveShading ? 1 : 0);
     // light sources and glints are not shaded
     this.setShadow(u, !this.selfLit && !this.additive);
     this.setWire(u);

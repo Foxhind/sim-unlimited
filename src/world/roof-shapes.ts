@@ -32,6 +32,8 @@ export interface PlanarRoof {
   planes: Plane[];
   /** height above the eaves at a point; every value is one of `planes` (or 0) */
   field: (p: XZ) => number;
+  /** continuation of the roof planes past the walls, including below the eaves line */
+  extendedField: (p: XZ) => number;
 }
 
 export interface RadialRoof {
@@ -77,6 +79,11 @@ export function roofShape(tags: Record<string, string>): string {
   const s = ALIASES[raw] ?? raw;
   if (s === 'skillion' || RIDGED.has(s) || RADIAL.has(s) || FAN.has(s)) return s;
   return 'flat';
+}
+
+/** Roof shapes with sloping faces and eaves, apart from curved roofs. */
+export function isPitchedRoof(shape: string): boolean {
+  return shape === 'skillion' || shape === 'pyramidal' || (shape !== 'round' && RIDGED.has(shape));
 }
 
 /** 16-point compass and degrees (0 = north, clockwise) → a unit vector in the mesh frame (x east, z south) */
@@ -206,6 +213,7 @@ export function roofModel(shape: string, frame: RoofFrame, H: number, outer: XZ[
     kind: 'planar',
     planes: [...planes, z],
     field: (p) => Math.max(0, field(p)),
+    extendedField: field,
   });
 
   if (shape === 'skillion') {
@@ -300,7 +308,7 @@ export function roofModel(shape: string, frame: RoofFrame, H: number, outer: XZ[
 }
 
 /** the creases of a planar roof inside a box: lines a·x + b·z + c = 0 where two of its planes meet on the surface */
-export function roofCreases(roof: PlanarRoof, box: { minX: number; maxX: number; minZ: number; maxZ: number }): Plane[] {
+export function roofCreases(roof: Pick<PlanarRoof, 'planes' | 'field'>, box: { minX: number; maxX: number; minZ: number; maxZ: number }): Plane[] {
   const out: Plane[] = [];
   const { planes, field } = roof;
   const eps = 1e-6 * Math.max(1, Math.abs(field([(box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2])));
@@ -317,7 +325,7 @@ export function roofCreases(roof: PlanarRoof, box: { minX: number; maxX: number;
         const t = k / 32;
         const p: XZ = [seg[0][0] + (seg[1][0] - seg[0][0]) * t, seg[0][1] + (seg[1][1] - seg[0][1]) * t];
         const f = field(p);
-        on = Math.abs(f - Math.max(0, evalPlane(planes[i], p))) < eps + 1e-6 && Math.abs(f - Math.max(0, evalPlane(planes[j], p))) < eps + 1e-6;
+        on = Math.abs(f - evalPlane(planes[i], p)) < eps + 1e-6 && Math.abs(f - evalPlane(planes[j], p)) < eps + 1e-6;
       }
       if (on) out.push(line);
     }

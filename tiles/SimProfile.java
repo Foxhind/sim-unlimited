@@ -90,7 +90,11 @@ public class SimProfile implements Profile {
   static final Pattern LIFT_NODE = Pattern.compile("^(pylon|station)$");
   static final Pattern SEA_LIGHT = Pattern.compile("^(lighthouse|beacon)$");
   /** overpass.ts: the walls wall-mesher stands */
-  static final Pattern WALL = Pattern.compile("^(wall|retaining_wall|city_wall|fence)$");
+  static final Pattern WALL = Pattern.compile("^(wall|retaining_wall|city_wall|fence|gate)$");
+  static final Pattern POINT_BARRIER = Pattern.compile("^(bollard|lift_gate|swing_gate|block|cycle_barrier|cattle_grid|stile|kissing_gate|chain|log|jersey_barrier)$");
+  static final Pattern MAN_MADE_AREA = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|clearcut|bridge)$");
+  static final Pattern MAN_MADE_POINT = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|utility_pole|flagpole)$");
+  static final Pattern SURFACE_PIPE = Pattern.compile("^(overground|overhead|surface)$");
 
   /**
    * tags the client reads (grep of src/world): the rest are dropped. Wall and roof materials and
@@ -100,7 +104,8 @@ public class SimProfile implements Profile {
   static final Set<String> KEYS = Set.of(
     "building", "building:part", "height", "min_height", "location", "layer", "colour", "color",
     "highway", "railway", "waterway", "aeroway", "natural", "landuse", "leisure", "man_made", "tower:type", "tower:construction",
-    "entrance", "width", "lanes", "lit", "surface", "oneway", "tunnel", "bridge", "ref", "local_ref",
+    "entrance", "door:width", "door:height", "industrial", "width", "lanes", "lit", "surface", "oneway", "tunnel", "bridge", "ref", "local_ref",
+    "diameter", "length", "bollard", "lift_gate:type", "cycle_barrier", "spacing", "opening", "overlap", "stile", "step_count", "cutline",
     "water", "intermittent", "leaf_type", "wood", "icao", "iata", "aerodrome", "aerodrome:type", "area", "name", "name:en",
     "service", "tracktype", "amenity", "parking", "junction", "sport", "shop", "healthcare", "trees", "ele", "religion", "power", "voltage", "indoor", "historic", "ruins", "aerialway", "tomb", "barrier", "material", "wall", "genus", "species", "taxon", "fence_type",
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
@@ -152,7 +157,7 @@ public class SimProfile implements Profile {
   static boolean isAreaTags(SourceFeature f) {
     if ("no".equals(s(f, "area")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural"))) return false;
     for (String k : AREA_KEYS) if (f.hasTag(k)) return true;
-    return isCarPark(f) || isGraveYard(f) || find(PIER, s(f, "man_made"));
+    return isCarPark(f) || isGraveYard(f) || "block".equals(s(f, "barrier")) || find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made"));
   }
 
   static boolean isGraveYard(SourceFeature f) {
@@ -179,10 +184,13 @@ public class SimProfile implements Profile {
       find(WATERWAY, s(f, "waterway")) ||
       find(LEISURE, s(f, "leisure")) || "marina".equals(s(f, "leisure")) ||
       find(PIER, s(f, "man_made")) ||
+      find(MAN_MADE_AREA, s(f, "man_made")) || "cutline".equals(s(f, "man_made")) ||
+      ("pipeline".equals(s(f, "man_made")) && find(SURFACE_PIPE, s(f, "location"))) ||
       "line".equals(s(f, "power")) || "minor_line".equals(s(f, "power")) ||
       find(LIFT, s(f, "aerialway")) ||
       isCarPark(f) ||
       isMast(f) || "lighthouse".equals(s(f, "man_made")) || f.hasTag("tomb") || find(WALL, s(f, "barrier")) ||
+      find(POINT_BARRIER, s(f, "barrier")) || "guard_rail".equals(s(f, "barrier")) ||
       "dam".equals(s(f, "waterway")) || "weir".equals(s(f, "waterway")) || "tree_row".equals(s(f, "natural")) ||
       // cranes along their rails or by their footprints (crane-mesher), docks (dock-mesher, way-styles)
       "crane".equals(s(f, "man_made")) || "dock".equals(s(f, "waterway"));
@@ -194,7 +202,7 @@ public class SimProfile implements Profile {
       "water".equals(s(f, "natural")) || "wood".equals(s(f, "natural")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
       isLandZone(f) || "park".equals(s(f, "leisure")) ||
-      isCarPark(f) || "dock".equals(s(f, "waterway"));
+      isCarPark(f) || "dock".equals(s(f, "waterway")) || "block".equals(s(f, "barrier")) || find(MAN_MADE_AREA, s(f, "man_made"));
   }
 
   static boolean isMast(SourceFeature f) {
@@ -205,6 +213,8 @@ public class SimProfile implements Profile {
 
   static boolean nodeWanted(SourceFeature f) {
     return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
+      "gate".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
+      find(MAN_MADE_POINT, s(f, "man_made")) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
@@ -284,7 +294,7 @@ public class SimProfile implements Profile {
       else collectStandingWater(f, relation, tags);
       var feat = withTags(fc.polygon("areas"), tags);
       if (isBuilding(f)) feat.setBufferPixels(BUILDING_BUFFER_PX);
-      else if ("water".equals(s(f, "natural")) || f.hasTag("waterway")) feat.setBufferPixels(REACH_BUFFER_PX);
+      else if ("water".equals(s(f, "natural")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made"))) feat.setBufferPixels(REACH_BUFFER_PX);
       else if (find(GROUND, s(f, "leisure"))) feat.setBufferPixels(GROUND_BUFFER_PX);
     } else if (!relation) {
       withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);

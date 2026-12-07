@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { FACADE_PROFILE_M, rgbOf } from '../src/engine/palette';
+import { BUILDING_TEXTURE, FACADE_PROFILE_M, rgbOf } from '../src/engine/palette';
 import { tileBounds, type Tile } from '../src/world/geodesy';
-import { buildBuildingMesh, buildingHeights, buildingTags, wallRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
+import { buildBuildingMesh, buildingHeights, buildingTags, FACADE_ZONES, wallRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { ARCH_GLSL, ARCH_INFERRED_TAG, ARCH_PROFILES, archProfile, archRegion, BELT, inferArchitecture } from '../src/world/arch-styles';
 import { shareStyleInParts } from '../src/world/overpass';
 import type { OsmBuilding } from '../src/world/osm-types';
@@ -24,9 +24,12 @@ function wallHeights(m: ReturnType<typeof build>): number[] {
 }
 
 /** vertex heights above the base (100) of the small parts, rounded to cm */
-function smallYs(m: ReturnType<typeof build>): Set<number> {
+function smallYs(m: ReturnType<typeof build>, excludedTexture?: number): Set<number> {
   const out = new Set<number>();
-  for (let i = m.coreVertexCount; i < m.vertexCount; i++) out.add(Math.round((m.vertices[i * 6 + 1] - 100) * 100) / 100);
+  for (let i = m.coreVertexCount; i < m.vertexCount; i++) {
+    if (excludedTexture !== undefined && m.textures[i] === excludedTexture) continue;
+    out.add(Math.round((m.vertices[i * 6 + 1] - 100) * 100) / 100);
+  }
   return out;
 }
 
@@ -148,9 +151,7 @@ describe('a crowning cornice clear of the top floor\'s windows', () => {
     return y;
   };
 
-  it('counted levels under a pitched roof: a frieze of the cornice\'s height on top of them', () => {
-    // eclectic: a cornice 0.7 m high, and of the 0.3 m of wall over the top windows' surrounds
-    // (0.55 × 3 + 1 + 0.34 up a floor of 3 m) 0.29 m lacking; ground 100, a plinth of 1 m, two floors of 3 m
+  it('the technical floor under a pitched roof leaves room for the cornice above the windows', () => {
     const tags = { building: 'yes', 'building:levels': '2', 'building:architecture': 'eclectic', 'roof:shape': 'hipped', 'roof:height': '2' };
     const m = build(tags);
     const f = facade(m);
@@ -159,23 +160,24 @@ describe('a crowning cornice clear of the top floor\'s windows', () => {
       expect(winH).toBeCloseTo(6, 3);
       expect(y - v).toBeCloseTo(101, 3);
     }
-    // the wall: plinth, floors, frieze; the roof on top
-    expect(top(m)).toBeCloseTo(100 + 1 + 6 + 0.7 + 0.29 + 2, 3);
-    // the same floors as the plain building
+    const ridge = 100 + 1 + 6 + FACADE_ZONES.PITCHED_TECH_FLOOR_M + 2;
+    expect(top(m)).toBeCloseTo(ridge, 3);
     const plain = build({ ...tags, 'building:architecture': 'none' });
     for (const { winH } of facade(plain)) expect(winH).toBeCloseTo(6, 3);
-    expect(top(plain)).toBeCloseTo(100 + 1 + 6 + 2, 3);
+    expect(top(plain)).toBeCloseTo(ridge, 3);
   });
 
   it('a wall of a told height keeps its floors: the cornice shrinks to the wall above the windows', () => {
     // a wall of 7 m: 6 m of windows, two floors; a frieze would leave one, and no wall is left over the
     // windows for a cornice
-    const tags = { building: 'yes', height: '9', 'building:architecture': 'eclectic', 'roof:shape': 'hipped', 'roof:height': '2' };
+    const tags = { building: 'yes', height: '9', 'building:architecture': 'eclectic', 'roof:shape': 'hipped', 'roof:height': '2', 'roof:material': 'roof_tiles' };
     const m = build(tags);
     for (const { winH } of facade(m)) expect(winH).toBeCloseTo(6, 3);
     expect(top(m)).toBeCloseTo(109, 3);
-    // the belt courses of the two floor lines only: no vertex of a small part in the top floor's upper half
-    for (const y of smallYs(m)) expect(y).toBeLessThan(1 + 3 + 1.5);
+    const trim = smallYs(m, BUILDING_TEXTURE.ROOF_TILE);
+    expect(trim.size).toBeGreaterThan(0);
+    // Only the belt courses appear on the facade, below the upper half of the top floor.
+    for (const y of trim) expect(y).toBeLessThan(1 + 3 + 1.5);
   });
 
   it('a flat roof: the technical floor holds the cornice, the wall no higher', () => {

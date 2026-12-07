@@ -34,7 +34,7 @@ export const STRUCTURE = {
   LIGHTHOUSE: 13,
   /** tombs: rock-cut fronts, sarcophagi, pillar tombs (tomb-mesher) */
   TOMB: 14,
-  /** walls: barrier=wall, retaining_wall, city_wall (wall-mesher) */
+  /** Walls, fences and roadside barriers. */
   WALL: 15,
   /** stadium stands (stadium-mesher) */
   STADIUM: 16,
@@ -69,7 +69,7 @@ export const STRUCTURE_LABELS: Record<StructureKind, string> = {
   [STRUCTURE.LIFT]: 'канатные дороги и подъёмники',
   [STRUCTURE.LIGHTHOUSE]: 'маяки, огни и бакены',
   [STRUCTURE.TOMB]: 'гробницы (tomb=*)',
-  [STRUCTURE.WALL]: 'стены и заборы (wall, retaining_wall, city_wall, fence)',
+  [STRUCTURE.WALL]: 'стены, заборы и дорожные барьеры',
   [STRUCTURE.STADIUM]: 'трибуны стадионов',
   [STRUCTURE.DAM]: 'плотины и водосливы',
   [STRUCTURE.CRANE]: 'краны (crane)',

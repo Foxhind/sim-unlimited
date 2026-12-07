@@ -78,6 +78,149 @@ function ys(m: { vertices: Float32Array; vertexCount: number }): number[] {
   return out;
 }
 
+describe('warehouses', () => {
+  const at = (x: number, z: number): [number, number] => {
+    const { lon, lat } = enuToLatLon(tileCenter(TILE), x, -z, 0);
+    return [lon, lat];
+  };
+  const building = { rings: [rectM(21, 8)], tags: { building: 'warehouse' } };
+  const shutters = (m: ReturnType<typeof build>) => Array.from(m.textures.entries())
+    .filter(([, texture]) => texture === BUILDING_TEXTURE.SHUTTER)
+    .map(([i]) => m.vertices.subarray(i * 6, i * 6 + 3));
+
+  it('uses a low gable and road-facing loading bays for an untagged warehouse', () => {
+    const industrial = { ...building, tags: { building: 'industrial', industrial: 'warehouse' } };
+    const m = buildBuildingMesh({ tile: TILE, buildings: [industrial], roads: [[at(-25, 14), at(25, 14)]], sampleHeight: () => 100 });
+    expect(buildingHeights(industrial)).toMatchObject({ wall: 6 + FACADE_ZONES.PITCHED_TECH_FLOOR_M });
+    expect(buildingHeights(industrial).roof).toBeCloseTo(1.41, 2);
+    expect(isLitBuilding(industrial.tags)).toBe(false);
+    expect(m.textures).toContain(BUILDING_TEXTURE.ROOF_METAL);
+    const doors = shutters(m);
+    expect(doors).toHaveLength(30);
+    expect(doors.every(([, , z]) => Math.abs(z - 8.09) < 0.01)).toBe(true);
+  });
+
+  it('places a tagged loading dock at its location and preserves mapped roof dimensions', () => {
+    const b = { ...building, tags: { ...building.tags, height: '9', 'roof:shape': 'flat' } };
+    const dock = { at: at(-9, -8), tags: { amenity: 'loading_dock', 'door:width': '4', 'door:height': '4.2' } };
+    const m = buildBuildingMesh({ tile: TILE, buildings: [b], points: [dock], sampleHeight: () => 100 });
+    expect(buildingHeights(b)).toEqual({ min: 0, wall: 9, roof: 0 });
+    const doors = shutters(m);
+    expect(doors).toHaveLength(6);
+    expect(Math.min(...doors.map(([x]) => x))).toBeCloseTo(-11, 3);
+    expect(Math.max(...doors.map(([x]) => x))).toBeCloseTo(-7, 3);
+    expect(Math.max(...doors.map(([, y]) => y))).toBeCloseTo(104.2, 3);
+    expect(doors.every(([, , z]) => Math.abs(z + 8.09) < 0.01)).toBe(true);
+  });
+});
+
+it('keeps facade and roof textures aligned across packed building batches', () => {
+  const house = { rings: [rect()], tags: { building: 'apartments', 'building:levels': '5', 'building:material': 'cement_block', 'roof:material': 'tar_paper' } };
+  const one = build([house]);
+  const count = Math.ceil(9000 / one.coreVertexCount);
+  const town = build(Array<OsmBuilding>(count).fill(house));
+  expect(town.coreVertexCount).toBe(one.coreVertexCount * count);
+  expect(town.vertexCount).toBe(one.vertexCount * count);
+  const start = town.coreVertexCount - one.coreVertexCount;
+  expect(town.textures.slice(start, town.coreVertexCount)).toEqual(one.textures.slice(0, one.coreVertexCount));
+  expect(town.vertices.slice(start * 6, town.coreVertexCount * 6)).toEqual(one.vertices.slice(0, one.coreVertexCount * 6));
+  expect(town.footprints[(count - 1) * 3]).toBe(start);
+});
+
+describe('roof eaves', () => {
+  function roofVertices(m: ReturnType<typeof build>, first: number, end: number) {
+    return Array.from({ length: end - first }, (_, i) => first + i)
+      .filter((i) => m.textures[i] === BUILDING_TEXTURE.ROOF_TILE)
+      .map((i) => m.vertices.subarray(i * 6, (i + 1) * 6));
+  }
+
+  it.each([[20, 0.8], [30, 0.5], [50, 0.5]])('at %s° projects %s m beyond the walls in the close mesh', (angle, width) => {
+    const m = build([{
+      rings: [rectM(8, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': 'gabled', 'roof:angle': String(angle), 'roof:material': 'roof_tiles' },
+    }]);
+    const core = roofVertices(m, 0, m.coreVertexCount);
+    const details = roofVertices(m, m.coreVertexCount, m.vertexCount);
+    const top = details.filter(([, , , , ny]) => ny > 0);
+    const maxX = (verts: Float32Array[]) => Math.max(...verts.map(([x]) => x));
+    const maxZ = (verts: Float32Array[]) => Math.max(...verts.map(([, , z]) => z));
+    expect(maxX(core)).toBeCloseTo(8, 3);
+    expect(maxZ(core)).toBeCloseTo(5, 3);
+    expect(maxX(top) - maxX(core)).toBeCloseTo(width, 3);
+    expect(maxZ(top) - maxZ(core)).toBeCloseTo(width, 3);
+    const eavesY = Math.min(...core.map(([, y]) => y));
+    expect(eavesY - Math.min(...top.map(([, y]) => y))).toBeCloseTo(width * Math.tan(angle * Math.PI / 180), 3);
+    expect(details.some(([, , , , ny]) => ny < 0)).toBe(true);
+    expect(details.some(([, , , , ny]) => ny === 0)).toBe(true);
+  });
+
+  it('sets the wall shade to follow the sloped gable edge', () => {
+    const m = build([{
+      rings: [rectM(8, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': 'gabled', 'roof:height': '3', 'roof:material': 'roof_tiles' },
+    }]);
+    expect(m.eaveShade).toHaveLength(m.vertexCount);
+    const shadedTops: number[] = [];
+    for (let i = 0; i < m.vertexCount; i += 6) {
+      const values = m.eaveShade.subarray(i, i + 6);
+      if (!values.some((v) => v > 0)) continue;
+      expect(m.vertices[i * 6 + 4]).toBe(0);
+      expect(m.textures[i]).not.toBe(BUILDING_TEXTURE.ROOF_TILE);
+      expect(values[0]).toBeLessThan(0);
+      expect(values[1]).toBeLessThan(0);
+      expect(values[2]).toBeCloseTo(values[5]);
+      const wallHeight = m.vertices[(i + 5) * 6 + 1] - m.vertices[i * 6 + 1];
+      expect(wallHeight / (values[5] - values[0])).toBeCloseTo(0.35, 4);
+      shadedTops.push(m.vertices[(i + 5) * 6 + 1]);
+    }
+    expect(Math.min(...shadedTops)).toBeCloseTo(109, 3);
+    expect(Math.max(...shadedTops)).toBeCloseTo(112, 3);
+    expect(m.eaveShade.subarray(m.coreVertexCount).every((v) => v === 0)).toBe(true);
+  });
+
+  it.each(['yes', 'kiosk'])('omits eaves on a pitched booth tagged building=%s', (building) => {
+    const booth = {
+      rings: [rectM(2, 1.5)],
+      tags: { building, 'roof:shape': 'gabled', 'roof:height': '1', 'roof:material': 'roof_tiles' },
+    };
+    expect(buildingTags(booth)[BOOTH_TAG]).toBe('yes');
+    expect(buildingHeights(booth).wall).toBeCloseTo(building === 'kiosk' ? SMALL_WALL_M.kiosk : 3);
+    const m = build([booth]);
+    expect(m.eaveShade).toHaveLength(0);
+    expect(roofVertices(m, 0, m.coreVertexCount).some(([, , , , ny]) => ny > 0)).toBe(true);
+    expect(roofVertices(m, m.coreVertexCount, m.vertexCount)).toHaveLength(0);
+  });
+
+  it('omits the technical floor when a narrow recess prevents the eaves from fitting', () => {
+    const center = tileCenter(TILE);
+    const ring: OsmBuilding['rings'][number] = [[-8, -6], [8, -6], [8, 6], [0.4, 6], [0.4, 0], [-0.4, 0], [-0.4, 6], [-8, 6]]
+      .map(([x, z]) => {
+        const { lon, lat } = enuToLatLon(center, x, -z, 0);
+        return [lon, lat];
+      });
+    const b = {
+      rings: [ring],
+      tags: { building: 'house', 'building:levels': '2', 'roof:shape': 'hipped', 'roof:height': '2', 'roof:material': 'roof_tiles' },
+    };
+    expect(buildingHeights(b).wall).toBeCloseTo(7);
+    const m = build([b]);
+    expect(m.eaveShade).toHaveLength(0);
+    expect(Math.max(...ys(m))).toBeCloseTo(109);
+    expect(roofVertices(m, m.coreVertexCount, m.vertexCount)).toHaveLength(0);
+  });
+
+  it('extends a hipped roof into a courtyard with room for the eaves', () => {
+    const m = build([{
+      rings: [rectM(16, 12), rectM(5, 4)],
+      tags: { building: 'house', height: '10', 'roof:shape': 'hipped', 'roof:angle': '20', 'roof:material': 'roof_tiles' },
+    }]);
+    const nearRoof = roofVertices(m, m.coreVertexCount, m.vertexCount);
+    const courtyard = nearRoof.filter(([x, , z, , ny]) => ny > 0 && Math.abs(x) <= 5.001 && Math.abs(z) <= 4.001);
+    expect(Math.min(...courtyard.map(([, , z]) => Math.abs(z)))).toBeCloseTo(3.2, 3);
+    expect(Math.min(...courtyard.map(([x]) => Math.abs(x)))).toBeCloseTo(4.2, 3);
+  });
+});
+
 describe('default height and roof', () => {
   it('height without height/levels is the mean bbox side, at least 2.5 m', () => {
     expect(footprintHeight([[0, 0], [10, 0], [10, 6], [0, 6]])).toBe(8);
@@ -99,7 +242,7 @@ describe('default height and roof', () => {
     const hs = buildingHeights(small);
     expect(ts['roof:shape']).toBe('hipped');
     expect(hs.roof).toBeGreaterThan(0);
-    expect(hs.wall).toBeCloseTo(Number(ts['sim:footprint_wall']), 6);
+    expect(hs.wall).toBeCloseTo(Number(ts['sim:footprint_wall']) + FACADE_ZONES.PITCHED_TECH_FLOOR_M, 6);
     expect(hs.wall).toBeGreaterThanOrEqual(2.5);
   });
 
@@ -113,10 +256,10 @@ describe('default height and roof', () => {
     // a garage is one storey (GARAGES), a shed low (SHED)
     expect(buildingHeights({ rings: [rect()], tags: { building: 'shed' } }).wall).toBeCloseTo(SHED.WALL_M);
     expect(buildingHeights({ rings: [rect()], tags: { building: 'garage' } }).wall).toBeCloseTo(GARAGES.WALL_M);
-    // yes: 2 floors are low-rise → a hipped roof on top of the 1 m plinth and 6 m of floors
+    // A low-rise default hipped roof has a technical floor above the occupied floors.
     const yes: OsmBuilding = { rings: [rect(0.00005, 0.00004)], tags: { building: 'yes' } };
     expect(buildingTags(yes)['roof:shape']).toBe('hipped');
-    expect(buildingHeights(yes).wall).toBe(7);
+    expect(buildingHeights(yes).wall).toBe(7 + FACADE_ZONES.PITCHED_TECH_FLOOR_M);
     expect(buildingHeights(yes).roof).toBeGreaterThan(0);
   });
 
@@ -129,10 +272,10 @@ describe('default height and roof', () => {
       expect(buildingHeights(b)).toMatchObject({ min: 0, wall: 3, roof: 0 });
     }
     // OSM levels, height or roof shape win; other types and the ~ 80 m² house keep their defaults
-    expect(buildingHeights({ rings: [shed], tags: { building: 'yes', 'building:levels': '2' } }).wall).toBeCloseTo(7, 6);
+    expect(buildingHeights({ rings: [shed], tags: { building: 'yes', 'building:levels': '2' } }).wall).toBeCloseTo(7 + FACADE_ZONES.PITCHED_TECH_FLOOR_M, 6);
     expect(buildingTags({ rings: [shed], tags: { building: 'yes', 'roof:shape': 'gabled' } })['roof:shape']).toBe('gabled');
     // a house that small is still two floors over its plinth, under a pitched roof (HOUSE_ROOFS)
-    expect(buildingHeights({ rings: [shed], tags: { building: 'house' } }).wall).toBeCloseTo(7, 6);
+    expect(buildingHeights({ rings: [shed], tags: { building: 'house' } }).wall).toBeCloseTo(7 + FACADE_ZONES.PITCHED_TECH_FLOOR_M, 6);
     expect(buildingTags({ rings: [shed], tags: { building: 'house' } })['roof:shape']).toBe('hipped');
     expect(buildingTags({ rings: [rect(0.00005, 0.00004)], tags: { building: 'yes' } })['roof:shape']).toBe('hipped');
   });
@@ -356,9 +499,20 @@ describe('facade zones', () => {
     expect(buildingHeights(next).wall).toBe(9);
   });
 
-  it('a pitched roof: no technical floor; a booth: no windows and no zones at all', () => {
-    const m = build([{ rings: [rect(0.0001, 0.00008)], tags: { building: 'house', 'building:levels': '2', 'roof:shape': 'gabled' } }]);
-    for (const { a: [, , , winH] } of facade(m)) expect(winH).toBeCloseTo(6, 4);
+  it('raises a pitched roof with eaves by a technical floor above the window band', () => {
+    const b = { rings: [rectM(8, 5)], tags: { building: 'house', 'building:levels': '2', 'roof:shape': 'gabled', 'roof:height': '2' } };
+    const m = build([b]);
+    const walls = facade(m);
+    expect(walls.length).toBeGreaterThan(0);
+    for (const { y, a: [, v, , winH] } of walls) {
+      expect(winH).toBeCloseTo(6, 4);
+      expect(y - v).toBeCloseTo(101, 3);
+    }
+    expect(buildingHeights(b)).toEqual({ min: 0, wall: 7.5, roof: 2 });
+    expect(Math.max(...ys(m))).toBeCloseTo(109.5, 3);
+  });
+
+  it('a booth has no windows and no facade zones', () => {
     const booth = { rings: [rect(0.00002, 0.00002)], tags: { building: 'yes' } }; // ~ 2.5 × 4.5 m
     expect(buildingTags(booth)[BOOTH_TAG]).toBe('yes');
     expect(facade(build([booth]))).toHaveLength(0);
@@ -386,7 +540,7 @@ describe('car parks and small buildings', () => {
   });
   it('a kiosk, a pavilion, a container, a boathouse, a footbridge, toilets: one storey without height or levels', () => {
     for (const [type, wall] of Object.entries(SMALL_WALL_M)) {
-      const h = buildingHeights({ rings: [rect(0.00005, 0.00004)], tags: { building: type } });
+      const h = buildingHeights({ rings: [rect(0.00005, 0.00004)], tags: { building: type, 'roof:shape': 'flat' } });
       expect(h.wall, type).toBeCloseTo(wall, 4);
     }
     // a told one keeps its height
@@ -434,7 +588,7 @@ describe('computeHeights', () => {
     expect(computeHeights({ building: 'house' }).wall).toBe(9);
     expect(computeHeights({ building: 'garage' }).wall).toBe(6);
     expect(computeHeights({ building: 'apartments' }).wall).toBe(9);
-    expect(computeHeights({ building: 'apartments', 'roof:shape': 'gabled', 'roof:height': '3' }).wall).toBe(7);
+    expect(computeHeights({ building: 'apartments', 'roof:shape': 'gabled', 'roof:height': '3' }).wall).toBe(7 + FACADE_ZONES.PITCHED_TECH_FLOOR_M);
     expect(computeHeights({ building: 'apartments', 'sim:booth': 'yes' }).wall).toBe(6);
     expect(computeHeights({}).wall).toBe(9);
   });
@@ -931,7 +1085,7 @@ describe('houses, sheds and carports', () => {
   });
 
   it('a bungalow is one storey over its plinth; a shed and a hut are low', () => {
-    expect(buildingHeights({ rings: [rect(0.00008, 0.00006)], tags: { building: 'bungalow' } }).wall).toBeCloseTo(FACADE_ZONES.PLINTH_M + 3);
+    expect(buildingHeights({ rings: [rect(0.00008, 0.00006)], tags: { building: 'bungalow' } }).wall).toBeCloseTo(FACADE_ZONES.PLINTH_M + 3 + FACADE_ZONES.PITCHED_TECH_FLOOR_M);
     for (const b of ['shed', 'hut']) {
       const h = buildingHeights({ rings: [rect()], tags: { building: b } });
       expect(h.wall).toBeCloseTo(SHED.WALL_M);
@@ -1124,7 +1278,8 @@ describe('farm buildings', () => {
       for (const building of ['barn', 'farm_auxiliary', 'cowshed', 'stable', 'sty']) {
         const b: OsmBuilding = { rings: [ring], tags: { building } };
         expect(buildingTags(b)['roof:shape']).toBe('gabled');
-        expect(buildingHeights(b).wall).toBeCloseTo(building === 'barn' ? FARM.BARN_WALL_M : FACADE_ZONES.PLINTH_M + 3);
+        const storey = building === 'barn' ? FARM.BARN_WALL_M : FACADE_ZONES.PLINTH_M + 3;
+        expect(buildingHeights(b).wall).toBeCloseTo(storey + FACADE_ZONES.PITCHED_TECH_FLOOR_M);
         expect(buildingHeights(b).roof).toBeGreaterThan(0);
       }
     }
@@ -1158,7 +1313,7 @@ describe('farm buildings', () => {
     expect(buildingTags({ rings: [small()], tags: { building: 'farm' } })['roof:shape']).toBe('hipped');
     const cabin: OsmBuilding = { rings: [small()], tags: { building: 'cabin' } };
     expect(buildingTags(cabin)['roof:shape']).toBe('gabled');
-    expect(buildingHeights(cabin).wall).toBeCloseTo(3);
+    expect(buildingHeights(cabin).wall).toBeCloseTo(3 + FACADE_ZONES.PITCHED_TECH_FLOOR_M);
     const caravan: OsmBuilding = { rings: [small()], tags: { building: 'static_caravan' } };
     expect(buildingTags(caravan)['roof:shape']).toBeUndefined();
     expect(buildingHeights(caravan)).toMatchObject({ wall: FARM.CARAVAN_WALL_M, roof: 0 });

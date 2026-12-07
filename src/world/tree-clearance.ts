@@ -3,6 +3,7 @@ import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
 import type { CoverShape } from './ground-cover';
 import type { OsmArea, OsmLine } from './osm-types';
 import { classifyLine, isTunnel } from './way-styles';
+import { parseLength } from './osm-length';
 
 export interface TreeRoadCover {
   shapes: readonly CoverShape[];
@@ -14,17 +15,20 @@ interface Strip {
   a: Point;
   b: Point;
   half: number;
+  clearing?: boolean;
 }
 interface PavementTriangle {
   a: Point;
   b: Point;
   c: Point;
   half: number;
+  clearing?: boolean;
 }
 
 const CELL_M = 48;
 const ROAD_MARGIN_M = 0.4;
 const PATH_MARGIN_M = 0.15;
+const CUTLINE_WIDTH_M = 8;
 
 function segmentDistanceSq(x: number, z: number, a: Point, b: Point): number {
   const dx = b[0] - a[0], dz = b[1] - a[1];
@@ -54,7 +58,7 @@ export function treeClearance(
   enu: (lon: number, lat: number) => Point,
   maxRadius: number,
   cover?: TreeRoadCover,
-): (x: number, z: number) => number {
+): (x: number, z: number, mappedTree?: boolean) => number {
   const cells = new Map<number, Array<Strip | PavementTriangle>>();
   const limit = Math.ceil(tileSizeMeters(tile) / (2 * CELL_M)) + 1;
   const cell = (m: number) => Math.floor(m / CELL_M);
@@ -79,27 +83,31 @@ export function treeClearance(
 
   // Use the whole lines so a road just across the tile border still protects its edge.
   for (const { tags, points } of lines) {
-    if (!tags.highway || isTunnel(tags) || tags.location === 'underground' || points.length < 2) continue;
-    const style = classifyLine(tags);
-    if (!style) continue;
-    const half = style.width / 2 + (style.shoulder ?? 0) + (style.path ? PATH_MARGIN_M : ROAD_MARGIN_M);
+    if (points.length < 2) continue;
+    const clearing = tags.man_made === 'cutline';
+    const style = tags.highway && !isTunnel(tags) && tags.location !== 'underground' ? classifyLine(tags) : undefined;
+    if (!style && !clearing) continue;
+    const roadHalf = style ? style.width / 2 + (style.shoulder ?? 0) + (style.path ? PATH_MARGIN_M : ROAD_MARGIN_M) : 0;
+    const clearHalf = clearing ? Math.min(100, parseLength(tags.width) || CUTLINE_WIDTH_M) / 2 : 0;
     let a = enu(...points[0]);
     for (let i = 1; i < points.length; i++) {
       const b = enu(...points[i]);
-      index({ a, b, half });
+      if (roadHalf) index({ a, b, half: roadHalf });
+      if (clearHalf) index({ a, b, half: clearHalf, clearing });
       a = b;
     }
   }
 
   // Use whole pitches so their edges stay clear of crowns across tile borders too.
   for (const { tags, rings } of areas) {
-    if (tags.leisure !== 'pitch' || (rings[0]?.length ?? 0) < 3) continue;
+    const clearing = tags.man_made === 'clearcut';
+    if ((!clearing && tags.leisure !== 'pitch') || (rings[0]?.length ?? 0) < 3) continue;
     const { vertices, holes } = flatten(rings);
     const triangles = earcut(vertices, holes);
     const points = rings.flatMap((ring) => ring.map(([lon, lat]) => enu(lon, lat)));
     for (let i = 0; i < triangles.length; i += 3) {
       const a = points[triangles[i]], b = points[triangles[i + 1]], c = points[triangles[i + 2]];
-      if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half: 0 });
+      if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half: 0, clearing });
     }
   }
 
@@ -122,11 +130,12 @@ export function treeClearance(
     }
   }
 
-  return (x, z) => {
+  return (x, z, mappedTree = false) => {
     let room = maxRadius;
     const nearby = cells.get(key(cell(x), cell(z)));
     if (nearby) {
       for (const surface of nearby) {
+        if (mappedTree && surface.clearing) continue;
         const d2 = distanceSq(x, z, surface);
         if (d2 <= surface.half ** 2) return 0;
         if (d2 < (surface.half + room) ** 2) room = Math.sqrt(d2) - surface.half;

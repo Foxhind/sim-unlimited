@@ -5,6 +5,7 @@ import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJso
 import type { SurfaceTin } from '../src/world/surface-tin';
 import { INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { tileBounds, tileCenter } from '../src/world/geodesy';
+import { STRUCTURE } from '../src/world/structure-kinds';
 
 const relief = (x: number, y: number) => 500 + 0.2 * x + 0.05 * y;
 const store = new Map<string, unknown>();
@@ -90,8 +91,26 @@ beforeEach(() => {
 });
 
 describe('the OSM worker with the covers', () => {
-  it('preserves building and roof texture IDs through welding and the mesh cache', async () => {
-    const tags = { building: 'house', 'building:material': 'cement_block', 'roof:material': 'tar_paper', 'roof:colour': '#547a8b' };
+  it('emits standalone tanks, towers and pipeline wires with their existing structure kinds', async () => {
+    const { points } = road({}, [[31, 31], [32, 32], [33, 32], [34, 33]]);
+    const nodes = points.map(([lon, lat], i) => ({ type: 'node', id: i + 1, lon, lat,
+      tags: i === 0 ? { man_made: 'storage_tank' } : i === 1 ? { man_made: 'water_tower' } : undefined }));
+    const pipe = { type: 'way', id: 5, nodes: [3, 4], tags: { man_made: 'pipeline', location: 'overhead' } };
+    osmJson = JSON.stringify({ elements: [...nodes, pipe] });
+    const { res } = await osmReply();
+    const kinds = new Uint32Array(res.bKinds).filter((_, i) => i % 2 === 1);
+    expect(kinds).toContain(STRUCTURE.TANK);
+    expect(kinds).toContain(STRUCTURE.TOWER);
+    expect(kinds).toContain(STRUCTURE.MAN_MADE);
+    expect(res.wires.byteLength).toBeGreaterThan(0);
+    expect(res.bCore).toBeGreaterThan(0);
+  });
+
+  it('preserves building textures and facade eave shading through welding and the mesh cache', async () => {
+    const tags = {
+      building: 'house', 'building:material': 'cement_block', 'roof:material': 'tar_paper', 'roof:colour': '#547a8b',
+      'roof:shape': 'gabled', 'roof:height': '2',
+    };
     const { points } = road(tags, [[29, 20], [34, 20], [34, 24], [29, 24]]);
     const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
     const wall = { type: 'way', id: 5, nodes: [1, 2], tags: { barrier: 'wall' } };
@@ -102,20 +121,30 @@ describe('the OSM worker with the covers', () => {
     expect(textures.length).toBe(ramps.length);
     expect(new Set(textures)).toEqual(new Set([0, BUILDING_TEXTURE.CEMENT_BLOCK, BUILDING_TEXTURE.ROOF_FELT]));
     expect(rgbOf(ramps[textures.indexOf(BUILDING_TEXTURE.ROOF_FELT)])).toEqual([84, 122, 139]);
-    expect(new Float32Array((await osmReply()).res.bTextures)).toEqual(textures);
+    const eaveShade = new Float32Array(res.bEaveShade);
+    expect(eaveShade.length).toBe(ramps.length);
+    expect(eaveShade.some((v) => v > 0)).toBe(true);
+    for (let i = 0; i < eaveShade.length; i++) if (eaveShade[i] !== 0) expect(textures[i]).toBe(BUILDING_TEXTURE.CEMENT_BLOCK);
+    const cached = (await osmReply()).res;
+    expect(new Float32Array(cached.bTextures)).toEqual(textures);
+    expect(new Float32Array(cached.bEaveShade)).toEqual(eaveShade);
   });
 
   it('keeps barrier surface attributes with the coloured vertices through welding and caching', async () => {
     const tags = { barrier: 'wall', material: 'brick', colour: '#46644f', height: '3' };
     const { points } = road(tags, [[30, 20], [34, 20]]);
     const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
-    osmJson = JSON.stringify({ elements: [...nodes, { type: 'way', id: 3, nodes: [1, 2], tags }] });
+    const bollard = { type: 'node', id: 3, lon: points[1][0], lat: points[1][1], tags: { barrier: 'bollard', colour: '#4a6878' } };
+    osmJson = JSON.stringify({ elements: [...nodes, bollard, { type: 'way', id: 3, nodes: [1, 2], tags }] });
     const { res } = await osmReply();
     const ramps = new Uint32Array(res.bRamps), attrs = new Float32Array(res.bWindows);
     expect(attrs.length).toBe(ramps.length * WINDOW_ATTR_FLOATS);
     const brick = ramps.findIndex((_, i) => attrs[i * WINDOW_ATTR_FLOATS + 4] === -BARRIER_TEXTURE.BRICK);
     expect(brick).toBeGreaterThanOrEqual(0);
     expect(rgbOf(ramps[brick])).toEqual([70, 100, 79]);
+    const post = ramps.findIndex((ramp) => (ramp & 0xffffff) === 0x4a6878);
+    expect(post).toBeGreaterThanOrEqual(0);
+    expect(attrs.slice(post * WINDOW_ATTR_FLOATS, (post + 1) * WINDOW_ATTR_FLOATS)).toEqual(new Float32Array(WINDOW_ATTR_FLOATS));
     const cached = (await osmReply()).res;
     expect(new Float32Array(cached.bWindows)).toEqual(attrs);
   });

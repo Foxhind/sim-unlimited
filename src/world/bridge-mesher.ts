@@ -64,6 +64,8 @@ export interface DeckStation {
   r?: [number, number];
   li?: [number, number];
   ri?: [number, number];
+  /** Asymmetric left and right widths when a mapped outline extends the slab. */
+  outlineWidths?: [number, number];
 }
 
 export interface DeckRun {
@@ -456,7 +458,8 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
       // a stretch at a cut end reaches on past it by SHARED_DECK.GAP_M
       const len = Math.hypot(b.x - a.x, b.z - a.z), past = len > 1e-6 ? SHARED_DECK.GAP_M / len : 0;
       const t0 = i === 0 && run.cut?.[0] ? -past : 0, t1 = i === last && run.cut?.[1] ? 1 + past : 1;
-      const h = Math.max(a.half, b.half) + (t0 < 0 || t1 > 1 ? SHARED_DECK.GAP_M : 0);
+      const [al, ar] = a.outlineWidths ?? [a.half, a.half], [bl, br] = b.outlineWidths ?? [b.half, b.half];
+      const h = Math.max(al, ar, bl, br) + (t0 < 0 || t1 > 1 ? SHARED_DECK.GAP_M : 0);
       const st: Stretch = { run: ri, a, b, t0, t1, minX: Math.min(a.x, b.x) - h, maxX: Math.max(a.x, b.x) + h, minZ: Math.min(a.z, b.z) - h, maxZ: Math.max(a.z, b.z) + h };
       for (let cx = Math.floor(st.minX / CELL); cx <= Math.floor(st.maxX / CELL); cx++) {
         for (let cz = Math.floor(st.minZ / CELL); cz <= Math.floor(st.maxZ / CELL); cz++) {
@@ -473,9 +476,11 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
     if (l2 < 1e-9) return undefined;
     const t = ((x - st.a.x) * dx + (z - st.a.z) * dz) / l2;
     if (t < st.t0 || t > st.t1) return undefined;
-    const half = t < 0 ? st.a.half : t > 1 ? st.b.half : st.a.half + (st.b.half - st.a.half) * t;
-    const off = Math.abs((x - st.a.x) * dz - (z - st.a.z) * dx) / Math.sqrt(l2);
-    return off <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
+    const off = ((x - st.a.x) * dz - (z - st.a.z) * dx) / Math.sqrt(l2);
+    const side = off >= 0 ? 0 : 1;
+    const a = st.a.outlineWidths?.[side] ?? st.a.half, b = st.b.outlineWidths?.[side] ?? st.b.half;
+    const half = t < 0 ? a : t > 1 ? b : a + (b - a) * t;
+    return Math.abs(off) <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
   };
   /** a deck other than self's of its layer over (x, z) about as high as y */
   const over = (self: number, x: number, z: number, y: number, reach: number): { run: number; top: number } | undefined => {
