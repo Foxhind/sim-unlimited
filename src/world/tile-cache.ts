@@ -28,7 +28,8 @@
 // 184: store metric divider spacing independently of the asphalt at shared fork mouths.
 // 185: grade trails that join footbridges with the rest of the approach network.
 // 186: refresh baked area colours for the updated grass and meadow filters.
-export const SCHEMA_VERSION = 186;
+// 188: leave pedestrian clearance where a road or railway bridge crosses a ground path.
+export const SCHEMA_VERSION = 188;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

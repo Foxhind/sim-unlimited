@@ -19,9 +19,12 @@ import { classifyLine, isTunnel, roadLayer } from './osm-mesher';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { RoadSurface } from './road-pull';
 import { isWetDock } from './way-styles';
+import { SLAB_THICK_M } from './bridge-mesher';
 
 /** a road or railway under a bridge: the deck this far over it; and a level of a stack of bridges */
 export const LEVEL_M = 6;
+/** Deck height over a ground path: 2.5 m of headroom and an allowance for terrain grading at approaches. */
+export const PATH_CROSSING_CLEAR_M = 3.5 + SLAB_THICK_M;
 /** over a river, a canal or a water area */
 export const WATER_CLEAR_M = 4;
 /** over a canal (in a town, under a street) */
@@ -117,7 +120,7 @@ interface Under {
   half: number;
   /** its segment of the way */
   seg: number;
-  /** a road or railway (its Way), or water and the clearance over it */
+  /** a transport way, or water and the clearance over it */
   way?: Way;
   clear?: number;
   /** water: its line and the metres along it at each point (for its own height, RoadLevelOptions.height) */
@@ -221,7 +224,8 @@ export function buildRoadLevels(
         net: tags.highway === undefined ? 'rail' : PATHS.has(tags.highway) ? 'path' : 'road',
       };
       ways.push(way);
-      if (way.path) continue; // a path under a bridge asks for nothing
+      // Stairs and elevated paths do not describe ground-level pedestrian crossings.
+      if (way.path && (way.bridge || tags.highway === 'steps' || tags.area === 'yes')) continue;
     }
     let water: Under['water'];
     if (!way) {
@@ -306,8 +310,8 @@ export function buildRoadLevels(
           if (u.ka === kp || u.ka === kq || u.kb === kp || u.kb === kq) continue;
           let req = u.clear ?? 0;
           if (u.way) {
-            if (u.way.level >= w.level) continue;
-            req = u.way.bridge ? LEVEL_M * u.way.level + LEVEL_M : LEVEL_M;
+            if (u.way.level >= w.level || (w.path && u.way.path)) continue;
+            req = u.way.path ? PATH_CROSSING_CLEAR_M : u.way.bridge ? LEVEL_M * u.way.level + LEVEL_M : LEVEL_M;
           }
           const hit = cross(p, q, u.a, u.b);
           if (!hit) continue;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LonLat, OsmArea, OsmLine } from '../src/world/osm-types';
-import { buildRoadLevels, CANAL_CLEAR_M, FORK_GRADE_MAX, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, MIN_BRIDGE_LIFT_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
+import { buildRoadLevels, CANAL_CLEAR_M, FORK_GRADE_MAX, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, MIN_BRIDGE_LIFT_M, PATH_CROSSING_CLEAR_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
 
 /** points are given in metres (x east, y north) and stored as "degrees" of 1e-5 */
 const P = (x: number, y: number): LonLat => [x / 1e5, y / 1e5];
@@ -100,14 +100,33 @@ describe('road levels', () => {
     expect(levels([bridge, joining]).maxLift(bridge)).toBe(0);
   });
 
-  it('tunnels, paths, ditches and piped water under a bridge ask for nothing', () => {
+  it('tunnels, stairs, ditches and piped water under a bridge ask for nothing', () => {
     for (const tags of [
-      { highway: 'secondary', tunnel: 'yes', layer: '-1' }, { highway: 'footway' }, { highway: 'path' }, { highway: 'steps' },
+      { highway: 'secondary', tunnel: 'yes', layer: '-1' }, { highway: 'steps' },
       { waterway: 'drain' }, { waterway: 'stream', tunnel: 'culvert' }, { waterway: 'river', location: 'underground' },
     ] as Record<string, string>[]) {
       const bridge = way(BRIDGE, [0, 0], [400, 0]);
       expect(levels([bridge, way(tags, [200, -100], [200, 100])]).maxLift(bridge), JSON.stringify(tags)).toBe(0);
     }
+  });
+
+  it('keeps a ground path below a road bridge near the end of its span', () => {
+    const bridge = way({ highway: 'trunk_link', bridge: 'yes', layer: '2' }, [0, 0], [212, 0]);
+    const approach = way({ highway: 'trunk_link' }, [212, 0], [280, 0]);
+    const path = way({ highway: 'path' }, [190, -15], [210, 15]);
+    const l = levels([bridge, approach, path]);
+    expect(l.liftAt(bridge, 200)).toBeCloseTo(PATH_CROSSING_CLEAR_M, 2);
+    expect(l.liftAt(bridge, 212)).toBeCloseTo(l.liftAt(approach, 0), 6);
+    expect(l.maxLift(path)).toBe(0);
+  });
+
+  it('ignores same-layer paths and ground paths below footbridges', () => {
+    const roadBridge = way(BRIDGE, [0, 0], [400, 0]);
+    const footBridge = way({ highway: 'footway', bridge: 'yes', layer: '1' }, [0, 0], [400, 0]);
+    const path = lowerRoad(200, { highway: 'footway' });
+    const sameLayer = lowerRoad(200, { highway: 'cycleway', layer: '1' });
+    expect(levels([roadBridge, sameLayer]).maxLift(roadBridge)).toBe(0);
+    expect(levels([footBridge, path]).maxLift(footBridge)).toBe(0);
   });
 
   it('roads of the same or a higher level under a bridge ask for nothing', () => {
