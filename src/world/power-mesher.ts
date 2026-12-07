@@ -34,8 +34,8 @@ export const POWER = {
   TOP: 0.03,
   /** panels of bracing under the waist */
   PANELS: 5,
-  /** a crossarm's top chord's thickness to the height (the bottom chord 0.7 of it, an insulator 0.5) */
-  CHORD: 0.03,
+  /** an insulator string's thickness as a share of the pylon's height */
+  INSULATOR_WIDTH: 0.015,
   /** a pole's arm, each side, metres */
   POLE_ARM_M: 0.9,
   /** a span sags this share of its length at mid-span */
@@ -205,7 +205,8 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       supportLines.push(...hangs[0], SUPPORT_LINE_INDEX, ...hangs[1], SUPPORT_LINE_INDEX);
     }
     if (s.pylon) {
-      const t = Math.max(0.18, H * 0.008);
+      const legThickness = Math.max(0.18, H * 0.008);
+      const frameThickness = legThickness * 0.7;
       const insulator = colourOf(POWER.INSULATOR_RGB);
       // the body's corners at a height share f: its half-width tapers from the foot to the waist
       // (the lowest tier), then less to the top tier; in the arm's frame (along the arm, along the line)
@@ -226,17 +227,17 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       for (let k = 0; k < 4; k++) {
         // the legs (sunk a metre on slopes), then the peak's four members up to the earth wire
         const foot = corner(0, k);
-        pushPrism(verts, ramps, steel, [foot[0], y0 - 1, foot[2]], foot, t);
-        for (let lv = 0; lv + 1 < levels.length; lv++) pushPrism(verts, ramps, steel, corner(levels[lv], k), corner(levels[lv + 1], k), t);
-        pushPrism(verts, ramps, steel, corner(topAt, k), [x, y0 + H, z], t * 0.8);
+        pushPrism(verts, ramps, steel, [foot[0], y0 - 1, foot[2]], foot, legThickness);
+        for (let lv = 0; lv + 1 < levels.length; lv++) pushPrism(verts, ramps, steel, corner(levels[lv], k), corner(levels[lv + 1], k), legThickness);
+        pushPrism(verts, ramps, steel, corner(topAt, k), [x, y0 + H, z], legThickness * 0.8);
       }
       // a frame at every level and an X on every face between levels
       for (let lv = 1; lv < levels.length; lv++) {
         for (let k = 0; k < 4; k++) {
           const k2 = (k + 1) % 4;
-          pushPrism(verts, ramps, steel, corner(levels[lv], k), corner(levels[lv], k2), t * 0.7);
-          pushPrism(verts, ramps, steel, corner(levels[lv - 1], k), corner(levels[lv], k2), t * 0.5);
-          pushPrism(verts, ramps, steel, corner(levels[lv - 1], k2), corner(levels[lv], k), t * 0.5);
+          pushPrism(verts, ramps, steel, corner(levels[lv], k), corner(levels[lv], k2), frameThickness);
+          pushPrism(verts, ramps, steel, corner(levels[lv - 1], k), corner(levels[lv], k2), legThickness * 0.5);
+          pushPrism(verts, ramps, steel, corner(levels[lv - 1], k2), corner(levels[lv], k), legThickness * 0.5);
         }
       }
       // the crossarms: per tier and side, a top and a bottom chord from the body to the tip, the
@@ -246,11 +247,9 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           const tip: V3 = [x + ax * side * arm * H, y0 + hy * H, z + az * side * arm * H];
           const w = half(hy);
           const root = (dy: number): V3 => [x + ax * side * w, y0 + hy * H + dy, z + az * side * w];
-          // a crossarm is a lattice girder a metre or so deep: its chords as solid bars of that
-          // weight (thin members vanish under a pixel within a few hundred metres)
-          pushPrism(verts, ramps, steel, root(0), tip, H * POWER.CHORD);
-          pushPrism(verts, ramps, steel, root(-H * 0.035), tip, H * POWER.CHORD * 0.7);
-          pushPrism(verts, ramps, insulator, tip, hangs[ti * 2 + (side + 1) / 2], H * POWER.CHORD * 0.5);
+          pushPrism(verts, ramps, steel, root(0), tip, legThickness);
+          pushPrism(verts, ramps, steel, root(-H * 0.035), tip, frameThickness);
+          pushPrism(verts, ramps, insulator, tip, hangs[ti * 2 + (side + 1) / 2], H * POWER.INSULATOR_WIDTH);
         }
       });
     } else {

@@ -52,6 +52,25 @@ describe('buildPower', () => {
     expect(wide).toBeLessThan(longest + 0.5);
   });
 
+  it.each([18, 36])('matches the crossarm chords to the tower members on a %i m pylon', (height) => {
+    const { vertices, ramps } = buildPower(TILE, [{ ...line, tags: { ...line.tags, height: String(height) } }], ground);
+    const prismVertices = 4 * 6;
+    const widthAt = (vertex: number) => {
+      const i = vertex * 6;
+      return Math.hypot(vertices[i + 6] - vertices[i], vertices[i + 7] - vertices[i + 1], vertices[i + 8] - vertices[i + 2]);
+    };
+    const legWidth = widthAt(0);
+    const insulator = colourOf(POWER.INSULATOR_RGB);
+    let crossarms = 0;
+    for (let i = 0; i < ramps.length; i += prismVertices) {
+      if (ramps[i] !== insulator) continue;
+      expect(widthAt(i - 2 * prismVertices)).toBeCloseTo(legWidth, 4);
+      expect(widthAt(i - prismVertices)).toBeCloseTo(legWidth * 0.7, 4);
+      crossarms++;
+    }
+    expect(crossarms).toBe(2 * 2 * POWER.TIERS.length);
+  });
+
   it('as lines (a phone): a shaft from the foot to the top and each tier’s arms tip to tip at every support', () => {
     const p = buildPower(TILE, [line], ground);
     const pts = wirePts(p.lines);

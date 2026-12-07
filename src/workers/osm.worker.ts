@@ -65,7 +65,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 145: instanced daytime building silhouettes.
 // 146: cap inferred roof heights when zero roof levels are mapped.
 // 155: align bridge slabs at tile edges and close cuts in the roadway at landings.
-export const OSM_MESH_SCHEMA = 155;
+// 157: match power pylon crossarm thickness to the tower members.
+export const OSM_MESH_SCHEMA = 157;
 
 export interface OsmRequest {
   type: 'osm';
