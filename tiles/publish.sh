@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes built archives from tiles/data/out to S3 as build <N>: s3://$BUCKET/tiles/<N>/ gets each
-# <region>.pmtiles with its aerodrome, place, water and foundation indexes. N is one more than the
+# <region>.pmtiles with its aerodrome, place, water profile and foundation indexes. N is one more than the
 # highest build already in the bucket, so a build's files never change: a page that read an archive's
 # header keeps reading the same bytes, and the files are cached as immutable.
 #   BUCKET=<bucket> PUBLIC_URL=<url the bucket is read at> tiles/publish.sh [region ...]
@@ -69,7 +69,7 @@ for r in "${regions[@]}"; do
     files+=("$f")
     total=$(( total + $(wc -c < "$f") ))
   done
-  for suffix in water.json footings.json water.pack footings.pack; do
+  for suffix in water.json footings.json water.pack footings.pack hydro.pack; do
     f="$OUT/$r.$suffix"
     if [ -f "$f" ]; then
       files+=("$f")
@@ -119,9 +119,9 @@ for r in "${regions[@]}"; do
   upload "$OUT/$r.pmtiles" application/octet-stream
   upload "$OUT/$r.aerodromes.json" application/json
   upload "$OUT/$r.places.json" application/json
-  for suffix in water footings; do
+  for suffix in water footings hydro; do
     f="$OUT/$r.$suffix.json"
-    if [ -f "$f" ]; then upload "$f" application/json; fi
+    if [ "$suffix" != hydro ] && [ -f "$f" ]; then upload "$f" application/json; fi
     f="$OUT/$r.$suffix.pack"
     if [ -f "$f" ]; then upload "$f" application/octet-stream; fi
   done

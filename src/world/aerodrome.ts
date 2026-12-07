@@ -12,10 +12,10 @@
  * the plane's height (TinOptions.pads), so no face inside the territory bends.
  */
 import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileForLatLon, tileRowMeters, tileSizeMeters, type LatLon, type Tile } from './geodesy';
-import { outlineKey, STANDING_WATER_TAG, type BuildingFootprint, type LonLat, type OsmTileData } from './osm-types';
+import { outlineKey, STANDING_WATER_TAG, WATER_ID_TAG, type BuildingFootprint, type LonLat, type OsmTileData } from './osm-types';
 import { demHeights, type TileBorders } from './terrain-source';
 import { parseLength } from './building-mesher';
-import { buildWaterPad } from './standing-water';
+import { buildWaterPad, riverHeight, type WaterProfile } from './standing-water';
 import { buildBuildingPad } from './building-pad';
 import { signedOutlineDistance } from './level-outline';
 
@@ -70,6 +70,8 @@ export interface Pad {
   /** Exact outer ring and holes of a lake or building, in geographic and local coordinates. */
   polygon?: { rings: LonLat[][]; local: LonLat[][] };
   water?: true;
+  profile?: WaterProfile;
+  sections?: LonLat[][];
   buildingOutline?: string;
 }
 
@@ -88,6 +90,7 @@ export interface PadSource {
 }
 
 export function padHeightEnu(p: Pad, e: number, n: number): number {
+  if (p.profile) return riverHeight(p.profile, e, n);
   return p.h0 + p.ge * e + p.gn * n;
 }
 
@@ -407,8 +410,10 @@ export async function loadPads(data: PadData): Promise<Pad[]> {
   const arenas = await load(sources.filter((s) => s.kind === 'arena'), buildPad);
   const others = sources.filter((s) => s.kind !== 'arena' && (s.kind !== 'pitch' ||
     !arenas.some((pad) => s.pts.every(([lon, lat]) => padDistance(pad, ...enu2(pad.origin, lon, lat)) <= 0))));
-  const water = data.areas.filter((area) => area.tags[STANDING_WATER_TAG] !== undefined)
-    .map((area) => ({ key: `w:${JSON.stringify([area.rings, area.tags.ele])}`, area }));
+  const waterSources = data.areas.filter((area) => area.tags[STANDING_WATER_TAG] !== undefined || area.waterReference ||
+    (!area.tags[WATER_ID_TAG] && area.tags.natural === 'water' && area.tags.intermittent !== 'yes' && ['lake', 'pond', 'reservoir'].includes(area.tags.water)))
+    .map((area) => ({ key: `w:${JSON.stringify([area.rings, area.tags.ele, area.tags.water, area.tags.waterway, area.waterReference])}`, area }));
+  const water = [...new Map(waterSources.map(source => [source.key, source])).values()];
   const footprints = (data.foundations ?? []).map((building) => ({ key: `b:${JSON.stringify(building.rings)}`, building }));
   const [ground, lakes, foundations] = await Promise.all([
     load(others, buildPad), load(water, buildWaterPad), load(footprints, buildBuildingPad),

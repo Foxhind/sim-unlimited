@@ -7,13 +7,15 @@
  * and runway centrelines come whole from `<archive>.aerodromes.json` instead, as Overpass hands
  * them over whole (and from AERODROME_REACH_DEG around the tile, see overpass.ts).
  */
+import { archiveWaterReference, archiveWaterTile, mvtLonLat, type WaterTile } from './archive-water';
+import { nearbyWaterReference, substantialWater, type WaterReference } from './water-reference';
 import { tileBounds, tileForLatLon, type Tile, type TileBounds } from './geodesy';
 import { buildingAnchor } from './clip';
 import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
 import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { httpRange, Pmtiles } from './pmtiles';
-import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding } from './osm-types';
+import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding } from './osm-types';
 
 export interface AerodromeIndex {
   aerodromes: { tags: Record<string, string>; rings: LonLat[][] }[];
@@ -22,6 +24,19 @@ export interface AerodromeIndex {
 
 const LAYERS = new Set(['areas', 'lines', 'points']);
 const AREAS = new Set(['areas']);
+const WATER_LAYERS = new Set(['areas', 'lines']);
+
+function cached<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): Promise<V> {
+  let pending = cache.get(key);
+  if (pending) cache.delete(key);
+  else {
+    pending = load();
+    pending.catch(() => { if (cache.get(key) === pending) cache.delete(key); });
+  }
+  cache.set(key, pending);
+  if (cache.size > 64) cache.delete(cache.keys().next().value!);
+  return pending;
+}
 const OUTLINE_Z = 14;
 type IndexedOutline = BuildingFootprint & { id: string };
 type OutlineRecords = { water: IndexedOutline & OsmArea; footings: IndexedOutline };
@@ -83,17 +98,6 @@ class Elements {
   }
 }
 
-/** tile units (0..extent, y down) → lon, lat, rounded as Overpass rounds (1e-7°) */
-function toLonLat(tile: Tile, extent: number): (p: [number, number]) => LonLat {
-  const n = 2 ** tile.z;
-  const r7 = (v: number) => Math.round(v * 1e7) / 1e7;
-  return ([px, py]) => {
-    const x = (tile.x + px / extent) / n;
-    const y = (tile.y + py / extent) / n;
-    return [r7(x * 360 - 180), r7((Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI)];
-  };
-}
-
 const strTags = (props: Record<string, string | number | boolean>): Record<string, string> =>
   Object.fromEntries(Object.entries(props).map(([k, v]) => [k, String(v)]));
 
@@ -102,7 +106,7 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
   const wholeBuildings = new Map(outlines?.footings.map(({ id, rings }) => [id, rings]));
   const emitted = new Set<string>();
   for (const layer of layers) {
-    const ll = toLonLat(tile, layer.extent);
+    const ll = mvtLonLat(tile, layer.extent);
     for (const f of layer.features) {
       const tags = strTags(f.props);
       const waterId = tags[STANDING_WATER_TAG];
@@ -123,12 +127,15 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
             continue;
           }
         }
+        if (f.id && !waterId && (tags.natural === 'water' || ['riverbank', 'river', 'canal'].includes(tags.waterway))) {
+          tags[WATER_ID_TAG] = String(f.id);
+        }
         const arena = isArena(f);
         const wholeArena = wholeArenas.get(f);
         const sides = wholeArena || !arena ? undefined : clippedSides(f, layer.extent);
         if (sides && (sides.x.length || sides.y.length)) tags[CLIPPED_ARENA_TAG] = 'yes';
         const source = wholeArena?.feature ?? f;
-        const project = wholeArena ? toLonLat(wholeArena.tile, wholeArena.extent) : ll;
+        const project = wholeArena ? mvtLonLat(wholeArena.tile, wholeArena.extent) : ll;
         // MVT 2.1: an exterior ring (area > 0 in tile units, y down) and then its holes
         let poly: LonLat[][] | undefined;
         for (const ring of source.parts) {
@@ -269,6 +276,9 @@ interface Archive {
   tiles: Pmtiles;
   index?: Promise<AerodromeIndex>;
   water?: OutlinePack<OutlineRecords['water']>;
+  hydro?: OutlinePack<{ id: number; tiles?: number[]; ref: WaterReference }>;
+  waterTiles?: Map<string, Promise<WaterTile>>;
+  waterRefs?: Map<number, Promise<WaterReference | undefined>>;
   footings?: OutlinePack<OutlineRecords['footings']>;
 }
 
@@ -380,6 +390,66 @@ export class PmtilesOsm {
     return archives.filter((a) => meets(box, a.bounds)).map((a) => a.archive.url.replace(/\.pmtiles$/, '') + '.places.json');
   }
 
+  private hydroIndex(archive: Archive) {
+    return archive.hydro ??= new OutlinePack(archive.url.replace(/\.pmtiles$/, '.hydro'), this.fetchImpl, false);
+  }
+
+  private waterTile(archive: Archive, tile: Tile, layers?: MvtLayer[]): Promise<WaterTile> {
+    return cached(archive.waterTiles ??= new Map(), `${tile.x}/${tile.y}`, async () => {
+      if (layers) return archiveWaterTile(tile, layers);
+      const bytes = await archive.tiles.tile(tile.z, tile.x, tile.y);
+      return archiveWaterTile(tile, bytes ? decodeMvt(bytes, WATER_LAYERS) : []);
+    });
+  }
+
+  /** Only read detailed shorelines that the index places on this terrain-only tile or its edge. */
+  async coarseWaterAreas(tile: Tile): Promise<OsmArea[]> {
+    const reach = roadReachBounds(tileBounds(tile));
+    const archives = (await this.open()).filter(a => meets(reach, a.bounds));
+    const groups = await Promise.all(archives.map(async ({ archive }) => {
+      const records = await this.hydroIndex(archive).near(reach);
+      const requested = new Map<number, Map<number, WaterReference>>();
+      for (const { id, tiles, ref } of records) for (const key of tiles ?? []) {
+        const child = { z: OUTLINE_Z, x: key % 16384, y: Math.floor(key / 16384) };
+        if (!meets(reach, tileBounds(child))) continue;
+        const refs = requested.get(key) ?? new Map();
+        refs.set(id, ref);
+        requested.set(key, refs);
+      }
+      const parts = await Promise.all([...requested].map(async ([key, refs]) => {
+        const child = { z: OUTLINE_Z, x: key % 16384, y: Math.floor(key / 16384) };
+        const data = await this.waterTile(archive, child);
+        const areas: OsmArea[] = [];
+        for (const [id, ref] of refs) for (const area of data.areas.get(id) ?? []) {
+          if (meets(bboxOf(area.rings[0]), reach)) areas.push({ ...area, waterReference: nearbyWaterReference(ref, reach) });
+        }
+        return areas;
+      }));
+      return parts.flat();
+    }));
+    return groups.flat();
+  }
+
+  private async waterReferences(archive: Archive, tile: Tile, layers: MvtLayer[]) {
+    const local = await this.waterTile(archive, tile, layers);
+    if (!local.areas.size) return {};
+    const reach = roadReachBounds(tileBounds(tile));
+    const records = await this.hydroIndex(archive).near(reach);
+    const indexed = new Map(records.map(({ id, ref }) => [id, ref]));
+    // A query near a shard edge can also return the neighbouring cut of the same profile.
+    for (const record of records) if (record.tiles?.includes(tile.y * 16384 + tile.x)) indexed.set(record.id, record.ref);
+    const refs = archive.waterRefs ??= new Map();
+    const result: Record<string, WaterReference> = {};
+    for (const [id, parts] of local.areas) {
+      const shared = indexed.get(id);
+      if (shared) { result[id] = nearbyWaterReference(shared, reach); continue; }
+      if (!parts.some((a) => substantialWater(a.rings[0]))) continue;
+      const ref = await cached(refs, id, () => archiveWaterReference(id, tile, t => this.waterTile(archive, t)));
+      if (ref) result[id] = nearbyWaterReference(ref, reach);
+    }
+    return result;
+  }
+
   async fetchJson(tile: Tile): Promise<string | null> {
     const archives = await this.open();
     const b = tileBounds(tile);
@@ -390,10 +460,12 @@ export class PmtilesOsm {
     // the first archive that has the tile serves it; aerodromes come from every archive within reach
     let layers: MvtLayer[] = [];
     let wholeArenas = new Map<MvtFeature, ArenaFeature>();
+    let waterReferences: Record<string, WaterReference> = {};
     for (const a of own) {
       const mvt = await a.archive.tiles.tile(tile.z, tile.x, tile.y);
       if (!mvt) continue;
       layers = decodeMvt(mvt, LAYERS);
+      waterReferences = await this.waterReferences(a.archive, tile, layers);
       wholeArenas = await restoreArenaOutlines(layers.find((l) => l.name === 'areas'), tile, async (t) => {
         const neighbour = await a.archive.tiles.tile(t.z, t.x, t.y);
         return neighbour && decodeMvt(neighbour, AREAS)[0];
@@ -413,6 +485,8 @@ export class PmtilesOsm {
       }) : [],
     ]);
     const index: AerodromeIndex = { aerodromes: indexes.flatMap((i) => i.aerodromes), runways: indexes.flatMap((i) => i.runways) };
-    return JSON.stringify(layersToOverpass(layers, tile, index, wholeArenas, outlines, recoveredBuildings));
+    const raw = layersToOverpass(layers, tile, index, wholeArenas, outlines, recoveredBuildings);
+    if (Object.keys(waterReferences).length) raw.waterReferences = waterReferences;
+    return JSON.stringify(raw);
   }
 }

@@ -1,10 +1,8 @@
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
+import { readFile, stat } from 'node:fs/promises';
+import { writeOutlinePack } from './write-outline-pack.mjs';
 
 const SHARD_Z = 11;
 const SHARD_AXIS = 2 ** SHARD_Z;
-const HEADER_BYTES = 12;
-const DIRECTORY_ROW_BYTES = 12;
 
 function shard(lon, lat) {
   const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
@@ -47,31 +45,7 @@ async function pack(input) {
     }
   }
 
-  // PAD1, shard zoom, directory byte length. Each directory row is key, absolute offset, length.
-  const directory = Buffer.alloc(HEADER_BYTES + DIRECTORY_ROW_BYTES * groups.size);
-  directory.write('PAD1');
-  directory.writeUInt32LE(SHARD_Z, 4);
-  directory.writeUInt32LE(directory.length - HEADER_BYTES, 8);
-  const chunks = [directory];
-  let offset = directory.length, row = HEADER_BYTES;
-  for (const [key, entries] of groups) {
-    const chunk = gzipSync(JSON.stringify(entries), { level: 4 });
-    directory.writeUInt32LE(key, row);
-    directory.writeUInt32LE(offset, row + 4);
-    directory.writeUInt32LE(chunk.length, row + 8);
-    chunks.push(chunk);
-    offset += chunk.length;
-    row += DIRECTORY_ROW_BYTES;
-  }
-
-  const temporary = `${output}.${process.pid}.tmp`;
-  try {
-    await writeFile(temporary, Buffer.concat(chunks), { flag: 'wx' });
-    await rename(temporary, output);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-  console.log(`${output}: ${records.length} outlines, ${groups.size} shards, ${offset} bytes`);
+  await writeOutlinePack(output, SHARD_Z, groups, records.length);
 }
 
 for (const input of process.argv.slice(2)) await pack(input);

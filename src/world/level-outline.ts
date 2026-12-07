@@ -20,11 +20,11 @@ export function signedOutlineDistance(rings: LonLat[][], x: number, y: number): 
   return (inside ? -1 : 1) * Math.sqrt(nearest);
 }
 
-export function projectOutline(rings: LonLat[][]) {
+export function projectOutline(rings: LonLat[][], anchor?: { lon: number; lat: number }) {
   // The vector parser may reorder rings. Anchor the fit independently of vertex order.
   let lon = Infinity, lat = Infinity;
   for (const [x, y] of rings[0]) { lon = Math.min(lon, x); lat = Math.min(lat, y); }
-  const origin = { lon, lat };
+  const origin = anchor ?? { lon, lat };
   const local = rings.map((ring) => ring.map(([lo, la]) => {
     const [east, north] = latLonToEnu(origin, la, lo, 0);
     return [east, north] as LonLat;

@@ -1,8 +1,10 @@
+import type { WaterReference } from './water-reference';
 import type { Tile } from './geodesy';
 
 export type LonLat = [number, number];
 
 export interface OsmArea {
+  waterReference?: WaterReference;
   /** [outer, ...holes], each ring closed or open (mesher closes it) */
   rings: LonLat[][];
   tags: Record<string, string>;
@@ -55,6 +57,8 @@ export const STYLE_TYPE_TAG = 'sim:style_type';
 export const CLIPPED_ARENA_TAG = 'sim:clipped_arena';
 /** The absolute ground height of a building or part on a fitted pad. */
 export const PAD_BASE_TAG = 'sim:pad_base';
+/** Stable vector feature ID shared by every tile fragment of a water body. */
+export const WATER_ID_TAG = 'sim:water_id';
 /** A standing water polygon supplied whole by the archive's water index. */
 export const STANDING_WATER_TAG = 'sim:standing_water';
 /** Matches an archive's clipped building to the complete outline in its foundation index. */

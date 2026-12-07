@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest';
+import { archiveWaterReference, type WaterTile } from '../src/world/archive-water';
+import { applyPads, loadPads, type Pad } from '../src/world/aerodrome';
+import { gridLatLon, tileBounds, type Tile } from '../src/world/geodesy';
+import type { LonLat, OsmArea } from '../src/world/osm-types';
+import { buildSurfaceTin } from '../src/world/surface-tin';
+import { waterAxes, waterBounds } from '../src/world/water-reference';
+import { tinSampler } from '../src/world/terrain-tin';
+
+const west: Tile = { z: 14, x: 8191, y: 8192 };
+const east = { ...west, x: west.x + 1 };
+const point = (x: number, y: number): LonLat => {
+  const ll = gridLatLon(west, x, y, 1);
+  return [ll.lon, ll.lat];
+};
+const ring = (left: number, right: number) => [
+  point(left, 0.1), point(right, 0.1), point(right, 0.9), point(left, 0.9), point(left, 0.1),
+];
+const area = (left: number, right: number): OsmArea => ({ tags: { natural: 'water' }, rings: [ring(left, right)] });
+const western = area(0.2, 1.125), eastern = area(0.875, 1.8);
+const axis = { tags: { waterway: 'river' }, points: [point(0.55, 0), point(0.55, 1)] };
+const empty: WaterTile = { areas: new Map(), lines: [], coast: new Set() };
+const read = async (tile: Tile): Promise<WaterTile> => tile.y !== west.y ? empty :
+  tile.x === west.x ? { ...empty, areas: new Map([[7, [western]]]), lines: [axis] } :
+    tile.x === east.x ? { ...empty, areas: new Map([[7, [eastern]]]) } : empty;
+
+vi.mock('../src/world/terrain-source', async (original) => ({
+  ...await original<typeof import('../src/world/terrain-source')>(),
+  demHeights: async (points: LonLat[]) => Float64Array.from(points, ([lon, lat]) => 100 + 3000 * lon + 800 * lat),
+}));
+
+function surface(tile: Tile, pads: Pad[]) {
+  const grid = 24;
+  const heights = new Float32Array((grid + 1) ** 2).fill(300);
+  applyPads({ heights }, tile, grid, pads);
+  return tinSampler(buildSurfaceTin(tile, grid, heights, { pads }), tile);
+}
+
+describe('shared water surface across clipped tile polygons', () => {
+  it('finds the same longitudinal profile from a tile with only one bank and no centreline', async () => {
+    const reference = await archiveWaterReference(7, east, read);
+    expect(reference).toEqual(await archiveWaterReference(7, west, read));
+    expect(reference!.axes).toHaveLength(1);
+    const fitted = async (part: OsmArea) => loadPads({ areas: [{ ...part, waterReference: reference }], lines: [] });
+    const a = surface(west, await fitted(western)), b = surface(east, await fitted(eastern));
+    const coarse = surface({ z: 13, x: east.x >> 1, y: east.y >> 1 }, await fitted(eastern));
+    for (const y of [0.2, 0.37, 0.5, 0.73, 0.82]) {
+      const level = a(...point(0.55, y));
+      expect(a(...point(0.2, y))).toBeCloseTo(level, 3);
+      expect(b(...point(1.8, y))).toBeCloseTo(level, 3);
+      expect(a(...point(1, y))).toBeCloseTo(b(...point(1, y)), 4);
+      expect(a(...point(1, y))).toBeCloseTo(coarse(...point(1, y)), 4);
+    }
+    expect(b(...point(1.5, 0.2)) - b(...point(1.5, 0.8))).toBeGreaterThan(8);
+    expect(b(...point(1.95, 0.5))).toBeGreaterThan(b(...point(1.8, 0.5)) + 50);
+  });
+
+  it('keeps the longitudinal grade through a tile that contains neither bank', async () => {
+    const middle = area(0.875, 2.125);
+    const far = { ...east, x: east.x + 1 };
+    const pieces = new Map([[west.x, western], [east.x, middle], [far.x, area(1.875, 2.8)]]);
+    const ref = await archiveWaterReference(7, east, async t => {
+      const part = t.y === west.y && pieces.get(t.x);
+      return part ? { ...empty, areas: new Map([[7, [part]]]), lines: t.x === west.x ? [axis] : [] } : empty;
+    });
+    const pads = await loadPads({ areas: [{ ...middle, waterReference: ref }], lines: [] });
+    const mesh = surface(east, pads);
+    for (const y of [0.25, 0.5, 0.75]) {
+      expect(mesh(...point(1.01, y))).toBeCloseTo(mesh(...point(1.99, y)), 3);
+    }
+    expect(mesh(...point(1.5, 0.25)) - mesh(...point(1.5, 0.75))).toBeGreaterThan(6);
+  });
+
+  it('turns the direction of slope with a bend in the channel', async () => {
+    const line = [point(0.28, 0.15), point(0.28, 0.65), point(0.85, 0.65)];
+    const banks = [[0.22, 0.15], [0.34, 0.15], [0.34, 0.59], [0.85, 0.59], [0.85, 0.71],
+      [0.22, 0.71], [0.22, 0.15]].map(([x, y]) => point(x, y));
+    const channel = { tags: { water: 'river' }, rings: [banks], waterReference: { samples: [], axes: [line], mouths: [] } };
+    const mesh = surface(west, await loadPads({ areas: [channel], lines: [] }));
+    expect(mesh(...point(0.23, 0.4))).toBeCloseTo(mesh(...point(0.33, 0.4)), 3);
+    expect(mesh(...point(0.6, 0.6))).toBeCloseTo(mesh(...point(0.6, 0.7)), 3);
+    expect(Math.abs(mesh(...point(0.28, 0.4)) - mesh(...point(0.28, 0.55)))).toBeGreaterThan(1);
+    expect(Math.abs(mesh(...point(0.6, 0.65)) - mesh(...point(0.8, 0.65)))).toBeGreaterThan(5);
+  });
+
+  it('clips a sparse centreline at the banks and stops it at an island and a culvert', () => {
+    const outer = ring(0.1, 0.9);
+    const hole = [point(0.4, 0.4), point(0.6, 0.4), point(0.6, 0.6), point(0.4, 0.6), point(0.4, 0.4)];
+    const polygon = { tags: { water: 'river' }, rings: [outer, hole] };
+    const crossing = { tags: { waterway: 'river' }, points: [point(0, 0.5), point(1, 0.5)] };
+    const runs = waterAxes(polygon, [crossing, { ...crossing, tags: { waterway: 'stream', tunnel: 'culvert' } }], waterBounds(outer));
+    expect(runs).toHaveLength(2);
+    expect(runs[0][0][0]).toBeCloseTo(point(0.1, 0.5)[0], 9);
+    expect(runs[0][1][0]).toBeCloseTo(point(0.4, 0.5)[0], 9);
+    expect(runs[1][0][0]).toBeCloseTo(point(0.6, 0.5)[0], 9);
+    expect(runs[1][1][0]).toBeCloseTo(point(0.9, 0.5)[0], 9);
+  });
+
+  it('fits one lake level even when a bank-only tile has different local DEM heights', async () => {
+    const lake = async (t: Tile) => ({ ...await read(t), lines: [] });
+    const ref = await archiveWaterReference(7, east, lake);
+    expect(ref).toEqual(await archiveWaterReference(7, west, lake));
+    expect(ref!.axes).toEqual([]);
+    const [w, e] = await Promise.all([western, eastern].map(part => loadPads({ areas: [{ ...part, waterReference: ref }], lines: [] })));
+    expect(w[0].h0).toBe(e[0].h0);
+    expect(w[0].h0).toBeGreaterThan(0);
+    expect(tileBounds(east).west).toBeGreaterThan(axis.points[0][0]);
+  });
+});

@@ -15,7 +15,8 @@ import { STANDING_WATER_TAG, type BuildingFootprint, type OsmArea, type OsmDetai
 // 44: restore foundation attributes from the vector tile.
 // 45: limit outline loading to the relevant spatial shards.
 // 46: railway electrification, signals and switches.
-export const OSM_SCHEMA_VERSION = 46;
+// 47: shared water references for all fragments of a mapped water body.
+export const OSM_SCHEMA_VERSION = 47;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
@@ -101,10 +102,11 @@ export async function coarsePadInputs(tile: Tile): Promise<{ areas: OsmArea[]; f
   if (tile.z !== 13 || osmSourceMode() !== 'pmtiles') return undefined;
   const source = pmtilesSource();
   try {
-    const { water, footings } = await source.padOutlines(tile);
-    if (!water.length && !footings.length) return undefined;
-    const areas = water.map((area) => ({ rings: area.rings, tags: { ...area.tags, [STANDING_WATER_TAG]: area.id } }));
-    return { areas, foundations: footings, cacheSuffix: `/packed-pads@${await source.stamp()}` };
+    const [{ water, footings }, riversAndLakes] = await Promise.all([source.padOutlines(tile), source.coarseWaterAreas(tile)]);
+    if (!water.length && !footings.length && !riversAndLakes.length) return undefined;
+    const areas: OsmArea[] = water.map((area) => ({ rings: area.rings, tags: { ...area.tags, [STANDING_WATER_TAG]: area.id } }));
+    areas.push(...riversAndLakes);
+    return { areas, foundations: footings, cacheSuffix: `/water-profiles@${await source.stamp()}` };
   } catch {
     // Coarse terrain remains available while OSM is unreachable.
     return undefined;

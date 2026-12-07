@@ -3,7 +3,7 @@ import { tileBounds, type Tile, type TileBounds } from './geodesy';
 import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
-import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
+import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, WATER_ID_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
 import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
@@ -172,7 +172,7 @@ export interface RawRelation {
   members: { type: string; ref: number; role: string }[];
   tags?: Record<string, string>;
 }
-export type OverpassJson = { elements: (RawNode | RawWay | RawRelation)[]; foundations?: OsmTileData['foundations'] };
+export type OverpassJson = { waterReferences?: Record<string, import('./water-reference').WaterReference>; elements: (RawNode | RawWay | RawRelation)[]; foundations?: OsmTileData['foundations'] };
 
 const AREA_KEYS = ['natural', 'landuse', 'leisure', 'aeroway', 'waterway', 'building'];
 
@@ -393,6 +393,10 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     return f !== undefined && b.tags[FOOTING_TAG] === undefined ? { rings: b.rings, tags: { ...b.tags, [FOOTING_TAG]: f } } : b;
   });
   // a short passage under ways mapped as a tunnel: on the ground, they over it on bridges (underbridge.ts)
+  if (json.waterReferences) for (const area of areas) {
+    const ref = json.waterReferences[area.tags[WATER_ID_TAG]];
+    if (ref) area.waterReference = ref;
+  }
   const { foundations } = json;
   return {
     areas, lines: underbridges(lines), points, buildings: footed,

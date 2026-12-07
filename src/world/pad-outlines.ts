@@ -17,7 +17,7 @@ export class PadOutlines<T> {
   private legacy?: Promise<T[]>;
   private chunks = new Map<number, Promise<RecordWithOrdinal<T>[]>>();
 
-  constructor(private readonly prefix: string, private readonly fetchImpl: typeof fetch) {}
+  constructor(private readonly prefix: string, private readonly fetchImpl: typeof fetch, private readonly legacyJson = true) {}
 
   private async bytes(offset: number, length: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const response = await this.fetchImpl(`${this.prefix}.pack`, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
@@ -99,7 +99,7 @@ export class PadOutlines<T> {
 
   async near(bounds: TileBounds): Promise<T[]> {
     const directory = await this.readDirectory();
-    if (!directory) return this.smallLegacyIndex();
+    if (!directory) return this.legacyJson ? this.smallLegacyIndex() : [];
     const { z, shards } = directory;
     const nw = tileForLatLon(bounds.north, bounds.west, z);
     const se = tileForLatLon(bounds.south, bounds.east, z);

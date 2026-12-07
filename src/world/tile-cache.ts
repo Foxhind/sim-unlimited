@@ -29,7 +29,8 @@
 // 185: grade trails that join footbridges with the rest of the approach network.
 // 186: refresh baked area colours for the updated grass and meadow filters.
 // 188: leave pedestrian clearance where a road or railway bridge crosses a ground path.
-export const SCHEMA_VERSION = 188;
+// 189: water surfaces follow their mapped banks and longitudinal profiles.
+export const SCHEMA_VERSION = 189;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

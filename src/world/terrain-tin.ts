@@ -9,8 +9,8 @@ import {
 } from './contours';
 import { clipPolyline } from './clip';
 import { coastSeaTest, joinLines, toLatticeLine } from './coast';
-import { latLonToEnu, mercatorYToLat, tileLattice, tileRowMeters, type Tile } from './geodesy';
-import { padDistance, padHeightEnu, type Pad } from './aerodrome';
+import { gridLatLon, latLonToEnu, mercatorYToLat, tileLattice, tileRowMeters, type Tile } from './geodesy';
+import { padDistance, padHeight, padHeightEnu, type Pad } from './aerodrome';
 import { signedOutlineDistance } from './level-outline';
 import type { LonLat } from './osm-types';
 import type { HeightSampler, TileBorders } from './terrain-source';
@@ -1073,7 +1073,11 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       if (lon < box.west || lon > box.east || lat < box.south || lat > box.north) continue;
       const rings = polygonRings[k];
       if (rings) {
-        if (signedOutlineDistance(rings, p.x, p.y) * cellM <= tolerance) return { pad, east: 0, north: 0 };
+        if (signedOutlineDistance(rings, p.x, p.y) * cellM <= tolerance) {
+          if (!pad.profile) return { pad, east: 0, north: 0 };
+          const [east, north] = latLonToEnu(pad.origin, lat, lon, 0);
+          return { pad, east, north };
+        }
         continue;
       }
       const [east, north] = latLonToEnu(pad.origin, lat, lon, 0);
@@ -1102,11 +1106,15 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   for (const pad of pads) {
     const pieces = clipPadOutlines(tile, pad.polygon?.rings ?? [pad.ring]);
     (pad.polygon ? polygonPieces : padPieces).push(...pieces);
+    if (pad.sections) polygonPieces.push(...clipPadOutlines(tile, pad.sections));
   }
   const allPadPieces = [...padPieces, ...polygonPieces];
   const outlineCuts = (target: Tile) => pads.flatMap((pad) => !pad.polygon ? [] :
-    clipPadOutlines(target, pad.polygon.rings).flatMap((piece) => [piece[0], piece[piece.length - 1]]
-      .map((p) => ({ p, h: pad.h0 }))));
+    clipPadOutlines(target, [...pad.polygon.rings, ...(pad.sections ?? [])]).flatMap((piece) => [piece[0], piece[piece.length - 1]]
+      .map((p) => {
+        const ll = gridLatLon(target, p.x, p.y, grid);
+        return { p, h: pad.profile ? padHeight(pad, ll.lon, ll.lat) : pad.h0 };
+      })));
 
   let minH = Infinity, maxH = -Infinity;
   for (let k = 0; k < heights.length; k++) {
@@ -1611,9 +1619,13 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   }
   // sea or land by the faces and the lattice, not by the heights: the same before the reshape as after
   const sea = seaFaces(res.vx, res.vy, res.tris, res.coastEdges, heights, grid, seaAt);
+  const { vx, vy, vh, tris, constraints, missing, borderVerts } = res;
+  const standingWater = pads.some((pad) => pad.water) ? Uint8Array.from(tris, ({ a, b, c }) => Number(!!padAt({
+    x: (vx[a] + vx[b] + vx[c]) / 3, y: (vy[a] + vy[b] + vy[c]) / 3,
+  }, 0)?.pad.water)) : undefined;
+  if (standingWater) for (let i = 0; i < sea.length; i++) if (standingWater[i]) sea[i] = 0;
   if (reshape) reshapeHeights(res, reshape, sea);
 
-  const { vx, vy, vh, tris, constraints, missing, borderVerts } = res;
   // the sea is water at 0 m: a vertex inside it (a node a region's vote turned sea once it was in,
   // a road's edge past the coastline) is put down to it. Its faces were tilted water, and the
   // ground round it is not: every vertex a land face shares with the sea is on the coastline, at
@@ -1621,7 +1633,8 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   for (const [ti, t] of tris.entries()) {
     if (!sea[ti]) continue;
     for (const k of [t.a, t.b, t.c]) {
-      if (vh[k] > 0 && vx[k] !== 0 && vx[k] !== grid && vy[k] !== 0 && vy[k] !== grid) vh[k] = 0;
+      if (vh[k] > 0 && vx[k] !== 0 && vx[k] !== grid && vy[k] !== 0 && vy[k] !== grid &&
+          !(standingWater && padAt({ x: vx[k], y: vy[k] })?.pad.water)) vh[k] = 0;
     }
   }
   if (opts.debug) {
@@ -1631,9 +1644,6 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       ...(uphill ? { inscribedMoved: inscribedStats.moved, inscribedReverted: inscribedStats.reverted } : {}),
     });
   }
-  const standingWater = pads.some((pad) => pad.water) ? Uint8Array.from(tris, ({ a, b, c }) => Number(!!padAt({
-    x: (vx[a] + vx[b] + vx[c]) / 3, y: (vy[a] + vy[b] + vy[c]) / 3,
-  }, 0)?.pad.water)) : undefined;
   const result = { grid, vx, vy, vh, tris, sea, ...(standingWater && { standingWater }) };
   if (!coarseLines.some((l) => l)) return result;
   const dh = vx.map(() => 0), edges = vx.map(() => 0);
