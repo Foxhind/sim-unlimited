@@ -19,7 +19,6 @@ import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRI
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
-import type { AreaStyles } from './area-styles';
 import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
 
 /** pitch markings toward the eye: metres, plus per metre of distance (renderer.drawLights pull) */
@@ -312,8 +311,8 @@ export class OsmManager {
   onTileReady?: (tile: Tile, runways: number, coast: boolean, roads: boolean) => void;
   /** Landsat colour correction for tiles built from now on (relief inspector; invalidate() to rebuild) */
   grade: ColourGrade = NEUTRAL_GRADE;
-  /** filters of the areas for tiles built from now on (area style editor; invalidate() to rebuild); undefined: the game's */
-  areaStyles: AreaStyles | undefined = undefined;
+  /** Keep editable area colours for the editor's shader. */
+  liveAreaColours = false;
   /** scattered trees in woods, forests and parks × the game's density (invalidate() to rebuild) */
   treeDensity = 1;
   /** the layers drawn (relief inspector); the game draws them all */
@@ -481,7 +480,7 @@ export class OsmManager {
     const id = slot.nextId++;
     return new Promise((resolve, reject) => {
       slot.waiting.set(id, { resolve, reject });
-      slot.worker.postMessage({ type: 'osm', id, tile: chunk.tile, detail: 'full', grade: this.grade, areaStyles: this.areaStyles, treeDensity: this.treeDensity });
+      slot.worker.postMessage({ type: 'osm', id, tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     });
   }
 

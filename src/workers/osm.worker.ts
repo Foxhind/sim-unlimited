@@ -37,7 +37,7 @@ import { buildGroundCover, type GroundCover } from '../world/ground-cover';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
 import { climateFaceColor } from '../world/climate-colour';
 import { coastlineWays } from '../world/coast';
-import { isDefaultAreaStyles, type AreaStyles } from '../world/area-styles';
+import { isDefaultAreaStyles, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../world/area-styles';
 import { KindRuns, STRUCTURE } from '../world/structure-kinds';
 import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLevels } from '../world/night-glow';
 
@@ -75,6 +75,7 @@ export interface OsmRequest {
   grade?: ColourGrade;
   /** filters of the areas over the imagery (area style editor); not the defaults: the mesh is neither read from nor written to the cache */
   areaStyles?: AreaStyles;
+  liveAreaColours?: boolean;
   /** scattered trees in woods, forests and parks × the game's density; values other than 1 bypass the mesh cache */
   treeDensity?: number;
 }
@@ -219,17 +220,18 @@ function concatU32(a: Uint32Array, b: Uint32Array): Uint32Array {
 }
 
 ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
-  const { id, tile, detail } = e.data;
+  const { id, tile, detail, liveAreaColours } = e.data;
   const grade = e.data.grade ?? NEUTRAL_GRADE;
   const areaStyles = e.data.areaStyles;
   const treeDensity = e.data.treeDensity ?? 1;
   const useCache = isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles)) && treeDensity === 1;
+  const colourSuffix = liveAreaColours ? LIVE_AREA_COLOUR_CACHE_SUFFIX : '';
   // draped on the terrain TIN: a cached mesh is only valid for the terrain version it was built on,
   // and near ('full': on the surface built under its roads and covers) for the raw OSM it was built
   // from, by its download time (`raw`), as the terrain worker's mesh is: a raw fetched anew by
   // whoever is another surface
   const keyOf = (raw?: { ts: number }) =>
-    `${tileKey(osmSourceMode() === 'pmtiles' ? 'osmmesh-pm' : 'osmmesh', tile, OSM_MESH_SCHEMA)}/t${SCHEMA_VERSION}/${detail}${detail === 'full' && raw ? `@${raw.ts}` : ''}`;
+    `${tileKey(osmSourceMode() === 'pmtiles' ? 'osmmesh-pm' : 'osmmesh', tile, OSM_MESH_SCHEMA)}/t${SCHEMA_VERSION}/${detail}${detail === 'full' && raw ? `@${raw.ts}` : ''}${colourSuffix}`;
   const rawNow = () => (detail === 'full' ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : Promise.resolve(undefined));
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
@@ -305,7 +307,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       const ramp = ls.faceColor(tin.vx[t.a], tin.vy[t.a], tin.vx[t.b], tin.vy[t.b], tin.vx[t.c], tin.vy[t.c]);
       return isMaterial(ramp) ? RAMP.FOREST : canopyColour(greenColour(ramp));
     };
-    const mesh = buildOsmMesh({ tile, detail, data, sampleHeight: drape, tin, buildings: false, faceColor: ls.faceColor, areaStyles, roads, cover });
+    const mesh = buildOsmMesh({ tile, detail, data, sampleHeight: drape, tin, buildings: false, faceColor: ls.faceColor, areaStyles, liveAreaColours, roads, cover });
     const clipped = clipTileData(data, tile);
     const own = applyBuildingFootings(clipped.buildings, pads);
     // entrances from the whole fetch, not only the tile's own share: one by the border may belong to an own building
@@ -372,10 +374,10 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     if (cover && isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles))) {
       try {
         const raw = await rawNow();
-        const key = raw && terrainMeshKey(tile, raw);
+        const key = raw && terrainMeshKey(tile, raw) + colourSuffix;
         if (key && !(await getCachedMesh(key))) {
           const terrain = buildTerrainMesh({
-            tile, grid, heights: lattice, borders, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles,
+            tile, grid, heights: lattice, borders, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
             glow: () => levels, surface: tin,
           });
           await putCachedMesh({ key, ts: Date.now(), ...terrainMeshBuffers(terrain, true) });
@@ -429,7 +431,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       tile, detail, data, sampleHeight: drape, treeRamp, treeDensity,
       roadCover: cover && { shapes: cover.shapes, grid },
     });
-    applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
+    if (!liveAreaColours) applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);
     // sorted by type: trees, air conditioners, lamp posts, then the marinas' yachts (props-mesher INSTANCE)

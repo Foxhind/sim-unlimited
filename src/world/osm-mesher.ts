@@ -1,6 +1,6 @@
 import earcut from 'earcut';
-import { colour, colourOf, isMaterial, LUT_SIZE, streetLampValue, RAMP, rampGlowLevel, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
-import { DEFAULT_AREA_STYLES, filterColour, type AreaFilter, type AreaStyles } from './area-styles';
+import { colour, colourOf, isMaterial, LUT_SIZE, streetLampValue, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import { buildBuildingMesh, hangarTargets } from './building-mesher';
@@ -60,6 +60,8 @@ export interface OsmMeshOptions {
   faceColor?: FaceColor;
   /** filters of the areas over the imagery (area style editor); DEFAULT_AREA_STYLES by default */
   areaStyles?: AreaStyles;
+  /** Leave area filters to the editor's shader. */
+  liveAreaColours?: boolean;
   /**
    * The tile's roads with their heights (surface-tin.ts), the TIN built under them. A bridge then
    * runs at its own height (H and its lift), whatever the ground under it; every other way lies
@@ -502,7 +504,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     return n;
   };
-  const onFaces = (tri: [P2, P2, P2], ramp: number, bias: number, out: Out = main, filter?: AreaFilter, attr?: VertexAttr, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
+  const onFaces = (tri: [P2, P2, P2], ramp: number, bias: number, out: Out = main, filter?: (base: RGB) => number, attr?: VertexAttr, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
     const x0 = Math.min(tri[0][0], tri[1][0], tri[2][0]), x1 = Math.max(tri[0][0], tri[1][0], tri[2][0]);
     const y0 = Math.min(tri[0][1], tri[1][1], tri[2][1]), y1 = Math.max(tri[0][1], tri[1][1], tri[2][1]);
     for (const f of facesNear(x0, y0, x1, y1)) {
@@ -540,7 +542,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         pts.push(...high);
       }
       const under = filter && imageryOf(f);
-      const col = under ? withGlow(snowy(colourOf(filterColour(under, filter))), rampGlowLevel(ramp)) : ramp;
+      const col = filter && under ? filter(under) : ramp;
       // on the face (not lifted off it): the face's normal
       const flat = !lifts || lifts.every((l) => l === 0) ? normalOf(f) : undefined;
       for (let k = 1; k + 1 < pts.length; k++) emitTri(pts[0], pts[k], pts[k + 1], col, out, attr, flat);
@@ -613,7 +615,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // cut by the terrain's faces: a piece is coplanar with the face under it, so the terrain
       // cannot show through (a draped triangle spans its creases and it did, in saw-teeth)
       const lp = lls.map(toLattice);
-      for (let i = 0; i < tris.length; i += 3) onFaces([lp[tris[i]], lp[tris[i + 1]], lp[tris[i + 2]]], style.ramp, style.bias, main, style.filter);
+      const { ramp, bias, kind, filter } = style;
+      const colour = filter && ((base: RGB) => areaSurfaceRamp(base, filter, ramp, opts.liveAreaColours ? kind : undefined));
+      for (let i = 0; i < tris.length; i += 3) onFaces([lp[tris[i]], lp[tris[i + 1]], lp[tris[i + 2]]], ramp, bias, main, colour);
       return;
     }
     const pts = lls.map(([lon, lat]) => makePt(lon, lat, groundY(lon, lat, style.bias)));
@@ -1352,9 +1356,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // a junction's surface, its shoulders and a crossing's stripes (overlays) go with the roads, unpainted
       const out = wet ? water : shape.junction || shape.kind === 'zebra' ? roads : main, part = partOf(out);
       // an area with a filter: the imagery of the face under each piece through it, as the terrain colours its faces (coverRamp)
-      const filter = shape.kind === 'belt' ? beltFilter(shape.source.tags, styles)
-        : shape.kind === 'pitch' || shape.kind === 'area' || shape.kind === 'zone' ? classifyArea(shape.source.tags, styles)?.filter : undefined;
+      const belt = shape.kind === 'belt';
+      const style = belt || shape.kind === 'pitch' || shape.kind === 'area' || shape.kind === 'zone'
+        ? classifyArea(shape.source.tags, styles) : undefined;
+      const filter = belt ? beltFilter(shape.source.tags, styles) : style?.filter;
       const ramp = coverRamp(shape, styles, undefined);
+      const colour = filter && ((base: RGB) => areaSurfaceRamp(base, filter, ramp, opts.liveAreaColours ? style?.kind : undefined, belt));
       // an overlay (a junction's shoulders) on the ground and the areas, not on a road's cover, water or a bank
       const over: LeftOut = shape.kind === 'zebra'
         // a crossing's stripes on the carriageways' faces alone
@@ -1366,7 +1373,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           return base === si || (base >= 0 && base < si) || (wet ? onBank(f) : isSeaFace(tin, f));
         };
       const t = shape.tris;
-      for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, filter, undefined, undefined, over);
+      for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, colour, undefined, undefined, over);
       if (part.ramps.length) loose.push({ rank: shapeRank(shape.kind, si), out, part });
     }
   };

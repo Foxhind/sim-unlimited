@@ -10,8 +10,8 @@
  * where it meets a lifted one at a joint (liftedJoints).
  */
 import earcut from 'earcut';
-import { colour, colourOf, RAMP, ROAD_EDGE_OFF, ROAD_MARK, snowy, withGlow, rampGlowLevel, type RGB } from '../engine/palette';
-import { DEFAULT_AREA_STYLES, filterColour, type AreaStyles } from './area-styles';
+import { colour, RAMP, ROAD_EDGE_OFF, ROAD_MARK, withGlow, type RGB } from '../engine/palette';
+import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
@@ -115,7 +115,7 @@ const isLitPitch = (source: CoverShape['source']): boolean =>
  * bits included; `imagery` the imagery colour of the face under it (none: a material ramp, or no
  * imagery), which an area with a filter draws through the filter
  */
-export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | undefined): number {
+export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | undefined, liveAreaColours = false): number {
   const tags = shape.source.tags;
   const lit = isLitRoad(tags);
   switch (shape.kind) {
@@ -140,13 +140,13 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
       const style = classifyArea(tags, styles);
       if (!style) return RAMP.GRASS;
       const ramp = shape.kind === 'pitch' && isLitPitch(shape.source) ? withGlow(style.ramp, PITCH_GLOW) : style.ramp;
-      return style.filter && imagery ? withGlow(snowy(colourOf(filterColour(imagery, style.filter))), rampGlowLevel(ramp)) : ramp;
+      return style.filter && imagery ? areaSurfaceRamp(imagery, style.filter, ramp, liveAreaColours ? style.kind : undefined) : ramp;
     }
     case 'belt': {
       // the ground's own colour halfway to the area's; without imagery the area's ramp (terrain-mesher keeps the ground's)
       const style = classifyArea(tags, styles), filter = beltFilter(tags, styles);
       const ramp = style?.ramp ?? RAMP.GRASS;
-      return filter && imagery ? withGlow(snowy(colourOf(filterColour(imagery, filter))), rampGlowLevel(ramp)) : ramp;
+      return filter && imagery ? areaSurfaceRamp(imagery, filter, ramp, liveAreaColours ? style?.kind : undefined, true) : ramp;
     }
   }
 }

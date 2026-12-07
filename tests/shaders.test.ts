@@ -81,7 +81,7 @@ describe('snow and ice by climate', () => {
     expect(WORLD_VS).toContain('float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;');
     expect(WORLD_VS).toContain('float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));');
     // frozen water is not drawn as water (no waves, glints, glitter)
-    expect(WORLD_VS).toContain('bool open = water && !frozenWater(aRamp, tempC);');
+    expect(WORLD_VS).toContain('bool open = water && !frozenWater(ramp, tempC);');
     expect(WORLD_VS).toContain('vWater = open ? 1.0 : 0.0;');
   });
 

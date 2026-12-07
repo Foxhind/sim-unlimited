@@ -4,7 +4,6 @@ import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
-import type { AreaStyles } from './area-styles';
 import type { TerrainTileBuffers } from './terrain-mesher';
 import type { ErrorResponse, MeshResponse } from '../workers/terrain.worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
@@ -278,8 +277,8 @@ export class ChunkManager {
   stitch = true;
   /** Landsat colour correction for tiles built from now on (relief inspector; invalidate() to rebuild) */
   grade: ColourGrade = NEUTRAL_GRADE;
-  /** area filters for tiles built from now on (area styles editor; invalidateDetail() to rebuild); undefined: the game's */
-  areaStyles: AreaStyles | undefined;
+  /** Keep editable area colours for the editor's shader. */
+  liveAreaColours = false;
   /** z14 leaves wanted this frame: the detailed tiles whose OSM must load */
   detailTiles: Tile[] = [];
   /** z14 tiles drawn this frame (terrain and OSM both ready): only these show their OSM */
@@ -459,7 +458,7 @@ export class ChunkManager {
     const id = slot.nextId++;
     return new Promise((resolve, reject) => {
       slot.waiting.set(id, { resolve, reject });
-      slot.worker.postMessage({ type: 'tile', id, tile: chunk.tile, grid: chunk.grid, grade: this.grade, areaStyles: this.areaStyles });
+      slot.worker.postMessage({ type: 'tile', id, tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
     });
   }
 
@@ -610,16 +609,6 @@ export class ChunkManager {
   invalidate(tile?: Tile): void {
     for (const [key, c] of this.chunks) {
       if (tile && key !== `${tile.z}/${tile.x}/${tile.y}`) continue;
-      this.queue.cancel(key);
-      this.dispose(c);
-      this.chunks.delete(key);
-    }
-  }
-
-  /** Drop the detailed tiles (z14, the covers' tiles) only: they are requested again, the coarser ones stay. */
-  invalidateDetail(): void {
-    for (const [key, c] of this.chunks) {
-      if (c.tile.z !== DETAIL_Z) continue;
       this.queue.cancel(key);
       this.dispose(c);
       this.chunks.delete(key);

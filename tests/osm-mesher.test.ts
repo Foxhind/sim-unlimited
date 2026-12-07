@@ -9,7 +9,7 @@ import { buildTerrainTin, tinLocator, tinSampler } from '../src/world/terrain-ti
 import { buildGroundCover, coverRamp, type GroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
 import { tinToWorld } from '../src/world/terrain-mesher';
-import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
+import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
 import { TUNNEL_OPENING_M } from '../src/world/road-tunnels';
@@ -852,6 +852,24 @@ describe('roads and water as the terrain’s own faces', () => {
       for (const l of w) expect(p.has(l)).toBe(false);
     }
     expect(both).toBeGreaterThan(0);
+  });
+
+  it('keeps the base colour and area kind on loose shapes in the editor mesh', () => {
+    const data = {
+      lines: [],
+      areas: [areaOf({ leisure: 'park' }, polygon(30.2, 21.4, 1.3, 9, 0.2)), areaOf({ landuse: 'meadow' }, polygon(30.4, 21.2, 0.6, 7, 0.4))],
+      points: [],
+    };
+    const { opts, cover } = osmMeshOf(data, rolling, 0);
+    const base = colour(90, 120, 60);
+    const baked = buildOsmMesh({ ...opts, cover, faceColor: () => base });
+    const live = buildOsmMesh({ ...opts, cover, faceColor: () => base, liveAreaColours: true });
+    expect(live.vertices).toEqual(baked.vertices);
+    expect(live.depthLevels).toEqual(baked.depthLevels);
+    const ramps = live.ramps.filter(isLiveAreaRamp);
+    expect(ramps.every((r) => (r & 0xffffff) === base)).toBe(true);
+    const kinds = new Set(ramps.map((r) => (r >>> LIVE_AREA_KIND_SHIFT) & LIVE_AREA_KIND_MASK));
+    expect(kinds).toEqual(new Set(['park', 'meadow'].map((kind) => AREA_KINDS.findIndex((area) => area.kind === kind))));
   });
 
   it('orders the dropped ways’ ribbons by depth levels, as their heights did: shoulder under carriageway, junior under senior', () => {

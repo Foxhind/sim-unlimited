@@ -1,9 +1,8 @@
 /**
  * Area style editor (areas.html): the colour and blend mode of each OSM area drawn as a filter over
  * the terrain imagery (area-styles.ts), tuned on the simulator's own terrain and OSM pipeline —
- * ChunkManager, OsmManager, the workers and the world shaders — seen from above. Every change
- * rebuilds the OSM tiles in view with the edited styles (not cached); the result is copied as code
- * for DEFAULT_AREA_STYLES.
+ * ChunkManager, OsmManager, the workers and the world shaders — seen from above. The shader
+ * applies the edited styles to the loaded tiles; the result is copied as code for DEFAULT_AREA_STYLES.
  */
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { BLEND_MODES, buildLUT, LAND_PALETTE, lightUniforms, paletteAt, type BlendMode, type RGB } from '../engine/palette';
@@ -26,8 +25,6 @@ const SPAN_MAX_M = 12000;
 const CAM_ALT_M = 800;
 const POINT_SIZE = 3;
 const STORAGE = 'areas.styles';
-/** colour pickers and sliders: the tiles are rebuilt once the value rests this long, ms */
-const REBUILD_DELAY_MS = 350;
 /** "find": the kind drawn in this colour, fully */
 const HIGHLIGHT: AreaFilter = { colour: [255, 0, 255], mode: 'normal', strength: 1 };
 
@@ -98,9 +95,11 @@ const state: State = {
 state.span = Math.max(SPAN_MIN_M, Math.min(SPAN_MAX_M, state.span));
 
 const canvas = $<HTMLCanvasElement>('screen');
-const renderer = new Renderer(canvas);
+const renderer = new Renderer(canvas, true);
 const chunks = new ChunkManager(renderer.gl, state.centre);
 const osm = new OsmManager(renderer.gl, state.centre);
+chunks.liveAreaColours = true;
+osm.liveAreaColours = true;
 osm.onTileReady = (tile, runways, coast, roads) => {
   if (runways > 0) chunks.invalidateNear(tileCenter(tile), 2500, 12);
   else if (coast || roads) chunks.invalidate(tile);
@@ -148,6 +147,7 @@ let frames = 0;
 let fps = 0;
 let fpsSince = performance.now();
 let hashAt = 0;
+let stylesChanged = true;
 
 function frame(now: number): void {
   const dpr = window.devicePixelRatio || 1;
@@ -168,6 +168,10 @@ function frame(now: number): void {
   renderer.orthoFar = 2 * EYE_DISTANCE_M;
   renderer.originLat = chunks.origin.lat;
   renderer.nightGlow = false;
+  if (stylesChanged) {
+    renderer.setAreaStyles(state.found ? { ...state.styles, [state.found]: HIGHLIGHT } : state.styles);
+    stylesChanged = false;
+  }
   renderer.beginFrame(lut, lightUniforms(paletteAt(state.sunEl)));
   renderer.setSunMoon(sunDir, NO_MOON);
   chunks.draw(renderer, view, proj, cam.pos, sunDir, 1e9, 2e9, osmOn ? HOUSE_RADIUS_M : undefined);
@@ -201,31 +205,6 @@ function frame(now: number): void {
 const hex = (c: RGB) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 const fromHex = (h: string): RGB => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) as unknown as RGB;
 const css = (c: RGB) => `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})`;
-
-/** the styles the tiles are built with: the edited ones, the found kind in HIGHLIGHT */
-function effectiveStyles(): AreaStyles {
-  const s = copyStyles(state.styles);
-  if (state.found) s[state.found] = HIGHLIGHT;
-  return s;
-}
-
-let rebuildTimer = 0;
-let builtWith = '';
-function scheduleRebuild(delay = REBUILD_DELAY_MS): void {
-  clearTimeout(rebuildTimer);
-  rebuildTimer = window.setTimeout(() => {
-    const s = effectiveStyles();
-    const key = JSON.stringify(s);
-    if (key === builtWith) return;
-    builtWith = key;
-    osm.areaStyles = isDefaultAreaStyles(s) ? undefined : s;
-    chunks.areaStyles = osm.areaStyles;
-    osm.invalidate();
-    // the terrain draws the area covers now: its detailed tiles are rebuilt with the styles too
-    chunks.invalidateDetail();
-    styleMsg(isDefaultAreaStyles(s) ? 'стили игры; OSM пересобирается' : 'OSM пересобирается с новыми стилями');
-  }, delay);
-}
 
 function styleMsg(text: string, error = false): void {
   const el = $('styleMsg');
@@ -278,25 +257,25 @@ function renderKinds(): void {
       $('code').textContent = code();
     };
     swatches(q('[data-sw=before]'), null);
-    const edit = (patch: Partial<AreaFilter>, delay?: number) => {
+    const edit = (patch: Partial<AreaFilter>) => {
       state.styles[kind] = { ...state.styles[kind], ...patch };
       saveStyles();
       sync();
-      scheduleRebuild(delay);
+      stylesChanged = true;
     };
     colourIn.addEventListener('input', () => edit({ colour: fromHex(colourIn.value) }));
-    modeIn.addEventListener('change', () => edit({ mode: modeIn.value as BlendMode }, 0));
+    modeIn.addEventListener('change', () => edit({ mode: modeIn.value as BlendMode }));
     strengthIn.addEventListener('input', () => edit({ strength: +strengthIn.value }));
     strengthNum.addEventListener('change', () => {
       const v = parseFloat(strengthNum.value);
-      edit({ strength: Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : state.styles[kind].strength }, 0);
+      edit({ strength: Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : state.styles[kind].strength });
     });
-    q<HTMLButtonElement>('[data-act=reset]').onclick = () => edit({ ...DEFAULT_AREA_STYLES[kind], colour: [...DEFAULT_AREA_STYLES[kind].colour] as RGB }, 0);
+    q<HTMLButtonElement>('[data-act=reset]').onclick = () => edit(DEFAULT_AREA_STYLES[kind]);
     findBtn.onclick = () => {
       state.found = state.found === kind ? null : kind;
       for (const b of box.querySelectorAll('[data-act=find]')) b.classList.remove('on');
       findBtn.classList.toggle('on', state.found === kind);
-      scheduleRebuild(0);
+      stylesChanged = true;
     };
     box.appendChild(el);
     sync();
@@ -364,7 +343,7 @@ function init(): void {
     state.found = null;
     saveStyles();
     renderKinds();
-    scheduleRebuild(0);
+    stylesChanged = true;
   };
   $('copy').onclick = async () => {
     try {
@@ -416,14 +395,7 @@ function init(): void {
   });
 
   renderKinds();
-  if (!isDefaultAreaStyles(state.styles)) {
-    osm.areaStyles = copyStyles(state.styles);
-    chunks.areaStyles = osm.areaStyles;
-    builtWith = JSON.stringify(state.styles);
-    styleMsg('восстановлены сохранённые стили');
-  } else {
-    builtWith = JSON.stringify(state.styles);
-  }
+  if (!isDefaultAreaStyles(state.styles)) styleMsg('восстановлены сохранённые стили');
   syncInputs();
   setSun();
   requestAnimationFrame(frame);

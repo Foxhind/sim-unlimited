@@ -40,6 +40,7 @@ export interface AreaStyle {
    * pattern. Where the face has no imagery colour (or no faceColor is given), `ramp` is drawn.
    */
   filter?: AreaFilter;
+  kind?: AreaKind;
 }
 
 /** pitches over the parks round them; their markings a little above */
@@ -106,7 +107,7 @@ export const DRY_DOCK_BIAS = 0.7;
 
 export function classifyArea(tags: Record<string, string>, styles: AreaStyles): AreaStyle | undefined {
   /** open ground (fields, parks, beaches...): snow covers it in winter */
-  const ground = (ramp: number, bias: number, kind: AreaKind): AreaStyle => ({ ramp: snowy(ramp), bias, water: false, filter: styles[kind] });
+  const ground = (ramp: number, bias: number, kind: AreaKind): AreaStyle => ({ ramp: snowy(ramp), bias, water: false, filter: styles[kind], kind });
   const natural = tags.natural;
   const landuse = tags.landuse;
   const leisure = tags.leisure;

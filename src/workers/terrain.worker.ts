@@ -4,7 +4,7 @@ import type { Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
 import { coarsePadInputs, osmRawKey, terrainMeshKey } from '../world/osm-source';
 import { loadTerrainInputs } from '../world/terrain-inputs';
-import { isDefaultAreaStyles, type AreaStyles } from '../world/area-styles';
+import { isDefaultAreaStyles, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../world/area-styles';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
 
 export interface TileRequest {
@@ -16,6 +16,7 @@ export interface TileRequest {
   grade?: ColourGrade;
   /** the area filters (area styles editor); not the defaults: the mesh is neither read from nor written to the cache */
   areaStyles?: AreaStyles;
+  liveAreaColours?: boolean;
 }
 
 export interface MeshResponse extends TerrainTileBuffers {
@@ -38,7 +39,7 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope;
 
 ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
-  const { id, tile, grid } = e.data;
+  const { id, tile, grid, liveAreaColours } = e.data;
   const grade = e.data.grade ?? NEUTRAL_GRADE;
   const areaStyles = e.data.areaStyles;
   const useCache = isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles));
@@ -53,7 +54,7 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     // and a mesh is of the raw OSM that built it (its download time): once that has expired and was
     // fetched anew the OSM mesh is built from the new one, on a surface this mesh must share face for
     // face (a cached mesh of the old one left holes and overlaps along the roads and the water)
-    const key = terrainMeshKey(tile, osmRaw) + (coarsePads?.cacheSuffix ?? '');
+    const key = terrainMeshKey(tile, osmRaw) + (coarsePads?.cacheSuffix ?? '') + (liveAreaColours && osmRaw ? LIVE_AREA_COLOUR_CACHE_SUFFIX : '');
     const cached = useCache ? await getCachedMesh(key) : undefined;
     if (cached) {
       const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
@@ -62,7 +63,7 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       return;
     }
     const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
-    const mesh = buildTerrainMesh({ ...inputs, areaStyles });
+    const mesh = buildTerrainMesh({ ...inputs, areaStyles, liveAreaColours });
     const buffers = terrainMeshBuffers(mesh, inputs.cover !== undefined);
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
     if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));

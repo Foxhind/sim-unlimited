@@ -1,7 +1,7 @@
 import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { SHADOW_TERRAIN_TOL_M, thinFaces } from './far-lod';
 import { weld } from './weld';
-import { DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
+import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
 import { coverRamp, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
 import type { TileBorders } from './terrain-source';
@@ -81,6 +81,8 @@ export interface TerrainMeshOptions {
   cover?: GroundCover;
   /** the area filters (default DEFAULT_AREA_STYLES) */
   areaStyles?: AreaStyles;
+  /** Leave area filters to the editor's shader. */
+  liveAreaColours?: boolean;
   /** the night glow level of each face of the surface TIN (night-glow.ts glowLevels), taken into the face's colour */
   glow?: (tin: SurfaceTin) => Uint8Array;
   /**
@@ -288,9 +290,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       // the sea stays the sea, but for a road across it
       // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
       const imagery = imageryOf(t);
-      if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) ramp = coverRamp(opts.cover.shapes[shape], styles, imagery);
+      if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
+        ramp = coverRamp(opts.cover.shapes[shape], styles, imagery, opts.liveAreaColours);
+      }
     }
-    if (levels) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
+    if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
     const info = { n: [ax, ay, az] as [number, number, number], ramp, group };
     faces.push(info);
@@ -376,7 +380,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let ti = 0; ti < tris.length; ti++) {
       const t = tris[ti], f = faces[ti];
       if (f.group === WATER) { locked[t.a] = locked[t.b] = locked[t.c] = 1; continue; }
-      const key = ((f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0) + f.group * 4294967296;
+      const patchRamp = isLiveAreaRamp(f.ramp) ? f.ramp : (f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0;
+      const key = patchRamp + f.group * 4294967296;
       let patch = patches.get(key);
       if (patch === undefined) patches.set(key, patch = patches.size);
       land.push(ti);

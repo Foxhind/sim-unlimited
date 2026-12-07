@@ -1,4 +1,4 @@
-import { blend, type BlendMode, type RGB } from '../engine/palette';
+import { blend, colourOf, rampGlowLevel, snowy, withGlow, type BlendMode, type RGB } from '../engine/palette';
 
 /**
  * Area styles: the OSM areas drawn as a colour filter over the terrain imagery (osm-mesher
@@ -64,8 +64,8 @@ export const DEFAULT_AREA_STYLES: AreaStyles = {
   cliff: { colour: [176, 170, 158], mode: 'normal', strength: 0.75 },
   // land zones (first guesses, not yet tuned in areas.html). Without imagery the climate colours the
   // ground alike in town and out of it: a town zone pulls it to its own pale tone, a scar to bare earth
-  grass: { colour: [104, 192, 80], mode: 'soft-light', strength: 0.8 },
-  meadow: { colour: [168, 172, 96], mode: 'soft-light', strength: 0.6 },
+  grass: { colour: [178, 214, 168], mode: 'soft-light', strength: 0.45 },
+  meadow: { colour: [194, 196, 156], mode: 'soft-light', strength: 0.48 },
   cemetery: { colour: [72, 96, 64], mode: 'normal', strength: 0.45 },
   quarry: { colour: [214, 206, 190], mode: 'normal', strength: 0.85 },
   construction: { colour: [176, 148, 112], mode: 'normal', strength: 0.7 },
@@ -98,4 +98,26 @@ export function halfFilter(f: AreaFilter): AreaFilter {
 /** an area piece's colour: the imagery colour under it through the kind's filter */
 export function filterColour(base: RGB, f: AreaFilter): RGB {
   return blend(base, f.colour, f.mode, f.strength);
+}
+
+// Editor meshes keep the original RGB in bits 0–23, the area kind in 24–28 and the
+// transition belt in 29. The editor's shader restores the snow flag and does not use night glow.
+export const LIVE_AREA_COLOUR_FLAG = 0x80000000;
+export const LIVE_AREA_KIND_SHIFT = 24;
+export const LIVE_AREA_KIND_MASK = 31;
+export const LIVE_AREA_BELT_FLAG = 1 << 29;
+export const LIVE_AREA_COLOUR_CACHE_SUFFIX = '/live-area-v1';
+
+const kindIndex = Object.fromEntries(AREA_KINDS.map(({ kind }, index) => [kind, index])) as Record<AreaKind, number>;
+
+export function isLiveAreaRamp(ramp: number): boolean {
+  return (ramp & LIVE_AREA_COLOUR_FLAG) !== 0;
+}
+
+/** Use the same base colour and filter for the baked surface and the live preview. */
+export function areaSurfaceRamp(base: RGB, filter: AreaFilter, ramp: number, liveKind?: AreaKind, belt = false): number {
+  if (liveKind !== undefined) {
+    return (LIVE_AREA_COLOUR_FLAG | (kindIndex[liveKind] << LIVE_AREA_KIND_SHIFT) | (belt ? LIVE_AREA_BELT_FLAG : 0) | colourOf(base)) >>> 0;
+  }
+  return withGlow(snowy(colourOf(filterColour(base, filter))), rampGlowLevel(ramp));
 }

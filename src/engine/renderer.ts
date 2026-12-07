@@ -2,7 +2,7 @@ import { mat4, vec3, vec4 } from 'gl-matrix';
 import { installUniformCache } from './uniform-cache';
 import { isIndexed } from './indexed';
 import { createProgram, must, uniformMap, type Uniforms } from './gl';
-import { FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } from './palette';
+import { BLEND_MODES, FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } from './palette';
 import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
@@ -11,6 +11,7 @@ import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
+import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
@@ -239,7 +240,7 @@ export class Renderer {
   private triggerPending = false;
   private triggerFailed = false;
 
-  constructor(readonly canvas: HTMLCanvasElement) {
+  constructor(readonly canvas: HTMLCanvasElement, liveAreaColours = false) {
     const gl = canvas.getContext('webgl2', {
       antialias: false,
       // drawingBufferStorage (XDR) needs an RGBA drawing buffer; the resolve pass writes alpha 1
@@ -310,9 +311,11 @@ export class Renderer {
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
-      const prog = createProgram(gl, depthed(WORLD_VS, defs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
+      const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
+      const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
+    if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
     this.world = { full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
     const railGroundProg = createProgram(gl, depthed(RAIL_GROUND_VS), depthed(RAIL_GROUND_FS));
     this.railGround = {
@@ -828,6 +831,23 @@ export class Renderer {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE, gl.RG, gl.UNSIGNED_BYTE, map);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** Update the area editor's filter uniforms. Already-loaded meshes use them on the next draw. */
+  setAreaStyles(styles: AreaStyles): void {
+    const gl = this.gl;
+    const filters = new Float32Array(AREA_KINDS.length * 4);
+    const modes = new Int32Array(AREA_KINDS.length);
+    AREA_KINDS.forEach(({ kind }, i) => {
+      const { colour: [r, g, b], strength, mode } = styles[kind];
+      filters.set([r / 255, g / 255, b / 255, strength], i * 4);
+      modes[i] = BLEND_MODES.indexOf(mode);
+    });
+    for (const { prog, u } of Object.values(this.world)) {
+      gl.useProgram(prog);
+      gl.uniform4fv(u['uAreaFilters[0]'], filters);
+      gl.uniform1iv(u['uAreaModes[0]'], modes);
+    }
   }
 
   /** The exhaust animates entries in place, while a change of lighting supplies a new LUT. */

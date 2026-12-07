@@ -1,6 +1,6 @@
 import { unweld } from '../src/world/weld';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_AREA_STYLES, type AreaStyles } from '../src/world/area-styles';
+import { DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_BELT_FLAG, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../src/world/area-styles';
 import { bordersOf, GRID, lattice, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
 
 const relief = (x: number, y: number) => 500 + 0.2 * x + 0.05 * y;
@@ -117,5 +117,19 @@ describe('the terrain worker with the covers', () => {
     const styled = await ask({ areaStyles: GREEN });
     const a = corners(plain), b = corners(styled);
     expect(b.some((v, i) => v !== a[i])).toBe(true);
+  });
+
+  it('caches the editable park and its belt separately from terrain with baked colours', async () => {
+    osmJson = parkOverpassJson();
+    const plain = await ask({});
+    const live = await ask({ liveAreaColours: true });
+    const liveRamps = new Uint32Array(live.ramps).filter(isLiveAreaRamp);
+    expect(new Uint32Array(plain.ramps).some(isLiveAreaRamp)).toBe(false);
+    expect(liveRamps.some((r) => (r & LIVE_AREA_BELT_FLAG) === 0)).toBe(true);
+    expect(liveRamps.some((r) => (r & LIVE_AREA_BELT_FLAG) !== 0)).toBe(true);
+    expect(putCachedMesh.mock.calls[1][0].key).toBe(putCachedMesh.mock.calls[0][0].key + LIVE_AREA_COLOUR_CACHE_SUFFIX);
+    const cached = await ask({ liveAreaColours: true });
+    expect(putCachedMesh).toHaveBeenCalledTimes(2);
+    expect(new Uint32Array(cached.ramps)).toEqual(new Uint32Array(live.ramps));
   });
 });

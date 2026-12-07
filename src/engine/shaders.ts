@@ -11,6 +11,7 @@ import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, FENCE_GRID } from './palette';
+import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 
 export const DEPTH_FAR = 200000;
 /**
@@ -1683,7 +1684,12 @@ uniform highp int uWindows;
 // the vertex's corner of its triangle (meshes are triangle lists): WORLD_FS draws the edges from it (renderer.wire)
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${WORLD_DEPTH_PULL_GLSL}
+${LIVE_AREA_COLOUR_GLSL}
 void main() {
+  uint ramp = aRamp;
+#ifdef LIVE_AREA_COLOURS
+  ramp = liveAreaRamp(ramp);
+#endif
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
@@ -1691,8 +1697,8 @@ void main() {
     ? vec2(${ROAD_FORK_WIDTH}.0 - aWinEdge.x, mod(aWinEdge.y, ${ROAD_SHARED_CUT}.0))
     : vec2(0.0);
   vWinEdge = aWinEdge;
-  vWood = (aRamp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
-  vSelfLit = (aRamp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
+  vWood = (ramp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
+  vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
@@ -1710,7 +1716,7 @@ void main() {
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
-  bool snowCover = (aRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
+  bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
   if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE}) {
@@ -1719,9 +1725,9 @@ void main() {
     eave = dot(eave, eave) > 1e-8 ? normalize(eave) : vec3(1.0, 0.0, 0.0);
     vSurfaceUV = vec2(dot(aPos, eave), dot(aPos, cross(eave, aNormal)));
   }
-  uint id = aRamp & ${PAYLOAD_MASK}u;
-  bool water = (aRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
-  bool open = water && !frozenWater(aRamp, tempC);
+  uint id = ramp & ${PAYLOAD_MASK}u;
+  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
   vHaze = hazeAt(rel);
@@ -1729,7 +1735,7 @@ void main() {
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
-  shadeColours(aRamp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
+  shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
   vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
   // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
@@ -1740,7 +1746,7 @@ void main() {
 #endif
   shadowCoord(wp, n);
   vRef = uWindows > 0 && aWinEdge.y > 0.0
-    ? shadeColour((aRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
+    ? shadeColour((ramp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
     : vec3(0.0);
   vWater = open ? 1.0 : 0.0;
   vRay = wp - uCamPos;
