@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,10 +20,17 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.regex.Pattern;
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.Dimension;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.LineString;
+import org.locationtech.jts.geom.Location;
 import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.index.hprtree.HPRtree;
+import org.locationtech.jts.io.ParseException;
+import org.locationtech.jts.io.WKBReader;
+import org.locationtech.jts.io.WKBWriter;
+import org.locationtech.jts.operation.overlayng.OverlayNGRobust;
 
 /**
  * M6 prototype: the sim's own OSM vector tiles (PMTiles, z14 only) with the same selection and the
@@ -45,13 +54,10 @@ public class SimProfile implements Profile {
 
   static final int Z = 14;
   static final String STANDING_WATER_KEY = "sim:standing_water";
-  static final String FOUNDATION_KEY = "sim:foundation";
   static final Set<String> STANDING_WATER = Set.of("lake", "pond", "reservoir");
   static final Set<String> NON_FOUNDATION_BUILDINGS = Set.of("no", "stadium", "roof", "bridge", "carport");
   static final Set<String> NON_GROUND_LOCATIONS = Set.of("roof", "rooftop", "underground", "underwater", "indoor", "elevated");
   static final double MIN_FOOTING_PERIMETER_M = 300;
-  static final double MIN_FOOTING_AREA_M2 = 2500;
-  static final double MIN_FOOTING_WIDTH_M = 18;
   static final double METRES_PER_DEGREE = 111320;
   /** buildings and points (entrances) reach this far past the tile edge (256 px a tile): a building across the border is whole in both tiles */
   static final int BUILDING_BUFFER_PX = 32;
@@ -290,10 +296,12 @@ public class SimProfile implements Profile {
       return; // broken geometry: Overpass would hand it over, but parseOverpass drops what does not close or has < 2 nodes
     }
     if (f.canBePolygon() && (isBuilding(f) || isAreaTags(f))) {
-      if (isBuilding(f)) collectFoundation(f, relation, tags);
-      else collectStandingWater(f, relation, tags);
+      if (!isBuilding(f)) collectStandingWater(f, relation, tags);
       var feat = withTags(fc.polygon("areas"), tags);
-      if (isBuilding(f)) feat.setBufferPixels(BUILDING_BUFFER_PX);
+      if (isBuilding(f)) {
+        feat.setBufferPixels(BUILDING_BUFFER_PX);
+        collectFoundationCandidate(f, relation, feat.getId());
+      }
       else if ("water".equals(s(f, "natural")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made"))) feat.setBufferPixels(REACH_BUFFER_PX);
       else if (find(GROUND, s(f, "leisure"))) feat.setBufferPixels(GROUND_BUFFER_PX);
     } else if (!relation) {
@@ -302,16 +310,23 @@ public class SimProfile implements Profile {
   }
 
   final ConcurrentLinkedQueue<Map<String, Object>> standingWater = new ConcurrentLinkedQueue<>();
-  final ConcurrentLinkedQueue<Map<String, Object>> foundations = new ConcurrentLinkedQueue<>();
+  final ConcurrentLinkedQueue<FoundationCandidate> foundationCandidates = new ConcurrentLinkedQueue<>();
+
+  // Only polygons reached by a seed are decoded. The rest stay packed during the OSM scan.
+  record FoundationCandidate(String id, long featureId, Envelope bounds, byte[] geometry, boolean seed) {}
+  record FoundationMember(FoundationCandidate candidate, Polygon polygon) {}
+  final ThreadLocal<WKBWriter> foundationWriter = ThreadLocal.withInitial(WKBWriter::new);
 
   private static boolean atGround(SourceFeature f, String key) {
     String value = s(f, key);
     return value == null || value.trim().matches("[+-]?0+(?:[.,]0+)?(?:\\s*m)?");
   }
 
-  void collectFoundation(SourceFeature f, boolean relation, Map<String, Object> tags) {
+  void collectFoundationCandidate(SourceFeature f, boolean relation, long featureId) {
     String building = s(f, "building"), part = s(f, "building:part"), location = s(f, "location");
-    if (building == null || NON_FOUNDATION_BUILDINGS.contains(building) || part != null && !part.equals("no") ||
+    if ((building == null && (part == null || part.equals("no"))) ||
+        building != null && NON_FOUNDATION_BUILDINGS.contains(building) ||
+        part != null && NON_FOUNDATION_BUILDINGS.contains(part) && !part.equals("no") ||
         location != null && NON_GROUND_LOCATIONS.contains(location) || "yes".equals(s(f, "indoor")) ||
         "yes".equals(s(f, "floating")) || "yes".equals(s(f, "bridge")) ||
         !atGround(f, "layer") || !atGround(f, "min_height") || !atGround(f, "building:min_level")) return;
@@ -321,23 +336,100 @@ public class SimProfile implements Profile {
     } catch (Exception e) {
       return;
     }
-    // A single exterior can include courtyards. Several disconnected exteriors have independent foundations.
-    if (geometry.getNumGeometries() != 1 || !(geometry.getGeometryN(0) instanceof Polygon polygon)) return;
-    Envelope box = polygon.getEnvelopeInternal();
-    if (!fitsDetailBlock(box)) return;
-    double lonScale = METRES_PER_DEGREE * Math.cos(Math.toRadians(box.centre().y));
-    double area = polygon.getArea() * lonScale * METRES_PER_DEGREE;
-    if (area < MIN_FOOTING_AREA_M2) return;
-    Coordinate[] outline = polygon.getExteriorRing().getCoordinates();
-    double perimeter = 0;
-    for (int i = 1; i < outline.length; i++) {
-      perimeter += Math.hypot((outline[i].x - outline[i - 1].x) * lonScale,
-          (outline[i].y - outline[i - 1].y) * METRES_PER_DEGREE);
-    }
-    if (perimeter < MIN_FOOTING_PERIMETER_M || 2 * area / perimeter < MIN_FOOTING_WIDTH_M || !polygon.isValid()) return;
     String id = (relation ? "r" : "w") + f.id();
-    foundations.add(Map.of("id", id, "rings", rings(polygon)));
-    tags.put(FOUNDATION_KEY, id);
+    int count = geometry.getNumGeometries();
+    for (int i = 0; i < count; i++) {
+      if (!(geometry.getGeometryN(i) instanceof Polygon polygon) || polygon.isEmpty()) continue;
+      Envelope bounds = polygon.getEnvelopeInternal();
+      double lonScale = METRES_PER_DEGREE * Math.cos(Math.toRadians((bounds.getMinY() + bounds.getMaxY()) / 2));
+      double perimeter = perimeterMeters(polygon.getExteriorRing().getCoordinates(), lonScale);
+      // Disconnected shells participate independently. Their vector feature still contains all shells.
+      foundationCandidates.add(new FoundationCandidate(count == 1 ? id : id + ":" + i,
+          count == 1 ? featureId : 0, bounds, foundationWriter.get().write(polygon), perimeter >= MIN_FOOTING_PERIMETER_M));
+    }
+  }
+
+  private static double perimeterMeters(Coordinate[] ring, double lonScale) {
+    double perimeter = 0;
+    for (int i = 1; i < ring.length; i++) {
+      perimeter += Math.hypot((ring[i].x - ring[i - 1].x) * lonScale,
+          (ring[i].y - ring[i - 1].y) * METRES_PER_DEGREE);
+    }
+    return perimeter;
+  }
+
+  private static boolean adjoining(Polygon a, Polygon b) {
+    var intersection = a.relate(b);
+    return intersection.get(Location.INTERIOR, Location.INTERIOR) == Dimension.A ||
+        intersection.get(Location.BOUNDARY, Location.BOUNDARY) == Dimension.L;
+  }
+
+  private static Polygon readPolygon(WKBReader reader, FoundationCandidate candidate) {
+    try {
+      return (Polygon) reader.read(candidate.geometry());
+    } catch (ParseException e) {
+      throw new IllegalStateException("Could not read a packed foundation candidate", e);
+    }
+  }
+
+  List<Map<String, Object>> mergeFoundations() {
+    var index = new HPRtree();
+    var seeds = new ArrayList<FoundationCandidate>();
+    int candidateCount = 0;
+    for (FoundationCandidate candidate; (candidate = foundationCandidates.poll()) != null;) {
+      index.insert(candidate.bounds(), candidate);
+      if (candidate.seed()) seeds.add(candidate);
+      candidateCount++;
+    }
+    if (seeds.isEmpty()) return List.of();
+    index.build();
+    seeds.sort(Comparator.comparing(FoundationCandidate::id));
+    var visited = new HashSet<FoundationCandidate>();
+    var result = new ArrayList<Map<String, Object>>();
+    var reader = new WKBReader();
+    for (var seed : seeds) {
+      if (!visited.add(seed)) continue;
+      Polygon first = readPolygon(reader, seed);
+      if (!first.isValid()) continue;
+      var component = new ArrayList<FoundationMember>();
+      component.add(new FoundationMember(seed, first));
+      for (int i = 0; i < component.size(); i++) {
+        Polygon polygon = component.get(i).polygon();
+        index.query(polygon.getEnvelopeInternal(), item -> {
+          var neighbour = (FoundationCandidate) item;
+          if (visited.contains(neighbour)) return;
+          Polygon next = readPolygon(reader, neighbour);
+          if (!next.isValid()) {
+            visited.add(neighbour);
+          } else if (adjoining(polygon, next)) {
+            visited.add(neighbour);
+            component.add(new FoundationMember(neighbour, next));
+          }
+        });
+      }
+      component.sort(Comparator.comparing(member -> member.candidate().id()));
+      Geometry merged = component.size() == 1 ? first :
+          OverlayNGRobust.union(component.stream().<Geometry>map(FoundationMember::polygon).toList());
+      if (merged instanceof Polygon polygon) {
+        result.add(foundationOutline(seed, polygon, component));
+      } else {
+        for (var member : component) {
+          if (member.candidate().seed()) result.add(foundationOutline(member.candidate(), member.polygon(), List.of(member)));
+        }
+      }
+    }
+    System.out.printf("Foundation candidates: %d polygons, %d seeds%n", candidateCount, seeds.size());
+    return result;
+  }
+
+  private static Map<String, Object> foundationOutline(FoundationCandidate seed, Polygon polygon, List<FoundationMember> component) {
+    var members = component.stream().filter(member -> member.candidate().featureId() > 0)
+        .map(member -> {
+          String featureId = Long.toString(member.candidate().featureId());
+          return component.size() == 1 ? Map.of("featureId", featureId) :
+              Map.of("featureId", featureId, "rings", rings(member.polygon()));
+        }).toList();
+    return Map.of("id", seed.id(), "rings", rings(polygon), "members", members);
   }
 
   void collectStandingWater(SourceFeature f, boolean relation, Map<String, Object> tags) {
@@ -510,7 +602,12 @@ public class SimProfile implements Profile {
     writeOutlines(waterPath, profile.standingWater);
     System.out.printf("standing water: %d polygons → %s%n", profile.standingWater.size(), waterPath);
     Path footingPath = Path.of(output.toString().replaceFirst("\\.pmtiles$", "") + ".footings.json");
-    writeOutlines(footingPath, profile.foundations);
-    System.out.printf("foundations: %d polygons → %s%n", profile.foundations.size(), footingPath);
+    long started = System.nanoTime();
+    var foundations = profile.mergeFoundations();
+    try (Writer w = Files.newBufferedWriter(footingPath, StandardCharsets.UTF_8)) {
+      json(w, foundations);
+    }
+    System.out.printf("foundations: %d polygons in %.1f s → %s%n", foundations.size(),
+        (System.nanoTime() - started) / 1e9, footingPath);
   }
 }

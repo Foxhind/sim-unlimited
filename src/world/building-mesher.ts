@@ -1209,13 +1209,13 @@ const toldCache = new WeakMap<HeightSampler, Map<string, { base: number; low: nu
 export function applyBuildingFootings(buildings: OsmBuilding[], pads: ReadonlyArray<Pad>): OsmBuilding[] {
   const bases = new Map<string, number>();
   for (const p of pads) {
-    const outline = p.buildingOutline ?? p.arenaOutline;
-    if (outline !== undefined) bases.set(outline, p.h0);
+    if (p.arenaOutline !== undefined) bases.set(p.arenaOutline, p.h0);
+    for (const outline of p.buildingOutlines ?? []) bases.set(outline, p.h0);
   }
   if (!bases.size) return buildings;
   return buildings.map((b) => {
-    const outline = b.tags[FOOTING_TAG] ?? (b.rings[0] ? outlineKey(b.rings[0]) : undefined);
-    const base = outline === undefined ? undefined : bases.get(outline);
+    const own = b.rings[0] && bases.get(outlineKey(b.rings[0]));
+    const base = own ?? bases.get(b.tags[FOOTING_TAG]);
     return base === undefined ? b : { ...b, tags: { ...b.tags, [PAD_BASE_TAG]: String(base) } };
   });
 }

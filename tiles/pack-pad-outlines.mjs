@@ -26,7 +26,7 @@ async function pack(input) {
   const records = JSON.parse(await readFile(input, 'utf8'));
   const groups = new Map();
   for (const [ordinal, record] of records.entries()) {
-    const { id, rings } = record;
+    const { rings } = record;
     if (!rings[0] || rings[0].length < 4) continue;
     let west = Infinity, north = -Infinity, east = -Infinity, south = Infinity;
     for (const [lon, lat] of rings[0]) {
@@ -34,7 +34,7 @@ async function pack(input) {
       south = Math.min(south, lat); north = Math.max(north, lat);
     }
     const [x0, y0] = shard(west, north), [x1, y1] = shard(east, south);
-    const entry = [ordinal, input.endsWith('.footings.json') ? { id, rings } : record];
+    const entry = [ordinal, record];
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const key = y * SHARD_AXIS + x;

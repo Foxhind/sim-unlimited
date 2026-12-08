@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildBuildingPad } from '../src/world/building-pad';
+import { applyBuildingFootings } from '../src/world/building-mesher';
 import { mercatorYToLat, tileLattice, type Tile } from '../src/world/geodesy';
 import { buildGroundTile, groundSampler } from '../src/world/ground-tile';
-import type { LonLat, OsmBuilding } from '../src/world/osm-types';
+import { outlineKey, PAD_BASE_TAG, type LonLat, type OsmBuilding } from '../src/world/osm-types';
 import type { OverpassJson, RawWay } from '../src/world/overpass';
 import { buildSurfaceTin } from '../src/world/surface-tin';
 import { loadTerrainInputs } from '../src/world/terrain-inputs';
@@ -123,5 +124,29 @@ describe('large building foundations', () => {
   it('rejects a footprint when the ground around its walls has a large height difference', async () => {
     const building = { ...warehouse, rings: [box(0.4, -0.08, 0.6, 0.08)] };
     expect(await buildBuildingPad({ key: 'on-slope', building })).toBeNull();
+  });
+
+  it('samples outside a deeply recessed footprint while keeping the recess out of the pad', async () => {
+    const ring = [
+      at(0.16, 0.35), at(0.20, 0.35), at(0.20, 0.39), at(0.16, 0.39),
+      at(0.16, 0.376), at(0.195, 0.376), at(0.195, 0.364), at(0.16, 0.364),
+      at(0.16, 0.35),
+    ];
+    const pad = await buildBuildingPad({ key: 'recessed', building: { rings: [ring] } });
+    expect(pad?.h0).toBe(LEVEL);
+    expect(pad?.polygon?.rings).toEqual([ring]);
+  });
+
+  it('puts the buildings on a shared pad at the same absolute height', async () => {
+    const annex: OsmBuilding = { rings: [box(0.14, -0.13, 0.19, 0.11)], tags: { building: 'yes' } };
+    const building = {
+      rings: [box(-0.12, -0.13, 0.19, 0.11), warehouse.rings[1]],
+      buildingOutlines: [outlineKey(warehouse.rings[0]), outlineKey(annex.rings[0])],
+    };
+    const pad = await buildBuildingPad({ key: 'shared', building });
+    expect(pad?.h0).toBe(LEVEL);
+    const members = applyBuildingFootings([warehouse, annex], [pad!]);
+    expect(members.map(({ rings }) => rings)).toEqual([warehouse.rings, annex.rings]);
+    expect(members.map(({ tags }) => Number(tags[PAD_BASE_TAG]))).toEqual([LEVEL, LEVEL]);
   });
 });

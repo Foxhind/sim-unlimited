@@ -12,12 +12,12 @@
  * the plane's height (TinOptions.pads), so no face inside the territory bends.
  */
 import { EARTH_R, enuToLatLon, latLonToEnu, mercatorYToLat, tileForLatLon, tileRowMeters, tileSizeMeters, type LatLon, type Tile } from './geodesy';
-import { outlineKey, STANDING_WATER_TAG, WATER_ID_TAG, type BuildingFootprint, type LonLat, type OsmTileData } from './osm-types';
+import { outlineKey, STANDING_WATER_TAG, WATER_ID_TAG, type BuildingFoundation, type LonLat, type OsmTileData } from './osm-types';
 import { demHeights, type TileBorders } from './terrain-source';
 import { parseLength } from './building-mesher';
 import { buildWaterPad, riverHeight, type WaterProfile } from './standing-water';
 import { buildBuildingPad } from './building-pad';
-import { signedOutlineDistance } from './level-outline';
+import { convexHull, signedOutlineDistance } from './level-outline';
 
 /** the flat territory reaches this far beyond the hull of the aerodrome outline (or runway strip) */
 export const PAD_MARGIN_M = 30;
@@ -72,7 +72,7 @@ export interface Pad {
   water?: true;
   profile?: WaterProfile;
   sections?: LonLat[][];
-  buildingOutline?: string;
+  buildingOutlines?: string[];
 }
 
 /** what a pad is made from: an outline (lon/lat) and a stable key; an aerodrome's sizes unless given */
@@ -119,25 +119,6 @@ export function padDistance(p: Pad, e: number, n: number): number {
 
 const sameKey = (pts: ReadonlyArray<LonLat>) => `${pts.length}:${pts[0][0].toFixed(7)},${pts[0][1].toFixed(7)}`;
 
-/** convex hull (monotone chain), counter-clockwise, no repeated point */
-function convexHull(pts: [number, number][]): [number, number][] {
-  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  if (p.length < 3) return p;
-  const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lower: [number, number][] = [];
-  for (const q of p) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
-    lower.push(q);
-  }
-  const upper: [number, number][] = [];
-  for (let k = p.length - 1; k >= 0; k--) {
-    const q = p[k];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
-    upper.push(q);
-  }
-  return lower.slice(0, -1).concat(upper.slice(0, -1));
-}
-
 /** the hull widened by `m` (corners rounded by eight directions) and simplified by cutting corners */
 function widenHull(hull: [number, number][], m: number, tol: number): [number, number][] {
   const pts: [number, number][] = [];
@@ -177,7 +158,7 @@ type PadData = Readonly<{
   areas: ReadonlyArray<OsmTileData['areas'][number]>;
   lines: ReadonlyArray<OsmTileData['lines'][number]>;
   arenas?: ReadonlyArray<LonLat[]>;
-  foundations?: ReadonlyArray<BuildingFootprint>;
+  foundations?: ReadonlyArray<BuildingFoundation>;
 }>;
 
 export function neighbourPads(data: PadData): PadSource[] {
@@ -414,7 +395,9 @@ export async function loadPads(data: PadData): Promise<Pad[]> {
     (!area.tags[WATER_ID_TAG] && area.tags.natural === 'water' && area.tags.intermittent !== 'yes' && ['lake', 'pond', 'reservoir'].includes(area.tags.water)))
     .map((area) => ({ key: `w:${JSON.stringify([area.rings, area.tags.ele, area.tags.water, area.tags.waterway, area.waterReference])}`, area }));
   const water = [...new Map(waterSources.map(source => [source.key, source])).values()];
-  const footprints = (data.foundations ?? []).map((building) => ({ key: `b:${JSON.stringify(building.rings)}`, building }));
+  const footprints = (data.foundations ?? []).map((building) => ({
+    key: `b:${JSON.stringify([building.rings, building.buildingOutlines])}`, building,
+  }));
   const [ground, lakes, foundations] = await Promise.all([
     load(others, buildPad), load(water, buildWaterPad), load(footprints, buildBuildingPad),
   ]);

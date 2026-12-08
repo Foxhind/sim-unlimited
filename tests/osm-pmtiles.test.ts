@@ -133,6 +133,33 @@ describe('our archives’ build', () => {
     expect(await osm.padOutlines({ z: 13, x: 4095, y: 4095 })).toEqual({ water: [lake], footings: [foundation] });
     expect(waterReads).toBe(1);
   });
+  it('emits a shared ground outline and restores each member with its own walls and tags', async () => {
+    const tile = { z: 14, x: 8192, y: 8192 };
+    const box = (w: number, e: number): LonLat[] => [[w, 0], [e, 0], [e, -0.001], [w, -0.001], [w, 0]];
+    const mainland = { building: 'hospital', height: '21' };
+    const annex = { building: 'hospital', height: '9' };
+    const left = [box(0, 0.002)], right = [box(0.002, 0.003)];
+    const footing = {
+      id: 'w100', rings: [box(0, 0.003)],
+      members: [{ featureId: '1002', rings: left }, { featureId: '1012', rings: right }],
+    };
+    const clipped = gzipSync(mvt(layer('areas', [
+      { id: 1002, type: 3, props: mainland, parts: [square(0, 0, 50)] },
+      { id: 1012, type: 3, props: annex, parts: [square(50, 0, 30)] },
+    ])));
+    const id = zxyToTileId(tile.z, tile.x, tile.y);
+    const root = [1, ...varint(id), 1, ...varint(clipped.length), 1];
+    const file = new Uint8Array([...archive(root.length).subarray(0, 127), ...root, ...clipped]);
+    const fetchImpl: typeof fetch = (url, init) => {
+      if (String(url).endsWith('.footings.json')) return Promise.resolve(Response.json([footing]));
+      if (String(url).endsWith('.aerodromes.json')) return Promise.resolve(Response.json(NO_AERODROMES));
+      return String(url).endsWith('.pmtiles') ? served(file)(url, init) : Promise.resolve(new Response(null, { status: 404 }));
+    };
+    const osm = new PmtilesOsm('a.pmtiles', fetchImpl);
+    const { foundations, buildings } = parseOverpass(JSON.parse((await osm.fetchJson(tile))!));
+    expect(foundations).toEqual([{ rings: footing.rings, buildingOutlines: [outlineKey(left[0]), outlineKey(right[0])] }]);
+    expect(buildings).toEqual([{ rings: left, tags: mainland }, { rings: right, tags: annex }]);
+  });
   it('fails (to be retried) only when no archive opens', async () => {
     const none = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch;
     await expect(new PmtilesOsm('a.pmtiles,b.pmtiles', none).stamp()).rejects.toThrow(/404/);

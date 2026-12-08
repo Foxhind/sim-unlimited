@@ -29,6 +29,11 @@ export interface OsmBuilding extends BuildingFootprint {
   tags: Record<string, string>;
 }
 
+/** Terrain outline and keys of the original building outlines standing on it. */
+export interface BuildingFoundation extends BuildingFootprint {
+  buildingOutlines?: string[];
+}
+
 export interface OsmTileData {
   areas: OsmArea[];
   lines: OsmLine[];
@@ -36,8 +41,8 @@ export interface OsmTileData {
   buildings: OsmBuilding[];
   /** Whole outer outlines of built stadiums, retained even when their parts replace them. */
   arenas?: LonLat[][];
-  /** Complete building outlines supplied for terrain fitting, including hidden parent outlines. */
-  foundations?: BuildingFootprint[];
+  /** Complete foundation outlines supplied for terrain fitting. */
+  foundations?: BuildingFoundation[];
 }
 
 export type OsmDetail = 'full' | 'large';
@@ -61,7 +66,7 @@ export const PAD_BASE_TAG = 'sim:pad_base';
 export const WATER_ID_TAG = 'sim:water_id';
 /** A standing water polygon supplied whole by the archive's water index. */
 export const STANDING_WATER_TAG = 'sim:standing_water';
-/** Matches an archive's clipped building to the complete outline in its foundation index. */
+/** Matches a clipped building in a legacy archive to its outline in the foundation index. */
 export const FOUNDATION_TAG = 'sim:foundation';
 
 export const outlineKey = (ring: ReadonlyArray<LonLat>): string => ring.map(([lon, lat]) => `${lon},${lat}`).join(' ');
