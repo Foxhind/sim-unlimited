@@ -38,7 +38,7 @@ import {
   SMALL_WALL_M,
 } from '../src/world/building-mesher';
 import type { OsmBuilding } from '../src/world/osm-types';
-import { shareStyleInParts } from '../src/world/overpass';
+import { parseOverpass, shareStyleInParts, type OverpassJson } from '../src/world/overpass';
 import { FOOTING_TAG } from '../src/world/temples';
 import { roundProfile } from '../src/world/roof-shapes';
 import { AC_SIZE, INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
@@ -77,6 +77,56 @@ function ys(m: { vertices: Float32Array; vertexCount: number }): number[] {
   for (let i = 0; i < m.vertexCount; i++) out.push(m.vertices[i * 6 + 1]);
   return out;
 }
+
+describe('covered roads through buildings', () => {
+  const at = (x: number, z: number): [number, number] => {
+    const { lon, lat } = enuToLatLon(tileCenter(TILE), x, -z, 0);
+    return [lon, lat];
+  };
+  const building = { rings: [rectM(15, 8)], tags: { building: 'apartments', height: '12', 'roof:shape': 'flat' } };
+  const mouths = [at(0, -8), at(0, 8)];
+
+  it.each([['covered', 'yes'], ['tunnel', 'building_passage']])('opens both facades and lines the passage for %s=%s', (key, value) => {
+    const coveredRoads = [{ points: [mouths[0], at(1, 0), mouths[1]], tags: { highway: 'service', 'maxheight:physical': '3.5', [key]: value } }];
+    const mesh = buildBuildingMesh({ tile: TILE, buildings: [building], coveredRoads, sampleHeight: () => 100 });
+    const triangles = [];
+    for (let i = 0; i < mesh.coreVertexCount; i += 3) {
+      const points = [0, 1, 2].map((j) => mesh.vertices.subarray((i + j) * 6, (i + j) * 6 + 6));
+      triangles.push(points);
+    }
+    for (const z of [-8, 8]) {
+      const facade = triangles.filter((tri) => tri.every((p) => Math.abs(p[2] - z) < 0.01));
+      const spansMouth = (tri: Float32Array[]) => Math.min(...tri.map((p) => p[0])) < -1
+        && Math.max(...tri.map((p) => p[0])) > 1;
+      expect(facade.some((tri) => spansMouth(tri) && Math.min(...tri.map((p) => p[1])) < 103.49)).toBe(false);
+      expect(facade.some((tri) => spansMouth(tri) && Math.min(...tri.map((p) => p[1])) >= 103.49)).toBe(true);
+    }
+    const ceiling = triangles.filter((tri) => tri.every((p) => p[4] < -0.99));
+    expect(ceiling.length).toBeGreaterThan(0);
+    expect(ceiling.every((tri) => tri.every((p) => Math.abs(p[1] - 103.5) < 0.01))).toBe(true);
+    expect(edgeTop(mesh)).toBeCloseTo(edgeTop(build([building])), 4);
+  });
+
+  it('recovers legacy tunnel=yes only when both mouths are on one building and the road is at grade', () => {
+    const elements: OverpassJson['elements'] = [];
+    let nextId = 1;
+    const way = (points: [number, number][], tags: Record<string, string>) => {
+      const nodes = points.map(([lon, lat]) => {
+        const id = nextId++;
+        elements.push({ type: 'node', id, lon, lat });
+        return id;
+      });
+      if (points[0] === points[points.length - 1]) nodes[nodes.length - 1] = nodes[0];
+      elements.push({ type: 'way', id: nextId++, nodes, tags });
+    };
+    const ring = building.rings[0];
+    way([...ring.slice(0, -1), ring[0]], building.tags);
+    way([at(0, -8.1), at(0, 8.1)], { highway: 'service', tunnel: 'yes' });
+    way(mouths, { highway: 'service', tunnel: 'yes', layer: '-1' });
+    way([at(2, -8), at(2, 11)], { highway: 'service', tunnel: 'yes' });
+    expect(parseOverpass({ elements }).lines.map(({ tags }) => tags.tunnel)).toEqual(['building_passage', 'yes', 'yes']);
+  });
+});
 
 describe('warehouses', () => {
   const at = (x: number, z: number): [number, number] => {

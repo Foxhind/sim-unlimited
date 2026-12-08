@@ -7,6 +7,7 @@ import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, WATER_ID_T
 import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
+import { normalizeBuildingPassages } from './building-passages';
 import { RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
 import { isPointBarrier, POINT_BARRIERS, WAY_BARRIERS, WAY_BARRIER_VALUES } from './barrier-tags';
@@ -436,7 +437,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   }
   const { foundations } = json;
   return {
-    areas, lines: underbridges(lines), points, buildings: footed,
+    areas, lines: underbridges(normalizeBuildingPassages(lines, footed)), points, buildings: footed,
     ...(arenas.length ? { arenas } : {}), ...(foundations?.length ? { foundations } : {}),
   };
 }

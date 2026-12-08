@@ -2,7 +2,7 @@ import { joinMeshes, packMesh, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
 import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter, type Tile } from './geodesy';
-import { outlineKey, PAD_BASE_TAG, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmPoint } from './osm-types';
+import { outlineKey, PAD_BASE_TAG, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmLine, type OsmPoint } from './osm-types';
 import type { Pad } from './aerodrome';
 import type { HeightSampler } from './terrain-source';
 import type { TerrainMeshData } from './terrain-mesher';
@@ -14,8 +14,10 @@ import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind
 import { BUILDING_TEXTURE } from '../engine/palette';
 import { pushBuildingSilhouette } from './building-silhouettes';
 import { parseLength } from './osm-length';
+import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
 
 export { parseLength } from './osm-length';
+export { lineInside } from './building-passages';
 
 /** floats per vertex of BuildingMeshData.windows */
 export const WINDOW_ATTR_FLOATS = 5;
@@ -101,6 +103,8 @@ export interface BuildingMeshOptions {
   points?: OsmPoint[];
   /** the roads with a carriageway (road-net isCarriageway): a garage's doors face the nearest (garageDoors) */
   roads?: LonLat[][];
+  /** Whole covered ways, including those extending into a neighbouring tile. */
+  coveredRoads?: readonly OsmLine[];
   /** aprons' outlines and taxiways: a hangar's doors face them (hangarDoor) */
   aprons?: LonLat[][];
   taxiways?: LonLat[][];
@@ -1076,6 +1080,10 @@ function normalizeRing(ring: XZ[], ccw: boolean): XZ[] {
   return ring;
 }
 
+function lerpXZ(p: XZ, q: XZ, t: number): XZ {
+  return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+}
+
 /** The outer ring is CCW and courtyard rings are CW, so the wall's exterior is to the right. */
 function outwardNormal(p: XZ, q: XZ): XZ {
   const dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz);
@@ -1319,6 +1327,10 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const pts = r.map(toXZ);
     return { pts, box: bbox(pts) };
   });
+  const coveredRoads = (opts.coveredRoads ?? []).filter(isCoveredRoad).flatMap((line) => {
+    const points = dedupe(line.points.map(toXZ));
+    return points.length < 2 ? [] : [{ line, points, box: bbox(points) }];
+  });
   const roadsXZ = boxed(opts.roads);
   const apronsXZ = boxed(opts.aprons);
   const taxiwaysXZ = boxed(opts.taxiways);
@@ -1379,9 +1391,24 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const wallTexture = wallTextureOf(tags['building:material']);
     let roofTexture = ROOF_TEXTURES.get(materialValue(tags['roof:material'])) ?? 0;
     const canopy = isCanopy(tags);
+    const glassy = isGlasshouse(tags);
     const roof = (skeleton && skeletonRoof(skeleton, shape, h.roof)) || roofModel(shape, frame, h.roof, outer, tags, firstEdgeOut);
     const creases = roof.kind === 'planar' ? roofCreases(roof, bbox(outer)) : [];
     const centroid = areaCentroid(outer);
+    const rings = [outer, ...holes];
+    const passages: BuildingPassage[] = [];
+    if (!canopy && !glassy && h.min <= 0.01 && coveredRoads.length) {
+      const box = bbox(outer);
+      for (const road of coveredRoads) {
+        const r = road.box;
+        if (r.minX > box.maxX + 1 || r.maxX < box.minX - 1 || r.minZ > box.maxZ + 1 || r.maxZ < box.minZ - 1) continue;
+        const ribbon = passageRibbon(road.line, road.points, rings, tags);
+        if (!ribbon) continue;
+        const ground = Math.max(...road.line.points.map(([lon, lat]) => sampleHeight(lon, lat)));
+        const top = Math.min(wallTop - 0.25, ground + ribbon.clearance);
+        if (top > ground + 0.5) passages.push({ ...ribbon, top });
+      }
+    }
     coreFeet.push(core.count + core.ramps.length, centroid[0], centroid[1]);
     smallFeet.push(small.count + small.ramps.length, centroid[0], centroid[1]);
     // windows on the facades of buildings people live or work in, below the roof (not in gables)
@@ -1425,14 +1452,18 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
           const mid = enuToLatLon(center, (a[0] + c[0]) / 2, -(a[1] + c[1]) / 2, 0);
           const ramp = opts.groundColour?.(mid.lon, mid.lat) ?? PLINTH_EARTH;
           const y0 = low - PLINTH_SINK_M;
-          emitWallQuad([a[0], y0, a[1]], [a[0], base, a[1]], [c[0], base, c[1]], [c[0], y0, c[1]], ramp, centroid);
-          for (let k = 0; k < 6; k++) win.push(0, 0, 0, 0, 0);
+          for (const [from, to, clearance] of facadeSpans(a, c, passages)) {
+            const bottom = Math.max(y0, clearance);
+            if (bottom >= base) continue;
+            const p = lerpXZ(a, c, from), q = lerpXZ(a, c, to);
+            emitWallQuad([p[0], bottom, p[1]], [p[0], base, p[1]], [q[0], base, q[1]], [q[0], bottom, q[1]], ramp, centroid);
+            for (let k = 0; k < 6; k++) win.push(0, 0, 0, 0, 0);
+          }
         }
       }
     }
 
     // a greenhouse's walls and roof are glass (their own mesh), its frame opaque (after the roof)
-    const glassy = isGlasshouse(tags);
     if (glassy) ({ verts, ramps, win } = glass);
 
     // walls up to the roof profile (gable ends close themselves); none under a canopy
@@ -1441,14 +1472,14 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       for (const ring of [outer, ...holes]) {
         const underEaves = eaves?.rings.some(({ wall }) => wall === ring) ?? false;
         for (let i = 0; i < ring.length; i++) {
-          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, underEaves);
+          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, underEaves, passages);
         }
       }
       if (!glassy) markTexture(coreTextures, core.count + firstWall, core.count + core.ramps.length, wallTexture);
       // doors where OSM marks entrances on the outline, on walls standing on the ground
       if (h.min < 0.5 && h.wall >= 2.4 && !glassy) {
-        const mapped = entrances.near(bbox(outer), ENTRANCE_SNAP_M);
-        const rings = [outer, ...holes];
+        const mapped = entrances.near(bbox(outer), ENTRANCE_SNAP_M).filter((e) => !passages.some(({ triangles }) =>
+          triangles.some((tri) => insideXZ(e.at, tri))));
         const warehouse = isWarehouse(tags);
         let dock = false;
         for (const e of mapped) {
@@ -1479,8 +1510,36 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
         const height = archedHangar ? archDoorHeight(2 * frame.halfV, h.roof, Math.min(width, 2 * frame.halfV * share)) : h.wall * HANGAR.BOX_DOOR_H;
         detail(() => hangarDoor(outer, doorEdge, wallBase, height, share));
       }
-      if (windowed && AC_TYPES.has(tags.building)) airConditioners(outer, winBase, winH, arch);
-      if (arch && !glassy) detail(() => styleBands(arch, [outer, ...holes], wallTop, h.wall, windowed ? winH : 0, winBase, wRamp, corniceMax));
+      if (windowed && AC_TYPES.has(tags.building)) airConditioners(outer, winBase, winH, arch, passages);
+      if (arch && !glassy) detail(() => styleBands(arch, [outer, ...holes], wallTop, h.wall, windowed ? winH : 0, winBase, wRamp, corniceMax, passages));
+    }
+
+    if (passages.length) {
+      const first = core.ramps.length;
+      const floor = low - PLINTH_SINK_M;
+      const { points, indices } = triangulateFootprint(outer, holes);
+      for (const passage of passages) {
+        for (let t = 0; t < indices.length; t += 3) for (const clip of passage.triangles) {
+          const triangle = [points[indices[t]], points[indices[t + 1]], points[indices[t + 2]]];
+          const poly = clipPassageCeiling(triangle, clip);
+          for (let i = 1; i + 1 < poly.length; i++) {
+            const [a, b, c] = [poly[0], poly[i], poly[i + 1]];
+            emitTri([a[0], passage.top, a[1]], [b[0], passage.top, b[1]], [c[0], passage.top, c[1]], wRamp, false);
+          }
+        }
+        for (const line of passage.outline) for (let i = 1; i < line.length; i++) {
+          const a = line[i - 1], b = line[i];
+          const mid = lerpXZ(a, b, 0.5), normal = outwardNormal(a, b);
+          const probe: XZ = [mid[0] + normal[0] * 0.02, mid[1] + normal[1] * 0.02];
+          const sign = passage.triangles.some((tri) => insideXZ(probe, tri)) ? 1 : -1;
+          for (const [from, to] of footprintSpans(a, b, rings)) {
+            const p = lerpXZ(a, b, from), q = lerpXZ(a, b, to);
+            flatQuad([p[0], floor, p[1]], [q[0], floor, q[1]], [q[0], passage.top, q[1]], [p[0], passage.top, p[1]],
+              [sign * normal[0], 0, sign * normal[1]], wRamp);
+          }
+        }
+      }
+      markTexture(coreTextures, core.count + first, core.count + core.ramps.length, wallTexture);
     }
 
     // ceiling under elevated parts (arches, bridges)
@@ -1732,30 +1791,33 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * profile: the architectural style (arch-styles), carried above the wall height (FACADE_PROFILE_M)
    */
   function wallUnderRoof(
-    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean,
+    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean, passages: BuildingPassage[],
   ): void {
     const field = roofField(roof);
-    const ts = [0, ...roofBreaks(roof, creases, p, q), 1];
+    const breaks = roofBreaks(roof, creases, p, q);
     const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
     const wallH = len >= WINDOWS.MIN_EDGE_M ? windowH : 0;
-    // stable across rebuilds: from the edge's start in tile-centre ENU; the code is an integer below 2^24, exact in a float
+    // Keep the edge seed and window grid across the opening.
     const seed = wallH > 0 ? edgeCode(p, yBase, len, balconies, uniformSeed) + flags : 0;
-    for (let k = 0; k + 1 < ts.length; k++) {
-      const a: XZ = [p[0] + (q[0] - p[0]) * ts[k], p[1] + (q[1] - p[1]) * ts[k]];
-      const c: XZ = [p[0] + (q[0] - p[0]) * ts[k + 1], p[1] + (q[1] - p[1]) * ts[k + 1]];
-      const ya = yTop + field(a), yc = yTop + field(c);
-      if (ya - yBase < 0.01 && yc - yBase < 0.01) continue;
-      if (underEaves) eaveShades.push({
-        first: core.count + core.ramps.length,
-        bottomA: eaveShadeTop - (ya - yBase) / EAVE_SHADE_M,
-        bottomC: eaveShadeTop - (yc - yBase) / EAVE_SHADE_M,
-      });
-      emitWallQuad([a[0], yBase, a[1]], [a[0], ya, a[1]], [c[0], yc, c[1]], [c[0], yBase, c[1]], ramp, centroid);
-      // where each of the six vertices is on the facade (emitWallQuad order: a0, c0, c1, a0, c1, a1)
-      const ua = ts[k] * len, uc = ts[k + 1] * len;
-      const v0 = yBase - winBase;
-      for (const [u, v] of [[ua, v0], [uc, v0], [uc, yc - winBase], [ua, v0], [uc, yc - winBase], [ua, ya - winBase]]) {
-        win.push(u, v, len, wallH > 0 ? wallH + profile * FACADE_PROFILE_M : 0, seed);
+    for (const [from, to, clearance] of facadeSpans(p, q, passages)) {
+      const ts = [from, ...breaks.filter((t) => t > from && t < to), to];
+      const bottom = Math.max(yBase, clearance);
+      for (let k = 0; k + 1 < ts.length; k++) {
+        const a = lerpXZ(p, q, ts[k]), c = lerpXZ(p, q, ts[k + 1]);
+        const ya = yTop + field(a), yc = yTop + field(c);
+        if (ya - bottom < 0.01 && yc - bottom < 0.01) continue;
+        if (underEaves) eaveShades.push({
+          first: core.count + core.ramps.length,
+          bottomA: eaveShadeTop - (ya - bottom) / EAVE_SHADE_M,
+          bottomC: eaveShadeTop - (yc - bottom) / EAVE_SHADE_M,
+        });
+        emitWallQuad([a[0], bottom, a[1]], [a[0], ya, a[1]], [c[0], yc, c[1]], [c[0], bottom, c[1]], ramp, centroid);
+        // emitWallQuad order: a0, c0, c1, a0, c1, a1
+        const ua = ts[k] * len, uc = ts[k + 1] * len;
+        const v0 = bottom - winBase;
+        for (const [u, v] of [[ua, v0], [uc, v0], [uc, yc - winBase], [ua, v0], [uc, yc - winBase], [ua, ya - winBase]]) {
+          win.push(u, v, len, wallH > 0 ? wallH + profile * FACADE_PROFILE_M : 0, seed);
+        }
       }
     }
   }
@@ -2034,7 +2096,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   }
 
   /** air-conditioner instances under the windows of the outer walls (ring ccw: outward is to the right of each edge) */
-  function airConditioners(ring: XZ[], winBase: number, winH: number, arch: ArchProfile | undefined): void {
+  function airConditioners(ring: XZ[], winBase: number, winH: number, arch: ArchProfile | undefined, passages: BuildingPassage[]): void {
     const floors = Math.max(1, Math.floor(winH / WINDOWS.FLOOR_M));
     const fh = winH / floors;
     // the pane of WORLD_FS windowAt: centred 0.55 of the floor up, half as high as min(0.75, 0.27 fh) (a style's: paneHalfHeight)
@@ -2047,12 +2109,13 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const ox = ez / len, oz = -ex / len;
       const yaw = Math.atan2(oz, ox);
       const slots = Math.max(1, Math.floor(len / WINDOWS.SPACING_M));
+      const openings = facadeSpans(p, q, passages);
       for (let f = floors >= 2 ? 1 : 0; f < floors; f++) {
         const y = winBase + f * fh + sill;
         for (let k = 0; k < slots; k++) {
           const t = (k + 0.5) / slots;
           const x = p[0] + ex * t, z = p[1] + ez * t;
-          if (hash01(x, y, z) >= AC.PROBABILITY) continue;
+          if (hash01(x, y, z) >= AC.PROBABILITY || openings.some(([a, b, top]) => y < top && t >= a && t <= b)) continue;
           pushInstance(acs, x, y, z, 1, rgbRamp(AC_RGB), INSTANCE.AC, yaw);
         }
       }
@@ -2108,11 +2171,11 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * top (at most a fifth of the wall high and corniceMax; none under CORNICE_MIN_M) and belt courses at the window floors' lines (BELT), in the
    * style's trim colour or the wall's a little lighter.
    */
-  function styleBands(arch: ArchProfile, rings: XZ[][], wallTop: number, wallH: number, windowH: number, winBase: number, wRamp: number, corniceMax: number): void {
+  function styleBands(arch: ArchProfile, rings: XZ[][], wallTop: number, wallH: number, windowH: number, winBase: number, wRamp: number, corniceMax: number, passages: BuildingPassage[]): void {
     const ramp = trimRamp(arch, wRamp);
     const ch = arch.cornice ? Math.min(corniceHeight(arch, wallH), corniceMax) : 0;
     if (arch.cornice && wallH >= PARAPET.MIN_WALL_M && ch >= CORNICE_MIN_M) {
-      for (const ring of rings) moulding(ring, wallTop - ch, wallTop, arch.cornice.out * (ch / arch.cornice.h), ramp, 0.45);
+      for (const ring of rings) moulding(ring, wallTop - ch, wallTop, arch.cornice.out * (ch / arch.cornice.h), ramp, 0.45, passages);
     }
     if (arch.belts && windowH > 0) {
       const floors = facadeFloors(windowH);
@@ -2121,7 +2184,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       for (let k = 1; k <= last; k++) {
         const y0 = winBase + k * fh - BELT.BELOW;
         if (y0 + BELT.H > wallTop - 0.3) break;
-        for (const ring of rings) moulding(ring, y0, y0 + BELT.H, BELT.OUT, ramp, 0);
+        for (const ring of rings) moulding(ring, y0, y0 + BELT.H, BELT.OUT, ramp, 0, passages);
       }
     }
   }
@@ -2131,7 +2194,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * underside (sloping up to the front over `slope` of the height: a cornice's cove; 0: flat), a
    * vertical front and a top (snow in winter). Corners are mitred, a near-reversal offset by the next edge alone.
    */
-  function moulding(ring: XZ[], y0: number, y1: number, out: number, ramp: number, slope: number): void {
+  function moulding(ring: XZ[], y0: number, y1: number, out: number, ramp: number, slope: number, passages: BuildingPassage[]): void {
     const n = ring.length;
     const normals = ring.map((p, i) => outwardNormal(p, ring[(i + 1) % n]));
     const off = ring.map((p, i) => offsetCorner(p, normals[(i + n - 1) % n], normals[i], out));
@@ -2139,14 +2202,18 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const top = snowy(ramp);
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
-      const p = ring[i], q = ring[j], po = off[i], qo = off[j];
       const [ox, oz] = normals[i];
       // the underside: from the wall at y0 out to the front at yc, facing out and down
       const dy = yc - y0;
       const nl = Math.hypot(dy, out) || 1;
-      flatQuad([p[0], y0, p[1]], [q[0], y0, q[1]], [qo[0], yc, qo[1]], [po[0], yc, po[1]], [ox * dy / nl, -out / nl, oz * dy / nl], ramp);
-      flatQuad([po[0], yc, po[1]], [qo[0], yc, qo[1]], [qo[0], y1, qo[1]], [po[0], y1, po[1]], [ox, 0, oz], ramp);
-      flatQuad([po[0], y1, po[1]], [qo[0], y1, qo[1]], [q[0], y1, q[1]], [p[0], y1, p[1]], [0, 1, 0], top);
+      for (const [from, to, clearance] of facadeSpans(ring[i], ring[j], passages)) {
+        if (y0 < clearance) continue;
+        const p = lerpXZ(ring[i], ring[j], from), q = lerpXZ(ring[i], ring[j], to);
+        const po = lerpXZ(off[i], off[j], from), qo = lerpXZ(off[i], off[j], to);
+        flatQuad([p[0], y0, p[1]], [q[0], y0, q[1]], [qo[0], yc, qo[1]], [po[0], yc, po[1]], [ox * dy / nl, -out / nl, oz * dy / nl], ramp);
+        flatQuad([po[0], yc, po[1]], [qo[0], yc, qo[1]], [qo[0], y1, qo[1]], [po[0], y1, po[1]], [ox, 0, oz], ramp);
+        flatQuad([po[0], y1, po[1]], [qo[0], y1, qo[1]], [q[0], y1, q[1]], [p[0], y1, p[1]], [0, 1, 0], top);
+      }
     }
   }
 
@@ -2189,7 +2256,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     return inner;
   }
 
-  function capRing(outer: XZ[], holes: XZ[][], y: number, ramp: number, up: boolean): void {
+  function triangulateFootprint(outer: XZ[], holes: XZ[][]) {
     const flat: number[] = [];
     const holeIdx: number[] = [];
     const pts: XZ[] = [];
@@ -2198,9 +2265,13 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       holeIdx.push(pts.length);
       for (const p of hole) { flat.push(p[0], p[1]); pts.push(p); }
     }
-    const tris = earcut(flat, holeIdx.length ? holeIdx : undefined, 2);
-    for (let i = 0; i < tris.length; i += 3) {
-      const a = pts[tris[i]], b = pts[tris[i + 1]], c = pts[tris[i + 2]];
+    return { points: pts, indices: earcut(flat, holeIdx.length ? holeIdx : undefined, 2) };
+  }
+
+  function capRing(outer: XZ[], holes: XZ[][], y: number, ramp: number, up: boolean): void {
+    const { points, indices } = triangulateFootprint(outer, holes);
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = points[indices[i]], b = points[indices[i + 1]], c = points[indices[i + 2]];
       emitTri([a[0], y, a[1]], [b[0], y, b[1]], [c[0], y, c[1]], ramp, up);
     }
   }
@@ -2234,28 +2305,6 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     silhouettes: new Float32Array(silhouettes),
     glass: { vertices: glazing.vertices, ramps: glazing.ramps, vertexCount: glass.count },
   };
-}
-
-/**
- * Where the line origin + t·dir runs inside a ring: [t0, t1] intervals in order (even-odd over the
- * ring's edges; a vertex on the line counted once, by the half-open edge test).
- */
-export function lineInside(origin: XZ, dir: XZ, ring: XZ[]): [number, number][] {
-  const ts: number[] = [];
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i], b = ring[(i + 1) % ring.length];
-    // signed distances of the edge's ends across the line
-    const da = (a[0] - origin[0]) * dir[1] - (a[1] - origin[1]) * dir[0];
-    const db = (b[0] - origin[0]) * dir[1] - (b[1] - origin[1]) * dir[0];
-    if ((da > 0) === (db > 0)) continue;
-    const s = da / (da - db);
-    const x = a[0] + (b[0] - a[0]) * s, z = a[1] + (b[1] - a[1]) * s;
-    ts.push((x - origin[0]) * dir[0] + (z - origin[1]) * dir[1]);
-  }
-  ts.sort((p, q) => p - q);
-  const out: [number, number][] = [];
-  for (let i = 0; i + 1 < ts.length; i += 2) if (ts[i + 1] - ts[i] > 1e-6) out.push([ts[i], ts[i + 1]]);
-  return out;
 }
 
 /**

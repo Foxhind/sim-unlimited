@@ -33,7 +33,8 @@
 // 190: level recessed and adjoining building foundations.
 // 191: sample sea-level DEM data on seams with missing ocean tiles.
 // 192: fit building foundations from closer DEM samples where the ground resolution allows it.
-export const SCHEMA_VERSION = 192;
+// 193: render covered passages at road grade, with openings in the buildings above.
+export const SCHEMA_VERSION = 193;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

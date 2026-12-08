@@ -348,7 +348,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the whole fetch's roads: a garage by the border faces a road of the next tile
     const garageRoads = data.lines.filter((l) => isCarriageway(l.tags)).map((l) => l.points);
     // Also use the whole fetch's aprons, taxiways and entrances for buildings at the border.
-    const houses = buildBuildingMesh({ tile, buildings: own, includeSilhouettes: true, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
+    const houses = buildBuildingMesh({ tile, buildings: own, includeSilhouettes: true, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, coveredRoads: data.lines, ...hangarTargets(data.areas, data.lines) });
     // antenna trusses are drawn with the buildings (near), as lines far away
     const masts = buildMasts(clipped.points, tile, drape);
     // bridge bodies and embankments (bridge-mesher.ts) are solid like the buildings and drawn with

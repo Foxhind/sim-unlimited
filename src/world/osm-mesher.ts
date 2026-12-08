@@ -2371,7 +2371,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const style = l.tags.highway ? classifyLine(l.tags) : undefined;
       return !!style && !style.path && !style.rail;
     }).map((l) => l.points);
-    buildings = buildBuildingMesh({ tile, buildings: data.buildings, nearbyBuildings: opts.data.buildings, sampleHeight, points: data.points, roads, ...hangarTargets(opts.data.areas, opts.data.lines) });
+    buildings = buildBuildingMesh({ tile, buildings: data.buildings, nearbyBuildings: opts.data.buildings, sampleHeight, points: data.points, roads, coveredRoads: opts.data.lines, ...hangarTargets(opts.data.areas, opts.data.lines) });
   }
 
   const finish = (out: Out, tail?: PackedMesh) => {
