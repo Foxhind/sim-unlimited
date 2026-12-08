@@ -1,6 +1,6 @@
 import { RetryableError } from '../engine/queue';
 import { SCHEMA_VERSION, getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
-import { tileKey, type Tile } from '../world/geodesy';
+import { tileKey, tileLattice, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
 import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
@@ -31,15 +31,15 @@ import { loadTileDem } from '../world/terrain-source';
 import { COAST_LEVEL, tinLocator, tinSampler } from '../world/terrain-tin';
 import { buildSurfaceTin, fetchRoadSurface } from '../world/surface-tin';
 import { isCarriageway } from '../world/road-net';
-import { canopyColour, greenColour, isMaterial, RAMP, snowy } from '../engine/palette';
+import { canopyColour, greenColour, isMaterial, RAMP, rgbOf, snowy } from '../engine/palette';
 import { applyPads, loadPads, neighbourPads } from '../world/aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from '../world/peaks';
 import { DETAIL_Z, gridForZoom } from '../world/chunks';
-import { buildGroundCover, type GroundCover } from '../world/ground-cover';
+import { buildGroundCover, coverRamp, type GroundCover } from '../world/ground-cover';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
 import { climateFaceColor } from '../world/climate-colour';
 import { coastlineWays } from '../world/coast';
-import { isDefaultAreaStyles, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../world/area-styles';
+import { DEFAULT_AREA_STYLES, isDefaultAreaStyles, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../world/area-styles';
 import { KindRuns, STRUCTURE } from '../world/structure-kinds';
 import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLevels } from '../world/night-glow';
 
@@ -79,7 +79,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 161: roadside and access barriers.
 // 162: additional man-made structures, forest clearings and fitted bridge slabs.
 // 163: smaller spruce instances with crown clearance computed at their new size.
-export const OSM_MESH_SCHEMA = 163;
+// 164: building plinths inherit the surface colour, including OSM ground cover.
+export const OSM_MESH_SCHEMA = 164;
 
 export interface OsmRequest {
   type: 'osm';
@@ -327,18 +328,24 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const mesh = buildOsmMesh({ tile, detail, data, sampleHeight: drape, tin, buildings: false, faceColor: ls.faceColor, areaStyles, liveAreaColours, roads, cover });
     const clipped = clipTileData(data, tile);
     const own = applyBuildingFootings(clipped.buildings, pads);
-    // entrances from the whole fetch, not only the tile's own share: one by the border may belong to an own building
-    // a house's plinth on a slope takes the colour of the terrain face under it, as the terrain mesh draws it
+    const toLattice = tileLattice(tile, grid);
+    const styles = areaStyles ?? DEFAULT_AREA_STYLES;
+    // Sample the cover at the wall, including areas drawn over faces that cross a cover boundary.
     const groundColour = (lon: number, lat: number): number | undefined => {
       const r = locate(lon, lat);
       if (!r) return undefined;
       const t = tin.tris[r.tri];
       const ramp = ls.faceColor(tin.vx[t.a], tin.vy[t.a], tin.vx[t.b], tin.vy[t.b], tin.vx[t.c], tin.vy[t.c]);
+      if (cover) {
+        const [x, y] = toLattice([lon, lat]);
+        const shape = cover.shapes[cover.locate(x, y)];
+        if (shape) return coverRamp(shape, styles, rgbOf(ramp), liveAreaColours);
+      }
       return ramp === RAMP.WATER ? ramp : snowy(ramp);
     };
     // the whole fetch's roads: a garage by the border faces a road of the next tile
     const garageRoads = data.lines.filter((l) => isCarriageway(l.tags)).map((l) => l.points);
-    // and its aprons and taxiways: a hangar by the border faces the next tile's apron
+    // Also use the whole fetch's aprons, taxiways and entrances for buildings at the border.
     const houses = buildBuildingMesh({ tile, buildings: own, includeSilhouettes: true, nearbyBuildings: data.buildings, sampleHeight: drape, points: data.points, groundColour, roads: garageRoads, ...hangarTargets(data.areas, data.lines) });
     // antenna trusses are drawn with the buildings (near), as lines far away
     const masts = buildMasts(clipped.points, tile, drape);

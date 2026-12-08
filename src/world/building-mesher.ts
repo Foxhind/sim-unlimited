@@ -95,7 +95,7 @@ export interface BuildingMeshOptions {
   /** The whole fetch, including existing supports owned by an adjacent tile. */
   nearbyBuildings?: readonly OsmBuilding[];
   sampleHeight: HeightSampler;
-  /** the terrain's colour at a point (its face colour): a house's plinth takes it; earth without */
+  /** The surface colour sampled at each plinth wall, with earth as the fallback. */
   groundColour?: (lon: number, lat: number) => number | undefined;
   /** OSM points: those tagged `entrance` on a building's outline become doors in its wall */
   points?: OsmPoint[];

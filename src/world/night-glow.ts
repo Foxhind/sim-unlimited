@@ -1,4 +1,5 @@
 import { GLOW_LEVELS, rampGlowLevel, withGlow } from '../engine/palette';
+import { isLiveAreaRamp } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import type { OsmBuilding } from './osm-types';
 import { isRuin } from './building-mesher';
@@ -109,7 +110,10 @@ export function applyGlowByRuns(ramps: Uint32Array, footprints: Float32Array, ti
     const hit = locate(ll.lon, ll.lat);
     const lvl = hit ? levels[hit.tri] : 0;
     if (lvl === 0) continue;
-    for (let v = first; v < end; v++) if (lvl > rampGlowLevel(ramps[v])) ramps[v] = withGlow(ramps[v], lvl);
+    for (let v = first; v < end; v++) {
+      const ramp = ramps[v];
+      if (lvl > rampGlowLevel(ramp) && !isLiveAreaRamp(ramp)) ramps[v] = withGlow(ramp, lvl);
+    }
   }
 }
 

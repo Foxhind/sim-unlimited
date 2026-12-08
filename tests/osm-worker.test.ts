@@ -6,6 +6,8 @@ import type { SurfaceTin } from '../src/world/surface-tin';
 import { INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { tileBounds, tileCenter } from '../src/world/geodesy';
 import { STRUCTURE } from '../src/world/structure-kinds';
+import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
+import { unweld } from '../src/world/weld';
 
 const relief = (x: number, y: number) => 500 + 0.2 * x + 0.05 * y;
 const store = new Map<string, unknown>();
@@ -55,9 +57,9 @@ async function terrainTin(): Promise<SurfaceTin> {
   expect(posted[0].type).toBe('mesh');
   return tins[0];
 }
-async function osmReply(detail: 'full' | 'large' = 'full'): Promise<{ res: Record<string, any>; tin?: SurfaceTin }> {
+async function osmReply(detail: 'full' | 'large' = 'full', options = {}): Promise<{ res: Record<string, any>; tin?: SurfaceTin }> {
   posted.length = 0; tins.length = 0;
-  await osm({ data: { type: 'osm', id: 2, tile: TILE, detail } });
+  await osm({ data: { type: 'osm', id: 2, tile: TILE, detail, ...options } });
   expect(posted[0].type).toBe('mesh');
   return { res: posted[0], tin: tins[0] };
 }
@@ -91,6 +93,31 @@ beforeEach(() => {
 });
 
 describe('the OSM worker with the covers', () => {
+  it('colours a sloped house plinth with the residential surface underneath it', async () => {
+    const footprint = road({}, [[29, 20], [34, 20], [34, 24], [29, 24]]);
+    const zone = road({}, [[24, 16], [38, 16], [38, 28], [24, 28]]);
+    const nodes = [...footprint.points, ...zone.points].map(([lon, lat], i) => ({ type: 'node', id: i + 1, lon, lat }));
+    const house = { type: 'way', id: 9, nodes: [1, 2, 3, 4, 1], tags: { building: 'house' } };
+    const residential = { type: 'way', id: 10, nodes: [5, 6, 7, 8, 5], tags: { landuse: 'residential' } };
+    const plinthRamps = (res: Record<string, any>) => unweld(new Uint32Array(res.bRamps), 1, new Uint32Array(res.bIndex)).slice(0, 24);
+    osmJson = JSON.stringify({ elements: [...nodes, house] });
+    const bare = plinthRamps((await osmReply()).res);
+    expect(bare).toHaveLength(24);
+
+    osmTs++;
+    osmJson = JSON.stringify({ elements: [...nodes, house, residential] });
+    const rgb = [143, 132, 121] as const;
+    const areaStyles = { ...DEFAULT_AREA_STYLES, residential: { colour: rgb, mode: 'normal' as const, strength: 1 } };
+    expect(Array.from(bare, rgbOf)).not.toContainEqual(rgb);
+    const styled = plinthRamps((await osmReply('full', { areaStyles })).res);
+    expect(Array.from(styled, rgbOf)).toEqual(Array(24).fill(rgb));
+
+    const live = plinthRamps((await osmReply('full', { liveAreaColours: true })).res);
+    const kind = AREA_KINDS.findIndex(({ kind }) => kind === 'residential');
+    expect(live).toHaveLength(24);
+    expect(live.every((ramp) => isLiveAreaRamp(ramp) && ((ramp >>> LIVE_AREA_KIND_SHIFT) & LIVE_AREA_KIND_MASK) === kind)).toBe(true);
+  });
+
   it('emits standalone tanks, towers and pipeline wires with their existing structure kinds', async () => {
     const { points } = road({}, [[31, 31], [32, 32], [33, 32], [34, 33]]);
     const nodes = points.map(([lon, lat], i) => ({ type: 'node', id: i + 1, lon, lat,
