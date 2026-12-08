@@ -9,6 +9,7 @@ import { decodeTerrarium, type Tile } from './geodesy';
 export const DEM_MAX_Z = 12;
 export const MAPTERHORN_URL = (t: Tile) => `https://tiles.mapterhorn.com/${t.z}/${t.x}/${t.y}.webp`;
 const MAPTERHORN_CACHE = 'mapterhorn-planet-v1';
+const MAPTERHORN_TILE_SIZE = 512;
 const RELIEF_LIMIT_M = 100;
 const RELIEF_SCALE = 0.1;
 const RELIEF_EDGE_PIXELS = 24;
@@ -18,12 +19,15 @@ const FLAT_LOCAL_RANGE_M = 25;
 const HILLY_LOCAL_RANGE_M = 40;
 
 /** raw tiles live in the Cache API; responses are immutable DEM data */
-async function fetchDemImage(tile: Tile): Promise<Blob> {
+async function fetchDemImage(tile: Tile): Promise<Blob | null> {
   const url = MAPTERHORN_URL(tile);
   const cache = await caches.open(MAPTERHORN_CACHE);
   const hit = await cache.match(url);
   if (hit) return hit.blob();
   const res = await fetch(url);
+  // The planet archive omits tiles with no elevation coverage, such as open ocean.
+  // https://github.com/mapterhorn/mapterhorn/discussions/284
+  if (res.status === 404) return null;
   if (res.status === 429 || res.status === 504 || res.status === 503 || res.status === 502) {
     throw new RetryableError(0, `mapterhorn ${res.status}`);
   }
@@ -231,7 +235,11 @@ export function demTileElev(t: Tile): Promise<Float32Array> {
     const dz = t.z - DEM_MAX_Z;
     hit = dz > 0
       ? demTileElev({ z: DEM_MAX_Z, x: t.x >> dz, y: t.y >> dz }).then((elev) => cropDem(elev, t, dz))
-      : fetchDemImage(t).then(decodeElev).then((elev) => t.z === DEM_MAX_Z ? scaleRelief(elev) : elev);
+      : fetchDemImage(t).then(async (image) => {
+        if (!image) return new Float32Array(MAPTERHORN_TILE_SIZE ** 2);
+        const elev = await decodeElev(image);
+        return t.z === DEM_MAX_Z ? scaleRelief(elev) : elev;
+      });
     hit.catch(() => { if (elevCache.get(key) === hit) elevCache.delete(key); });
   }
   elevCache.set(key, hit);
@@ -286,8 +294,8 @@ async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32A
 /**
  * DEM heights at lon/lat points, bilinear over the DEM tiles of zoom `z` (pixel centres).
  * A point depends only on itself and `z`, never on which tile asks: every tile that fits the same
- * aerodrome pad gets the same numbers. NaN where a tile does not exist; a temporarily unavailable
- * one fails as retryable.
+ * aerodrome pad gets the same numbers. Missing coverage is at sea level, a permanent download
+ * failure leaves NaN, and a temporarily unavailable tile fails as retryable.
  */
 export async function demHeights(points: ReadonlyArray<readonly [number, number]>, z: number): Promise<Float64Array> {
   const n = 2 ** z;

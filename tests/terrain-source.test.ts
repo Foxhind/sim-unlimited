@@ -1,27 +1,28 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { DEM_MAX_Z, demTileElev, MAPTERHORN_URL } from '../src/world/terrain-source';
+import { RetryableError } from '../src/engine/queue';
+import { DEM_MAX_Z, demTileElev, loadTileDem, MAPTERHORN_URL } from '../src/world/terrain-source';
 
 const SIZE = 256;
 const TILE = { z: DEM_MAX_Z, x: 2478, y: 1280 };
 
-function mockDem(heightAt: (x: number, y: number) => number, status = 200) {
-  const fetchTile = vi.fn(async () => new Response(null, { status }));
+function mockDem(heightAt: (x: number, y: number) => number, statusFor: (url: string) => number = () => 200, size = SIZE) {
+  const fetchTile = vi.fn(async (url: string) => new Response(null, { status: statusFor(url) }));
   vi.stubGlobal('fetch', fetchTile);
   vi.stubGlobal('caches', {
     open: async () => ({ match: async () => undefined, put: async () => {} }),
   });
-  vi.stubGlobal('createImageBitmap', async () => ({ width: SIZE, height: SIZE, close() {} }));
+  vi.stubGlobal('createImageBitmap', async () => ({ width: size, height: size, close() {} }));
   vi.stubGlobal('OffscreenCanvas', class {
     getContext() {
       return {
         drawImage() {},
         getImageData: () => {
-          const data = new Uint8Array(SIZE ** 2 * 4);
-          for (let i = 0; i < SIZE ** 2; i++) {
+          const data = new Uint8Array(size ** 2 * 4);
+          for (let i = 0; i < size ** 2; i++) {
             data[i * 4] = 128;
-            data[i * 4 + 1] = heightAt(i % SIZE, Math.floor(i / SIZE));
+            data[i * 4 + 1] = heightAt(i % size, Math.floor(i / size));
           }
-          return { data, width: SIZE, height: SIZE };
+          return { data, width: size, height: size };
         },
       };
     }
@@ -97,9 +98,38 @@ it('preserves a z12 tile with exactly 100 m of relief and uses native samples be
   expect(coarse[SIZE + 64]).toBe(116);
 });
 
-it('requests no alternative provider when a Mapterhorn tile is missing', async () => {
-  const fetchTile = mockDem(() => 0, 404);
-  const tile = { ...TILE, x: TILE.x + 2 };
-  await expect(demTileElev(tile)).rejects.toThrow('mapterhorn fetch failed: 404');
-  expect(fetchTile.mock.calls).toEqual([[MAPTERHORN_URL(tile)]]);
+it('builds a sea-level raster for an absent ocean tile and shares its coastal seam', async () => {
+  const ocean = { z: 8, x: 151, y: 56 };
+  const coast = { ...ocean, y: ocean.y + 1 };
+  const url = MAPTERHORN_URL(ocean);
+  const fetchTile = mockDem(() => 100, (request) => request === url ? 404 : 200, 512);
+  const raster = await demTileElev(ocean);
+  expect(raster).toHaveLength(512 ** 2);
+  expect(raster.every((height) => height === 0)).toBe(true);
+  expect(fetchTile.mock.calls).toEqual([[url]]);
+
+  const [sea, land] = await Promise.all([loadTileDem(ocean, 64), loadTileDem(coast, 64)]);
+  expect(sea.heights[32 * 65 + 32]).toBe(0);
+  expect(sea.borders.s[32]).toBe(50);
+  expect(sea.borders.s).toEqual(land.borders.n);
+  expect(fetchTile.mock.calls.filter(([request]) => request === url)).toHaveLength(1);
+});
+
+it('crops missing z12 coverage to the native size of a z14 DEM', async () => {
+  const parent = { ...TILE, x: TILE.x + 8 };
+  const fetchTile = mockDem(() => 100, () => 404);
+  const raster = await demTileElev({ z: 14, x: 4 * parent.x + 2, y: 4 * parent.y });
+  expect(raster).toHaveLength(128 ** 2);
+  expect(raster.every((height) => height === 0)).toBe(true);
+  expect(fetchTile.mock.calls).toEqual([[MAPTERHORN_URL(parent)]]);
+});
+
+it('retries temporary Mapterhorn failures without caching them as sea level', async () => {
+  const tile = { ...TILE, x: TILE.x + 9 };
+  let status = 503;
+  const fetchTile = mockDem(() => 100, () => status);
+  await expect(demTileElev(tile)).rejects.toBeInstanceOf(RetryableError);
+  status = 200;
+  expect((await demTileElev(tile))[0]).toBe(100);
+  expect(fetchTile.mock.calls).toEqual([[MAPTERHORN_URL(tile)], [MAPTERHORN_URL(tile)]]);
 });

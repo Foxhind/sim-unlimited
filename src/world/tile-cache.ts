@@ -31,7 +31,8 @@
 // 188: leave pedestrian clearance where a road or railway bridge crosses a ground path.
 // 189: water surfaces follow their mapped banks and longitudinal profiles.
 // 190: level recessed and adjoining building foundations.
-export const SCHEMA_VERSION = 190;
+// 191: sample sea-level DEM data on seams with missing ocean tiles.
+export const SCHEMA_VERSION = 191;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
