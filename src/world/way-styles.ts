@@ -98,7 +98,8 @@ export function isWetDock(tags: Record<string, string>): boolean {
 /** Area tags that make the surface open water. */
 export function isWaterArea(tags: Record<string, string>): boolean {
   const { natural, waterway } = tags;
-  return natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' || isWetDock(tags);
+  return natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' ||
+    tags.man_made === 'tailings_pond' || isWetDock(tags);
 }
 
 /** a dry dock's floor: wet dark concrete (dock-mesher stands its coping and keel blocks on it) */
@@ -166,15 +167,18 @@ export function beltFilter(tags: Record<string, string>, styles: AreaStyles): Ar
  * town as the fields round it; a zone tints it. The town's own (residential, commercial,
  * industrial) lie under everything else (ground-cover 'zone', ZONE_BIAS).
  */
-export type LandZone = 'grass' | 'meadow' | 'cemetery' | 'quarry' | 'construction' | 'residential' | 'commercial' | 'industrial';
+export type LandZone = 'grass' | 'meadow' | 'cemetery' | 'quarry' | 'construction' | 'residential' | 'commercial' | 'industrial' |
+  'landfill' | 'spoil_heap' | 'refugee_site';
 
 export function landZone(tags: Record<string, string>): LandZone | undefined {
   const lu = tags.landuse, n = tags.natural;
   if (lu === 'grass' || lu === 'village_green' || lu === 'recreation_ground') return 'grass';
   if (lu === 'meadow' || n === 'grassland' || n === 'heath') return 'meadow';
   if (lu === 'cemetery' || tags.amenity === 'grave_yard') return 'cemetery';
-  if (lu === 'quarry' || lu === 'landfill') return 'quarry';
+  if (tags.man_made === 'spoil_heap') return 'spoil_heap';
+  if (lu === 'quarry' || lu === 'landfill') return lu;
   if (lu === 'construction' || lu === 'brownfield') return 'construction';
+  if (tags.amenity === 'refugee_site') return 'refugee_site';
   if (lu === 'residential') return 'residential';
   if (lu === 'commercial' || lu === 'retail') return 'commercial';
   if (lu === 'industrial') return 'industrial';
@@ -182,17 +186,19 @@ export function landZone(tags: Record<string, string>): LandZone | undefined {
 }
 
 /** the zones that are a town's ground: under every other area and cover */
-export const TOWN_ZONES: ReadonlySet<LandZone> = new Set(['residential', 'commercial', 'industrial']);
+export const TOWN_ZONES: ReadonlySet<LandZone> = new Set(['residential', 'commercial', 'industrial', 'refugee_site']);
 
 /** a zone's material without imagery */
 const ZONE_RAMP: Record<LandZone, number> = {
   grass: RAMP.GRASS, meadow: RAMP.FIELD, cemetery: RAMP.GRASS, quarry: RAMP.ROCK, construction: RAMP.SAND,
   residential: RAMP.CONCRETE, commercial: RAMP.CONCRETE, industrial: RAMP.CONCRETE,
+  landfill: RAMP.SAND, spoil_heap: RAMP.ROCK, refugee_site: RAMP.SAND,
 };
 /** on the drape: open land as the fields, a town's zone under every other area (wetland 0.5, water 0.3 stay apart by kind) */
 const ZONE_BIAS: Record<LandZone, number> = {
   grass: 0.6, meadow: 0.55, cemetery: 0.6, quarry: 0.6, construction: 0.6,
   residential: 0.4, commercial: 0.42, industrial: 0.42,
+  landfill: 0.6, spoil_heap: 0.6, refugee_site: 0.4,
 };
 
 export interface LineStyle {

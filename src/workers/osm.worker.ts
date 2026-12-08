@@ -18,6 +18,7 @@ import { buildTombs } from '../world/tomb-mesher';
 import { buildWalls } from '../world/wall-mesher';
 import { buildRoadBarriers } from '../world/road-barriers';
 import { buildStreetFixtures } from '../world/street-fixtures';
+import { buildBusShelters } from '../world/bus-shelter';
 import { buildManMade } from '../world/man-made-mesher';
 import { buildStadiums } from '../world/stadium-mesher';
 import { buildDams } from '../world/dam-mesher';
@@ -82,7 +83,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 163: smaller spruce instances with crown clearance computed at their new size.
 // 164: building plinths inherit the surface colour, including OSM ground cover.
 // 165: street fixtures and wooden picket fence attributes.
-export const OSM_MESH_SCHEMA = 165;
+// 168: bus shelters, obelisks and newly rendered land and water areas.
+export const OSM_MESH_SCHEMA = 168;
 
 export interface OsmRequest {
   type: 'osm';
@@ -376,6 +378,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight, data.points);
     const barriers = buildRoadBarriers(tile, { lines: data.lines, points: data.points, areas: clipped.areas }, drape, mesh.deckHeight);
     const fixtures = buildStreetFixtures(tile, data.points, drape);
+    const busShelters = buildBusShelters(tile, data, drape);
     const manMade = buildManMade(tile, data, drape);
     // and the stadiums' stands (stadium-mesher.ts), along their long sides, on their level pads
     const stadiums = buildStadiums(tile, data.areas, drape);
@@ -391,6 +394,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       [walls, STRUCTURE.WALL], [barriers, STRUCTURE.WALL], [stadiums, STRUCTURE.STADIUM], [dams, STRUCTURE.DAM], [cranes, STRUCTURE.CRANE], [docks, STRUCTURE.DOCK],
       ...manMade.parts,
       [fixtures.billboards, STRUCTURE.BILLBOARD], [fixtures.containers, STRUCTURE.WASTE_CONTAINER],
+      [busShelters, STRUCTURE.BUS_SHELTER],
     ] as const;
     const solid = {
       vertices: parts.map(([p]) => p.vertices).reduce(concatF32),

@@ -42,7 +42,7 @@ function scan(offset: number, length: number) {
     if (!e.runLength) { scan(header.leafOffset + e.offset, e.length); continue; }
     if (e.tileId < first || e.tileId >= first + 4 ** z) continue;
     const raw = unpack(bytes(header.tileDataOffset + e.offset, e.length), header.tileCompression);
-    if (!raw.includes('water')) continue;
+    if (!raw.includes('water') && !raw.includes('tailings_pond')) continue;
     const decoded = decodeMvt(raw, layers);
     for (let n = 0; n < e.runLength; n++) {
       const tile = tileAt(e.tileId + n), core = tileBounds(tile);

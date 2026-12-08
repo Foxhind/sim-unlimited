@@ -19,6 +19,15 @@ const json = {
 } as unknown as OverpassJson;
 
 describe('map features', () => {
+  it('marks a refugee site on the local map and keeps its mapped name', () => {
+    const [site] = parseMapFeatures({ elements: [{ type: 'node', id: 11, lat: 50.1, lon: 8.5,
+      tags: { amenity: 'refugee_site', 'name:en': 'Longfield' } }] });
+    expect(site.kind).toBe('refugee_site');
+    expect(featureName(site, 'ru')).toBe('Longfield');
+    expect(shownAt(site, 'local')).toBe(true);
+    expect(shownAt(site, 'region')).toBe(false);
+  });
+
   it('reads settlements and airfields (ways at their centre), skipping other places', () => {
     const f = parseMapFeatures(json);
     expect(f.map((x) => x.kind)).toEqual(['city', 'town', 'village', 'airport', 'airfield', 'airfield', 'heliport']);

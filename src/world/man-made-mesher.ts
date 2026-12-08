@@ -33,11 +33,12 @@ const PIPE_STATION_M = 12;
 /** Untagged height and diameter or width, in metres. */
 const SIZE: Record<ManMadeStructure, readonly [number, number]> = {
   storage_tank: [9, 15], silo: [16, 7], tower: [14, 4.2], water_tower: [22, 8], chimney: [24, 2.8],
-  utility_pole: [7, 0.22], flagpole: [8, 0.13],
+  utility_pole: [7, 0.22], flagpole: [8, 0.13], obelisk: [10, 2.4],
 };
 const KIND: Record<ManMadeStructure, StructureKind> = {
   storage_tank: STRUCTURE.TANK, silo: STRUCTURE.TANK, tower: STRUCTURE.TOWER, water_tower: STRUCTURE.TOWER,
   chimney: STRUCTURE.CHIMNEY, utility_pole: STRUCTURE.POWER, flagpole: STRUCTURE.MAN_MADE,
+  obelisk: STRUCTURE.OBELISK,
 };
 
 const rampFrom = (tags: Tags, fallback: RGB) => taggedMaterialRamp(tags, COLOUR_KEYS, tags.material ?? tags['building:material'], 0.5) ?? colourOf(fallback);
@@ -94,15 +95,27 @@ function outlinePlan(rings: LonLat[][], project: (p: LonLat) => XZ): XZ[][] {
 function model(mesh: SolidMesh, kind: ManMadeStructure, tags: Tags, p: XZ, ground: number, outline?: XZ[][], low = ground): void {
   const [x, z] = p;
   const [defaultHeight, defaultWidth] = SIZE[kind];
-  const h = size(tags.height) ?? defaultHeight;
+  const shaftHeight = kind === 'obelisk' ? size(tags['obelisk:height']) : undefined;
+  const h = size(tags.height) ?? (shaftHeight === undefined ? defaultHeight : shaftHeight / 0.84);
   const radius = outline?.[0].reduce((r, [px, pz]) => Math.max(r, Math.hypot(px - x, pz - z)), 0);
   const diameter = size(tags.diameter) ?? size(tags.width) ?? (radius ? radius * 2 : defaultWidth);
   const top = ground + h, foot = low - SINK_M;
-  const rings = outline ?? [circularPlan(x, z, diameter / 2, kind === 'utility_pole' || kind === 'flagpole' ? 8 : ROUND_SIDES)];
+  const square = kind === 'obelisk'
+    ? [[x - diameter / 2, z - diameter / 2], [x + diameter / 2, z - diameter / 2],
+      [x + diameter / 2, z + diameter / 2], [x - diameter / 2, z + diameter / 2]] as XZ[] : undefined;
+  const rings = outline ?? [square ?? circularPlan(x, z, diameter / 2, kind === 'utility_pole' || kind === 'flagpole' ? 8 : ROUND_SIDES)];
   const solid = (sections: Section[], ramp: number, cap?: number) => profile(mesh, rings, p, sections, ramp, cap);
   const plain = (ramp: number, cap = snowy(ramp)) => solid([{ y: foot, scale: 1 }, { y: top, scale: 1 }], ramp, cap);
 
   switch (kind) {
+    case 'obelisk': {
+      const base = ground + (shaftHeight && shaftHeight < h ? h - shaftHeight : 0.16 * h);
+      const material = tags['obelisk:material'] ?? tags.material;
+      const stone = taggedMaterialRamp(tags, COLOUR_KEYS, material, 0.5) ?? colourOf([194, 183, 162]);
+      solid([{ y: foot, scale: 1 }, { y: base, scale: 1 }], stone, snowy(stone));
+      solid([{ y: base, scale: 0.74 }, { y: top - (top - base) * 0.11, scale: 0.52 }, { y: top, scale: 0 }], stone);
+      break;
+    }
     case 'storage_tank':
     case 'silo': {
       const ramp = rampFrom(tags, kind === 'silo' ? STEEL : CONCRETE);

@@ -98,8 +98,8 @@ public class SimProfile implements Profile {
   /** overpass.ts: the walls wall-mesher stands */
   static final Pattern WALL = Pattern.compile("^(wall|retaining_wall|city_wall|fence|gate)$");
   static final Pattern POINT_BARRIER = Pattern.compile("^(bollard|lift_gate|swing_gate|block|cycle_barrier|cattle_grid|stile|kissing_gate|chain|log|jersey_barrier)$");
-  static final Pattern MAN_MADE_AREA = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|clearcut|bridge)$");
-  static final Pattern MAN_MADE_POINT = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|utility_pole|flagpole)$");
+  static final Pattern MAN_MADE_AREA = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|obelisk|clearcut|bridge|spoil_heap|tailings_pond)$");
+  static final Pattern MAN_MADE_POINT = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|obelisk|utility_pole|flagpole)$");
   static final Pattern SURFACE_PIPE = Pattern.compile("^(overground|overhead|surface)$");
 
   /**
@@ -125,6 +125,7 @@ public class SimProfile implements Profile {
     // a crane's kind (crane-mesher craneKind), a dock's (way-styles dockKind)
     "crane:type", "dock",
     "advertising", "size", "sides", "support", "direction", "recycling_type",
+    "shelter", "shelter_type", "public_transport", "bus", "bench", "obelisk:height", "obelisk:material",
     "generator:source", "generator:type", "height:hub", "rotor:diameter",
     // the year a building was built (building-mesher hasPanoramicWindows, arch-styles inferArchitecture;
     // amenity=place_of_worship there too)
@@ -139,7 +140,7 @@ public class SimProfile implements Profile {
   static final Pattern PLACE = Pattern.compile("^(city|town|village)$");
   static final Pattern MAP_AEROWAY = Pattern.compile("^(aerodrome|heliport)$");
   /** the tags map-features.ts reads: kind, code, and the names in the UI languages (en, ru, ua) */
-  static final String[] PLACE_KEYS = {"place", "aeroway", "icao", "iata", "local_ref", "ref", "aerodrome", "aerodrome:type",
+  static final String[] PLACE_KEYS = {"place", "aeroway", "icao", "iata", "local_ref", "ref", "aerodrome", "aerodrome:type", "amenity",
     "name", "name:en", "name:ru", "name:uk"};
 
   final ConcurrentLinkedQueue<Map<String, Object>> aerodromes = new ConcurrentLinkedQueue<>();
@@ -157,18 +158,23 @@ public class SimProfile implements Profile {
 
   static boolean isBuilding(SourceFeature f) {
     String b = s(f, "building");
-    return (b != null && !b.equals("no")) || f.hasTag("building:part");
+    return (b != null && !b.equals("no") && !"obelisk".equals(s(f, "man_made"))) || f.hasTag("building:part");
   }
 
   /** overpass.ts isAreaTags */
   static boolean isAreaTags(SourceFeature f) {
     if ("no".equals(s(f, "area")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural"))) return false;
     for (String k : AREA_KEYS) if (f.hasTag(k)) return true;
-    return isCarPark(f) || isGraveYard(f) || "block".equals(s(f, "barrier")) || find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made"));
+    return isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "block".equals(s(f, "barrier")) ||
+      find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made"));
   }
 
   static boolean isGraveYard(SourceFeature f) {
     return "grave_yard".equals(s(f, "amenity"));
+  }
+
+  static boolean isRefugeeSite(SourceFeature f) {
+    return "refugee_site".equals(s(f, "amenity"));
   }
 
   static boolean isLandZone(SourceFeature f) {
@@ -187,7 +193,7 @@ public class SimProfile implements Profile {
       find(AEROWAY, s(f, "aeroway")) || "aerodrome".equals(s(f, "aeroway")) ||
       find(NATURAL_WAY, s(f, "natural")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
-      isLandZone(f) || isGraveYard(f) ||
+      isLandZone(f) || isGraveYard(f) || isRefugeeSite(f) ||
       find(WATERWAY, s(f, "waterway")) ||
       find(LEISURE, s(f, "leisure")) || "marina".equals(s(f, "leisure")) ||
       find(PIER, s(f, "man_made")) ||
@@ -208,7 +214,7 @@ public class SimProfile implements Profile {
       "aerodrome".equals(s(f, "aeroway")) ||
       "water".equals(s(f, "natural")) || "wood".equals(s(f, "natural")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
-      isLandZone(f) || "park".equals(s(f, "leisure")) ||
+      isLandZone(f) || isGraveYard(f) || isRefugeeSite(f) || "park".equals(s(f, "leisure")) ||
       isCarPark(f) || "dock".equals(s(f, "waterway")) || "block".equals(s(f, "barrier")) || find(MAN_MADE_AREA, s(f, "man_made"));
   }
 
@@ -221,7 +227,7 @@ public class SimProfile implements Profile {
   static boolean nodeWanted(SourceFeature f) {
     return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
       "gate".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
-      find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) ||
+      find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
@@ -240,6 +246,13 @@ public class SimProfile implements Profile {
     String amenity = s(f, "amenity");
     return "billboard".equals(s(f, "advertising")) || "waste_disposal".equals(amenity) ||
       ("recycling".equals(amenity) && "container".equals(s(f, "recycling_type")));
+  }
+
+  static boolean isBusShelter(SourceFeature f) {
+    if ("shelter".equals(s(f, "amenity")) && "public_transport".equals(s(f, "shelter_type"))) return true;
+    String transit = s(f, "public_transport"), highway = s(f, "highway"), bus = s(f, "bus");
+    return "yes".equals(s(f, "shelter")) && !"stop_position".equals(transit) && !"no".equals(bus) &&
+      ("bus_stop".equals(highway) || "yes".equals(bus) && ("platform".equals(transit) || "platform".equals(highway)));
   }
 
   /** overpass.ts: lighthouses, beacons, buoys and the charted lights */
@@ -283,7 +296,7 @@ public class SimProfile implements Profile {
       withTags(fc.centroid("points"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
     }
-    if (isStreetFixture(f) && !isBuilding(f)) {
+    if ((isStreetFixture(f) || isBusShelter(f)) && !isBuilding(f)) {
       if (f.canBePolygon()) withTags(fc.polygon("areas"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       else if (!relation && f.canBeLine()) withTags(fc.line("lines"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
@@ -446,8 +459,9 @@ public class SimProfile implements Profile {
 
   void collectStandingWater(SourceFeature f, boolean relation, Map<String, Object> tags) {
     String water = s(f, "water");
-    if (!"water".equals(s(f, "natural")) || water == null || !STANDING_WATER.contains(water) ||
-        f.hasTag("waterway") || "yes".equals(s(f, "intermittent"))) return;
+    boolean tailings = "tailings_pond".equals(s(f, "man_made"));
+    if (f.hasTag("waterway") || "yes".equals(s(f, "intermittent"))) return;
+    if (!tailings && (!"water".equals(s(f, "natural")) || water == null || !STANDING_WATER.contains(water))) return;
     Geometry geometry;
     try {
       geometry = f.latLonGeometry();
@@ -461,7 +475,7 @@ public class SimProfile implements Profile {
     if (lonMetres < 20 || box.getHeight() * METRES_PER_DEGREE < 20) return;
     String id = (relation ? "r" : "w") + f.id();
     Map<String, Object> waterTags = new TreeMap<>(tags);
-    waterTags.put("water", water);
+    if (water == null && tailings) waterTags.put("water", "pond");
     for (int i = 0; i < geometry.getNumGeometries(); i++) {
       if (geometry.getGeometryN(i) instanceof Polygon p && !p.isEmpty()) {
         standingWater.add(Map.of("id", id, "rings", rings(p), "tags", waterTags));
@@ -484,10 +498,10 @@ public class SimProfile implements Profile {
     return (int) Math.floor((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * (1 << Z));
   }
 
-  /** a settlement node or an aerodrome / heliport (any geometry, at its bbox centre) for `<output>.places.json` */
+  /** A settlement, airfield or refugee site for `<output>.places.json`. */
   void collectPlace(SourceFeature f) {
     boolean settlement = f.isPoint() && find(PLACE, s(f, "place"));
-    if (!settlement && !find(MAP_AEROWAY, s(f, "aeroway"))) return;
+    if (!settlement && !isRefugeeSite(f) && !find(MAP_AEROWAY, s(f, "aeroway"))) return;
     Coordinate c;
     try {
       Geometry g = f.latLonGeometry();

@@ -45,6 +45,13 @@ function build(tile: Tile, pads: Pad[]): TerrainTin {
 }
 
 describe('standing water', () => {
+  it('levels a mapped tailings pond and leaves an intermittent one off the water pads', async () => {
+    const pond = { ...lake, tags: { man_made: 'tailings_pond', ele: '137.25' } };
+    const [pad] = await loadPads({ areas: [pond], lines: [] });
+    expect(pad).toMatchObject({ h0: 137.25, water: true });
+    expect(await loadPads({ areas: [{ ...pond, tags: { ...pond.tags, intermittent: 'yes' } }], lines: [] })).toHaveLength(0);
+  });
+
   it('uses the interior DEM when the tagged elevation disagrees with it', async () => {
     const area = { ...lake, tags: { ...lake.tags, ele: '400' } };
     const [pad] = await loadPads({ areas: [area], lines: [] });

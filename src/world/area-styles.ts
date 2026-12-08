@@ -7,7 +7,7 @@ import { blend, colourOf, rampGlowLevel, snowy, withGlow, type BlendMode, type R
  * Area style editor (areas.html) tunes them; the game uses DEFAULT_AREA_STYLES.
  */
 export type AreaKind = 'forest' | 'scrub' | 'beach' | 'rock' | 'cliff' | 'farmland' | 'orchard' | 'vineyard' | 'pitch' | 'park' | 'garden' | 'golf' | 'wetland' |
-  'grass' | 'meadow' | 'cemetery' | 'quarry' | 'construction' | 'residential' | 'commercial' | 'industrial';
+  'grass' | 'meadow' | 'cemetery' | 'quarry' | 'construction' | 'residential' | 'commercial' | 'industrial' | 'landfill' | 'spoil_heap' | 'refugee_site';
 
 export interface AreaFilter {
   colour: RGB;
@@ -35,11 +35,14 @@ export const AREA_KINDS: ReadonlyArray<{ kind: AreaKind; name: string; tags: str
   { kind: 'grass', name: 'Газон', tags: 'landuse=grass, village_green, recreation_ground' },
   { kind: 'meadow', name: 'Луг, степь, пустошь', tags: 'landuse=meadow, natural=grassland, heath' },
   { kind: 'cemetery', name: 'Кладбище', tags: 'landuse=cemetery, amenity=grave_yard' },
-  { kind: 'quarry', name: 'Карьер, свалка', tags: 'landuse=quarry, landfill' },
+  { kind: 'quarry', name: 'Карьер', tags: 'landuse=quarry' },
   { kind: 'construction', name: 'Стройка, пустырь', tags: 'landuse=construction, brownfield' },
   { kind: 'residential', name: 'Жилая зона', tags: 'landuse=residential' },
   { kind: 'commercial', name: 'Торговая зона', tags: 'landuse=commercial, retail' },
   { kind: 'industrial', name: 'Промзона', tags: 'landuse=industrial' },
+  { kind: 'landfill', name: 'Свалка', tags: 'landuse=landfill' },
+  { kind: 'spoil_heap', name: 'Террикон', tags: 'man_made=spoil_heap' },
+  { kind: 'refugee_site', name: 'Поселение для беженцев', tags: 'amenity=refugee_site' },
 ];
 
 /** the game's filters (tuned in areas.html) */
@@ -76,6 +79,9 @@ export const DEFAULT_AREA_STYLES: AreaStyles = {
   residential: { colour: [144, 137, 136], mode: 'normal', strength: 0.85 },
   commercial: { colour: [152, 142, 140], mode: 'normal', strength: 0.85 },
   industrial: { colour: [156, 156, 154], mode: 'normal', strength: 0.8 },
+  landfill: { colour: [138, 122, 100], mode: 'normal', strength: 0.58 },
+  spoil_heap: { colour: [152, 143, 131], mode: 'normal', strength: 0.73 },
+  refugee_site: { colour: [173, 155, 135], mode: 'normal', strength: 0.47 },
 };
 
 const sameFilter = (a: AreaFilter, b: AreaFilter): boolean =>

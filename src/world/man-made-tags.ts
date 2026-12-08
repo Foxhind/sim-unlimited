@@ -1,6 +1,6 @@
-export const MAN_MADE_STRUCTURES = ['storage_tank', 'silo', 'tower', 'water_tower', 'chimney'] as const;
+export const MAN_MADE_STRUCTURES = ['storage_tank', 'silo', 'tower', 'water_tower', 'chimney', 'obelisk'] as const;
 export const MAN_MADE_POINTS = [...MAN_MADE_STRUCTURES, 'utility_pole', 'flagpole'] as const;
-export const MAN_MADE_AREAS = [...MAN_MADE_STRUCTURES, 'clearcut', 'bridge'] as const;
+export const MAN_MADE_AREAS = [...MAN_MADE_STRUCTURES, 'clearcut', 'bridge', 'spoil_heap', 'tailings_pond'] as const;
 export type ManMadeStructure = typeof MAN_MADE_POINTS[number];
 
 const pointKinds: ReadonlySet<string> = new Set(MAN_MADE_POINTS);

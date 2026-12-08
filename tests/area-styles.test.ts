@@ -54,7 +54,9 @@ describe('area styles', () => {
     const cases: [Record<string, string>, string][] = [
       [{ landuse: 'residential' }, 'residential'], [{ landuse: 'retail' }, 'commercial'], [{ landuse: 'commercial' }, 'commercial'],
       [{ landuse: 'industrial' }, 'industrial'], [{ landuse: 'cemetery' }, 'cemetery'], [{ amenity: 'grave_yard' }, 'cemetery'],
-      [{ landuse: 'quarry' }, 'quarry'], [{ landuse: 'landfill' }, 'quarry'], [{ landuse: 'construction' }, 'construction'],
+      [{ landuse: 'quarry' }, 'quarry'], [{ landuse: 'landfill' }, 'landfill'], [{ landuse: 'construction' }, 'construction'],
+      [{ man_made: 'spoil_heap', landuse: 'industrial' }, 'spoil_heap'],
+      [{ amenity: 'refugee_site', landuse: 'residential' }, 'refugee_site'],
       [{ landuse: 'brownfield' }, 'construction'], [{ landuse: 'grass' }, 'grass'], [{ landuse: 'village_green' }, 'grass'],
       [{ landuse: 'meadow' }, 'meadow'], [{ natural: 'grassland' }, 'meadow'], [{ natural: 'heath' }, 'meadow'],
     ];
@@ -71,6 +73,10 @@ describe('area styles', () => {
     }
     // a building is no zone, nor is landuse the zones leave out
     expect(classifyArea({ landuse: 'military' }, DEFAULT_AREA_STYLES)).toBeUndefined();
+  });
+
+  it('draws a tailings pond as water even when natural=water is absent', () => {
+    expect(classifyArea({ man_made: 'tailings_pond', landuse: 'industrial' }, DEFAULT_AREA_STYLES)?.water).toBe(true);
   });
 
   it('orchards and vineyards are filtered ground of their own kinds', () => {

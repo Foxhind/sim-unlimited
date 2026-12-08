@@ -908,7 +908,7 @@ export class OsmManager {
     // simple props (detail.ts): the masts and the power supports are drawn as lines instead
     let mask = detail.simpleProps ? this.structures & ~((1 << STRUCTURE.MAST) | (1 << STRUCTURE.POWER)) : this.structures;
     if (!this.layers.roads) mask &= ~(1 << STRUCTURE.RAIL_INFRASTRUCTURE);
-    if (!this.layers.props) mask &= ~((1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER));
+    if (!this.layers.props) mask &= ~((1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER) | (1 << STRUCTURE.BUS_SHELTER));
     if (mask === ALL_STRUCTURES) return [mesh];
     if (c.bParts?.mask !== mask) {
       const cut = (m: Mesh | undefined): Mesh[] =>

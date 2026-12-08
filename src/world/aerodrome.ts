@@ -392,7 +392,8 @@ export async function loadPads(data: PadData): Promise<Pad[]> {
   const others = sources.filter((s) => s.kind !== 'arena' && (s.kind !== 'pitch' ||
     !arenas.some((pad) => s.pts.every(([lon, lat]) => padDistance(pad, ...enu2(pad.origin, lon, lat)) <= 0))));
   const waterSources = data.areas.filter((area) => area.tags[STANDING_WATER_TAG] !== undefined || area.waterReference ||
-    (!area.tags[WATER_ID_TAG] && area.tags.natural === 'water' && area.tags.intermittent !== 'yes' && ['lake', 'pond', 'reservoir'].includes(area.tags.water)))
+    (!area.tags[WATER_ID_TAG] && area.tags.intermittent !== 'yes' && (area.tags.man_made === 'tailings_pond' ||
+      (area.tags.natural === 'water' && ['lake', 'pond', 'reservoir'].includes(area.tags.water)))))
     .map((area) => ({ key: `w:${JSON.stringify([area.rings, area.tags.ele, area.tags.water, area.tags.waterway, area.waterReference])}`, area }));
   const water = [...new Map(waterSources.map(source => [source.key, source])).values()];
   const footprints = (data.foundations ?? []).map((building) => ({

@@ -146,7 +146,7 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
           emitted.add(foundationId);
           continue;
         }
-        if (f.id && !waterId && (tags.natural === 'water' || ['riverbank', 'river', 'canal'].includes(tags.waterway))) {
+        if (f.id && !waterId && (tags.natural === 'water' || tags.man_made === 'tailings_pond' || ['riverbank', 'river', 'canal'].includes(tags.waterway))) {
           tags[WATER_ID_TAG] = String(f.id);
         }
         const arena = isArena(f);

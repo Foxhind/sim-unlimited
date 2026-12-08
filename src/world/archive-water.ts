@@ -24,7 +24,8 @@ export function archiveWaterTile(tile: Tile, layers: MvtLayer[]): WaterTile {
     for (const f of layer.features) {
       const t = f.props;
       if (layer.name === 'areas' && f.id && !t[STANDING_WATER_TAG] &&
-        (t.natural === 'water' || t.waterway === 'riverbank' || t.waterway === 'river' || t.waterway === 'canal') && t.intermittent !== 'yes') {
+        (t.natural === 'water' || t.man_made === 'tailings_pond' || t.waterway === 'riverbank' || t.waterway === 'river' || t.waterway === 'canal') &&
+        t.intermittent !== 'yes') {
         const parts = areas.get(f.id) ?? [];
         let area: OsmArea | undefined;
         for (const ring of f.parts) {
@@ -81,7 +82,7 @@ export function referenceFromPieces(sources: { tile: Tile; area: OsmArea; data: 
     const samples = interiorWaterSamples(area.rings);
     if (samples.length > ref.samples.length) ref.samples = samples;
     const tags = area.tags;
-    if (!['lake', 'reservoir', 'pond', 'lagoon'].includes(tags.water)) {
+    if (tags.man_made !== 'tailings_pond' && !['lake', 'reservoir', 'pond', 'lagoon'].includes(tags.water)) {
       ref.axes.push(...waterAxes(area, data.lines, tileBounds(tile)));
     }
     for (const p of ring) if (data.coast.has(p.toString())) ref.mouths.push(p);

@@ -1,7 +1,7 @@
 import type { OverpassJson } from './overpass';
 
 /** what the minimap marks: settlements by size, airfields by kind */
-export type MapFeatureKind = 'city' | 'town' | 'village' | 'airport' | 'airfield' | 'heliport';
+export type MapFeatureKind = 'city' | 'town' | 'village' | 'airport' | 'airfield' | 'heliport' | 'refugee_site';
 
 export interface MapFeature {
   kind: MapFeatureKind;
@@ -55,10 +55,11 @@ export function parseMapFeatures(json: OverpassJson): MapFeature[] {
     for (const [k, v] of Object.entries(tags)) if (k === 'name' || k.startsWith('name:')) names[k] = v;
     let kind: MapFeatureKind | undefined;
     if (tags.aeroway === 'aerodrome' || tags.aeroway === 'heliport') kind = airfieldKind(tags);
+    else if (tags.amenity === 'refugee_site') kind = 'refugee_site';
     else if (tags.place === 'city' || tags.place === 'town' || tags.place === 'village') kind = tags.place;
     if (!kind) continue;
     const code = tags.icao || tags.iata || tags['local_ref'] || tags.ref;
-    const field = kind !== 'city' && kind !== 'town' && kind !== 'village';
+    const field = kind === 'airport' || kind === 'airfield' || kind === 'heliport';
     out.push({ kind, lat, lon, names, ...(code && field ? { code } : {}), ...(field && tags.icao ? { icao: true } : {}) });
   }
   return out;
@@ -67,11 +68,12 @@ export function parseMapFeatures(json: OverpassJson): MapFeature[] {
 /** the label of a feature in the UI language: name:<lang>, then name:en, then the local name */
 export function featureName(f: MapFeature, lang: string): string {
   const osmLang = lang === 'ua' ? 'uk' : lang;
-  return f.names[`name:${osmLang}`] ?? f.names['name:en'] ?? f.names.name ?? '';
+  return f.names[`name:${osmLang}`] ?? f.names['name:en'] ?? f.names.name ??
+    (f.kind === 'refugee_site' ? (osmLang === 'ru' ? 'Поселение для беженцев' : osmLang === 'uk' ? 'Поселення для біженців' : 'Refugee site') : '');
 }
 
 /** draw and label priority: lower first */
-export const KIND_PRIORITY: Record<MapFeatureKind, number> = { city: 0, airport: 1, town: 2, airfield: 3, village: 4, heliport: 5 };
+export const KIND_PRIORITY: Record<MapFeatureKind, number> = { city: 0, airport: 1, town: 2, airfield: 3, village: 4, heliport: 5, refugee_site: 6 };
 
 /** the box a map shows */
 export interface MapBox {

@@ -34,7 +34,8 @@
 // 191: sample sea-level DEM data on seams with missing ocean tiles.
 // 192: fit building foundations from closer DEM samples where the ground resolution allows it.
 // 193: render covered passages at road grade, with openings in the buildings above.
-export const SCHEMA_VERSION = 193;
+// 197: render spoil heaps and landfills separately, and include tailings ponds and refugee sites.
+export const SCHEMA_VERSION = 197;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

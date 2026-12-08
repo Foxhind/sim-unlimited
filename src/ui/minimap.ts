@@ -301,6 +301,13 @@ export class Minimap {
           r = u;
           vec.fillRect(px - u, py - u, 2 * u, 2 * u, settlement);
           break;
+        case 'refugee_site':
+          r = 2 * u;
+          vec.line(px - r, py, px, py - r, Math.max(1, u), settlement);
+          vec.line(px, py - r, px + r, py, Math.max(1, u), settlement);
+          vec.line(px + r, py, px, py + r, Math.max(1, u), settlement);
+          vec.line(px, py + r, px - r, py, Math.max(1, u), settlement);
+          break;
         case 'airport':
           r = 4 * u;
           index = airfield;

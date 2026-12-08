@@ -27,7 +27,7 @@ export function isStreetFixture(tags: Tags): boolean {
 }
 
 /** Place a mapped way at the centre of its outline and infer its bearing from the longest edge. */
-export function streetFixtureOnWay(geometry: LonLat[], tags: Tags): OsmPoint {
+export function streetFixtureOnWay(geometry: LonLat[], tags: Tags, useFootprint = false): OsmPoint {
   const [lon, lat] = geometry[0];
   const origin = { lon, lat };
   const points = geometry.map(([x, y]) => latLonToEnu(origin, y, x, 0));
@@ -50,7 +50,8 @@ export function streetFixtureOnWay(geometry: LonLat[], tags: Tags): OsmPoint {
   const centre = enuToLatLon(origin, u * east - v * north, u * north + v * east, 0);
   const direction = (Math.round(Math.atan2(-north, east) * 180 / Math.PI) + 360) % 360;
   const mapped: Tags = { ...tags, direction: compassDirection(tags.direction) ? tags.direction : String(direction) };
-  if (tags.advertising === 'billboard' && !dimension(tags.width) && longest > 0.25) mapped.width = (maxU - minU).toFixed(2);
+  if ((tags.advertising === 'billboard' || useFootprint) && !dimension(tags.width) && longest > 0.25) mapped.width = (maxU - minU).toFixed(2);
+  if (useFootprint && !dimension(tags.length) && maxV - minV > 0.25) mapped.length = (maxV - minV).toFixed(2);
   return { at: [centre.lon, centre.lat], tags: mapped };
 }
 
@@ -59,8 +60,7 @@ function dimension(value: string | undefined): number | undefined {
   return length && Number.isFinite(length) ? length : undefined;
 }
 
-function fixtureFrame(at: V3, direction: string | undefined) {
-  const [nx, nz] = compassDirection(direction) ?? [0, -1];
+export function fixtureFrame(at: V3, [nx, nz]: [number, number] = [0, -1]) {
   const [x, y, z] = at;
   return {
     at: (side: number, h: number, depth: number): V3 => [x - side * nz + depth * nx, y + h, z + side * nx + depth * nz],
@@ -159,7 +159,7 @@ export function buildStreetFixtures(tile: Tile, points: ReadonlyArray<OsmPoint>,
     const y = heightAt(lon, lat);
     if (!Number.isFinite(y)) continue;
     const [x, north] = latLonToEnu(center, lat, lon, 0);
-    const frame = fixtureFrame([x, y, -north], tags.direction);
+    const frame = fixtureFrame([x, y, -north], compassDirection(tags.direction));
     if (kind === 'billboard') billboard(signs, frame, tags, Math.abs(Math.round(lon * 1e5) + Math.round(lat * 1e5)) % POSTERS.length);
     else wasteContainer(containers, frame, tags);
   }
