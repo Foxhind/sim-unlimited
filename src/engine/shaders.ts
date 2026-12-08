@@ -6,10 +6,10 @@
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
-import { STREET_LIGHT } from '../world/street-light';
+import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
-import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
+import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
@@ -1714,6 +1714,8 @@ out float vEaveShade;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
 flat out float vWood;
 flat out float vSelfLit;
+flat out float vElevated;
+flat out vec3 vStreetNormal;
 // buildings with windows: a near-white RGB face shaded in this face's light (glow level kept), for
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
@@ -1742,6 +1744,7 @@ void main() {
   vWinEdge = aWinEdge;
   vWood = (ramp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
   vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
+  vElevated = (ramp & ${ELEVATED_SURFACE_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
@@ -1750,6 +1753,7 @@ void main() {
   vDirectSun = directSunAt(height);
   wp.y -= (d * d) / (2.0 * 6371000.0);
   vec3 n = normalize(toWorldDir(aNormal));
+  vStreetNormal = n;
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
@@ -1859,6 +1863,8 @@ uniform bool uEaveShading;
 #endif
 flat in float vWood;
 flat in float vSelfLit;
+flat in float vElevated;
+flat in vec3 vStreetNormal;
 flat in vec3 vRef;
 flat in float vCloudSun;
 #ifdef CLOUD_GLOW
@@ -1912,6 +1918,8 @@ vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u
 // (rgb: times the face's own colour under a lamp, by channel; w: the height it reaches up a wall,
 // metres; all 0: none — the day, and what the lamps do not light)
 uniform sampler2D uStreetMap;
+uniform highp sampler2DArray uDeckMap;
+uniform bool uDeckMapOn;
 uniform vec3 uStreet;
 uniform vec4 uStreetGain;
 out vec4 oColor;
@@ -1941,7 +1949,30 @@ void main() {
     float street = uStreetGain.w > 1e8 ? max(lamps.r, ${STREET_LIGHT.GROUND_WIDE.toFixed(2)} * lamps.g) : lamps.g;
     street *= clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0) * clamp(1.0 - vWinUV.y / uStreetGain.w, 0.0, 1.0);
     street = floor(street * ${STREET_LIGHT.STEPS}.0 + 0.5) / ${STREET_LIGHT.STEPS}.0;
+    if (vElevated > 0.5) street = 0.0;
     c *= 1.0 + street * uStreetGain.rgb;
+    if (uDeckMapOn && min(edge.x, edge.y) > 0.0) {
+      vec2 local = wxz - uStreet.xy;
+      ivec2 cell = ivec2(uv * ${DECK_LIGHT.SIZE}.0);
+      float y = uCamPos.y + vRay.y + dot(vRay.xz, vRay.xz) / (2.0 * 6371000.0);
+      vec3 deck = vec3(0.0);
+      for (int i = 0; i < ${DECK_LIGHT.SLOTS}; ++i) {
+        vec4 lamp = texelFetch(uDeckMap, ivec3(cell, i), 0);
+        if (lamp.w < 1.0) continue;
+        vec2 offset = local - lamp.xz;
+        float height = y - lamp.y;
+        float h = 1.0 - smoothstep(0.0, ${DECK_LIGHT.HEIGHT_M.toFixed(1)}, abs(height));
+        float r = max(0.0, 1.0 - dot(offset, offset) / ${(DECK_LIGHT.RADIUS_M ** 2).toFixed(1)});
+        // The fixture is above the deck. Use the mesh normal before two-sided shading flips it.
+        vec3 toLamp = normalize(vec3(-offset.x, ${DECK_LIGHT.HEAD_M.toFixed(3)} - height, -offset.y));
+        float incidence = max(0.0, dot(vStreetNormal, toLamp));
+        // The slab also occludes the lamp from the fascia below the roadway.
+        float exposed = mix(smoothstep(-0.12, 0.10, height), 1.0, smoothstep(0.0, 0.6, vStreetNormal.y));
+        vec3 tint = mix(vec3(1.0, 0.93, 0.70), vec3(0.86, 1.26, 2.25), lamp.w - 1.0);
+        deck = max(deck, tint * (r * r * h * incidence * exposed));
+      }
+      c *= 1.0 + deck * uStreetGain.rgb;
+    }
   }
   vec2 fw = fwidth(wxz);
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
@@ -2081,6 +2112,8 @@ out vec2 vForkSize;
 flat out vec3 vWinEdge;
 flat out float vWood;
 flat out float vSelfLit;
+flat out float vElevated;
+flat out vec3 vStreetNormal;
 flat out vec3 vRef;
 flat out float vCloudSun;
 out float vDirectSun;
@@ -2100,6 +2133,8 @@ void main() {
   vWinEdge = vec3(0.0);
   vWood = 0.0;
   vSelfLit = 0.0;
+  vElevated = 0.0;
+  vStreetNormal = vec3(0.0, 1.0, 0.0);
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
   // widened more than raised: the normal by the inverse
@@ -2201,7 +2236,7 @@ void main() {
   // >= 0: a LUT index; < 0: -(RGB + 1), shaded like a lit face by daylight (palette.ts pointValue);
   // from STREET_LAMP.BASE a street lamp's colour temperature (palette.ts streetLampRgb)
   bool lamp = aIndex >= ${STREET_LAMP.BASE.toFixed(1)};
-  vColor = lamp ? kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, (aIndex - ${STREET_LAMP.BASE.toFixed(1)}) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)}))
+  vColor = lamp ? kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, mod(aIndex - ${STREET_LAMP.BASE.toFixed(1)}, ${STREET_LAMP.LEVELS}.0) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)}))
     : aIndex >= 0.0 ? lutColor(uint(aIndex)) : imageryShade(rgbOf(uint(-aIndex - 1.0)), ${POINT_STEP}.0, 0u);
   // the air between: as over the faces round them (wires, mast stays, far roads
   // fade into the haze with the hill behind them)

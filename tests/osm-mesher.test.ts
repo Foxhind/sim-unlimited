@@ -946,12 +946,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for its pieces on the ground's faces: each the face's normal, not one from its own corners
     // and for the width limit in every prop instance, including lamp posts
     // and for the lamp colour of streets whose tags now include their explicit width
-    // and for the separate rail ground mask and the narrower sleeper ribbons.
+    // and for the separate rail ground mask, narrower sleeper ribbons and elevated-light flags on roads and slabs.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  2856, 4016387443, 1845772402, 21033, 1192392807, 2325819821, 309448143, 2685, 849177254, 243433191, 570, 2770884446, 3865651733,
+  2856, 4016387443, 1845772402, 21033, 1192392807, 381867821, 309448143, 2685, 849177254, 243433191, 570, 2770884446, 3577872917,
   275609523, 1348067417, 502236304, 1538648268,
 ];

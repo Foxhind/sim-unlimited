@@ -34,8 +34,12 @@
 // 191: sample sea-level DEM data on seams with missing ocean tiles.
 // 192: fit building foundations from closer DEM samples where the ground resolution allows it.
 // 193: render covered passages at road grade, with openings in the buildings above.
+// 194: infer individual carriageway widths where a divided bridge repeats its full deck width.
+// 195: share the vertical profile across divided carriageways on a mapped bridge deck.
+// 196: tie elevated slip roads to the new profile at their forks.
 // 197: render spoil heaps and landfills separately, and include tailings ponds and refugee sites.
-export const SCHEMA_VERSION = 197;
+// 198: give the Russky Bridge's navigation span its engineering profile.
+export const SCHEMA_VERSION = 198;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
@@ -118,6 +122,7 @@ export interface CachedMesh {
   /** OSM tiles: the power supports as lines (a phone's simple props) */
   poleLines?: ArrayBuffer;
   beacons?: ArrayBuffer;
+  bridgeBeacons?: ArrayBuffer;
   /** OSM tiles: road ribbons (near) and their far 1 px lines */
   rVertices?: ArrayBuffer;
   railGround?: ArrayBuffer;
@@ -144,14 +149,14 @@ export interface CachedMesh {
   signs?: ArrayBuffer;
 }
 
-type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs';
+type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'bridgeBeacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs';
 export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
     (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) + (m.railGround?.byteLength ?? 0) +
     (m.index?.byteLength ?? 0) + (m.bIndex?.byteLength ?? 0) + (m.gIndex?.byteLength ?? 0) + (m.rIndex?.byteLength ?? 0) + (m.wIndex?.byteLength ?? 0) + (m.levels?.byteLength ?? 0) + (m.rLevels?.byteLength ?? 0) + (m.wLevels?.byteLength ?? 0) +
     (m.morph?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
     (m.bVertices?.byteLength ?? 0) + (m.bRamps?.byteLength ?? 0) + (m.bWindows?.byteLength ?? 0) + (m.bTextures?.byteLength ?? 0) + (m.bEaveShade?.byteLength ?? 0) + (m.bKinds?.byteLength ?? 0) + (m.silhouettes?.byteLength ?? 0) +
-    (m.roofLights?.byteLength ?? 0) + (m.nightDots?.byteLength ?? 0) + (m.mastLines?.byteLength ?? 0) + (m.poleLines?.byteLength ?? 0) + (m.beacons?.byteLength ?? 0) +
+    (m.roofLights?.byteLength ?? 0) + (m.nightDots?.byteLength ?? 0) + (m.mastLines?.byteLength ?? 0) + (m.poleLines?.byteLength ?? 0) + (m.beacons?.byteLength ?? 0) + (m.bridgeBeacons?.byteLength ?? 0) +
     (m.rVertices?.byteLength ?? 0) + (m.rRamps?.byteLength ?? 0) + (m.rAttrs?.byteLength ?? 0) + (m.roadLines?.byteLength ?? 0) + (m.pitchLines?.byteLength ?? 0) +
     (m.wVertices?.byteLength ?? 0) + (m.wRamps?.byteLength ?? 0) +
     (m.gVertices?.byteLength ?? 0) + (m.gRamps?.byteLength ?? 0) + (m.wires?.byteLength ?? 0) + (m.railWires?.byteLength ?? 0) + (m.flashes?.byteLength ?? 0) + (m.signals?.byteLength ?? 0) + (m.signs?.byteLength ?? 0) +

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { paletteAt } from '../src/engine/palette';
-import { POINTS_FS, POINTS_VS, WORLD_FS } from '../src/engine/shaders';
-import { STREET_LIGHT, lampFalloff, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
+import { paletteAt, STREET_LAMP, streetLampRgb } from '../src/engine/palette';
+import { POINTS_FS, POINTS_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { DECK_LIGHT, STREET_LIGHT, deckLightMap, lampFalloff, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
 
 const { SIZE, CELL_M, RADIUS_M } = STREET_LIGHT;
 const at = (map: Uint8Array, cx: number, cz: number, x: number, z: number) => {
@@ -44,6 +44,26 @@ describe('the street lamps\' light map', () => {
     expect(at(map, 0, 0, 600, -300)).toBe(0);
   });
 
+  it('keeps the pools of elevated lamps at their own heights and out of the ground map', () => {
+    const code = STREET_LAMP.BASE + 63;
+    const elevated = code | STREET_LAMP.ELEVATED;
+    const deck = { offset: [0, 4, 0], lamps: Float32Array.of(4, 14 + DECK_LIGHT.HEAD_M, 4, elevated, 4, 22 + DECK_LIGHT.HEAD_M, 4, elevated) };
+    const ground = lamp(4, 4);
+    expect(streetLampRgb(elevated)).toEqual(streetLampRgb(code));
+    expect(deckLightMap(0, 0, [ground])).toBeUndefined();
+    expect(streetLightMap(0, 0, [deck]).every((v) => v === 0)).toBe(true);
+    const pool = deckLightMap(0, 0, [ground, deck])!;
+    const { SIZE, SLOTS } = DECK_LIGHT;
+    const cell = (SIZE / 2 * SIZE + SIZE / 2) * 4;
+    for (let i = 0; i < SLOTS; i++) {
+      const p = cell + i * SIZE * SIZE * 4;
+      expect(pool[p]).toBe(2052);
+      expect(pool[p + 1]).toBeCloseTo(18 + i * 8);
+      expect(pool[p + 2]).toBe(2052);
+      expect(pool[p + 3] - 1).toBeCloseTo(63 / 255);
+    }
+  });
+
   it('lamps outside the map are left out, and the map keeps still while the camera moves a little', () => {
     const far = (SIZE * CELL_M) / 2 + 100;
     expect(streetLightMap(0, 0, [lamp(far, 0)]).some((v) => v > 0)).toBe(false);
@@ -75,5 +95,11 @@ describe('the street lamps\' light map', () => {
     expect(WORLD_FS).toContain('c *= 1.0 + street * uStreetGain.rgb;');
     expect(POINTS_VS).not.toContain('uPool');
     expect(POINTS_FS).not.toContain('vPool');
+  });
+
+  it('lights the face toward the elevated lamp, with the deck blocking it from the fascia below', () => {
+    expect(WORLD_VS.indexOf('vStreetNormal = n;')).toBeLessThan(WORLD_VS.indexOf('if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0)'));
+    expect(WORLD_FS).toContain('max(0.0, dot(vStreetNormal, toLamp))');
+    expect(WORLD_FS).toContain('r * r * h * incidence * exposed');
   });
 });

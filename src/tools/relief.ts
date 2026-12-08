@@ -525,7 +525,7 @@ function frame(now: number): void {
   // ground and the foot of the houses from a map round the camera; the seasons on the ground's colours
   renderer.nightGlow = false;
   renderer.streetGain = night && osmOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
-  if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
+  if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz, deck) => renderer.setStreetLight(map, cx, cz, deck));
   renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
   {
     const shift = seasonShift(autumn, sunny);

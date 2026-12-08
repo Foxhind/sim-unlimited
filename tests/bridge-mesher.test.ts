@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RAMP } from '../src/engine/palette';
+import { ELEVATED_SURFACE_FLAG, LIGHT, RAMP } from '../src/engine/palette';
 import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SHARED_DECK, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
 import { DeckClearance } from '../src/world/deck-clearance';
+import { buildCableStayedBridge } from '../src/world/cable-stayed-bridge';
+import { bridgeAxis, RUSSKY, russkyDeckFloor } from '../src/world/cable-stayed-sites';
+import { enuToLatLon, latLonToEnu } from '../src/world/geodesy';
 
 const GROUND = 100;
 const EARTH = 12345;
@@ -40,13 +43,87 @@ describe('bridge bodies and embankments', () => {
     expect(m.vertices.length).toBe(m.ramps.length * 6);
     expect(p.some((v) => near(v.y, 106 - SLAB_THICK_M))).toBe(true);
     expect(p.some((v) => near(v.y, 106 + PARAPET_M))).toBe(true);
-    expect(p.every((v) => v.ramp === RAMP.CONCRETE)).toBe(true);
+    expect(p.every((v) => (v.ramp & ~ELEVATED_SURFACE_FLAG) === RAMP.CONCRETE)).toBe(true);
+    const deck = p.filter((v) => v.ramp & ELEVATED_SURFACE_FLAG);
+    const piers = p.filter((v) => !(v.ramp & ELEVATED_SURFACE_FLAG));
+    expect(Math.min(...deck.map((v) => v.y))).toBe(106 - SLAB_THICK_M);
+    expect(Math.max(...piers.map((v) => v.y))).toBe(106 - SLAB_THICK_M);
+    expect(deck.some((v) => near(v.y, 106 + PARAPET_M))).toBe(true);
     // the slab is as wide as the deck
     expect(Math.max(...p.map((v) => Math.abs(v.z)))).toBeCloseTo(5, 2);
     // piers reach under the ground, one every 30 m of the way
     const feet = new Set(p.filter((v) => v.y < GROUND).map((v) => Math.round(v.x / 10) * 10));
     expect([...feet].sort((a, b) => a - b)).toEqual([0, 30, 60, 90]);
     for (const v of m.vertices) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it.each(['way', 'outline'])('keeps footings out of water when the %s is tagged cable-stayed', (source) => {
+    const tag = { 'bridge:structure': 'cable-stayed' };
+    const deck = { ...run(106, true), owner: source === 'way' ? tag : {} };
+    const areas = source === 'outline' ? [{ tags: { ...tag, man_made: 'bridge' }, rings: [[[-1, -5], [91, -5], [91, 5], [-1, 5]] as [number, number][]] }] : [];
+    buildCableStayedBridge([deck], areas, (x, z) => [x, z], () => GROUND, (x, z) => x > 29 && (x < 50 || (x < 61 && z > 1)));
+    const feet = points(buildDecks([deck])).filter((v) => v.y < GROUND);
+    expect(new Set(feet.map((v) => Math.round(v.x / 30) * 30))).toEqual(new Set([0, 90]));
+  });
+
+  it('fits two pairs of pylons and their stays to the divided Golden Bridge deck from legacy tiles', () => {
+    const origin = { lat: 43.10935, lon: 131.89635 };
+    const enu = (lon: number, lat: number): [number, number] => {
+      const [x, n] = latLonToEnu(origin, lat, lon, 0);
+      return [x, -n];
+    };
+    const y = 66;
+    const decks = [-7, 7].map((x): DeckRun => ({
+      bridge: true, level: true, earth: EARTH, owner: { highway: 'primary', name: 'Золотой мост' },
+      stations: [700, 350, 0, -350, -700].map((z) => ({ x, z, d: 700 - z, y, ground: 2, groundL: 2, groundR: 2, nx: -1, nz: 0, half: 7 })),
+    }));
+    const water = (_x: number, z: number) => z > -300 && z < 360;
+    const mesh = buildCableStayedBridge(decks, [], enu, () => 2, water);
+    expect(mesh).toBeDefined();
+    const vertices = points(mesh!);
+    const feet = vertices.filter((p) => p.y < 2);
+    expect(new Set(feet.map((p) => `${Math.sign(p.x)},${Math.sign(p.z)}`)).size).toBe(4);
+    expect(feet.every((p) => !water(p.x, p.z))).toBe(true);
+    expect(Math.max(...vertices.map((p) => p.y))).toBeCloseTo(224.3, 3);
+    expect(vertices.some((p) => Math.abs(p.z) < 20 && p.y > y && p.y < y + 1)).toBe(true);
+    expect(decks.every((r) => r.blocked?.(0, 0) && !r.blocked?.(0, 600))).toBe(true);
+    const beacons = mesh!.beacons;
+    expect(beacons.filter((_, i) => i % 4 === 3)).toEqual(new Float32Array(64).fill(LIGHT.RED));
+    expect(new Set(beacons.filter((_, i) => i % 4 === 1).map(Math.round)).size).toBe(4);
+  });
+
+  it('keeps the Russky Bridge span clear and fits stays across tile cuts in legacy tiles', () => {
+    const [lon, lat] = RUSSKY.island, origin = { lon, lat };
+    const project = (lon: number, lat: number): [number, number] => {
+      const [x, n] = latLonToEnu(origin, lat, lon, 0);
+      return [x, -n];
+    };
+    const axis = bridgeAxis(RUSSKY.island, RUSSKY.mainland, project);
+    const { length, at, dx, dz } = axis;
+    const deck = (distances: number[]): DeckRun => ({
+      bridge: true, level: true, earth: EARTH, owner: { highway: 'trunk', name: RUSSKY.name },
+      stations: distances.map((d) => {
+        const [x, , z] = at(d, 0, 0);
+        const { lon, lat } = enuToLatLon(origin, x, -z, 0);
+        return { d: d + 350, x, z, y: russkyDeckFloor(lon, lat), ground: 0, groundL: 0, groundR: 0, nx: -dz, nz: dx, half: 12 };
+      }),
+    });
+    const main = deck([-90, 0, length / 2, length, length + 350]);
+    const islandApproach = deck([-350, -70]);
+    const mainTile = (x: number, z: number) => axis.along([x, z]) >= -80;
+    const build = (run: DeckRun, ownsStation?: typeof mainTile) => buildCableStayedBridge([run], [], project, () => 0, () => true, ownsStation)!;
+    const mesh = build(main, mainTile), approachMesh = build(islandApproach, (x, z) => !mainTile(x, z));
+    const whole = build(deck([-350, 0, length / 2, length, length + 350]));
+    expect(mesh.ramps.length + approachMesh.ramps.length).toBe(whole.ramps.length);
+    expect(mesh.beacons.filter((_, i) => i % 4 === 3)).toEqual(new Float32Array(24).fill(LIGHT.RED));
+    expect(approachMesh.beacons.length).toBe(0);
+    expect(Math.max(...points(mesh).map((p) => p.y))).toBeCloseTo(RUSSKY.towerTop, 3);
+    expect(points(approachMesh).some((p) => p.y > 300)).toBe(true);
+    expect(main.blocked?.(main.stations[2].x, main.stations[2].z)).toBe(true);
+    expect(islandApproach.blocked?.(islandApproach.stations[0].x, islandApproach.stations[0].z)).toBe(false);
+    const midspan = at(length / 2, 0, 0);
+    const soffit = points(buildDecks([main])).filter((p) => Math.hypot(p.x - midspan[0], p.z - midspan[2]) < 13);
+    expect(Math.min(...soffit.map((p) => p.y))).toBeCloseTo(RUSSKY.navigationClearance, 3);
   });
 
   it('closes the parapets at the slab\'s cut ends', () => {

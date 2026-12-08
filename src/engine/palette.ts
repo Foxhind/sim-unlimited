@@ -154,6 +154,7 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
  *   bit 29       SELF_LIT_FLAG: an RGB colour that is a light source (aircraft lights), drawn at full
  *                strength whatever the sun or night, and only half as hazed by the fog;
  *   bit 30       WOOD_FLAG: a face of wooden boards (WORLD_FS draws them: BOARDS).
+ *   bit 31       ELEVATED_SURFACE_FLAG: a raised road receives street light at its own height.
  * Any RGB colour is allowed: it is lit, fogged and tinted for the time of day in the shader by the
  * same stepped law as the material ramps (shadeColour), not snapped to a palette.
  */
@@ -164,6 +165,8 @@ export const SNOW_FLAG = 1 << 27;
 export const MATERIAL_FLAG = 1 << 28;
 export const SELF_LIT_FLAG = 1 << 29;
 export const WOOD_FLAG = 1 << 30;
+/** An elevated road surface takes its light from lamps at the deck elevation. */
+export const ELEVATED_SURFACE_FLAG = 0x80000000;
 /**
  * Wooden boards on a face flagged WOOD_FLAG (building:material / roof:material wood, timber, log):
  * horizontal boards M high by the height over the wall's base, on walls and on roofs steeper than
@@ -1178,7 +1181,7 @@ export function windowLightColour(t: number, kMin: number = WINDOW_LIGHT.KELVIN_
  * street's name), so the lamps of a street match in every tile it crosses. A lamp's point value is
  * BASE + that byte (above every LUT index; POINTS_VS turns it into kelvinRgb and lets it shine).
  */
-export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256, FADE_START_SHARE: 0.35 } as const;
+export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256, ELEVATED: 1 << 8, FADE_START_SHARE: 0.35 } as const;
 /** FNV-1a of a string's UTF-16 code units, its last byte */
 export function lastHashByte(key: string): number {
   let h = 0x811c9dc5;
@@ -1191,7 +1194,7 @@ export function streetLampValue(key: string): number {
 }
 /** the colour of a street lamp of point value `value` (streetLampValue), as POINTS_VS draws it */
 export function streetLampRgb(value: number): RGB {
-  const u = (value - STREET_LAMP.BASE) / (STREET_LAMP.LEVELS - 1);
+  const u = (value & (STREET_LAMP.LEVELS - 1)) / (STREET_LAMP.LEVELS - 1);
   return kelvinRgb(WINDOW_LIGHT.KELVIN_MIN + u * (WINDOW_LIGHT.KELVIN_MAX - WINDOW_LIGHT.KELVIN_MIN));
 }
 /**

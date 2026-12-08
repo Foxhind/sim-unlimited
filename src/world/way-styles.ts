@@ -231,6 +231,12 @@ export function osmWidthM(value: string | undefined): number | undefined {
 
 /** carriageway width per lane when a road has `lanes` but no `width` */
 const LANE_WIDTH_M = 3.5;
+
+export function widthFromLanes(lanes: string | undefined): number | undefined {
+  const count = Number(lanes);
+  return Number.isInteger(count) && count > 0 && count <= 16 ? count * LANE_WIDTH_M : undefined;
+}
+
 /**
  * width of a waterway line without a `width` tag, metres: a canal as a town's (14/9517/6397: at
  * 18 m it reached under the roads along its banks)
@@ -394,11 +400,10 @@ export function classifyLine(tags: Record<string, string>): LineStyle | undefine
     let kind = ROAD_KINDS[hw] ?? (/^(motorway|trunk|primary|secondary|tertiary)_link$/.test(hw) ? LINK_ROAD : undefined);
     if (!kind) return undefined;
     if (hw === 'service' && NARROW_SERVICE.has(tags.service)) kind = { width: 3, shoulder: 0, minor: true };
-    const lanes = Number(tags.lanes);
     const defaultWidth = hw === 'residential' ? DEFAULT_RESIDENTIAL_WIDTH_M : kind.width;
     const width =
       osmWidthM(tags.width) ??
-      (Number.isInteger(lanes) && lanes > 0 && lanes <= 16 ? lanes * LANE_WIDTH_M : undefined) ??
+      widthFromLanes(tags.lanes) ??
       // one carriageway of a dual road: half the road's width
       (isOnewayRoad(tags) ? Math.max(ONEWAY_MIN_WIDTH_M, defaultWidth / 2) : defaultWidth);
     const surface = tags.surface ?? (hw === 'track' ? 'unpaved' : undefined);

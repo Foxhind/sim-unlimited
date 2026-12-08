@@ -9,7 +9,7 @@ import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrCondi
 import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
-import { STREET_LIGHT } from '../world/street-light';
+import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
@@ -154,6 +154,8 @@ export class Renderer {
   /** The close building LOD has the eaves that the facade detail follows. */
   eaveShading = false;
   private streetTex!: WebGLTexture;
+  private deckLightTex!: WebGLTexture;
+  private hasDeckLight = false;
   private streetAt = [0, 0, 0];
   /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
   deckSun = 0;
@@ -310,7 +312,7 @@ export class Renderer {
     gl.bindVertexArray(null);
 
     const worldNames = [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain', 'uDeckMap', 'uDeckMapOn',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -329,7 +331,7 @@ export class Renderer {
     // trees have none of the surface effects
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.treeU = uniformMap(gl, this.treeProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uDeckMap',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
@@ -432,10 +434,17 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.deckLightTex = must(gl.createTexture(), 'elevated street lights');
+    gl.activeTexture(gl.TEXTURE0 + DECK_LIGHT_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.deckLightTex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, DECK_LIGHT.SIZE, DECK_LIGHT.SIZE, DECK_LIGHT.SLOTS);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.activeTexture(gl.TEXTURE0);
     for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uStreetMap, STREET_UNIT);
+      gl.uniform1i(u.uDeckMap ?? null, DECK_LIGHT_UNIT);
     }
 
     // sun shadows: a float depth map, compared in hardware (sampler2DShadow), on its own unit
@@ -826,7 +835,7 @@ export class Renderer {
   }
 
   /** the street lamps' light map (street-light.ts streetLightMap) round a centre at x, z in the world */
-  setStreetLight(map: Uint8Array, cx: number, cz: number): void {
+  setStreetLight(map: Uint8Array, cx: number, cz: number, deck?: Float32Array): void {
     const gl = this.gl;
     const side = STREET_LIGHT.SIZE * STREET_LIGHT.CELL_M;
     this.streetAt = [cx - side / 2, cz - side / 2, 1 / side];
@@ -835,6 +844,12 @@ export class Renderer {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE, gl.RG, gl.UNSIGNED_BYTE, map);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    this.hasDeckLight = deck !== undefined;
+    if (deck) {
+      gl.activeTexture(gl.TEXTURE0 + DECK_LIGHT_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.deckLightTex);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, DECK_LIGHT.SIZE, DECK_LIGHT.SIZE, DECK_LIGHT.SLOTS, gl.RGBA, gl.FLOAT, deck);
+    }
     gl.activeTexture(gl.TEXTURE0);
   }
 
@@ -1070,6 +1085,7 @@ export class Renderer {
       const lit = top > 0 && g[0] + g[1] + g[2] > 0;
       gl.uniform4f(u.uStreetGain, lit ? g[0] : 0, lit ? g[1] : 0, lit ? g[2] : 0, lit ? top : 0);
       gl.uniform3f(u.uStreet, this.streetAt[0], this.streetAt[1], this.streetAt[2]);
+      gl.uniform1i(u.uDeckMapOn, this.hasDeckLight && lit ? 1 : 0);
     }
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
@@ -1531,6 +1547,7 @@ const LUT_UNIT = 5;
 const SHADOW_UNIT = 6;
 /** texture unit the street lamps' light map stays bound to */
 const STREET_UNIT = 7;
+const DECK_LIGHT_UNIT = 8;
 /** the street light's reach up the ground's own faces (WORLD_FS uStreetGain.w): all of them, and by this the shader knows the ground from a wall */
 const GROUND_TOP = 1e9;
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */

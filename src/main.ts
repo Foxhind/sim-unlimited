@@ -1155,7 +1155,7 @@ function frame(now: number): void {
   {
     const g = lightsOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
     renderer.streetGain = g;
-    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
+    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz, deck) => renderer.setStreetLight(map, cx, cz, deck));
   }
   // the windows come on over about an hour either side of the lamps (palette.ts windowsOn), by
   // the sun's climb or fall now

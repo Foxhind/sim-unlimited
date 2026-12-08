@@ -3,7 +3,7 @@
  * an approach its embankment. The deck itself is the road's ribbon (osm-mesher); this is the body
  * below and beside it, built from the deck's centre line.
  */
-import { RAMP } from '../engine/palette';
+import { ELEVATED_SURFACE_FLAG, RAMP } from '../engine/palette';
 import type { OsmLine } from './osm-types';
 
 /** the slab under the deck */
@@ -79,6 +79,8 @@ export interface DeckRun {
    * into the ground, nothing under it
    */
   solid?: boolean;
+  /** Suspended slab depth in metres, when the structure has a known section. */
+  slabDepth?: number;
   /**
    * a bridge: whether its first and its last station is a node other decks meet it at (its edges
    * there theirs too: deckJoint): no cut end there, the deck closed to the node instead
@@ -230,7 +232,9 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
     };
 
     if (run.bridge) {
-      const c = RAMP.CONCRETE;
+      const slabDepth = run.slabDepth ?? SLAB_THICK_M;
+      // A suspended slab and its parapets receive lamps at deck height, like the road ribbon.
+      const c = run.solid ? RAMP.CONCRETE : (RAMP.CONCRETE | ELEVATED_SURFACE_FLAG) >>> 0;
       const soffit = (a: V3, b: V3, c0: V3, d?: V3) => {
         tri(a, b, c0, [0, -1, 0], c);
         onSoffit?.(a, b, c0, run.owner);
@@ -240,7 +244,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
         }
       };
       /** the bottom of the deck's side at station s: its slab's, or a wall's foot in the ground */
-      const under = (s: DeckStation, side: 1 | -1): number => (run.solid ? footAt(s, side) : edgeY(s, side) - SLAB_THICK_M);
+      const under = (s: DeckStation, side: 1 | -1): number => (run.solid ? footAt(s, side) : edgeY(s, side) - slabDepth);
       for (let i = 0; i + 1 < st.length; i++) {
         const a = st[i], b = st[i + 1];
         const t = along(a, b);
@@ -273,7 +277,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
             if (h0) ring.push(own(h0)); else ring.push([lerp(ea, eb, k / pieces, 0), ya + (yb - ya) * (k / pieces)]);
             if (h1) ring.push(own(h1), far(h1)); else ring.push([lerp(ea, eb, (k + 1) / pieces, 0), ya + (yb - ya) * ((k + 1) / pieces)]);
             if (h0) ring.push(far(h0));
-            const top = ring.map(([p, y]): V3 => [p[0], y - CAP_M, p[2]]), bottom = ring.map(([p, y]): V3 => [p[0], y - SLAB_THICK_M, p[2]]);
+            const top = ring.map(([p, y]): V3 => [p[0], y - CAP_M, p[2]]), bottom = ring.map(([p, y]): V3 => [p[0], y - slabDepth, p[2]]);
             if (top.length === 4) {
               quad(top[0], top[1], top[2], top[3], [0, 1, 0], c);
               soffit(bottom[0], bottom[1], bottom[2], bottom[3]);
@@ -316,7 +320,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
             const foot = Math.min(footAt(s, 1), footAt(s, -1));
             quad(edge(s, 1, foot), node(foot), node(s.y - CAP_M), edge(s, 1, l[1] - CAP_M), out, c);
             quad(node(foot), edge(s, -1, foot), edge(s, -1, r[1] - CAP_M), node(s.y - CAP_M), out, c);
-          } else soffit(edge(s, 1, under(s, 1)), node(s.y - SLAB_THICK_M), edge(s, -1, under(s, -1)));
+          } else soffit(edge(s, 1, under(s, 1)), node(s.y - slabDepth), edge(s, -1, under(s, -1)));
           continue;
         }
         const overhang = run.overhang?.[k] ?? 0;
@@ -351,7 +355,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
         const a = st[i], b = st[i + 1];
         const f = b.d > a.d ? Math.max(0, Math.min(1, (d - a.d) / (b.d - a.d))) : 0;
         const mix = (k: 'x' | 'z' | 'y' | 'ground' | 'groundL' | 'groundR' | 'half') => a[k] + (b[k] - a[k]) * f;
-        const x = mix('x'), z = mix('z'), under = mix('y') - SLAB_THICK_M;
+        const x = mix('x'), z = mix('z'), under = mix('y') - slabDepth;
         if (under - mix('ground') <= PIER_MIN_CLEAR_M) continue;
         const foot = Math.min(mix('ground'), mix('groundL'), mix('groundR')) - FOOT_M;
         const t = along(a, b), w = mix('half') * PIER_WIDTH, h = PIER_LENGTH_M / 2;
@@ -363,7 +367,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
         const outs: V3[] = [[a.nx, 0, a.nz], t, [-a.nx, 0, -a.nz], [-t[0], 0, -t[2]]];
         for (let k = 0; k < 4; k++) {
           const [u0, v0] = ring[k], [u1, v1] = ring[(k + 1) % 4];
-          quad(corner(u0, v0, foot), corner(u1, v1, foot), corner(u1, v1, under), corner(u0, v0, under), outs[k], c);
+          quad(corner(u0, v0, foot), corner(u1, v1, foot), corner(u1, v1, under), corner(u0, v0, under), outs[k], RAMP.CONCRETE);
         }
       }
       continue;

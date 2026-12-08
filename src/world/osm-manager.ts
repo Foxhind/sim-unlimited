@@ -127,6 +127,7 @@ interface OsmChunk {
   roofLights?: PropSet;
   nightDots?: PropSet;
   beacons?: PropSet;
+  bridgeBeacons?: PropSet;
   /** masts beyond the building radius: vertical GL lines */
   mastLines?: PropSet;
   /** the power supports, and the lamp posts and traffic lights, as GL lines (detail.ts simpleProps) */
@@ -196,6 +197,7 @@ interface MeshPayload {
   roofLights: ArrayBuffer;
   nightDots: ArrayBuffer;
   beacons: ArrayBuffer;
+  bridgeBeacons: ArrayBuffer;
   mastLines: ArrayBuffer;
   poleLines: ArrayBuffer;
   wires: ArrayBuffer;
@@ -362,6 +364,7 @@ export class OsmManager {
             gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
             trees: buf(msg.trees), lights: buf(msg.lights),
             roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
+            bridgeBeacons: buf(msg.bridgeBeacons),
             beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
             rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
             railGround: buf(msg.railGround),
@@ -389,7 +392,7 @@ export class OsmManager {
     }
     for (const c of this.renderList) {
       draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.silhouettes ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
-        (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
+        (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.bridgeBeacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
         (c.railWires ? 1 : 0) + (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
     }
     return { chunks: this.chunks.size, pending, drawCalls: draws, errors };
@@ -771,6 +774,7 @@ export class OsmManager {
     chunk.roofLights = this.points(chunk, data.roofLights);
     chunk.nightDots = this.points(chunk, data.nightDots);
     chunk.beacons = this.points(chunk, data.beacons);
+    chunk.bridgeBeacons = this.points(chunk, data.bridgeBeacons);
     chunk.mastLines = this.points(chunk, data.mastLines);
     chunk.poleLines = this.points(chunk, data.poleLines);
     chunk.propLines = this.points(chunk, propLines(inst));
@@ -886,6 +890,7 @@ export class OsmManager {
     chunk.bKinds = chunk.bParts = undefined;
     chunk.silhouettes = chunk.trees = chunk.lights = undefined;
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
+    chunk.bridgeBeacons = undefined;
     chunk.railWires = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
     chunk.signData = chunk.signs = chunk.signCam = undefined;
@@ -1065,6 +1070,9 @@ export class OsmManager {
       }
       if (c.beacons && lights && mastsOn) {
         renderer.drawLights(c.beacons.vao, c.beacons.count, c.offset, view, proj, camPos, pointSize, true);
+      }
+      if (c.bridgeBeacons && lights && this.shows(STRUCTURE.BRIDGE)) {
+        renderer.drawLights(c.bridgeBeacons.vao, c.bridgeBeacons.count, c.offset, view, proj, camPos, pointSize, true, 'points', undefined, buildingLights);
       }
       // Cables fade by their own distance, so crossing a tile's LOD boundary does not cut a span.
       const wireRange = detail.wireRadiusM;

@@ -131,13 +131,15 @@ describe('bridge outlines', () => {
     expect(Math.max(...mesh.vertices.filter((_, i) => i % 6 === 2))).toBeCloseTo(10, 3);
   });
 
-  it('divides a shared outline between parallel carriageways', () => {
+  it.each([0, 6])('divides a shared outline between parallel carriageways with a %s m height difference', (rise) => {
     const runs = [deck(-3), deck(3)];
+    for (const s of runs[1].stations) s.y += rise;
     fitBridgeOutlines(runs, [outline], enu);
     expect(runs[0].stations[1].r?.[1]).toBeCloseTo(0, 3);
     expect(runs[1].stations[1].l?.[1]).toBeCloseTo(0, 3);
     expect(runs[0].stations[1].l?.[1]).toBeCloseTo(-8, 3);
     expect(runs[1].stations[1].r?.[1]).toBeCloseTo(10, 3);
+    expect(runs[1].stations[1].y - runs[0].stations[1].y).toBe(rise);
   });
 
   it('widens the bridge in the world mesh and leaves the road ribbons and terrain intact', () => {

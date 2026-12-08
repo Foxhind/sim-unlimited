@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { LonLat, OsmLine } from '../src/world/osm-types';
+import type { LonLat, OsmArea, OsmLine } from '../src/world/osm-types';
 import { buildRoadNet } from '../src/world/road-net';
 import { BRIDGE_SAG_M, straightBridges } from '../src/world/surface-tin';
 
@@ -106,6 +106,33 @@ describe('bridges side by side one deck (Waterloo Bridge)', () => {
       expect(z[i], `${net.ways[s.way].line.tags.highway} ${xOf(i)}`).toBeCloseTo(10, 6);
     });
   });
+});
+
+it('shares a wide mapped deck through a fork and lets its slip road descend to a separate landing', () => {
+  const atY = (x: number, y: number): LonLat => [LON0 + x / M_LON, LAT0 + y / M_LAT];
+  const tags = { highway: 'primary', bridge: 'yes', layer: '1', lanes: '2', oneway: 'yes', name: 'Bridge' };
+  const trunk = { tags, points: [atY(-180, 0), atY(0, 0)] };
+  const continuation = { tags, points: [atY(0, 0), atY(180, 0)] };
+  const opposite = { tags, points: [atY(180, 16), atY(-180, 16)] };
+  const slip = { tags: { ...tags, name: '', highway: 'primary_link' }, points: [atY(0, 0), atY(120, -40)] };
+  const upper = { tags: { ...tags, layer: '2' }, points: [atY(-180, 5), atY(180, 5)] };
+  const outline: OsmArea = {
+    tags: { name: tags.name, layer: '1', man_made: 'bridge' },
+    rings: [[atY(-181, -5), atY(181, -5), atY(181, 21), atY(-181, 21), atY(-181, -5)]],
+  };
+  const net = buildRoadNet([trunk, continuation, opposite, slip, upper]);
+  const z = Float64Array.from(net.samples, ({ way }) => [65, 65, 72, 65, 85][way]);
+  const groups = straightBridges(net, z, new Float64Array(z.length), undefined, [outline]);
+  expect(groups.get(trunk)).toBeDefined();
+  expect(groups.get(continuation)).toBe(groups.get(trunk));
+  expect(groups.get(opposite)).toBe(groups.get(trunk));
+  expect(groups.has(slip)).toBe(false);
+  expect(groups.has(upper)).toBe(false);
+  expect(z[net.ways[1].first]).toBeCloseTo(72);
+  const branch = net.ways[3];
+  expect(z[branch.first]).toBeCloseTo(72);
+  expect(z[branch.first + branch.count - 1]).toBeCloseTo(65);
+  expect(z[net.ways[4].first]).toBe(85);
 });
 
 describe('a bridge across a tile\'s edge', () => {

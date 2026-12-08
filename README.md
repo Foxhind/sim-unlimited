@@ -55,6 +55,8 @@ for light development only, and point `OVERPASS_TARGET` at your own Overpass ins
 with a local `austria.pmtiles` and its aerodrome index, run
 `VITE_PMTILES_URL=/tiles/austria.pmtiles npm run dev` to inspect Innsbruck.
 
+See [hardcoded structures](docs/hardcoded-structures.md) for landmark geometry with site-specific parameters.
+
 ### Building your own tiles
 
 `tiles/build.sh` turns `.osm.pbf` extracts (for example from [Geofabrik](https://download.geofabrik.de))

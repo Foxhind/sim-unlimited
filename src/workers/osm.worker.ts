@@ -83,8 +83,13 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 163: smaller spruce instances with crown clearance computed at their new size.
 // 164: building plinths inherit the surface colour, including OSM ground cover.
 // 165: street fixtures and wooden picket fence attributes.
+// 166: cable-stayed bridge towers, stays and land-only approach footings.
+// 167: bridge obstruction lights and elevation-aware deck lighting.
 // 168: bus shelters, obelisks and newly rendered land and water areas.
-export const OSM_MESH_SCHEMA = 168;
+// 169: bridge slabs and parapets receive deck lighting at their own elevation.
+// 170: Russky Bridge pylons and stays replace its building placeholders and main-span piers.
+// 171: a Russky Bridge stay anchor belongs to one tile even where the deck straddles a border.
+export const OSM_MESH_SCHEMA = 171;
 
 export interface OsmRequest {
   type: 'osm';
@@ -144,6 +149,7 @@ export interface OsmMeshResponse {
   roofLights: ArrayBuffer;
   nightDots: ArrayBuffer;
   beacons: ArrayBuffer;
+  bridgeBeacons: ArrayBuffer;
   /** far stand-in for masts: GL line vertex pairs (x, y, z, palette index) */
   mastLines: ArrayBuffer;
   /** the power supports as GL line vertex pairs (x, y, z, palette index): a phone's simple props */
@@ -257,7 +263,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     ctx.postMessage(res, [
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
-      res.roofLights, res.nightDots, res.beacons, res.mastLines, res.poleLines,
+      res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
     ]);
   };
@@ -293,6 +299,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         trees: cached.trees ?? empty(), lights: cached.lights ?? empty(),
         roofLights: cached.roofLights ?? empty(), nightDots: cached.nightDots ?? empty(),
         beacons: cached.beacons ?? empty(), mastLines: cached.mastLines ?? empty(), poleLines: cached.poleLines ?? empty(),
+        bridgeBeacons: cached.bridgeBeacons ?? empty(),
         rVertices: cached.rVertices ?? empty(), rRamps: cached.rRamps ?? empty(), rAttrs: cached.rAttrs ?? empty(), roadLines: cached.roadLines ?? empty(), pitchLines: cached.pitchLines ?? empty(),
         railGround: cached.railGround ?? empty(),
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
@@ -504,6 +511,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       trees: instances.buffer as ArrayBuffer, lights: props.lights.slice().buffer,
       roofLights: night.roofLights.slice().buffer, nightDots: night.dots.slice().buffer,
       beacons: concatF32(masts.beacons, cranes.beacons).buffer as ArrayBuffer, mastLines: [masts.lines, minarets.lines, cranes.lines].reduce(concatF32).buffer as ArrayBuffer,
+      bridgeBeacons: mesh.bridgeBeacons.slice().buffer,
       poleLines: power.lines.slice().buffer,
       rVertices: ribbons.streams[0], rRamps: ribbons.streams[1], rAttrs: ribbons.streams[2], rIndex: ribbons.index,
       railGround: mesh.railGround.buffer as ArrayBuffer,

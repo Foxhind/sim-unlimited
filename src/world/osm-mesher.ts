@@ -1,6 +1,6 @@
 import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
-import { colour, colourOf, isMaterial, LUT_SIZE, streetLampValue, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, isMaterial, LUT_SIZE, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -16,7 +16,7 @@ import type { LonLat, OsmArea, OsmDetail, OsmLine, OsmPoint, OsmTileData } from 
 import type { HeightSampler } from './terrain-source';
 import { latticeToWorld, type TerrainMeshData } from './terrain-mesher';
 import type { SurfaceTin } from './surface-tin';
-import { isSeaFace } from './terrain-tin';
+import { isSeaFace, latticeLocator } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import type { DeckHeightSampler } from './wall-mesher';
@@ -27,6 +27,7 @@ import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { fitBridgeOutlines } from './bridge-outlines';
+import { buildCableStayedBridge } from './cable-stayed-bridge';
 
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
@@ -181,6 +182,7 @@ export interface OsmMeshData extends TerrainMeshData {
    * embankments of their approaches; solid like the buildings, and drawn with them
    */
   bridges: TerrainMeshData;
+  bridgeBeacons: Float32Array;
   /** The top of a nearby raised way on the requested layer, in tile ENU. */
   deckHeight?: DeckHeightSampler;
   /** Catenary and railway signals on the same height profile as their tracks. */
@@ -546,7 +548,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         pts.push(...high);
       }
       const under = filter && imageryOf(f);
-      const col = filter && under ? filter(under) : ramp;
+      const base = filter && under ? filter(under) : ramp;
+      const col = out === roads && lifts?.some((l) => l >= DECK_CLEAR_M) ? (base | ELEVATED_SURFACE_FLAG) >>> 0 : base;
       // on the face (not lifted off it): the face's normal
       const flat = !lifts || lifts.every((l) => l === 0) ? normalOf(f) : undefined;
       for (let k = 1; k + 1 < pts.length; k++) emitTri(pts[0], pts[k], pts[k + 1], col, out, attr, flat);
@@ -684,7 +687,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * street lamps along a road: pole beside it, arm over it, a light under the arm's head; all in the
    * colour of the row (streetLampKey of its tags)
    */
-  const placeLamps = (points: LonLat[], half: number, fixedSide: 1 | -1 | 0, tags: Record<string, string>, lift?: Lift): void => {
+  const placeLamps = (points: LonLat[], half: number, fixedSide: 1 | -1 | 0, tags: Record<string, string>, lift?: Lift, level = false): void => {
     const p = points.map(([lon, lat]) => enu(lon, lat));
     const value = streetLampValue(streetLampKey(tags));
     let next = LAMP_SPACING_M / 2;
@@ -701,19 +704,23 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const nx = -dz * side, nz = dx * side; // towards this lamp's side
         const fx = ax + dx * t + nx * (half + LAMP_SETBACK_M);
         const fz = az + dz * t + nz * (half + LAMP_SETBACK_M);
-        const ll = enuToLatLon(center, fx, -fz, 0);
+        const x = ax + dx * t, z = az + dz * t;
+        const raised = lift?.({ x, z }) ?? 0;
+        const elevated = raised >= DECK_CLEAR_M;
+        const ll = enuToLatLon(center, elevated && level ? x : fx, -(elevated && level ? z : fz), 0);
         // on a lifted road the lamp stands on the deck's edge
-        const y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0) + (lift ? lift({ x: ax + dx * t, z: az + dz * t }) : 0);
+        const y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0) + raised;
         // the post, its arm turned back over the road
         const yaw = Math.atan2(-nz, -nx);
         const h = lampHead(fx, y0, fz, yaw);
         const covered = deckClearance.blocks([fx, y0, fz], [fx, y0 + LAMP_SHAPE.HEIGHT, fz], LAMP_SHAPE.POLE_HALF * Math.SQRT2, y0, tags) ||
           deckClearance.blocks([fx, y0 + LAMP_SHAPE.HEIGHT - LAMP_SHAPE.POLE_HALF, fz],
             lampArmTip(fx, y0, fz, yaw), Math.hypot(LAMP_SHAPE.HEAD_HALF, LAMP_SHAPE.POLE_HALF + LAMP_SHAPE.HEAD_DROP), y0, tags);
-        if (covered) illuminationLamps.push(h.x, h.y, h.z, value);
+        const source = elevated ? value | STREET_LAMP.ELEVATED : value;
+        if (covered) illuminationLamps.push(h.x, h.y, h.z, source);
         else {
           pushInstance(lampPosts, fx, y0, fz, 1, LAMP_RAMP, INSTANCE.LAMP, yaw);
-          lamps.push(h.x, h.y, h.z, value);
+          lamps.push(h.x, h.y, h.z, source);
         }
         if (!fixedSide) side = -side;
         next += LAMP_SPACING_M;
@@ -740,8 +747,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const lon = a[0] + (b[0] - a[0]) * t, lat = a[1] + (b[1] - a[1]) * t;
       if (lon < bounds.west || lon >= bounds.east || lat <= bounds.south || lat > bounds.north) continue;
       const [x, z] = enu(lon, lat);
-      const y = groundY(lon, lat, 0) + LAMP_HEIGHT_M + (lift?.({ x, z }) ?? 0);
-      illuminationLamps.push(x, y, z, value);
+      const raised = lift?.({ x, z }) ?? 0;
+      const y = groundY(lon, lat, 0) + LAMP_HEIGHT_M + raised;
+      illuminationLamps.push(x, y, z, raised >= DECK_CLEAR_M ? value | STREET_LAMP.ELEVATED : value);
     }
   };
 
@@ -1547,7 +1555,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const { half, road, lit, out, ramp } = look;
     // a tile's share of a line: its lift by the tags it shares with the whole way
     const lift: Lift | undefined = levels?.liftedTags(line.tags) ? (p) => levels.liftNear(line.tags, p.x, p.z) : undefined;
-    if (lit && !look.path) placeLamps(line.points, half, lampSide(line.tags), line.tags, lift);
+    if (lit && !look.path) placeLamps(line.points, half, lampSide(line.tags), line.tags, lift, isBridge(line.tags));
     else if (opts.detail === 'full' && (look.rail || look.tram) && line.tags.lit === 'yes' && line.tags.indoor !== 'yes') placeRailLights(line, lift);
 
     if (tin) {
@@ -2031,7 +2039,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * What carries the lifted ways (bridge-mesher.ts). With the cover, the slab and the ribbon
    * use the same limits where the road goes back onto the ground.
    */
-  const buildBridges = (): { vertices: Float32Array; ramps: Uint32Array; deckHeight?: DeckHeightSampler } => {
+  const buildBridges = (): { vertices: Float32Array; ramps: Uint32Array; deckHeight?: DeckHeightSampler; beacons?: Float32Array } => {
     if (!levels || !tin || !raisedWays.length) return { vertices: new Float32Array(0), ramps: new Uint32Array(0) };
     const g = tin.grid;
     const groundAt = (x: number, z: number): number => {
@@ -2235,7 +2243,20 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       flush();
     }
     fitBridgeOutlines(runs, opts.data.areas, enu);
-    const mesh = buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
+    const bounds = tileBounds(tile);
+    let locate: ReturnType<typeof latticeLocator> | undefined;
+    const cableStayed = buildCableStayedBridge(runs, opts.data.areas, enu, groundAt, (x, z) => {
+      const { lon, lat } = enuToLatLon(center, x, -z, 0);
+      const [u, v] = toLattice([lon, lat]);
+      const face = (locate ??= latticeLocator(tin, g))(u, v)?.tri;
+      const shape = cover?.shapes[cover.locate(u, v)];
+      return shape?.kind === 'water' || (face !== undefined && (isSeaFace(tin, face) || !!tin.standingWater?.[face]));
+    }, (x, z) => {
+      const { lon, lat } = enuToLatLon(center, x, -z, 0);
+      return lon >= bounds.west && lon < bounds.east && lat > bounds.south && lat <= bounds.north;
+    });
+    const slab = buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
+    const mesh = cableStayed ? joinMeshes([slab, cableStayed]) : slab;
     const deckHeight: DeckHeightSampler = (x, z, layer, ground) => {
       let best = Infinity, height: number | undefined;
       for (const s of barrierDecks.get(layer) ?? []) {
@@ -2250,7 +2271,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       return height;
     };
-    return barrierDecks.size ? { ...mesh, deckHeight } : mesh;
+    return { ...mesh, ...(barrierDecks.size && { deckHeight }), beacons: cableStayed?.beacons };
   };
 
   const railGroundHidden: LeftOut = (si, _lifts, f) => {
@@ -2354,7 +2375,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   flushLoose();
   for (const p of data.points) buildPoint(p);
   buildPortals();
-  const { deckHeight, ...bridges } = buildBridges();
+  const { deckHeight, beacons, ...bridges } = buildBridges();
   if (tin) for (const line of data.lines) buildLine(line);
   const railInfrastructure = opts.detail === 'full'
     ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, (line, [lon, lat], d) => {
@@ -2397,6 +2418,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     roadAttrs: ribbons.attrs!,
     water: { vertices: lakes.vertices, ramps: lakes.ramps, vertexCount: lakes.vertexCount },
     bridges: { ...bridges, vertexCount: bridges.ramps.length },
+    bridgeBeacons: beacons ?? new Float32Array(0),
     deckHeight,
     railInfrastructure,
     roadLines: new Float32Array(roadLines),

@@ -5,6 +5,7 @@ import { LIFT_REACH_M } from '../src/world/road-levels';
 import { roofRamp, styleSeed, wallRamp } from '../src/world/building-mesher';
 import { STYLE_AT_TAG, STYLE_TYPE_TAG } from '../src/world/osm-types';
 import { FOOTING_TAG } from '../src/world/temples';
+import { classifyLine } from '../src/world/way-styles';
 
 const TILE = { z: 14, x: 8800, y: 5500 };
 
@@ -154,6 +155,26 @@ describe('parseOverpass', () => {
     });
     expect(d.areas).toHaveLength(0);
     expect(d.lines).toHaveLength(1);
+  });
+
+  it.each([
+    { oneway: 'yes', width: '28.5 m', separation: 12, expected: [7, 7] },
+    { oneway: '-1', width: '28.5 m', separation: 12, expected: [28.5, 28.5] },
+    { oneway: 'yes', width: '28.5 m', separation: 30, expected: [28.5, 28.5] },
+    { oneway: 'yes', width: '10.5', separation: 12, expected: [10.5, 10.5] },
+  ])('uses lane widths only for a duplicated deck width ($oneway, $width, $separation m apart)', ({ oneway, width, separation, expected }) => {
+    const tags = { highway: 'primary', bridge: 'yes', layer: '1', oneway: 'yes', lanes: '2', name: 'Bridge', width };
+    const offset = separation / 111195;
+    const data = parseOverpass({ elements: [
+      { type: 'node', id: 1, lat: 0, lon: 0 },
+      { type: 'node', id: 2, lat: 0.001, lon: 0 },
+      { type: 'node', id: 3, lat: 0.001, lon: offset },
+      { type: 'node', id: 4, lat: 0, lon: offset },
+      { type: 'way', id: 10, nodes: [1, 2], tags },
+      { type: 'way', id: 11, nodes: [3, 4], tags: { ...tags, oneway } },
+    ] });
+    expect(data.lines.map((line) => classifyLine(line.tags)?.width)).toEqual(expected);
+    expect(tags.width).toBe(width);
   });
 
   it('routes open runway/taxiway ways to lines and closed aprons to areas', () => {

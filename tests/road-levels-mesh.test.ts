@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colour, RAMP, withGlow } from '../src/engine/palette';
+import { colour, ELEVATED_SURFACE_FLAG, RAMP, withGlow } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import type { LonLat, OsmLine, OsmTileData } from '../src/world/osm-types';
@@ -294,7 +294,7 @@ describe('lifted roads in the mesh', () => {
     let concrete = 0, feet = 0;
     for (let i = 0; i < b.vertexCount; i++) {
       const x = b.vertices[i * 6], y = b.vertices[i * 6 + 1] - GROUND;
-      if (b.ramps[i] === RAMP.CONCRETE) concrete++;
+      if ((b.ramps[i] & ~ELEVATED_SURFACE_FLAG) === RAMP.CONCRETE) concrete++;
       if (y < 0) feet++;
       // nothing of the body lower than the clearance over the road under it
       if (Math.abs(x) < LOWER_HALF) expect(y).toBeGreaterThan(LEVEL_M - 1.5);
@@ -314,7 +314,7 @@ describe('lifted roads in the mesh', () => {
     let earth = 0, concrete = 0;
     for (let i = 0; i < m.bridges.vertexCount; i++) {
       const x = m.bridges.vertices[i * 6];
-      if (m.bridges.ramps[i] === RAMP.CONCRETE) {
+      if ((m.bridges.ramps[i] & ~ELEVATED_SURFACE_FLAG) === RAMP.CONCRETE) {
         concrete++;
         expect(Math.abs(x)).toBeLessThan(21);
       } else {
@@ -610,7 +610,13 @@ describe('lifted roads in the mesh', () => {
   it('the lift keeps the ribbon the colour of the road', () => {
     const m = meshOf([bridge(), under]).roads;
     let asphalt = 0;
-    for (let i = 0; i < m.vertexCount; i++) if (withGlow(m.ramps[i], 0) === withGlow(RAMP.ASPHALT, 0) && m.vertices[i * 6 + 1] - GROUND > LEVEL_M) asphalt++;
+    for (let i = 0; i < m.vertexCount; i++) {
+      const ramp = withGlow(m.ramps[i], 0);
+      if ((ramp & ~ELEVATED_SURFACE_FLAG) === RAMP.ASPHALT && m.vertices[i * 6 + 1] - GROUND > LEVEL_M) {
+        expect(ramp & ELEVATED_SURFACE_FLAG).not.toBe(0);
+        asphalt++;
+      }
+    }
     expect(asphalt).toBeGreaterThan(0);
   });
 

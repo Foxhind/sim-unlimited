@@ -1,4 +1,4 @@
-import { PARAPET_THICK_M, SHARED_DECK, type DeckRun, type DeckStation } from './bridge-mesher';
+import { PARAPET_THICK_M, type DeckRun, type DeckStation } from './bridge-mesher';
 import { signedOutlineDistance } from './level-outline';
 import type { OsmArea } from './osm-types';
 import { roadLayer } from './way-styles';
@@ -64,7 +64,7 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
       if (hit.u < 0) right = Math.min(right, -hit.u);
     }
     const outerLeft = left, outerRight = right;
-    // Several carriageways or paths can share one outline. Split the space between their ribbons.
+    // Split the footprint between adjacent ribbons, including ramps that slope away in height.
     for (const oi of outline.runs) {
       if (oi === ri || runs[oi].layer !== run.layer) continue;
       const other = runs[oi].stations;
@@ -73,7 +73,7 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
         const a = other[i - 1], b = other[i];
         if (Math.abs(a.nx * s.nx + a.nz * s.nz) < 0.65) continue;
         const hit = section(s, [a.x, a.z], [b.x, b.z]);
-        if (!hit || Math.abs(hit.u) < EDGE_TOLERANCE_M || Math.abs(a.y + (b.y - a.y) * hit.t - s.y) > SHARED_DECK.RISE_M) continue;
+        if (!hit || Math.abs(hit.u) < EDGE_TOLERANCE_M) continue;
         const width = a.half + (b.half - a.half) * hit.t;
         const edge = (Math.abs(hit.u) - width + s.half) / 2;
         if (hit.u > 0 && hit.u < outerLeft) left = Math.min(left, edge);

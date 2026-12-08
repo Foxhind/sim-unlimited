@@ -7,6 +7,8 @@ import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, WATER_ID_T
 import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from './building-mesher';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
+import { normalizeBridgeWidths } from './bridge-widths';
+import { isRusskyPylonPlaceholder } from './cable-stayed-sites';
 import { normalizeBuildingPassages } from './building-passages';
 import { RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
@@ -435,7 +437,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   areas.push(...cliffBands(lines));
   // places of worship: as mapped (their symbols added), or built from a bare outline (temples.ts)
   const footings = new Map<LonLat[][], string>();
-  const styled = shareStyleInParts(buildings, partGroup, groupStyle, groupRing, footings);
+  const styled = shareStyleInParts(buildings.filter((b) => !isRusskyPylonPlaceholder(b)), partGroup, groupStyle, groupRing, footings);
   const kept = hideOutlinesWithParts(expandTemples(styled, partOwners(styled)));
   // the parts of one building on one ground (applied last: partOwners leaves out the parts with a footing, a temple's own)
   const footed = kept.map((b) => {
@@ -449,7 +451,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   }
   const { foundations } = json;
   return {
-    areas, lines: underbridges(normalizeBuildingPassages(lines, footed)), points, buildings: footed,
+    areas, lines: underbridges(normalizeBuildingPassages(normalizeBridgeWidths(lines), footed)), points, buildings: footed,
     ...(arenas.length ? { arenas } : {}), ...(foundations?.length ? { foundations } : {}),
   };
 }

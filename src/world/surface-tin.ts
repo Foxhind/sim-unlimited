@@ -7,11 +7,13 @@
  */
 import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
+import { RUSSKY, russkyDeckFloor } from './cable-stayed-sites';
 import { EARTH_R, tileBounds, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { COVER_RANK, isRailGround, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
 import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
+import { signedOutlineDistance } from './level-outline';
 import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
 import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, isUrbanPath, type NetWay, type RoadNet } from './road-net';
@@ -577,8 +579,17 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const levels = buildRoadLevels(data.lines, data.areas, ([lon, lat]) => [(lon - c.lon) * kx, -(lat - c.lat) * ky], { height: heightAt });
   const lift = Float64Array.from(net.samples, (s) => levels.liftAt(net.ways[s.way].line, s.d));
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
+  for (const w of net.ways) {
+    if (!w.bridge || w.tunnel || w.line.tags.name !== RUSSKY.name) continue;
+    for (let i = w.first; i < w.first + w.count; i++) {
+      const { lon, lat } = net.samples[i];
+      const raise = Math.max(0, russkyDeckFloor(lon, lat) - z[i]);
+      z[i] += raise;
+      lift[i] += raise;
+    }
+  }
   const b = tileBounds(tile);
-  const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north);
+  const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north, data.areas);
   const tunnels = lowerTunnelApproaches(net, z, dem);
   return { net, z, dem, over: bridgeCrossings(net, data.lines), lift, deckGroups, ...(tunnels ? { tunnels } : {}) };
 }
@@ -602,14 +613,18 @@ export const BRIDGE_SAG_M = 0.5;
  * Waterloo Bridge), m
  */
 export const BRIDGE_SIDE_M = 10;
+/** A mapped deck can enclose both carriageways even across a wide median. */
+const MAPPED_DECK_SIDE_M = 30;
 /**
  * where a bridge crosses its tile's edge its height is the upper hull of its heights within this
  * along it: what the neighbour tile sees of it too (OSM reaches ROAD_WINDOW_M and more past a
  * tile's edge), so the two decks meet there, m
  */
 export const BRIDGE_REACH_M = 80;
-export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean): Map<OsmLine, OsmLine> {
+export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean, areas: readonly OsmArea[] = []): Map<OsmLine, OsmLine> {
   const deckGroups = new Map<OsmLine, OsmLine>();
+  const outlines = areas.filter(({ tags }) => tags.man_made === 'bridge' && tags.name);
+  const mappedNames = new Set(outlines.map(({ tags }) => tags.name));
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
   const kind = ({ line: { tags } }: NetWay) => tags.highway ? 'road' : tags.railway === 'tram' ? 'tram' : 'rail';
   const layer = ({ line: { tags } }: NetWay) => roadLayer(tags);
@@ -623,12 +638,14 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
       else ends.set(key(p), [k]);
     }
   });
-  /** the bridge way carrying way k on at its end `at` (two of one kind there, no more) */
+  /** Follow the named carriageway through a junction with a slip road. */
   const onFrom = (k: number, at: LonLat): number | undefined => {
     const here = ends.get(key(at)) ?? [];
-    if (here.length !== 2) return undefined;
-    const o = here[0] === k ? here[1] : here[0];
-    return o !== k && kind(net.ways[o]) === kind(net.ways[k]) && layer(net.ways[o]) === layer(net.ways[k]) ? o : undefined;
+    const w = net.ways[k], tags = w.line.tags;
+    if (here.length > 2 && (!mappedNames.has(tags.name) || !tags.highway || tags.highway.endsWith('_link'))) return undefined;
+    const others = here.filter((o) => o !== k && kind(net.ways[o]) === kind(w) && layer(net.ways[o]) === layer(w)
+      && (here.length === 2 || (net.ways[o].line.tags.name === tags.name && net.ways[o].line.tags.highway === tags.highway)));
+    return others.length === 1 ? others[0] : undefined;
   };
   if (!net.samples.length) return deckGroups;
   // metres in a plane round the first sample
@@ -636,7 +653,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((lat0 * Math.PI) / 180);
   const xy = (i: number): [number, number] => [(net.samples[i].lon - lon0) * kx, (net.samples[i].lat - lat0) * ky];
   /** a bridge mapped as ways end to end: its samples in order along it (a joint's once), its ways */
-  interface Chain { ways: number[]; kind: string; layer: number; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number] }
+  interface Chain { ways: number[]; kind: string; layer: number; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number]; outline?: OsmArea }
   const chains: Chain[] = [];
   const done = new Set<number>();
   net.ways.forEach((w0, k0) => {
@@ -670,7 +687,11 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const box: Chain['box'] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of pts) box.splice(0, 4, Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y));
     const half = Math.max(...ways.map((k) => net.ways[k].half));
-    chains.push({ ways, kind: kind(w0), layer: layer(w0), path: isUrbanPath(w0.line.tags), half, pts, cum, box });
+    const path = isUrbanPath(w0.line.tags);
+    const outline = kind(w0) === 'road' && !path ? outlines.find(({ tags, rings }) => tags.name === w0.line.tags.name
+      && (tags.layer === undefined || roadLayer(tags) === layer(w0))
+      && idx.some((i) => signedOutlineDistance(rings, net.samples[i].lon, net.samples[i].lat) <= 0)) : undefined;
+    chains.push({ ways, kind: kind(w0), layer: layer(w0), path, half, pts, cum, box, outline });
   });
   /** where point p lies along chain c: metres along it (past its ends along its end stretches) and off it */
   const project = (c: Chain, p: [number, number]): { s: number; e: number } => {
@@ -707,9 +728,10 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
         || (b.kind === 'tram' && a.kind === 'road' && !a.path);
       if (a.kind !== b.kind && !tramOnRoad) continue;
       const mixed = a.path !== b.path || tramOnRoad;
-      const reach = mixed ? Math.max(BRIDGE_SIDE_M, a.half + b.half + SHARED_WALKWAY_GAP_M) : BRIDGE_SIDE_M;
+      const sameOutline = a.outline !== undefined && a.outline === b.outline;
+      const reach = sameOutline ? MAPPED_DECK_SIDE_M : mixed ? Math.max(BRIDGE_SIDE_M, a.half + b.half + SHARED_WALKWAY_GAP_M) : BRIDGE_SIDE_M;
       if (a.box[0] > b.box[2] + reach || b.box[0] > a.box[2] + reach || a.box[1] > b.box[3] + reach || b.box[1] > a.box[3] + reach) continue;
-      if (a.path || b.path || tramOnRoad) {
+      if (a.path || b.path || tramOnRoad || sameOutline) {
         const [ax, ay] = a.pts[0], [bx, by] = b.pts[0], [ae, an] = a.pts.at(-1)!, [be, bn] = b.pts.at(-1)!;
         const parallel = Math.abs((ae - ax) * (be - bx) + (an - ay) * (bn - by));
         if (parallel < Math.cos(Math.PI / 6) * Math.hypot(ae - ax, an - ay) * Math.hypot(be - bx, bn - by)) continue;
@@ -836,7 +858,9 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     }
   }
   for (const w of net.ways) {
-    if (deck(w) || w.water || w.tunnel || w.count < 2) continue;
+    const elevated = deck(w);
+    const slip = elevated && w.line.tags.highway?.endsWith('_link') && !deckGroups.has(w.line);
+    if ((elevated && !slip) || w.water || w.tunnel || w.count < 2) continue;
     const first = w.first, last = first + w.count - 1, len = net.samples[last].d;
     const path = w.approach || isUrbanPath(w.line.tags);
     const connection = (i: number): number => {
@@ -844,6 +868,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
       for (const [other, length] of net.next[i]) {
         if (length !== 0 || !adjusted.has(other)) continue;
         const bridge = net.ways[net.samples[other].way];
+        if (slip && (layer(bridge) !== layer(w) || !deckGroups.has(bridge.line))) continue;
         if (isUrbanPath(bridge.line.tags) === path && !!bridge.line.tags.railway === !!w.line.tags.railway) height = Math.max(height, z[other]);
       }
       return height - z[i];
@@ -851,9 +876,14 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const start = connection(first), end = connection(last);
     if (!(start > 0 || end > 0)) continue;
     const grade = path ? PATH_GRADE : LIFT_GRADE;
+    const startHeight = z[first] + start, endHeight = z[last] + end;
+    const slipGrade = Math.max(grade, Math.abs(startHeight - endHeight) / len);
     for (let i = first; i <= last; i++) {
       const d = net.samples[i].d;
-      const up = Math.max(0, start - d * Math.max(grade, start / len), end - (len - d) * Math.max(grade, end / len));
+      // A slip road starts at the raised fork and descends on its own grade to the landing.
+      const up = slip
+        ? Math.max(0, start ? startHeight - d * slipGrade - z[i] : 0, end ? endHeight - (len - d) * slipGrade - z[i] : 0)
+        : Math.max(0, start - d * Math.max(grade, start / len), end - (len - d) * Math.max(grade, end / len));
       z[i] += up;
       lift[i] += up;
     }
