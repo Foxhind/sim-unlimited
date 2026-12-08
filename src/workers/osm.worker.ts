@@ -37,7 +37,7 @@ import { canopyColour, greenColour, isMaterial, RAMP, rgbOf, snowy } from '../en
 import { applyPads, loadPads, neighbourPads } from '../world/aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from '../world/peaks';
 import { DETAIL_Z, gridForZoom } from '../world/chunks';
-import { buildGroundCover, coverRamp, type GroundCover } from '../world/ground-cover';
+import { loadGroundCover, coverRamp } from '../world/ground-cover';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
 import { climateFaceColor } from '../world/climate-colour';
 import { coastlineWays } from '../world/coast';
@@ -324,7 +324,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the same TIN as the terrain worker builds from the same OSM: coastline and roads included
     const roads = detail === 'full' ? await fetchRoadSurface(tile, data, pads) : undefined;
     // and the covers the terrain worker builds (z14 with its OSM, roads or not): the drape is on the same faces
-    const cover: GroundCover | undefined = detail === 'full' && tile.z === DETAIL_Z ? buildGroundCover(tile, grid, data, roads) : undefined;
+    const cover = detail === 'full' && tile.z === DETAIL_Z ? await loadGroundCover(tile, grid, data, roads) : undefined;
     const tin = buildSurfaceTin(tile, grid, lattice, { borders, coast: coastlineWays(data.lines), pads, roads, cover });
     const drape = tinSampler(tin, tile);
     // foliage: the colour of the land face under the tree, pulled to the nearest green land colour

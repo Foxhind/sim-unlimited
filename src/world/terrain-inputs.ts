@@ -5,7 +5,7 @@ import { applyPads, loadPads } from './aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from './peaks';
 import { fetchRoadSurface, type RoadSurface, type SurfaceTin } from './surface-tin';
 import { DETAIL_Z } from './chunks';
-import { buildGroundCover, type GroundCover } from './ground-cover';
+import { loadGroundCover } from './ground-cover';
 import { clipTileData } from './clip';
 import { tinLocator } from './terrain-tin';
 import { buildingCoverage, glowLevels } from './night-glow';
@@ -19,7 +19,6 @@ export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { jso
   const { heights, borders } = dem;
   let coast: LonLat[][] | undefined;
   let roads: RoadSurface | undefined;
-  let cover: GroundCover | undefined;
   let glow: ((tin: SurfaceTin) => Uint8Array) | undefined;
   let data: ReturnType<typeof parseOverpass> | undefined;
   if (osmRaw) {
@@ -43,9 +42,9 @@ export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { jso
     if (tile.z === DETAIL_Z) {
       // z14 with its OSM, roads or not: every ground cover in the surface, the faces coloured by their cover
       const raw = data;
-      cover = buildGroundCover(tile, grid, raw, roads);
       glow = (tin) => glowLevels(buildingCoverage(tin, tile, clipTileData(raw, tile).buildings, tinLocator(tin, tile)));
     }
   }
+  const cover = await loadGroundCover(tile, grid, tile.z === DETAIL_Z ? data : undefined, roads, coarsePads?.areas);
   return { tile, grid, heights, borders, coast, pads, roads, cover, glow, faceColor: climateFaceColor(tile, grid, heights) };
 }

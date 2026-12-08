@@ -148,6 +148,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   // the options given override the z14 relief's, but those left undefined (a mesher passing on its own)
   const set = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as TinOptions;
   const tinOpts: TinOptions = tile.z === ROADS_Z ? { ...Z14_RELIEF, ...set } : given;
+  if (cover?.mappedLand) tinOpts.mappedLand = true;
   const pull = roads && roads.net.ways.length ? roadPullOf(tile, grid, roads, !!cover) : undefined;
   if (!pull && !cover) return buildTerrainTin(tile, grid, heights, tinOpts);
   // where the covers' edges cross the tile border, whether kept or not: the neighbour has them too

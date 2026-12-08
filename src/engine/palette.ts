@@ -33,7 +33,34 @@ export const MAT = {
   SEA_ICE: 19,
   /** no ramp: the sea's charted light colours (LIGHT.SEA_*), lighthouse-mesher */
   SEA_LIGHT: 20,
+  TULIP_RED: 21,
+  TULIP_PINK: 22,
+  TULIP_YELLOW: 23,
+  TULIP_ORANGE: 24,
+  TULIP_LILAC: 25,
+  TULIP_IVORY: 26,
+  TULIP_MAGENTA: 27,
+  TULIP_VIOLET: 28,
 } as const;
+
+/** Order used in the Dutch tulip field archive. */
+export const TULIP_MATERIALS = [
+  MAT.TULIP_RED, MAT.TULIP_PINK, MAT.TULIP_YELLOW, MAT.TULIP_ORANGE,
+  MAT.TULIP_LILAC, MAT.TULIP_IVORY, MAT.TULIP_MAGENTA, MAT.TULIP_VIOLET,
+] as const;
+const TULIP_PETALS: readonly RGB[] = [
+  [221, 48, 65], [249, 112, 154], [252, 218, 57], [235, 112, 55],
+  [166, 99, 193], [246, 229, 203], [196, 54, 127], [107, 78, 165],
+];
+
+/** Typical tulip bloom in the Netherlands. The crop register does not record flowering dates. */
+export function tulipBloomOf(date: Date): number {
+  const year = date.getUTCFullYear();
+  const day = date.getTime();
+  const rise = (day - Date.UTC(year, 2, 30)) / (14 * 86_400_000);
+  const fall = (Date.UTC(year, 4, 9) - day) / (12 * 86_400_000);
+  return Math.max(0, Math.min(1, rise, fall));
+}
 
 /**
  * The climate every face is drawn in, by latitude φ, height h (m) and the day of the year d
@@ -354,6 +381,8 @@ export interface PaletteParams {
   saturation: number;
   /** strength of the clear winter low sun, 0..1 */
   winterSun?: number;
+  /** Strength of spring bloom on the registered Dutch tulip fields. */
+  tulipBloom?: number;
 }
 
 /**
@@ -1018,6 +1047,14 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   writeMaterial(MAT.SEA, MATERIALS[WATER_INDEX], p.waterSky);
   writeMaterial(MAT.ICE, ICE);
   writeMaterial(MAT.SEA_ICE, SEA_STEEL);
+
+  const bloom = p.tulipBloom ?? 1;
+  TULIP_MATERIALS.forEach((id, i) => {
+    const [r, g, b] = TULIP_PETALS[i];
+    const light = lerpRGB([152, 140, 106], [r, g, b], bloom);
+    const dark = lerpRGB([75, 72, 53], [r * 0.48, g * 0.50, b * 0.52], bloom);
+    writeMaterial(id, { dark, light });
+  });
 }
 
 /** water mirroring the sky: brightness of the mirrored zenith (dark end) and half-way band (light end) */

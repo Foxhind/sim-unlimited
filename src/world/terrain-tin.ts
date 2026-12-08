@@ -132,6 +132,8 @@ export interface TinOptions {
    * decides alone. Every builder of a tile's TIN must pass the same.
    */
   coast?: ReadonlyArray<ReadonlyArray<LonLat>>;
+  /** A registered crop provides land evidence when the tile has no mapped coastline. */
+  mappedLand?: boolean;
   /**
    * Aerodrome pads (see aerodrome.ts) over the tile, with the lattice already on them (applyPads).
    * Their outlines become fixed edges and every vertex on or inside one takes the pad's plane, so
@@ -995,7 +997,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   const tileBox = { west: 0, south: 0, east: grid, north: grid };
   const crosses = coastAll.some((l) => clipPolyline(l.map((p) => [p.x, p.y] as LonLat), tileBox).some((piece) => piece.length >= 2));
   let wholeSea = false;
-  if (opts.coast && !crosses) {
+  if (opts.coast && !crosses && (!opts.mappedLand || coastAll.length)) {
     const centre = coastAll.length ? coastSeaTest(coastAll)({ x: grid / 2, y: grid / 2 }) : undefined;
     if (centre !== undefined) wholeSea = centre;
     else {
@@ -1006,7 +1008,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   }
   const coastSide = crosses
     ? coastSeaTest(coastAll, { x: grid / 2, y: grid / 2 })
-    : opts.coast ? () => wholeSea : undefined;
+    : opts.coast || opts.mappedLand ? () => wholeSea : undefined;
   /**
    * Sea or land at point p of DEM height h, by the coastline where it can tell and the DEM can
    * agree: sea only below COAST_SEA_MAX_M; undefined leaves it to the DEM.

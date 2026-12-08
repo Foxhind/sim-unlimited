@@ -6,7 +6,7 @@ import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
-import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, brighter, overcastSky, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness } from './engine/palette';
+import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, brighter, overcastSky, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness, tulipBloomOf } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
@@ -280,6 +280,7 @@ const sunnyNow = () => sunniness(cloudsOverride ?? weatherInForce()?.cloudPct);
 /** day palette for the sun now and the weather in force: sunnier the clearer the sky, cool colours in the morning */
 const dayPalette = (): PaletteParams => {
   const p = paletteAt(sun.elevationDeg, sunnyNow(), sunRising(), winterOf(simTime, sunLoc.lat));
+  p.tulipBloom = tulipBloomOf(simTime);
   // rain, snow and above all a thunderstorm darken the day under the clouds
   const w = weatherInForce();
   const g = w ? gloom(w) * wetHere : 0;

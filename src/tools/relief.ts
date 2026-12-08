@@ -7,7 +7,7 @@
 import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
-import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
+import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
 import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
@@ -440,6 +440,7 @@ function updateLight(): void {
     sunRateDegH = HAND_SUN_RATE_DEG_H;
   }
   palette = paletteAt(state.sunEl, sunny, morning, winter);
+  if (state.byTime) palette.tulipBloom = tulipBloomOf(sunInstant());
   if (decks.under > 0) palette = overcastSky(palette, decks.under);
   if (dim < 0) palette = brighter(palette, dim);
   ({ lut, light } = frameLighting(palette, state.sunEl, sunny, CLOUD, moonLight));

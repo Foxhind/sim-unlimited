@@ -11,7 +11,7 @@ import { coastlineWays } from './coast';
 import { latLonToEnu, type Tile } from './geodesy';
 import { coarsePadInputs, osmRawKey } from './osm-source';
 import { parseOverpass } from './overpass';
-import { buildGroundCover } from './ground-cover';
+import { loadGroundCover } from './ground-cover';
 import { buildSurfaceTin, fetchRoadSurface } from './surface-tin';
 import { loadTileDem, type HeightSampler } from './terrain-source';
 import { tinSampler, type TerrainTin } from './terrain-tin';
@@ -81,7 +81,7 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
   // built under the roads
   const roads = data ? await fetchRoadSurface(tile, data, pads) : undefined;
   // and with the same covers (where the terrain worker builds them: z14 with OSM, roads or not)
-  const cover = data && tile.z === DETAIL_Z ? buildGroundCover(tile, grid, data, roads) : undefined;
+  const cover = await loadGroundCover(tile, grid, tile.z === DETAIL_Z ? data : undefined, roads, coarsePads?.areas);
   const tin = buildSurfaceTin(tile, grid, lattice, {
     borders,
     coast: data ? coastlineWays(data.lines) : undefined,

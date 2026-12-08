@@ -39,7 +39,8 @@
 // 196: tie elevated slip roads to the new profile at their forks.
 // 197: render spoil heaps and landfills separately, and include tailings ponds and refugee sites.
 // 198: give the Russky Bridge's navigation span its engineering profile.
-export const SCHEMA_VERSION = 198;
+// 199: preserve tulip beds as seasonal terrain covers.
+export const SCHEMA_VERSION = 199;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

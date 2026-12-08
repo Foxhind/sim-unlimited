@@ -21,16 +21,17 @@ import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
+import { tulipBands, type TulipBand } from './tulip-fields';
 import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
 
-export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'area' | 'zone' | 'belt';
+export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'tulips' | 'area' | 'zone' | 'belt';
 
 /**
  * seniority of the covers: the lower lies over the higher where they overlap. A path over a road's
  * shoulder (a footway reaches the kerb); a pedestrian crossing's paint (an overlay) over the carriageway.
  */
 export const COVER_RANK: Record<CoverKind, number> = {
-  runway: 1, ballast: 2, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, area: 11, zone: 12, belt: 13,
+  runway: 1, ballast: 2, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, tulips: 10.75, area: 11, zone: 12, belt: 13,
 };
 
 export interface CoverShape {
@@ -60,7 +61,7 @@ export interface CoverShape {
    * a pedestrian crossing's stripes, lane arrows and the rail ground tint
    */
   overlay?: boolean;
-  /** a zebra's colour (a crossing's stripes are white or yellow, the lanes' arrows white) */
+  /** The material of a road marking or a tulip band. */
   paint?: number;
 }
 
@@ -70,6 +71,8 @@ export function isRailGround(shape: CoverShape): boolean {
 }
 
 export interface GroundCover {
+  /** A registered crop parcel is land even where a polder's DEM is below sea level. */
+  mappedLand: boolean;
   /** the shapes, the senior first */
   shapes: CoverShape[];
   /**
@@ -127,6 +130,7 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     }
     case 'ballast': return BALLAST_RAMP;
     case 'zebra': return shape.paint ?? ZEBRA_WHITE;
+    case 'tulips': return shape.paint ?? RAMP.FIELD;
     case 'railZone': return RAIL_ZONE_RAMP;
     case 'runway':
     case 'aeroArea': return RAMP.ASPHALT;
@@ -495,13 +499,22 @@ function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
   return zone && TOWN_ZONES.has(zone) ? 'zone' : 'area';
 }
 
+type CoverData = { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] };
+
+/** Build the same covers for the terrain, the OSM drape and ground collision. */
+export async function loadGroundCover(tile: Tile, grid: number, data?: CoverData, roads?: RoadSurface, coarseAreas: OsmArea[] = []): Promise<GroundCover | undefined> {
+  const tulips = await tulipBands(tile);
+  if (!data && !tulips.length) return undefined;
+  return buildGroundCover(tile, grid, data ?? { lines: [], areas: coarseAreas, points: [] }, roads, !!data, tulips);
+}
+
 /**
  * The ground covers of `tile` on its lattice of `grid` cells a side, from the whole ways, areas and
  * points round it; `roads` (the tile's roads with their heights) decide which stretches are lifted
  * as the mesh lifts them (coverLifted). Whatever lies wholly outside the tile gives no shape.
  * `belts` false leaves the areas' transition belts out.
  */
-export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] }, roads?: RoadSurface, belts = true): GroundCover {
+export function buildGroundCover(tile: Tile, grid: number, data: CoverData, roads?: RoadSurface, belts = true, tulips: TulipBand[] = []): GroundCover {
   const center = tileCenter(tile);
   /** ENU metres (x east, z south) about the tile's centre, as the OSM mesh has them */
   const enu = (lon: number, lat: number): P2 => {
@@ -1370,9 +1383,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
     }
   }
 
-  const buildArea = (area: OsmArea): void => {
+  const buildArea = (area: OsmArea, tulipRamp?: number): void => {
     const style = classifyArea(area.tags, DEFAULT_AREA_STYLES);
-    if (style) {
+    if (style || tulipRamp !== undefined) {
       const rings = area.rings.map((ring) => {
         const pts = ring.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
         if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
@@ -1389,8 +1402,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
         const idx = earcut(coords, holes.length ? holes : undefined, 2);
         const tris = new Float64Array(idx.length * 2);
         idx.forEach((v, k) => { tris[2 * k] = coords[2 * v]; tris[2 * k + 1] = coords[2 * v + 1]; });
-        add(areaKind(area.tags, style), area, 0, tris, kept.map((r) => [...r, r[0]]));
-        if (belts && beltFilter(area.tags, DEFAULT_AREA_STYLES)) buildBelt(area, kept);
+        const kind = style ? areaKind(area.tags, style) : 'tulips';
+        const draft = add(kind, area, 0, tris, kept.map((r) => [...r, r[0]]));
+        if (draft && tulipRamp !== undefined) draft.shape.paint = tulipRamp;
+        if (style && belts && beltFilter(area.tags, DEFAULT_AREA_STYLES)) buildBelt(area, kept);
       }
     }
     if (area.tags.leisure === 'pitch') buildPitchPaint(area);
@@ -1442,6 +1457,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
   buildArrows();
   buildZebras();
   for (const area of data.areas) buildArea(area);
+  for (const band of tulips) buildArea(band.source, band.ramp);
   for (const p of data.points) buildPoint(p);
 
   // the senior first; roads among themselves by priority, equals (and tracks) by their first point; the rest as given
@@ -1602,6 +1618,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: { lines: OsmLin
   }
 
   return {
+    mappedLand: shapes.some((shape) => shape.kind === 'tulips'),
     shapes,
     locate: (x, y, skip) => {
       const gi = find(x, y, -1, skip);

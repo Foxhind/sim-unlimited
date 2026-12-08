@@ -76,6 +76,16 @@ Wind turbines also require archives built with the current profile. To try the A
 with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open
 [the low-altitude flight over Aliağa](http://localhost:5173/?wind=290,9#38.815,27.007778,175,325,c150,2026-06-21T09:00:00Z,,,clear).
 
+The Dutch tulip fields use the 2025 parcel boundaries from the
+[PDOK/RVO crop register](https://www.pdok.nl/-/brp-gewaspercelen-2025-definitief) (public domain).
+The game generates the direction and colours of the beds for each parcel and brings them into bloom
+in April. Try [a spring flight over Lisse](http://localhost:5173/#52.25470,4.53200,245,12,c150,2025-04-21T10:20:00Z,,,clear)
+or [the same area in the relief inspector](http://localhost:5173/relief.html?fly=52.2547,4.532,245,12,-19&at=2025-04-21T10:20:00Z&weather=clear).
+Place `netherlands.pmtiles` in `tiles/data/out` and include it in the local manifest for the
+surrounding OpenStreetMap roads, buildings and waterways.
+The flower layer ships with the game. To regenerate it, install Shapely in a Python environment
+and run `python3 tiles/build-tulip-fields.py`.
+
 Rebuilding also generates `<region>.water.json` with the complete shorelines of eligible lakes, ponds
 and reservoirs. The simulator uses this index to flatten their surface across detail tiles and at z13.
 The same build writes `<region>.footings.json` with IDs and complete outlines for eligible large
