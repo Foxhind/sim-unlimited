@@ -9,7 +9,7 @@ import { decodeTerrarium, type Tile } from './geodesy';
 export const DEM_MAX_Z = 12;
 export const MAPTERHORN_URL = (t: Tile) => `https://tiles.mapterhorn.com/${t.z}/${t.x}/${t.y}.webp`;
 const MAPTERHORN_CACHE = 'mapterhorn-planet-v1';
-const MAPTERHORN_TILE_SIZE = 512;
+export const MAPTERHORN_TILE_SIZE = 512;
 const RELIEF_LIMIT_M = 100;
 const RELIEF_SCALE = 0.1;
 const RELIEF_EDGE_PIXELS = 24;

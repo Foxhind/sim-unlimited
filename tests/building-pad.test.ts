@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildBuildingPad } from '../src/world/building-pad';
 import { applyBuildingFootings } from '../src/world/building-mesher';
-import { mercatorYToLat, tileLattice, type Tile } from '../src/world/geodesy';
+import { enuToLatLon, latLonToEnu, mercatorYToLat, tileLattice, type Tile } from '../src/world/geodesy';
 import { buildGroundTile, groundSampler } from '../src/world/ground-tile';
+import { projectOutline, signedOutlineDistance } from '../src/world/level-outline';
 import { outlineKey, PAD_BASE_TAG, type LonLat, type OsmBuilding } from '../src/world/osm-types';
 import type { OverpassJson, RawWay } from '../src/world/overpass';
 import { buildSurfaceTin } from '../src/world/surface-tin';
 import { loadTerrainInputs } from '../src/world/terrain-inputs';
-import { parentEdges, type TileBorders } from '../src/world/terrain-source';
+import type { TileBorders } from '../src/world/terrain-source';
+import * as terrainSource from '../src/world/terrain-source';
 import { tinLocator, tinSampler, type TinDebug } from '../src/world/terrain-tin';
 
 const CORNER = { z: 14, x: 9000, y: 6001 };
@@ -59,7 +61,7 @@ function tileDem(tile: Tile): { heights: Float32Array; borders: TileBorders } {
     n: line((x) => height(x, 0)), s: line((x) => height(x, GRID)),
     w: line((y) => height(0, y)), e: line((y) => height(GRID, y)),
   };
-  if (tile.z === 14) borders.coarse = parentEdges(tile, tileDem({ z: 13, x: tile.x >> 1, y: tile.y >> 1 }).borders);
+  if (tile.z === 14) borders.coarse = terrainSource.parentEdges(tile, tileDem({ z: 13, x: tile.x >> 1, y: tile.y >> 1 }).borders);
   return { heights, borders };
 }
 
@@ -124,6 +126,26 @@ describe('large building foundations', () => {
   it('rejects a footprint when the ground around its walls has a large height difference', async () => {
     const building = { ...warehouse, rings: [box(0.4, -0.08, 0.6, 0.08)] };
     expect(await buildBuildingPad({ key: 'on-slope', building })).toBeNull();
+  });
+
+  it('uses closer DEM samples when a steep slope begins beyond the ground next to the building', async () => {
+    const site = { lat: 69, lon: 33 };
+    const ring = [[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]].map(([east, north]): LonLat => {
+      const { lon, lat } = enuToLatLon(site, east, north, 0);
+      return [lon, lat];
+    });
+    const building = { rings: [ring] };
+    const { origin, polygon } = projectOutline(building.rings);
+    const sampler = vi.spyOn(terrainSource, 'demHeights').mockImplementation(async (points) =>
+      Float64Array.from(points, ([lon, lat]) => {
+        const [east, north] = latLonToEnu(origin, lat, lon, 0);
+        return signedOutlineDistance(polygon.local, east, north) > 18 && east < 0 ? 110 : LEVEL;
+      }));
+    try {
+      expect((await buildBuildingPad({ key: 'arctic-station', building }))?.h0).toBe(LEVEL);
+    } finally {
+      sampler.mockRestore();
+    }
   });
 
   it('samples outside a deeply recessed footprint while keeping the recess out of the pad', async () => {

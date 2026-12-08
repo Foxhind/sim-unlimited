@@ -32,7 +32,8 @@
 // 189: water surfaces follow their mapped banks and longitudinal profiles.
 // 190: level recessed and adjoining building foundations.
 // 191: sample sea-level DEM data on seams with missing ocean tiles.
-export const SCHEMA_VERSION = 191;
+// 192: fit building foundations from closer DEM samples where the ground resolution allows it.
+export const SCHEMA_VERSION = 192;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
