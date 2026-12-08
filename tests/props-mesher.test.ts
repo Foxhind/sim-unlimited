@@ -139,8 +139,9 @@ describe('buildProps trees (Q36)', () => {
     for (let i = 0; i < count; i++) {
       const t = a.trees.subarray(i * TREE_STRIDE, (i + 1) * TREE_STRIDE);
       expect(t[1]).toBe(100);
-      expect(t[3]).toBeGreaterThanOrEqual(8);
-      expect(t[3]).toBeLessThanOrEqual(20);
+      const [minHeight, maxHeight] = t[5] === TREE.SPRUCE ? [7.5, 15] : [8, 20];
+      expect(t[3]).toBeGreaterThanOrEqual(minHeight);
+      expect(t[3]).toBeLessThanOrEqual(maxHeight);
       expect(treeColour(a.trees, i * TREE_STRIDE)).toBe(snowy(RAMP.FOREST));
       expect(Number.isInteger(t[5]) && t[5] >= 0 && t[5] < TREE_TYPES).toBe(true);
       expect(t[5]).toBeGreaterThanOrEqual(prevType); // sorted by type: one draw per type
@@ -355,7 +356,7 @@ describe('tree clearance at roads and sports pitches', () => {
     const t = instances(props({ ...empty, lines: [road], points }).trees).sort((a, b) => b[2] - a[2]);
     expect(t).toHaveLength(3);
     expect(t[0][2]).toBeCloseTo(-12, 1);
-    expect(t[0][3]).toBe(20);
+    expect(t[0][3]).toBe(15);
     expect(t[0][8]).toBeGreaterThan(0.5);
     expect(t[0][8]).toBeLessThan(1);
     expect(t[1][8]).toBeGreaterThan(1);

@@ -446,6 +446,7 @@ const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }) => {
 
 /** height range (m) of each tree type */
 const TREE_HEIGHT: [number, number][] = [[10, 20], [8, 16], [8, 14], [10, 18], [8, 14]];
+const SPRUCE_SCALE = 0.75;
 
 /**
  * Share of each tree type by "climate latitude": |latitude| plus elevation / 150 m (about 6.7 deg per
@@ -721,8 +722,9 @@ export function buildProps(opts: PropsOptions): PropsData {
   }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
   let crownRoom: ReturnType<typeof treeClearance> | undefined;
-  const plant = (lon: number, lat: number, y: number, type: number, height: number, minWidth: number, mapped = false): boolean => {
+  const plant = (lon: number, lat: number, y: number, type: number, baseHeight: number, minWidth: number, mapped = false): boolean => {
     const [x, z] = enu(lon, lat);
+    const height = type === TREE.SPRUCE ? baseHeight * SPRUCE_SCALE : baseHeight;
     crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
     const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z, mapped) / (height * TREE_RADII[type]));
     if (!mapped && widthLimit === 0 && crownRoom(x, z, true) > 0) return true;

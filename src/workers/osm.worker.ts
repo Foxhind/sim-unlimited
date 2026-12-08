@@ -78,7 +78,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 160: fence gates and warehouse roof and facade geometry.
 // 161: roadside and access barriers.
 // 162: additional man-made structures, forest clearings and fitted bridge slabs.
-export const OSM_MESH_SCHEMA = 162;
+// 163: smaller spruce instances with crown clearance computed at their new size.
+export const OSM_MESH_SCHEMA = 163;
 
 export interface OsmRequest {
   type: 'osm';
