@@ -47,9 +47,11 @@ export const STRUCTURE = {
   /** railway catenary and signals (rail-infrastructure.ts) */
   RAIL_INFRASTRUCTURE: 20,
   WIND_TURBINE: 21,
+  BILLBOARD: 22,
+  WASTE_CONTAINER: 23,
 } as const;
 export type StructureKind = (typeof STRUCTURE)[keyof typeof STRUCTURE];
-export const STRUCTURE_KINDS = 22;
+export const STRUCTURE_KINDS = 24;
 /** every kind shown */
 export const ALL_STRUCTURES = (1 << STRUCTURE_KINDS) - 1;
 
@@ -76,6 +78,8 @@ export const STRUCTURE_LABELS: Record<StructureKind, string> = {
   [STRUCTURE.DOCK]: 'сухие и плавучие доки',
   [STRUCTURE.RAIL_INFRASTRUCTURE]: 'железнодорожная контактная сеть и светофоры',
   [STRUCTURE.WIND_TURBINE]: 'ветрогенераторы',
+  [STRUCTURE.BILLBOARD]: 'рекламные щиты',
+  [STRUCTURE.WASTE_CONTAINER]: 'мусорные контейнеры',
 };
 
 const TOWERS = new Set(['tower', 'water_tower', 'cooling_tower', 'transformer_tower']);

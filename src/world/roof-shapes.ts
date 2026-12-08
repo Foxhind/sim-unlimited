@@ -89,7 +89,11 @@ export function isPitchedRoof(shape: string): boolean {
 /** 16-point compass and degrees (0 = north, clockwise) → a unit vector in the mesh frame (x east, z south) */
 const COMPASS = ['n', 'nne', 'ne', 'ene', 'e', 'ese', 'se', 'sse', 's', 'ssw', 'sw', 'wsw', 'w', 'wnw', 'nw', 'nnw'];
 export function roofDirection(tags: Record<string, string>): XZ | undefined {
-  const d = tags['roof:direction']?.trim().toLowerCase();
+  return compassDirection(tags['roof:direction']);
+}
+
+export function compassDirection(direction: string | undefined): XZ | undefined {
+  const d = direction?.trim().toLowerCase();
   if (!d) return undefined;
   let deg = Number(d);
   if (!Number.isFinite(deg)) {

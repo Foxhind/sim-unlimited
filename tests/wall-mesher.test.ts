@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
-import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, WOOD_FLAG } from '../src/engine/palette';
+import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, WOOD_FENCE, WOOD_FLAG } from '../src/engine/palette';
 import { taggedMaterialRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { buildWalls, WALL, wallKind } from '../src/world/wall-mesher';
 import type { LonLat, OsmLine } from '../src/world/osm-types';
@@ -152,6 +152,12 @@ describe('buildWalls', () => {
     expect(wall.lines[1]).toBeCloseTo(20 + WALL.HEIGHT_M.wall, 4);
   });
 
+  it('uses metal siding on the faces of a default metal wall', () => {
+    const mesh = buildWalls(TILE, [{ tags: { barrier: 'wall', material: 'metal' }, points: [at(0, 0), at(10, 0)] }], flat);
+    expect(mesh.attrs[4]).toBe(0);
+    expect(mesh.attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(-BARRIER_TEXTURE.METAL);
+  });
+
   it('uses explicit heights for retaining walls and city walls', () => {
     const points = [at(0, 0), at(20, 0)];
     const step = (_lon: number, lat: number) => lat > c.lat ? 24 : 20;
@@ -237,6 +243,7 @@ describe('fetching the walls', () => {
     const mesh = buildWalls(TILE, osm.lines, flat);
     expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(27.5, 4);
     expect(mesh.ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
+    expect(mesh.attrs.filter((_, i) => i % WINDOW_ATTR_FLOATS === 4).every((surface) => surface === WOOD_FENCE.SURFACE)).toBe(true);
   });
 
   it('reads a linear gate and a separate gate node from PMTiles', () => {

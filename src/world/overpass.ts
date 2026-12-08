@@ -11,6 +11,7 @@ import { RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
 import { isPointBarrier, POINT_BARRIERS, WAY_BARRIERS, WAY_BARRIER_VALUES } from './barrier-tags';
 import { isSurfacePipeline, MAN_MADE_AREAS, MAN_MADE_POINTS, manMadeAreaKinds } from './man-made-tags';
+import { isStreetFixture, STREET_FIXTURE_FILTERS, streetFixtureOnWay } from './street-fixtures';
 
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
@@ -123,6 +124,7 @@ const FULL_FILTER = `
   node["man_made"~"^(${MAN_MADE_POINTS.join('|')})$"];
   way["man_made"~"${MAN_MADE_AREA_PATTERN}"]; relation["man_made"~"${MAN_MADE_AREA_PATTERN}"]["type"="multipolygon"];
   ${CUTLINE_SELECTOR}; ${PIPELINE_SELECTOR};
+  ${STREET_FIXTURE_FILTERS.map((filter) => `node${filter}; way${filter}; relation${filter}["type"="multipolygon"];`).join('\n  ')}
   way["waterway"="dock"]; relation["waterway"="dock"];
   node["tomb"]; way["tomb"];
   way["barrier"~"^(wall|retaining_wall|city_wall|fence)$"];
@@ -264,7 +266,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.barrier === 'gate' || isPointBarrier(el.tags.barrier) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch' || isWindTurbine(el.tags))) {
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || isStreetFixture(el.tags) || el.tags.barrier === 'gate' || isPointBarrier(el.tags.barrier) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || el.tags.railway === 'signal' || el.tags.railway === 'switch' || isWindTurbine(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);
@@ -353,7 +355,12 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       }
       continue;
     }
-    if (tags.type !== 'multipolygon' || !isAreaTags(tags) && tags['building:part'] === undefined) continue;
+    if (tags.type !== 'multipolygon') continue;
+    if (isStreetFixture(tags) && !hasBuildingTags(tags)) {
+      for (const [outer] of memberRings(rel).rings) points.push(streetFixtureOnWay(outer, tags));
+      continue;
+    }
+    if (!isAreaTags(tags) && tags['building:part'] === undefined) continue;
     const { rings } = memberRings(rel);
     if (hasBuildingTags(tags)) {
       const group = groupOfPartRel.get(rel.id);
@@ -372,6 +379,10 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     const tags = w.tags ?? {};
     const geom = wayGeom(w);
     if (geom.length < 2) continue;
+    if (!usedWays.has(w.id) && isStreetFixture(tags) && !hasBuildingTags(tags)) {
+      points.push(streetFixtureOnWay(geom, tags));
+      continue;
+    }
     const closed = geom.length > 3 && geom[0][0] === geom[geom.length - 1][0] && geom[0][1] === geom[geom.length - 1][1];
     // a mast mapped by its footprint (often the guyed giants, e.g. the 442 m Balashikha mast) stands at
     // its vertex mean; so does a minaret mapped so (minaret-mesher.ts)

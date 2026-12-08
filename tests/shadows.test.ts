@@ -48,7 +48,7 @@ describe('sun shadows', () => {
 
   it('uses the same three fence rails in the colour pass and in the shadow map', () => {
     for (const fs of [WORLD_FS, SHADOW_WORLD_FS]) expect(fs).toContain('height * vec3(0.1, 0.2, 0.9)');
-    expect(WORLD_FS).toContain('!fenceBars(vWinUV, vWinEdge.xy)) discard;');
+    expect(WORLD_FS).toContain('!fenceBars(vWinUV, vWinEdge)) discard;');
     expect(SHADOW_WORLD_FS).toContain('!fenceBars(vFenceUV, vFenceEdge)) discard;');
   });
 });

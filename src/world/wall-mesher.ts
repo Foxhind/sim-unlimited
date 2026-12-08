@@ -1,4 +1,4 @@
-import { BARRIER_TEXTURE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, type RGB } from '../engine/palette';
+import { BARRIER_TEXTURE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, WOOD_FENCE, WOOD_FLAG, type RGB } from '../engine/palette';
 import { parseLength, taggedMaterialRamp, wallTextureOf } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmLine, OsmPoint } from './osm-types';
@@ -191,7 +191,9 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       const f = indices.map((i) => c[i]), top = indices[0] === 4;
       // A cut inserted to follow the deck grade has no exposed end face.
       if (fence && (indices[0] === 3 && from > 0 || indices[0] === 1 && to < fence.length)) continue;
-      const surface: V3 = [fence ? (fence.gate ? -fence.length : fence.length) : 0, fence ? -fence.height : 0, texture && !top ? -texture : 0];
+      const wood = fence && !fence.gate && (ramp & WOOD_FLAG) !== 0;
+      const surface: V3 = [fence ? (fence.gate ? -fence.length : fence.length) : 0, fence ? -fence.height : 0,
+        wood ? WOOD_FENCE.SURFACE : texture && !top ? -texture : 0];
       face(f, indices.map((i) => uv[i]), out(f), top && !fence ? snowy(ramp) : ramp, surface);
     }
   };

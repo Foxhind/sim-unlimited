@@ -188,6 +188,9 @@ export const FENCE_GRID = {
   RAIL_HEIGHTS: [0.1, 0.2, 0.9],
 } as const;
 
+/** Positive surface attribute for a wood fence. Each board occupies 4/5 of its pitch. */
+export const WOOD_FENCE = { SURFACE: 1, PITCH_M: 0.15, BOARD_SHARE: 0.8 } as const;
+
 export const GATE_GRID = { POST_HALF_M: 0.08, RAIL_HALF_M: 0.045, BRACE_HALF_M: 0.035, LOW: 0.12, HIGH: 0.94 } as const;
 
 /** an RGB face colour that shines by itself (a light source) */

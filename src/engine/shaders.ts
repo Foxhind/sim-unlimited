@@ -10,7 +10,7 @@ import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, FENCE_GRID, GATE_GRID } from './palette';
+import { BUILDING_TEXTURE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 
@@ -1435,14 +1435,18 @@ bool fencePanel(vec2 edge) {
   return edge.x != 0.0 && edge.y < 0.0;
 }
 
-bool fenceBars(vec2 uv, vec2 edge) {
+float fencePitch(float span, float nominal) {
+  return span / max(1.0, floor(span / nominal + 0.5));
+}
+
+bool fenceBars(vec2 uv, vec3 edge) {
   float span = abs(edge.x), height = -edge.y;
   float rim = min(uv.x, span - uv.x);
   bool gate = edge.x < 0.0;
   if (rim <= (gate ? ${GATE_GRID.POST_HALF_M} : ${FENCE_GRID.POST_HALF_M})) return true;
   if (uv.y < 0.0) return false;
-  float divisions = max(1.0, floor(span / ${FENCE_GRID.PICKET_STEP_M} + 0.5));
-  float pitch = span / divisions;
+  bool wood = edge.z == ${WOOD_FENCE.SURFACE}.0;
+  float pitch = fencePitch(span, wood ? ${WOOD_FENCE.PITCH_M} : ${FENCE_GRID.PICKET_STEP_M});
   float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
   if (gate) {
     float low = height * ${GATE_GRID.LOW}, high = height * ${GATE_GRID.HIGH};
@@ -1454,7 +1458,8 @@ bool fenceBars(vec2 uv, vec2 edge) {
   }
   vec3 rails = abs(uv.y - height * vec3(${FENCE_GRID.RAIL_HEIGHTS.join(', ')}));
   float rail = min(rails.x, min(rails.y, rails.z));
-  return picket <= ${FENCE_GRID.PICKET_HALF_M} || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
+  float halfWidth = wood ? pitch * ${WOOD_FENCE.BOARD_SHARE} * 0.5 : ${FENCE_GRID.PICKET_HALF_M};
+  return picket <= halfWidth || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
 }
 `;
 
@@ -1468,11 +1473,11 @@ uniform int uCoarse;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
 out vec2 vFenceUV;
-flat out vec2 vFenceEdge;
+flat out vec3 vFenceEdge;
 ${PLACE_VS}${SHADOW_CLIP_GLSL}
 void main() {
   vFenceUV = aWinUV;
-  vFenceEdge = aWinEdge.xy;
+  vFenceEdge = aWinEdge;
   vec3 wp = toWorld(aPos);
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec2 r = wp.xz - uCamPos.xz;
@@ -1553,10 +1558,10 @@ void main() {}
 export const SHADOW_WORLD_FS = `#version 300 es
 precision highp float;
 in vec2 vFenceUV;
-flat in vec2 vFenceEdge;
+flat in vec3 vFenceEdge;
 ${FENCE_GRID_GLSL}
 void main() {
-  if (fencePanel(vFenceEdge) && !fenceBars(vFenceUV, vFenceEdge)) discard;
+  if (fencePanel(vFenceEdge.xy) && !fenceBars(vFenceUV, vFenceEdge)) discard;
 }
 `;
 
@@ -1609,10 +1614,11 @@ vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
     float tileTone = (glitterHash(floor(p)) - 0.5) * 0.18 * textureVisibility(w);
     return c * (1.0 + clear * (ribs - 0.23 * lap + tileTone));
   }
-  if (textureKind == ${BUILDING_TEXTURE.ROOF_METAL} || textureKind == ${BUILDING_TEXTURE.SHUTTER}) {
+  if (textureKind == ${BARRIER_TEXTURE.METAL} || textureKind == ${BUILDING_TEXTURE.ROOF_METAL} || textureKind == ${BUILDING_TEXTURE.SHUTTER}) {
     bool shutter = textureKind == ${BUILDING_TEXTURE.SHUTTER};
-    float p = shutter ? uv.y / 0.16 : uv.x / 0.61;
-    float w = shutter ? fw.y / 0.16 : fw.x / 0.61;
+    float pitch = textureKind == ${BARRIER_TEXTURE.METAL} ? 0.25 : shutter ? 0.16 : 0.61;
+    float p = (shutter ? uv.y : uv.x) / pitch;
+    float w = (shutter ? fw.y : fw.x) / pitch;
     float edge = fract(p);
     float shadow = 1.0 - smoothstep(0.018, 0.06 + w, edge);
     float lip = 1.0 - smoothstep(0.015, 0.06 + w, 1.0 - edge);
@@ -1631,14 +1637,13 @@ vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
   if (block) size = vec2(0.40, 0.20);
   if (textureKind == ${BARRIER_TEXTURE.BRICK}) size = vec2(0.24, 0.08);
   if (textureKind == ${BARRIER_TEXTURE.STONE}) size = vec2(0.62, 0.28);
-  if (textureKind == ${BARRIER_TEXTURE.METAL}) size = vec2(0.9, 2.0);
   vec2 p = uv / size, w = max(fw / size, vec2(0.001));
   float show = textureVisibility(w) * clear;
   if (show <= 0.0) return c;
   if (masonry) p.x += 0.5 * mod(floor(p.y), 2.0);
   vec2 edge = min(fract(p), 1.0 - fract(p));
   vec2 seam = 1.0 - smoothstep(vec2(0.008), vec2(0.02) + w, edge);
-  float joint = textureKind == ${BARRIER_TEXTURE.METAL} ? seam.x : max(seam.x, seam.y);
+  float joint = max(seam.x, seam.y);
   float grain = fract(sin(dot(floor(p), vec2(127.1, 311.7))) * 43758.5453) - 0.5;
   float shade = 1.0 + grain * (masonry ? 0.18 : 0.08) - joint * (masonry ? 0.24 : 0.10);
   if (block) shade += 0.12 * textureGrain(uv, fw, 0.06);
@@ -1953,7 +1958,7 @@ void main() {
   if (dot(gWinN, gWinD) > 0.0) gWinN = -gWinN;
   // Gaps leave the colour and the depth buffer open to the scene behind the fence.
   bool fence = fencePanel(vWinEdge.xy);
-  if (fence && !fenceBars(vWinUV, vWinEdge.xy)) discard;
+  if (fence && !fenceBars(vWinUV, vWinEdge)) discard;
 #ifndef NO_WATER
   if (vWater > 0.5) {
     float dist = length(vRay);
@@ -1992,7 +1997,14 @@ void main() {
 #ifndef NO_WINDOWS
   vec3 wallBase = c;
   // wooden boards on walls and pitched roofs, under the windows
-  if (vWood > 0.5 && abs(gWinN.y) < ${BOARDS.MAX_UP}) c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
+  if (fence && vWinEdge.z == ${WOOD_FENCE.SURFACE}.0) {
+    float pitch = fencePitch(vWinEdge.x, ${WOOD_FENCE.PITCH_M});
+    float board = floor(vWinUV.x / pitch + 0.5);
+    float show = textureVisibility(vec2(winFw.x / pitch, 0.0)) * (1.0 - fogAt(vRay, uCamPos.y));
+    c *= 1.0 + 0.12 * (glitterHash(vec2(board, 0.0)) - 0.5) * show;
+  } else if (vWood > 0.5 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {
+    c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
+  }
   if (vSurfaceTexture > 0) {
     c = surfaceTextureAt(c, vSurfaceUV, surfaceFw, vSurfaceTexture, fogAt(vRay, uCamPos.y));
   } else if ((fence || vWinEdge.xy == vec2(0.0)) && vWinEdge.z < 0.0 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {

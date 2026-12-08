@@ -124,6 +124,7 @@ public class SimProfile implements Profile {
     "denomination",
     // a crane's kind (crane-mesher craneKind), a dock's (way-styles dockKind)
     "crane:type", "dock",
+    "advertising", "size", "sides", "support", "direction", "recycling_type",
     "generator:source", "generator:type", "height:hub", "rotor:diameter",
     // the year a building was built (building-mesher hasPanoramicWindows, arch-styles inferArchitecture;
     // amenity=place_of_worship there too)
@@ -220,7 +221,7 @@ public class SimProfile implements Profile {
   static boolean nodeWanted(SourceFeature f) {
     return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
       "gate".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
-      find(MAN_MADE_POINT, s(f, "man_made")) ||
+      find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
@@ -233,6 +234,12 @@ public class SimProfile implements Profile {
   static boolean isWindTurbine(SourceFeature f) {
     return "generator".equals(s(f, "power")) && "wind".equals(s(f, "generator:source")) &&
       !"vertical_axis".equals(s(f, "generator:type"));
+  }
+
+  static boolean isStreetFixture(SourceFeature f) {
+    String amenity = s(f, "amenity");
+    return "billboard".equals(s(f, "advertising")) || "waste_disposal".equals(amenity) ||
+      ("recycling".equals(amenity) && "container".equals(s(f, "recycling_type")));
   }
 
   /** overpass.ts: lighthouses, beacons, buoys and the charted lights */
@@ -274,6 +281,11 @@ public class SimProfile implements Profile {
     boolean relation = f instanceof OsmSourceFeature<?> o && o.originalElement().type() == OsmElement.Type.RELATION;
     if (!relation && isWindTurbine(f)) {
       withTags(fc.centroid("points"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
+      return;
+    }
+    if (isStreetFixture(f) && !isBuilding(f)) {
+      if (f.canBePolygon()) withTags(fc.polygon("areas"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
+      else if (!relation && f.canBeLine()) withTags(fc.line("lines"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
     }
     if (relation ? !relationWanted(f) : !wayWanted(f)) return;

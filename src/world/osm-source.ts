@@ -21,7 +21,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 50: common point and roadside barriers.
 // 51: mapped tanks, towers, poles, surface pipelines, forest clearings and bridge outlines.
 // 52: shared foundations beneath adjoining buildings and their parts.
-export const OSM_SCHEMA_VERSION = 52;
+// 53: billboards and waste and recycling containers.
+export const OSM_SCHEMA_VERSION = 53;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
