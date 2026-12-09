@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # M6 prototype: one archive per .osm.pbf extract in tiles/data/osm, built with tiles/SimProfile.java:
 #   tiles/data/out/<region>.pmtiles plus its aerodrome, place, water profile and foundation indexes,
-#   and tiles/data/out/index.json listing the
-#   archives (the client's default manifest, see src/world/osm-pmtiles.ts).
+#   and tiles/data/out/index.json with the archives and their z14 coverage.
 #   JAVA=<jdk21>/bin/java PLANETILER=<planetiler.jar> HEAP=8g tiles/build.sh [extra planetiler args]
 # Defaults: the first JDK 21 under tiles/data/jdk, tiles/data/bin/planetiler.jar.
 set -euo pipefail
@@ -18,7 +17,7 @@ PLANETILER=${PLANETILER:-tiles/data/bin/planetiler.jar}
 OUT=tiles/data/out
 mkdir -p "$OUT" tiles/data/tmp
 
-names=()
+archives=()
 for pbf in tiles/data/osm/*.osm.pbf; do
   name=$(basename "$pbf" .osm.pbf)
   name=${name%-latest}
@@ -27,7 +26,10 @@ for pbf in tiles/data/osm/*.osm.pbf; do
     --minzoom=14 --maxzoom=14 "$@"
   node_modules/.bin/vite-node tiles/build-water-references.ts "$OUT/$name.pmtiles"
   node tiles/pack-pad-outlines.mjs "$OUT/$name.water.json" "$OUT/$name.footings.json"
-  names+=("\"$name.pmtiles\"")
+  archives+=("$OUT/$name.pmtiles")
 done
-(IFS=,; echo "[${names[*]}]") > "$OUT/index.json"
-cat "$OUT/index.json"
+manifest=$(mktemp "$OUT/index.json.XXXXXX")
+trap 'rm -f "$manifest"' EXIT
+node_modules/.bin/vite-node tiles/build-manifest.ts "${archives[@]}" > "$manifest"
+mv "$manifest" "$OUT/index.json"
+echo "Wrote $OUT/index.json"

@@ -14,7 +14,8 @@ import { buildingAnchor } from './clip';
 import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
 import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
-import { httpRange, Pmtiles } from './pmtiles';
+import { COVERAGE_ZOOM, coversZ14, decodeZ14Coverage, type PmtilesManifest } from './pmtiles-manifest';
+import { httpRange, Pmtiles, zxyToTileId } from './pmtiles';
 import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, outlineKey, type BuildingFoundation, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding } from './osm-types';
 
 export interface AerodromeIndex {
@@ -294,6 +295,8 @@ const OPEN_RETRY_MS = 15000;
 interface Archive {
   url: string;
   tiles: Pmtiles;
+  bounds: TileBounds;
+  coverage?: number[];
   index?: Promise<AerodromeIndex>;
   water?: OutlinePack<OutlineRecords['water']>;
   hydro?: OutlinePack<{ id: number; tiles?: number[]; ref: WaterReference }>;
@@ -304,47 +307,68 @@ interface Archive {
 
 /** our archives and their aerodrome indexes, shared by every tile of a worker */
 export class PmtilesOsm {
-  private archives?: Promise<{ archive: Archive; bounds: TileBounds }[]>;
+  private build?: Promise<{ archives: Archive[]; stamp: string }>;
   /** after the manifest or every archive failed: until then each tile fails with the same error, unasked */
   private failedUntil = 0;
   private failure?: unknown;
 
   constructor(private readonly setting = pmtilesSetting(), private readonly fetchImpl: typeof fetch = (...a) => fetch(...a)) {}
 
-  private async urls(): Promise<string[]> {
-    if (!/\.json($|\?)/.test(this.setting)) return this.setting.split(',').map((u) => u.trim()).filter(Boolean);
+  private async load() {
+    if (!/\.json($|\?)/.test(this.setting)) {
+      return this.openLegacy(this.setting.split(',').map((u) => u.trim()).filter(Boolean));
+    }
     const res = await this.fetchImpl(this.setting);
     if (!res.ok) throw new Error(`pmtiles manifest ${this.setting}: ${res.status}`);
     const base = new URL(this.setting, globalThis.location?.href ?? 'http://localhost/');
-    return ((await res.json()) as string[]).map((u) => new URL(u, base).href);
+    const manifest = await res.json() as PmtilesManifest | string[] | null;
+    if (Array.isArray(manifest)) return this.openLegacy(manifest.map((url) => new URL(url, base).href));
+    if (manifest?.version !== 1 || typeof manifest.build !== 'string' || !manifest.build || !Array.isArray(manifest.archives)) {
+      throw new Error(`pmtiles: invalid manifest ${this.setting}`);
+    }
+    const archives = manifest.archives.map(({ url, bounds, z14 }): Archive => {
+      if (typeof url !== 'string' || !url || !bounds || ![bounds.west, bounds.south, bounds.east, bounds.north].every(Number.isFinite)) {
+        throw new Error(`pmtiles: invalid archive in ${this.setting}`);
+      }
+      url = new URL(url, base).href;
+      return { url, bounds, coverage: decodeZ14Coverage(z14), tiles: new Pmtiles(httpRange(url, this.fetchImpl)) };
+    });
+    return { archives, stamp: `${base.href}:${manifest.build}` };
   }
 
   /**
-   * Each archive opens on its own: one the manifest lists but the bucket lacks (404) is left out for
-   * this page and the rest serve. Only when none opens does it fail; the next tile tries again after
-   * OPEN_RETRY_MS, not at once (every tile of every worker asked anew, hundreds of requests a second).
+   * URL lists carry no bounds or build stamp. Open their headers up front and retain the archives
+   * that are available, as before.
    */
+  private async openLegacy(urls: string[]) {
+    const opened = await Promise.allSettled(urls.map(async (url) => {
+      const tiles = new Pmtiles(httpRange(url, this.fetchImpl));
+      const h = await tiles.header();
+      return { archive: { url, tiles, bounds: h.bounds }, stamp: `${url}:${h.rootOffset}:${h.rootLength}:${h.leafOffset}:${h.tileDataOffset}` };
+    }));
+    const failed = opened.filter((o): o is PromiseRejectedResult => o.status === 'rejected');
+    const ok = opened.flatMap((o) => (o.status === 'fulfilled' ? [o.value] : []));
+    if (urls.length && !ok.length) throw failed[0].reason;
+    for (const f of failed) console.warn('pmtiles: archive left out:', f.reason);
+    return { archives: ok.map(({ archive }) => archive), stamp: ok.map(({ stamp }) => stamp).join('|') };
+  }
+
   private open() {
-    if (!this.archives && Date.now() < this.failedUntil) return Promise.reject(this.failure);
-    this.archives ??= this.urls()
-      .then(async (urls) => {
-        const opened = await Promise.allSettled(urls.map(async (url) => {
-          const archive: Archive = { url, tiles: new Pmtiles(httpRange(url, this.fetchImpl)) };
-          return { archive, bounds: (await archive.tiles.header()).bounds };
-        }));
-        const failed = opened.filter((o): o is PromiseRejectedResult => o.status === 'rejected');
-        const ok = opened.flatMap((o) => (o.status === 'fulfilled' ? [o.value] : []));
-        if (urls.length && !ok.length) throw failed[0].reason;
-        for (const f of failed) console.warn('pmtiles: archive left out:', f.reason);
-        return ok;
-      })
-      .catch((err) => {
-        this.archives = undefined;
-        this.failure = err;
-        this.failedUntil = Date.now() + OPEN_RETRY_MS;
-        throw err;
-      });
-    return this.archives;
+    if (!this.build && Date.now() < this.failedUntil) return Promise.reject(this.failure);
+    this.build ??= this.load().catch((err) => {
+      this.build = undefined;
+      this.failure = err;
+      this.failedUntil = Date.now() + OPEN_RETRY_MS;
+      throw err;
+    });
+    return this.build;
+  }
+
+  private async readTile(archive: Archive, tile: Tile): Promise<Uint8Array | undefined> {
+    if (tile.z === COVERAGE_ZOOM && archive.coverage && !coversZ14(archive.coverage, zxyToTileId(tile.z, tile.x, tile.y))) {
+      return undefined;
+    }
+    return archive.tiles.tile(tile.z, tile.x, tile.y);
   }
 
   private aerodromes(a: Archive): Promise<AerodromeIndex> {
@@ -367,10 +391,10 @@ export class PmtilesOsm {
   async padOutlines(tile: Tile): Promise<PadOutlines> {
     if (tile.z < OUTLINE_Z - 1 || tile.z > OUTLINE_Z) return { water: [], footings: [] };
     const reach = roadReachBounds(tileBounds(tile));
-    const archives = (await this.open()).filter((a) => meets(reach, a.bounds));
+    const archives = (await this.open()).archives.filter((a) => meets(reach, a.bounds));
     const [water, footings] = await Promise.all([
-      Promise.all(archives.map(({ archive }) => (archive.water ??= this.outlineIndex(archive, 'water')).near(reach))),
-      Promise.all(archives.map(({ archive }) => (archive.footings ??= this.outlineIndex(archive, 'footings')).near(reach))),
+      Promise.all(archives.map((a) => (a.water ??= this.outlineIndex(a, 'water')).near(reach))),
+      Promise.all(archives.map((a) => (a.footings ??= this.outlineIndex(a, 'footings')).near(reach))),
     ]);
     return { water: this.outlinesOf(reach, water), footings: this.outlinesOf(reach, footings) };
   }
@@ -391,23 +415,15 @@ export class PmtilesOsm {
     return [...result].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, parts]) => parts);
   }
 
-  /**
-   * The build of our archives: each one's URL and where its header puts its directories and tiles,
-   * which a rebuild moves. Raw tiles cached from another build are stale (tile-cache getOsmRaw).
-   */
+  /** Raw tiles cached from another build are stale (tile-cache getOsmRaw). */
   async stamp(): Promise<string> {
-    const archives = await this.open();
-    const parts = await Promise.all(archives.map(async ({ archive }) => {
-      const h = await archive.tiles.header();
-      return `${archive.url}:${h.rootOffset}:${h.rootLength}:${h.leafOffset}:${h.tileDataOffset}`;
-    }));
-    return parts.join('|');
+    return (await this.open()).stamp;
   }
 
   /** the map's prepared names (`<archive>.places.json`, tiles/SimProfile.java) of the archives that meet a box */
   async placesUrls(box: TileBounds): Promise<string[]> {
-    const archives = await this.open();
-    return archives.filter((a) => meets(box, a.bounds)).map((a) => a.archive.url.replace(/\.pmtiles$/, '') + '.places.json');
+    const { archives } = await this.open();
+    return archives.filter((a) => meets(box, a.bounds)).map((a) => a.url.replace(/\.pmtiles$/, '') + '.places.json');
   }
 
   private hydroIndex(archive: Archive) {
@@ -417,7 +433,7 @@ export class PmtilesOsm {
   private waterTile(archive: Archive, tile: Tile, layers?: MvtLayer[]): Promise<WaterTile> {
     return cached(archive.waterTiles ??= new Map(), `${tile.x}/${tile.y}`, async () => {
       if (layers) return archiveWaterTile(tile, layers);
-      const bytes = await archive.tiles.tile(tile.z, tile.x, tile.y);
+      const bytes = await this.readTile(archive, tile);
       return archiveWaterTile(tile, bytes ? decodeMvt(bytes, WATER_LAYERS) : []);
     });
   }
@@ -425,8 +441,8 @@ export class PmtilesOsm {
   /** Only read detailed shorelines that the index places on this terrain-only tile or its edge. */
   async coarseWaterAreas(tile: Tile): Promise<OsmArea[]> {
     const reach = roadReachBounds(tileBounds(tile));
-    const archives = (await this.open()).filter(a => meets(reach, a.bounds));
-    const groups = await Promise.all(archives.map(async ({ archive }) => {
+    const archives = (await this.open()).archives.filter(a => meets(reach, a.bounds));
+    const groups = await Promise.all(archives.map(async (archive) => {
       const records = await this.hydroIndex(archive).near(reach);
       const requested = new Map<number, Map<number, WaterReference>>();
       for (const { id, tiles, ref } of records) for (const key of tiles ?? []) {
@@ -471,7 +487,7 @@ export class PmtilesOsm {
   }
 
   async fetchJson(tile: Tile): Promise<string | null> {
-    const archives = await this.open();
+    const { archives } = await this.open();
     const b = tileBounds(tile);
     const own = archives.filter((a) => meets(b, a.bounds));
     // The whole parent edge is needed to reproduce its border simplification for mixed zoom seams.
@@ -481,13 +497,13 @@ export class PmtilesOsm {
     let layers: MvtLayer[] = [];
     let wholeArenas = new Map<MvtFeature, ArenaFeature>();
     let waterReferences: Record<string, WaterReference> = {};
-    for (const a of own) {
-      const mvt = await a.archive.tiles.tile(tile.z, tile.x, tile.y);
+    for (const archive of own) {
+      const mvt = await this.readTile(archive, tile);
       if (!mvt) continue;
       layers = decodeMvt(mvt, LAYERS);
-      waterReferences = await this.waterReferences(a.archive, tile, layers);
+      waterReferences = await this.waterReferences(archive, tile, layers);
       wholeArenas = await restoreArenaOutlines(layers.find((l) => l.name === 'areas'), tile, async (t) => {
-        const neighbour = await a.archive.tiles.tile(t.z, t.x, t.y);
+        const neighbour = await this.readTile(archive, t);
         return neighbour && decodeMvt(neighbour, AREAS)[0];
       });
       break;
@@ -495,11 +511,11 @@ export class PmtilesOsm {
     const wide = aerodromeWindow(b);
     const wholeBuildings = indexedBuildings(outlines?.footings ?? []);
     const [indexes, recoveredBuildings] = await Promise.all([
-      Promise.all(archives.filter((a) => meets(wide, a.bounds)).map((a) => this.aerodromes(a.archive))),
+      Promise.all(archives.filter((a) => meets(wide, a.bounds)).map((a) => this.aerodromes(a))),
       wholeBuildings.size ? recoverFoundationBuildings(tile, layers, wholeBuildings, async (source) => {
         const box = tileBounds(source);
-        const found = await Promise.all(archives.filter((a) => meets(box, a.bounds)).map(async ({ archive }) => {
-          const mvt = await archive.tiles.tile(source.z, source.x, source.y);
+        const found = await Promise.all(archives.filter((a) => meets(box, a.bounds)).map(async (archive) => {
+          const mvt = await this.readTile(archive, source);
           return mvt ? decodeMvt(mvt, AREAS) : [];
         }));
         return found.flat();

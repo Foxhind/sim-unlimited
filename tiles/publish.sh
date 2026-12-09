@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes built archives from tiles/data/out to S3 as build <N>: s3://$BUCKET/tiles/<N>/ gets each
-# <region>.pmtiles with its aerodrome, place, water profile and foundation indexes. N is one more than the
+# <region>.pmtiles with its aerodrome, place, water profile and foundation indexes, plus a manifest with
+# z14 coverage. N is one more than the
 # highest build already in the bucket, so a build's files never change: a page that read an archive's
 # header keeps reading the same bytes, and the files are cached as immutable.
 #   BUCKET=<bucket> PUBLIC_URL=<url the bucket is read at> tiles/publish.sh [region ...]
@@ -24,17 +25,23 @@ if [ $# -gt 0 ]; then
   regions=("$@")
 else
   regions=()
-  while IFS= read -r r; do regions+=("$r"); done < <(tr -d '[]"' < "$OUT/index.json" | tr ',' '\n' | sed 's/\.pmtiles$//')
+  listed=$(node_modules/.bin/vite-node tiles/build-manifest.ts --list "$OUT/index.json")
+  while IFS= read -r r; do
+    if [ -n "$r" ]; then regions+=("$r"); fi
+  done <<< "$listed"
 fi
+archives=()
 for r in "${regions[@]}"; do
   for f in "$OUT/$r.pmtiles" "$OUT/$r.aerodromes.json" "$OUT/$r.places.json"; do
     [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
   done
+  archives+=("$OUT/$r.pmtiles")
   for suffix in water footings; do
     f="$OUT/$r.$suffix.json"
     if [ -f "$f" ]; then node tiles/pack-pad-outlines.mjs "$f" >&2; fi
   done
 done
+manifest=$(node_modules/.bin/vite-node tiles/build-manifest.ts "${archives[@]}")
 
 # The endpoint answers InternalError now and then; the CLI's default (legacy, 3 attempts) gives up too soon
 export AWS_RETRY_MODE=${AWS_RETRY_MODE:-standard} AWS_MAX_ATTEMPTS=${AWS_MAX_ATTEMPTS:-10}
@@ -114,7 +121,6 @@ upload() { # <file> <content type>
   sent=$(( sent + size ))
 }
 
-names=()
 for r in "${regions[@]}"; do
   upload "$OUT/$r.pmtiles" application/octet-stream
   upload "$OUT/$r.aerodromes.json" application/json
@@ -125,11 +131,10 @@ for r in "${regions[@]}"; do
     f="$OUT/$r.$suffix.pack"
     if [ -f "$f" ]; then upload "$f" application/octet-stream; fi
   done
-  names+=("\"$r.pmtiles\"")
 done
 echo "uploaded $(human "$total") in ${#files[@]} files" >&2
 # the manifest goes last: it never lists an archive that is not there yet
-(IFS=,; echo "[${names[*]}]") | aws s3 cp - "$dest/index.json" --only-show-errors \
+printf '%s\n' "$manifest" | aws s3 cp - "$dest/index.json" --only-show-errors \
   --content-type application/json --cache-control "$IMMUTABLE"
 
 echo "$PUBLIC_URL/tiles/$build/index.json"

@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { PmtilesOsm, pmtilesToOverpass, restoreArenaOutlines, type AerodromeIndex } from '../src/world/osm-pmtiles';
 import { parseOverpass } from '../src/world/overpass';
 import { parseDirectory, Pmtiles, zxyToTileId } from '../src/world/pmtiles';
+import { Z14_FIRST_TILE_ID, type PmtilesManifest } from '../src/world/pmtiles-manifest';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import { decodeMvt } from '../src/world/mvt';
 import { FOOTING_TAG } from '../src/world/temples';
@@ -91,7 +92,45 @@ describe('our archives’ build', () => {
     expect(await osm.placesUrls({ west: -1, south: -1, east: 1, north: 1 })).toEqual(['https://x/t/a.places.json']);
     expect(await osm.placesUrls({ west: 10, south: 40, east: 11, north: 41 })).toEqual([]);
   });
-  it('shares whole outlines and preserves a foundation when the building parts hide its outline', async () => {
+  it('uses the indexed build and bounds without opening archives, then reads the first archive covering the tile', async () => {
+    const id = zxyToTileId(TILE.z, TILE.x, TILE.y);
+    const coverage = [id - Z14_FIRST_TILE_ID, 1];
+    const bounds = { west: 8, east: 14, south: 45, north: 50 };
+    const manifest: PmtilesManifest = { version: 1, build: 'one', archives: [
+      { url: 'hole.pmtiles', bounds, z14: [coverage[0] + 1, 1] },
+      { url: 'first.pmtiles', bounds, z14: coverage },
+      { url: 'second.pmtiles', bounds, z14: coverage },
+    ] };
+    const tileData = gzipSync(mvt(layer('points', [{ type: 1, props: { name: 'First region' }, parts: [[[100, 100]]] }])));
+    const root = [1, ...varint(id), 1, ...varint(tileData.length), 1];
+    const file = new Uint8Array([...archive(root.length).subarray(0, 127), ...root, ...tileData]);
+    const requests: string[] = [];
+    const fetchImpl: typeof fetch = (url, init) => {
+      const path = new URL(String(url)).pathname;
+      requests.push(path);
+      if (path.endsWith('/index.json')) return Promise.resolve(Response.json(manifest));
+      if (path.endsWith('.aerodromes.json')) return Promise.resolve(Response.json(NO_AERODROMES));
+      if (path.endsWith('/first.pmtiles')) return served(file)(url, init);
+      return Promise.resolve(new Response(null, { status: 404 }));
+    };
+    const setting = 'https://x/tiles/index.json';
+    const osm = new PmtilesOsm(setting, fetchImpl);
+    const stamp = await osm.stamp();
+    expect(await osm.placesUrls(bounds)).toEqual(manifest.archives.map(({ url }) => `https://x/tiles/${url.replace('.pmtiles', '.places.json')}`));
+    expect(requests).toEqual(['/tiles/index.json']);
+
+    const empty = { ...TILE, x: TILE.x + 20 };
+    expect(JSON.parse((await osm.fetchJson(empty))!).elements).toEqual([]);
+    expect(requests.filter((path) => path.endsWith('.pmtiles'))).toEqual([]);
+    const raw = JSON.parse((await osm.fetchJson(TILE))!);
+    expect(raw.elements).toEqual([expect.objectContaining({ tags: { name: 'First region' } })]);
+    expect([...new Set(requests.filter((path) => path.endsWith('.pmtiles')))]).toEqual(['/tiles/first.pmtiles']);
+    expect(requests.filter((path) => path.endsWith('.aerodromes.json'))).toHaveLength(3);
+
+    manifest.build = 'two';
+    expect(await new PmtilesOsm(setting, fetchImpl).stamp()).not.toBe(stamp);
+  });
+  it.each(['archive URL', 'indexed manifest'])('preserves whole water and foundation outlines with an %s', async (input) => {
     const corner = { z: 14, x: 8192, y: 8192 };
     const box = (d: number): LonLat[] => [[-d, -d], [d, -d], [d, d], [-d, d], [-d, -d]];
     const tags = { natural: 'water', water: 'lake' };
@@ -110,6 +149,11 @@ describe('our archives’ build', () => {
     const file = new Uint8Array([...archive(root.length).subarray(0, 127), ...root, ...clipped]);
     let waterReads = 0;
     const fetchImpl: typeof fetch = (url, init) => {
+      if (String(url).endsWith('/index.json')) return Promise.resolve(Response.json({
+        version: 1, build: 'outlines', archives: [{
+          url: 'a.pmtiles', bounds: { west: 0, east: 0, north: 0, south: 0 }, z14: [id - Z14_FIRST_TILE_ID, 1],
+        }],
+      } satisfies PmtilesManifest));
       if (String(url).endsWith('.pack')) return Promise.resolve(new Response(null, { status: 404 }));
       if (String(url).endsWith('.water.json')) {
         waterReads++;
@@ -119,7 +163,7 @@ describe('our archives’ build', () => {
       if (String(url).endsWith('.footings.json')) return Promise.resolve(Response.json([foundation]));
       return served(file)(url, init);
     };
-    const osm = new PmtilesOsm('a.pmtiles', fetchImpl);
+    const osm = new PmtilesOsm(input === 'indexed manifest' ? 'https://x/tiles/index.json' : 'a.pmtiles', fetchImpl);
     const fineTiles = [corner, { ...corner, x: corner.x - 1 }, { ...corner, y: corner.y - 1 }, { ...corner, x: corner.x - 1, y: corner.y - 1 }];
     const json = await Promise.all(fineTiles.map((tile) => osm.fetchJson(tile)));
     const parsed = json.map((raw) => parseOverpass(JSON.parse(raw!)));

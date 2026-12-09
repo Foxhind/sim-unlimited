@@ -68,6 +68,9 @@ JAVA=/path/to/jdk21/bin/java PLANETILER=/path/to/planetiler.jar tiles/build.sh
 ```
 
 Output goes to `tiles/data/out/` (git-ignored), which `npm run dev` serves at `/tiles`.
+The manifest records the z14 tiles present in each archive and lists archives in priority order.
+To generate this index for existing archives, pass their paths in that order to
+`node_modules/.bin/vite-node tiles/build-manifest.ts` and save the output as `tiles/data/out/index.json`.
 Rebuild older archives with the current profile to include subway and tram tracks, railway
 electrification, and mapped railway signals and switches. With older archives the simulator can
 still place inferred signals at turnouts visible in the track geometry. The Overpass and OSM API
