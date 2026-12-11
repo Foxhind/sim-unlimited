@@ -25,6 +25,8 @@ export const FOOTING_TAG = 'sim:footing';
 export const TEMPLE = {
   /** this many building:part areas in an outline: mapped in detail, drawn as it is */
   DETAILED_PARTS: 3,
+  /** an untagged generic temple footprint within this distance of a larger explicit one of the same faith is treated as an auxiliary wing */
+  COMPOUND_M: 65,
   /** a chapel: no tower, one small dome */
   CHAPEL_MAX_M2: 80,
   /** five domes (Orthodox), two west towers (Western, and wide enough), corner domes (mosque) */
@@ -127,6 +129,23 @@ function isTemple(tags: Record<string, string>): boolean {
   return TEMPLE_TYPES.has(tags.building) || tags.amenity === 'place_of_worship';
 }
 
+/** a temple explicitly identified as a worship building, rather than a bare generic footprint in its compound */
+function isExplicitTemple(tags: Record<string, string>): boolean {
+  return tags.amenity === 'place_of_worship' || tags.religion !== undefined || tags.denomination !== undefined ||
+    tags.name !== undefined || tags['name:en'] !== undefined ||
+    tags.building === 'cathedral' || tags.building === 'chapel' || tags.building === 'basilica';
+}
+
+function ringStats(ring: LonLat[]): { lon: number; lat: number; area: number } {
+  const closed = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
+  const n = closed ? ring.length - 1 : ring.length;
+  let lon = 0, lat = 0;
+  for (let i = 0; i < n; i++) { lon += ring[i][0]; lat += ring[i][1]; }
+  lon /= n; lat /= n;
+  const { toXZ } = projector([lon, lat]);
+  return { lon, lat, area: areaOf(ring.slice(0, n).map(toXZ)) };
+}
+
 const isPart = (b: OsmBuilding) => b.tags['building:part'] !== undefined && b.tags['building:part'] !== 'no';
 
 /** a vertex of the ring a part stands on (the same anchor overpass shareStyleInParts takes) */
@@ -149,10 +168,25 @@ export function expandTemples(buildings: OsmBuilding[], owners: ReadonlyMap<OsmB
     if (list) list.push(part); else partsOf.set(o, [part]);
   }
   const dropped = new Set<OsmBuilding>();
+  const annexes = new Set<OsmBuilding>();
   const replaced = new Map<OsmBuilding, OsmBuilding[]>();
   const marked = new Map<OsmBuilding, OsmBuilding>();
   const mark = (b: OsmBuilding, kind: FinialKind | undefined) => {
     if (kind && !marked.has(b)) marked.set(b, { rings: b.rings, tags: { ...b.tags, [FINIAL_TAG]: kind } });
+  };
+  const explicits: { b: OsmBuilding; faith: Faith; lon: number; lat: number; area: number }[] = [];
+  for (const b of buildings) {
+    if (isPart(b) || !b.rings[0] || b.rings[0].length < 3 || !isTemple(b.tags) || !isExplicitTemple(b.tags)) continue;
+    const [lon, lat] = b.rings[0][0];
+    const faith = faithOf(b.tags, lon, lat);
+    if (faith) explicits.push({ b, faith, ...ringStats(b.rings[0]) });
+  }
+  const isCompoundAnnex = (b: OsmBuilding, faith: Faith): boolean => {
+    if (isExplicitTemple(b.tags) || !explicits.length || b.rings[0].length < 3) return false;
+    const { lon, lat, area } = ringStats(b.rings[0]);
+    const cos = Math.cos((lat * Math.PI) / 180);
+    return explicits.some((e) => e.b !== b && e.faith === faith && e.area >= area &&
+      Math.hypot((e.lon - lon) * 111320 * cos, (e.lat - lat) * 111320) <= TEMPLE.COMPOUND_M);
   };
   for (const b of buildings) {
     if (isPart(b) || !b.rings[0]?.length || !isTemple(b.tags)) continue;
@@ -165,6 +199,10 @@ export function expandTemples(buildings: OsmBuilding[], owners: ReadonlyMap<OsmB
       mark(b, finialOf(faith));
       continue;
     }
+    if (isCompoundAnnex(b, faith)) {
+      annexes.add(b);
+      continue;
+    }
     for (const p of parts) dropped.add(p);
     replaced.set(b, templeParts(b, faith));
   }
@@ -173,7 +211,7 @@ export function expandTemples(buildings: OsmBuilding[], owners: ReadonlyMap<OsmB
     if (!isPart(b) || dropped.has(b) || !b.rings[0]?.length) continue;
     const [lon, lat] = b.rings[0][0];
     const type = b.tags[STYLE_TYPE_TAG] || '';
-    const owned = owners.get(b)?.some((o) => isTemple(o.tags)) || TEMPLE_TYPES.has(type) || b.tags.religion !== undefined;
+    const owned = owners.get(b)?.some((o) => isTemple(o.tags) && !annexes.has(o)) || TEMPLE_TYPES.has(type) || b.tags.religion !== undefined;
     if (owned) mark(b, finialOf(faithOf(b.tags, lon, lat)));
   }
   if (!dropped.size && !replaced.size && !marked.size) return buildings;

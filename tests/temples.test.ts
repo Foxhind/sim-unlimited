@@ -186,6 +186,34 @@ describe('a place of worship mapped in detail is drawn as mapped, its symbols ad
     const [b] = parse({ nodes: rectNodes(PARIS, 20, 10), tags: { building: 'house' } });
     expect(b.tags[FINIAL_TAG]).toBeUndefined();
   });
+  it('leaves untagged auxiliary church wings near a larger explicit temple without domes or towers', () => {
+    const bs = parse(
+      { nodes: rectNodes(MOSCOW, 36, 20, 0, 0), tags: { building: 'cathedral', amenity: 'place_of_worship', religion: 'christian', name: 'Собор' } },
+      // Auxiliary parish wing: bare building=church, smaller, within compound distance
+      { nodes: rectNodes(MOSCOW, 40, 8, 0, 30), tags: { building: 'church' } },
+      // Second real church in the same compound: explicitly tagged place_of_worship
+      { nodes: rectNodes(MOSCOW, 20, 12, 0, -28), tags: { building: 'church', amenity: 'place_of_worship', religion: 'christian', name: 'Храм' } },
+    );
+    const wing = bs.find((b) => b.tags.building === 'church' && !b.tags.name)!;
+    expect(wing.tags['roof:shape']).toBeUndefined();
+    expect(wing.tags[FINIAL_TAG]).toBeUndefined();
+    // Only the cathedral (5 domes + 1 tower) and the named church (1 dome + 1 tower) produce generated parts.
+    expect(partsOf(bs).filter((p) => p.tags['roof:shape'] === 'onion')).toHaveLength(6);
+    expect(partsOf(bs).filter((p) => p.tags['building:part'] === 'bell_tower')).toHaveLength(2);
+  });
+  it('keeps an untagged temple when it is of a different faith or far from another temple', () => {
+    const bs = parse(
+      { nodes: rectNodes(PARIS, 40, 30, 0, 0), tags: { building: 'mosque', amenity: 'place_of_worship', religion: 'muslim', name: 'Mosque' } },
+      // Different faith (synagogue) 25 m away must not be treated as an auxiliary wing of the mosque
+      { nodes: rectNodes(PARIS, 16, 12, 0, 25), tags: { building: 'synagogue' } },
+      // Standalone church far away (> COMPOUND_M) still expands normally
+      { nodes: rectNodes(PARIS, 24, 12, 0, 120), tags: { building: 'church' } },
+    );
+    const synagogue = bs.find((b) => b.tags.building === 'synagogue')!;
+    expect(synagogue.tags['roof:shape']).toBe('hipped');
+    const farChurch = bs.find((b) => b.tags.building === 'church')!;
+    expect(farChurch.tags['roof:shape']).toBe('gabled');
+  });
 });
 
 describe('finials', () => {

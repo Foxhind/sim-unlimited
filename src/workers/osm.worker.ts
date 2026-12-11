@@ -91,7 +91,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 171: a Russky Bridge stay anchor belongs to one tile even where the deck straddles a border.
 // 172: clip walls and fences to each tile and subdivide them along undulating terrain.
 // 173: orient untagged billboards perpendicular to the nearest vehicular highway.
-export const OSM_MESH_SCHEMA = 173;
+// 174: skip synthetic domes and towers on untagged auxiliary wings inside a temple compound.
+export const OSM_MESH_SCHEMA = 174;
 
 export interface OsmRequest {
   type: 'osm';
