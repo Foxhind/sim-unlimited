@@ -4,6 +4,7 @@ import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import { pushPrism } from './mast-mesher';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
+import { classifyLine, isTunnel, RAIL_KINDS } from './way-styles';
 
 /**
  * Cranes (man_made=crane), by crane:type: a construction site's tower crane, a port's portal crane
@@ -21,6 +22,8 @@ export const CRANE = {
   NEAR_WATER_M: 80,
   /** a port crane's boom turns to water this near */
   REACH_WATER_M: 200,
+  /** an inland crane without mapped rails aligns perpendicular to the nearest railway or vehicular road this near */
+  REACH_WAY_M: 80,
   TOWER: {
     /** the mast's height (to the jib) without a height tag, and its bounds */
     MAST_M: 40, MIN_M: 12, MAX_M: 90,
@@ -212,6 +215,38 @@ function nearestOn(edges: XZ[][], p: XZ, max: number): XZ | undefined {
   return best;
 }
 
+/** Surface railways and vehicular roads that an inland crane aligns square to. */
+function isCraneWay(tags: Record<string, string>): boolean {
+  if (isTunnel(tags) || tags.location === 'underground' || Number(tags.layer) < 0) return false;
+  if (tags.railway && RAIL_KINDS.has(tags.railway)) return true;
+  if (!tags.highway || tags.highway === 'pedestrian') return false;
+  const style = classifyLine(tags);
+  return !!style && !style.path && !style.rail;
+}
+
+/** the nearest segment of `ways` (tile XZ) to p within `max` metres: its unit direction and vector to its closest point */
+function nearestWay(ways: XZ[][], p: XZ, max: number): { dir: XZ; toward: XZ } | undefined {
+  let best: { dir: XZ; toward: XZ } | undefined, bd = max;
+  for (const w of ways) {
+    for (let i = 0; i + 1 < w.length; i++) {
+      const a = w[i], b = w[i + 1];
+      if (p[0] < Math.min(a[0], b[0]) - bd || p[0] > Math.max(a[0], b[0]) + bd ||
+          p[1] < Math.min(a[1], b[1]) - bd || p[1] > Math.max(a[1], b[1]) + bd) continue;
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const l = Math.hypot(dx, dz);
+      if (l < 0.1) continue;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (l * l)));
+      const qx = a[0] + dx * t - p[0], qz = a[1] + dz * t - p[1];
+      const d = Math.hypot(qx, qz);
+      if (d < bd) {
+        bd = d;
+        best = { dir: [dx / l, dz / l], toward: [qx, qz] };
+      }
+    }
+  }
+  return best;
+}
+
 /** a scale from a height tag against a kind's own height */
 function scaleOf(tags: Record<string, string>, height: number): number {
   const h = parseLength(tags.height);
@@ -240,6 +275,7 @@ export function buildCranes(tile: Tile, points: ReadonlyArray<OsmPoint>, lines: 
   const margin = CRANE.REACH_WATER_M / 111320;
   const near = (ll: LonLat) => ll[0] > b.west - margin * 2 && ll[0] < b.east + margin * 2 && ll[1] > b.south - margin && ll[1] < b.north + margin;
   const edges = waterEdges(lines, areas).filter((e) => e.some(near)).map((e) => e.map(toXZ));
+  const ways = lines.filter((l) => l.points.length >= 2 && isCraneWay(l.tags)).map((l) => l.points.map(toXZ));
   const LINE = rampIndex(RAMP.HULL_LIGHT, 8);
 
   for (const c of cranes) {
@@ -248,12 +284,17 @@ export function buildCranes(tile: Tile, points: ReadonlyArray<OsmPoint>, lines: 
     const water = nearestOn(edges, [x, z], CRANE.REACH_WATER_M);
     const byWater = water !== undefined && Math.hypot(water[0] - x, water[1] - z) <= CRANE.NEAR_WATER_M;
     const kind = craneKind(c.tags, byWater);
-    // the rails' direction (x east, z south), mapped or square to the water's
+    // the rails' direction (x east, z south), mapped or along the nearest railway/road
     const railDeg = parseFloat(c.tags[RAIL_TAG] ?? '');
     let rail: XZ | undefined = Number.isFinite(railDeg) ? [Math.sin((railDeg * Math.PI) / 180), -Math.cos((railDeg * Math.PI) / 180)] : undefined;
-    // the boom's direction: to the water, square to the rails where they are mapped
+    const way = !rail && !byWater ? nearestWay(ways, [x, z], CRANE.REACH_WAY_M) : undefined;
+    // the boom's direction: square to the nearest railway/road inland, or to the water for port cranes
     let fore: XZ;
-    if (water && Math.hypot(water[0] - x, water[1] - z) > 1e-3) {
+    if (way) {
+      rail = way.dir;
+      const perp: XZ = [-rail[1], rail[0]];
+      fore = perp[0] * way.toward[0] + perp[1] * way.toward[1] >= 0 ? perp : [-perp[0], -perp[1]];
+    } else if (water && Math.hypot(water[0] - x, water[1] - z) > 1e-3) {
       const w: XZ = [(water[0] - x), (water[1] - z)];
       const wl = Math.hypot(w[0], w[1]);
       fore = [w[0] / wl, w[1] / wl];

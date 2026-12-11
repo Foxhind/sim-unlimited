@@ -108,6 +108,33 @@ describe('buildCranes', () => {
       expect(windingAgrees(m.vertices)).toBe(true);
     }
   });
+
+  it('aligns an inland crane perpendicular to the nearest railway track or vehicular road', () => {
+    // Railway track running east–west 10 m north of the crane (closer than the service road 25 m away)
+    const lines: OsmLine[] = [
+      { tags: { highway: 'footway' }, points: [at(2, -50), at(2, 50)] },
+      { tags: { railway: 'rail', tunnel: 'yes' }, points: [at(3, -50), at(3, 50)] },
+      { tags: { railway: 'rail', service: 'siding' }, points: [at(-60, 10), at(60, 10)] },
+      { tags: { highway: 'service' }, points: [at(25, -50), at(25, 50)] },
+    ];
+    const gantry = buildCranes(TILE, [{ at: at(0, 0), tags: { man_made: 'crane', 'crane:type': 'gantry_crane' } }], lines, [], flat);
+    const gx = col(gantry.vertices, 0), gz = col(gantry.vertices, 2);
+    // Bridge span (26 + 2*6 = 38 m) spans north–south (Z), perpendicular to the east–west railway;
+    // bogie spacing (14 m + bogie length) runs east–west (X), parallel to the railway.
+    expect(Math.max(...gz) - Math.min(...gz)).toBeCloseTo(CRANE.YARD_GANTRY.SPAN_M + 2 * CRANE.YARD_GANTRY.CANTILEVER_M, 0);
+    expect(Math.max(...gx) - Math.min(...gx)).toBeLessThan(CRANE.YARD_GANTRY.SPACING_M + 5);
+    expect(windingAgrees(gantry.vertices)).toBe(true);
+
+    // Without a railway, a crane aligns perpendicular to the nearest vehicular road (north–south road -> east–west boom/span).
+    const roadOnly: OsmLine[] = [
+      { tags: { highway: 'footway' }, points: [at(-50, 2), at(50, 2)] },
+      { tags: { highway: 'service' }, points: [at(15, -50), at(15, 50)] },
+    ];
+    const roadGantry = buildCranes(TILE, [{ at: at(0, 0), tags: { man_made: 'crane', 'crane:type': 'gantry_crane' } }], roadOnly, [], flat);
+    const rx = col(roadGantry.vertices, 0), rz = col(roadGantry.vertices, 2);
+    expect(Math.max(...rx) - Math.min(...rx)).toBeCloseTo(CRANE.YARD_GANTRY.SPAN_M + 2 * CRANE.YARD_GANTRY.CANTILEVER_M, 0);
+    expect(Math.max(...rz) - Math.min(...rz)).toBeLessThan(CRANE.YARD_GANTRY.SPACING_M + 5);
+  });
 });
 
 describe('cranes from OSM', () => {
