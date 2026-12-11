@@ -1,4 +1,4 @@
-import { BARRIER_TEXTURE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, WOOD_FENCE, WOOD_FLAG, type RGB } from '../engine/palette';
+import { BARRIER_TEXTURE, CHAIN_LINK_FENCE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, WOOD_FENCE, WOOD_FLAG, type RGB } from '../engine/palette';
 import { parseLength, taggedMaterialRamp, wallTextureOf } from './building-mesher';
 import { clipSegment } from './clip';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
@@ -55,19 +55,32 @@ export function wallKind(tags: Record<string, string>): WallKind | undefined {
 
 const COLOUR_KEYS = ['colour', 'color'];
 const MATERIAL_BY_TYPE: Readonly<Partial<Record<string, string>>> = {
-  stone: 'dry_stone', split_rail: 'wood', pole: 'wood', picket: 'wood',
+  stone: 'dry_stone',
+  split_rail: 'wood', pole: 'wood', picket: 'wood', wooden: 'wood', boards: 'wood', plank: 'wood', planks: 'wood', palisade: 'wood', slat: 'wood', lath: 'wood',
+  corrugated_metal: 'metal_sheet', sheet_metal: 'metal_sheet',
 };
+const CHAIN_LINK_TYPES = new Set([
+  'chain_link', 'wire_mesh', 'mesh', 'wire', 'net', 'chain', 'cyclone', 'hurricane', 'welded_wire', 'barbed_wire',
+]);
+const SOLID_FENCE_TYPES = new Set([
+  'concrete', 'brick', 'stone', 'wall', 'corrugated_metal', 'metal_sheet', 'sheet_metal', 'panel',
+]);
+const SOLID_FENCE_MATERIALS = new Set([
+  'concrete', 'cement', 'concrete_block', 'cement_block', 'reinforced_concrete',
+  'brick', 'stone', 'dry_stone', 'sandstone', 'limestone', 'granite', 'metal_sheet',
+]);
 const TEXTURE_BY_MATERIAL: Readonly<Partial<Record<string, number>>> = {
   stone: BARRIER_TEXTURE.STONE, dry_stone: BARRIER_TEXTURE.STONE, sandstone: BARRIER_TEXTURE.STONE,
   limestone: BARRIER_TEXTURE.STONE, granite: BARRIER_TEXTURE.STONE, marble: BARRIER_TEXTURE.STONE,
   concrete: BARRIER_TEXTURE.CONCRETE, cement: BARRIER_TEXTURE.CONCRETE,
+  concrete_block: BARRIER_TEXTURE.CONCRETE, cement_block: BARRIER_TEXTURE.CONCRETE, reinforced_concrete: BARRIER_TEXTURE.CONCRETE,
   metal: BARRIER_TEXTURE.METAL, steel: BARRIER_TEXTURE.METAL, metal_sheet: BARRIER_TEXTURE.METAL,
   tin: BARRIER_TEXTURE.METAL, aluminium: BARRIER_TEXTURE.METAL, zinc: BARRIER_TEXTURE.METAL, copper: BARRIER_TEXTURE.METAL,
 };
 const tagValue = (value: string | undefined): string => value?.split(';')[0].trim().toLowerCase() ?? '';
 
 function finish(tags: Record<string, string>, material: string, fallback: RGB) {
-  const ramp = taggedMaterialRamp(tags, COLOUR_KEYS, material, 0.5) ?? colourOf(fallback);
+  const ramp = taggedMaterialRamp(tags, COLOUR_KEYS, material, 0.25) ?? colourOf(fallback);
   const texture = wallTextureOf(material) || (Object.hasOwn(TEXTURE_BY_MATERIAL, material) ? TEXTURE_BY_MATERIAL[material]! : 0);
   const [r, g, b] = rgbOf(ramp);
   const shade = (v: number) => Math.round(v * WALL.LINE_SHADE);
@@ -183,10 +196,50 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       ramps.push(ramp, ramp, ramp);
     }
   };
+  /** a T-shaped open fence panel: one two-sided centerline web, a top-rail flange, and end-post faces */
+  const tPanel = (
+    p0: XZ, p1: XZ, l0: XZ, l1: XZ, edgeDir: XZ, edgeLeft: XZ,
+    ya0: number, yb0: number, ya1: number, yb1: number, yRailA: number, yRailB: number,
+    thick: number, ramp: number, texture: number, from: number, to: number, baseA: number, baseB: number,
+    fence: { length: number; height: number; gate: boolean; style?: 'picket' | 'wood' | 'chain_link' },
+    openStart = false, openEnd = false,
+  ) => {
+    const pattern = !fence.gate && fence.style === 'chain_link' ? CHAIN_LINK_FENCE.SURFACE : 0;
+    const webSurface: V3 = [fence.gate ? -fence.length : fence.length, -fence.height, pattern || (texture ? -texture : 0)];
+    const topSurface: V3 = [fence.gate ? -fence.length : fence.length, -fence.height, pattern];
+    const sidePt = (p: XZ, l: XZ, s: number, y: number): V3 => [p[0] + l[0] * s * thick / 2, y, p[1] + l[1] * s * thick / 2];
+    // Single vertical web along the centerline (drawn two-sided: no doubled mesh or pickets).
+    face(
+      [[p0[0], ya0, p0[1]], [p1[0], yb0, p1[1]], [p1[0], yb1, p1[1]], [p0[0], ya1, p0[1]]],
+      [[from, ya0 - baseA], [to, yb0 - baseB], [to, yb1 - baseB], [from, ya1 - baseA]],
+      [edgeLeft[0], 0, edgeLeft[1]], ramp, webSurface,
+    );
+    // Horizontal top-rail flange for thickness from above and oblique angles.
+    face(
+      [sidePt(p0, l0, 1, yRailA), sidePt(p1, l1, 1, yRailB), sidePt(p1, l1, -1, yRailB), sidePt(p0, l0, -1, yRailA)],
+      [[from, yRailA - baseA], [to, yRailB - baseB], [to, yRailB - baseB], [from, yRailA - baseA]],
+      [0, 1, 0], ramp, topSurface,
+    );
+    if (!openStart) {
+      face(
+        [sidePt(p0, l0, -1, ya0), sidePt(p0, l0, 1, ya0), sidePt(p0, l0, 1, ya1), sidePt(p0, l0, -1, ya1)],
+        [[from, ya0 - baseA], [from, ya0 - baseA], [from, ya1 - baseA], [from, ya1 - baseA]],
+        [-edgeDir[0], 0, -edgeDir[1]], ramp, webSurface,
+      );
+    }
+    if (!openEnd) {
+      face(
+        [sidePt(p1, l1, 1, yb0), sidePt(p1, l1, -1, yb0), sidePt(p1, l1, -1, yb1), sidePt(p1, l1, 1, yb1)],
+        [[to, yb0 - baseB], [to, yb0 - baseB], [to, yb1 - baseB], [to, yb1 - baseB]],
+        [edgeDir[0], 0, edgeDir[1]], ramp, webSurface,
+      );
+    }
+  };
+
   /** a closed box from its eight corners: bottom then top, each counter-clockwise from above */
   const block = (
     c: V3[], ramp: number, texture: number, from: number, to: number, baseA: number, baseB: number,
-    fence?: { length: number; height: number; gate: boolean }, openStart = false, openEnd = false,
+    fence?: { length: number; height: number; gate: boolean; style?: 'picket' | 'wood' | 'chain_link' }, openStart = false, openEnd = false,
   ) => {
     const uv = c.map((p, i): XZ => i % 4 === 0 || i % 4 === 3 ? [from, p[1] - baseA] : [to, p[1] - baseB]);
     const mid: V3 = [c.reduce((s, p) => s + p[0], 0) / 8, c.reduce((s, p) => s + p[1], 0) / 8, c.reduce((s, p) => s + p[2], 0) / 8];
@@ -198,9 +251,11 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
       const f = indices.map((i) => c[i]), top = indices[0] === 4;
       // A cut inserted at a tile border or to follow the ground/deck grade has no exposed end face.
       if (indices[0] === 3 && openStart || indices[0] === 1 && openEnd) continue;
-      const wood = fence && !fence.gate && (ramp & WOOD_FLAG) !== 0;
+      const pattern = fence && !fence.gate
+        ? fence.style === 'wood' ? WOOD_FENCE.SURFACE : fence.style === 'chain_link' ? CHAIN_LINK_FENCE.SURFACE : 0
+        : 0;
       const surface: V3 = [fence ? (fence.gate ? -fence.length : fence.length) : 0, fence ? -fence.height : 0,
-        wood ? WOOD_FENCE.SURFACE : texture && !top ? -texture : 0];
+        pattern || (texture && !top ? -texture : 0)];
       face(f, indices.map((i) => uv[i]), out(f), top && !fence ? snowy(ramp) : ramp, surface);
     }
   };
@@ -211,12 +266,16 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const type = tagValue(kind === 'fence' ? l.tags.fence_type : l.tags.wall);
     const inferred = kind === 'fence' && Object.hasOwn(MATERIAL_BY_TYPE, type) ? MATERIAL_BY_TYPE[type] : type;
     const material = tagValue(l.tags.material) || inferred || '';
+    const isChainLink = kind === 'fence' && (CHAIN_LINK_TYPES.has(type) || CHAIN_LINK_TYPES.has(material));
+    const isSolidFence = kind === 'fence' && !isChainLink && (SOLID_FENCE_TYPES.has(type) || SOLID_FENCE_MATERIALS.has(material));
     const dry = material === 'dry_stone' || (kind === 'fence' && material === 'stone');
     const height = parseLength(l.tags.height);
     const taggedHeight = height && Number.isFinite(height) ? height : undefined;
     // A gate's width is across the entrance. Its thickness is independent of that width.
-    const T = (kind === 'gate' ? undefined : parseLength(l.tags.width)) ?? (dry ? WALL.DRY.THICK_M : WALL.THICK_M[kind]);
+    const defaultThick = dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
+    const T = (kind === 'gate' ? undefined : parseLength(l.tags.width)) ?? defaultThick;
     const fallback = Object.hasOwn(WALL.COLOURS, material) ? WALL.COLOURS[material]! :
+      isChainLink ? WALL.COLOURS.chain_link! :
       kind === 'gate' ? WALL.GATE : kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
     const surface = finish(l.tags, material, fallback);
     const layer = roadLayer(l.tags);
@@ -348,7 +407,10 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
         const pieceHeight = gate?.height ?? H;
         const thick = gate ? WALL.THICK_M.gate : T;
         const isGate = kind === 'gate' || gate !== undefined;
-        const fence = kind === 'fence' || isGate ? { length: segLen, height: pieceHeight, gate: isGate } : undefined;
+        const style: 'picket' | 'wood' | 'chain_link' = (ramp & WOOD_FLAG) !== 0 ? 'wood' : isChainLink ? 'chain_link' : 'picket';
+        const fence = isGate
+          ? { length: segLen, height: pieceHeight, gate: true }
+          : kind === 'fence' && !isSolidFence ? { length: segLen, height: pieceHeight, gate: false, style } : undefined;
         const corner = (s: typeof kept[number], side: number, y: number): V3 =>
           [s.xz[0] + s.left[0] * side * thick / 2, y, s.xz[1] + s.left[1] * side * thick / 2];
 
@@ -358,10 +420,20 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           const ya1 = s0.top + (pieceHeight - H), yb1 = s1.top + (pieceHeight - H);
           const uFrom = fence ? (s0.t - segFrom) * edgeLen : rawAlong[e] + s0.t * edgeLen;
           const uTo = fence ? (s1.t - segFrom) * edgeLen : rawAlong[e] + s1.t * edgeLen;
-          block([corner(s0, 1, ya0), corner(s1, 1, yb0), corner(s1, -1, yb0), corner(s0, -1, ya0),
-            corner(s0, 1, ya1), corner(s1, 1, yb1), corner(s1, -1, yb1), corner(s0, -1, ya1)],
-          ramp, texture, uFrom, uTo, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.t > segFrom, s1.t < segTo);
-          const railOffset = fence ? pieceHeight * (1 - (isGate ? GATE_GRID.HIGH : FENCE_GRID.RAIL_HEIGHTS[2])) : 0;
+          const railOffset = !fence ? 0
+            : isGate ? pieceHeight * (1 - GATE_GRID.HIGH)
+            : fence.style === 'chain_link' ? pieceHeight * (1 - CHAIN_LINK_FENCE.TOP_WIRE)
+            : fence.style === 'wood' ? 0
+            : pieceHeight * (1 - FENCE_GRID.RAIL_HEIGHTS[2]);
+          if (fence && fence.style !== 'wood') {
+            tPanel(s0.xz, s1.xz, s0.left, s1.left, edgeDir, edgeLeft, ya0, yb0, ya1, yb1,
+              ya1 - railOffset, yb1 - railOffset, thick, ramp, texture, uFrom, uTo,
+              ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.t > segFrom, s1.t < segTo);
+          } else {
+            block([corner(s0, 1, ya0), corner(s1, 1, yb0), corner(s1, -1, yb0), corner(s0, -1, ya0),
+              corner(s0, 1, ya1), corner(s1, 1, yb1), corner(s1, -1, yb1), corner(s0, -1, ya1)],
+            ramp, texture, uFrom, uTo, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.t > segFrom, s1.t < segTo);
+          }
           tops.push(s0.xz[0], ya1 - railOffset, s0.xz[1], lineValue, s1.xz[0], yb1 - railOffset, s1.xz[1], lineValue);
           if (!crenellated) continue;
           const pieceFrom = s0.t * edgeLen, pieceTo = s1.t * edgeLen, pieceLen = pieceTo - pieceFrom;

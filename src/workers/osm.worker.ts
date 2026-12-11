@@ -93,7 +93,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 173: orient untagged billboards perpendicular to the nearest vehicular highway.
 // 174: skip synthetic domes and towers on untagged auxiliary wings inside a temple compound.
 // 175: align inland cranes perpendicular to the nearest railway track or vehicular road.
-export const OSM_MESH_SCHEMA = 175;
+// 176: add chain-link mesh fences, solid masonry/sheet-metal fences, and warmer wood board fences.
+// 177: use a T-shaped single-web cross-section for open metal, chain-link and gate fences.
+export const OSM_MESH_SCHEMA = 177;
 
 export interface OsmRequest {
   type: 'osm';

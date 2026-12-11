@@ -10,7 +10,7 @@ import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
+import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 
@@ -1445,10 +1445,9 @@ bool fenceBars(vec2 uv, vec3 edge) {
   bool gate = edge.x < 0.0;
   if (rim <= (gate ? ${GATE_GRID.POST_HALF_M} : ${FENCE_GRID.POST_HALF_M})) return true;
   if (uv.y < 0.0) return false;
-  bool wood = edge.z == ${WOOD_FENCE.SURFACE}.0;
-  float pitch = fencePitch(span, wood ? ${WOOD_FENCE.PITCH_M} : ${FENCE_GRID.PICKET_STEP_M});
-  float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
   if (gate) {
+    float pitch = fencePitch(span, ${FENCE_GRID.PICKET_STEP_M});
+    float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
     float low = height * ${GATE_GRID.LOW}, high = height * ${GATE_GRID.HIGH};
     float rail = min(abs(uv.y - low), abs(uv.y - high));
     float slope = (high - low) * 2.0 / span;
@@ -1456,10 +1455,28 @@ bool fenceBars(vec2 uv, vec3 edge) {
     return rail <= ${GATE_GRID.RAIL_HALF_M} || brace <= ${GATE_GRID.BRACE_HALF_M} ||
       (uv.y > low && uv.y < high && picket <= ${FENCE_GRID.PICKET_HALF_M});
   }
+  if (edge.z == ${CHAIN_LINK_FENCE.SURFACE}.0) {
+    float postPitch = fencePitch(span, ${CHAIN_LINK_FENCE.POST_STEP_M});
+    float post = abs(fract(uv.x / postPitch + 0.5) - 0.5) * postPitch;
+    if (post <= ${CHAIN_LINK_FENCE.POST_HALF_M}) return true;
+    float low = height * ${CHAIN_LINK_FENCE.BOTTOM_WIRE}, high = height * ${CHAIN_LINK_FENCE.TOP_WIRE};
+    if (min(abs(uv.y - low), abs(uv.y - high)) <= ${CHAIN_LINK_FENCE.WIRE_RAIL_HALF_M}) return true;
+    if (uv.y < low || uv.y > high) return false;
+    float cell = ${CHAIN_LINK_FENCE.CELL_M};
+    vec2 diag = abs(fract(vec2(uv.x + uv.y, uv.x - uv.y) / cell + 0.5) - 0.5) * cell;
+    return min(diag.x, diag.y) <= ${CHAIN_LINK_FENCE.WIRE_HALF_M};
+  }
+  bool wood = edge.z == ${WOOD_FENCE.SURFACE}.0;
+  float pitch = fencePitch(span, wood ? ${WOOD_FENCE.PITCH_M} : ${FENCE_GRID.PICKET_STEP_M});
+  float picket = abs(fract(uv.x / pitch + 0.5) - 0.5) * pitch;
+  if (wood) {
+    vec2 rails = abs(uv.y - height * vec2(${WOOD_FENCE.RAIL_HEIGHTS.join(', ')}));
+    float rail = min(rails.x, rails.y);
+    return picket <= pitch * ${WOOD_FENCE.BOARD_SHARE} * 0.5 || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
+  }
   vec3 rails = abs(uv.y - height * vec3(${FENCE_GRID.RAIL_HEIGHTS.join(', ')}));
   float rail = min(rails.x, min(rails.y, rails.z));
-  float halfWidth = wood ? pitch * ${WOOD_FENCE.BOARD_SHARE} * 0.5 : ${FENCE_GRID.PICKET_HALF_M};
-  return picket <= halfWidth || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
+  return picket <= ${FENCE_GRID.PICKET_HALF_M} || rail <= min(${FENCE_GRID.RAIL_HALF_M}, 0.035 * height);
 }
 `;
 
@@ -2032,7 +2049,7 @@ void main() {
     float pitch = fencePitch(vWinEdge.x, ${WOOD_FENCE.PITCH_M});
     float board = floor(vWinUV.x / pitch + 0.5);
     float show = textureVisibility(vec2(winFw.x / pitch, 0.0)) * (1.0 - fogAt(vRay, uCamPos.y));
-    c *= 1.0 + 0.12 * (glitterHash(vec2(board, 0.0)) - 0.5) * show;
+    c *= 1.0 + 0.20 * (glitterHash(vec2(board, 0.0)) - 0.5) * show;
   } else if (vWood > 0.5 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {
     c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
   }

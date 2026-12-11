@@ -218,8 +218,14 @@ export const FENCE_GRID = {
   RAIL_HEIGHTS: [0.1, 0.2, 0.9],
 } as const;
 
-/** Positive surface attribute for a wood fence. Each board occupies 4/5 of its pitch. */
-export const WOOD_FENCE = { SURFACE: 1, PITCH_M: 0.15, BOARD_SHARE: 0.8 } as const;
+/** Positive surface attribute for a wood fence: wide vertical planks on two cross-rails. */
+export const WOOD_FENCE = { SURFACE: 1, PITCH_M: 0.16, BOARD_SHARE: 0.86, RAIL_HEIGHTS: [0.22, 0.78] as const } as const;
+
+/** Positive surface attribute for a chain-link fence: diagonal wire mesh between posts and tension wires. */
+export const CHAIN_LINK_FENCE = {
+  SURFACE: 2, POST_STEP_M: 2.8, POST_HALF_M: 0.032, CELL_M: 0.14, WIRE_HALF_M: 0.011,
+  BOTTOM_WIRE: 0.06, TOP_WIRE: 0.95, WIRE_RAIL_HALF_M: 0.016,
+} as const;
 
 export const GATE_GRID = { POST_HALF_M: 0.08, RAIL_HALF_M: 0.045, BRACE_HALF_M: 0.035, LOW: 0.12, HIGH: 0.94 } as const;
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
-import { BARRIER_TEXTURE, colourOf, FENCE_GRID, pointValue, rgbOf, WOOD_FENCE, WOOD_FLAG } from '../src/engine/palette';
+import { BARRIER_TEXTURE, CHAIN_LINK_FENCE, colourOf, FENCE_GRID, pointValue, rgbOf, WOOD_FENCE, WOOD_FLAG } from '../src/engine/palette';
 import { taggedMaterialRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { buildWalls, WALL, wallKind } from '../src/world/wall-mesher';
 import type { LonLat, OsmLine } from '../src/world/osm-types';
@@ -160,7 +160,21 @@ describe('buildWalls', () => {
     expect(plain.ramps[0]).toBe(colourOf(WALL.FENCE));
     expect(Math.max(...col(fence({ height: '9,9 m' }).vertices, 1))).toBeCloseTo(29.9, 4);
     expect(fence({ fence_type: 'wood' }).ramps[12] & WOOD_FLAG).toBe(WOOD_FLAG);
+    expect(fence({ fence_type: 'wood' }).ramps.length).toBe(36);
+    expect(plain.ramps.length).toBe(24); // T-section: 1 vertical web + 1 top-rail flange + 2 end-post faces
+    expect(fence({ fence_type: 'chain_link' }).ramps.length).toBe(24);
     expect(fence({ fence_type: 'chain_link' }).ramps[12]).toBe(colourOf(WALL.COLOURS.chain_link!));
+    expect(fence({ fence_type: 'chain_link' }).attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(CHAIN_LINK_FENCE.SURFACE);
+    expect(fence({ fence_type: 'wire_mesh' }).attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(CHAIN_LINK_FENCE.SURFACE);
+    expect(fence({ fence_type: 'wooden' }).attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(WOOD_FENCE.SURFACE);
+    // Solid panel fences (concrete, brick, stone, corrugated metal) omit picket cutouts and keep their barrier texture.
+    const concrete = fence({ material: 'concrete' });
+    expect(concrete.attrs[12 * WINDOW_ATTR_FLOATS + 2]).toBe(0);
+    expect(concrete.attrs[12 * WINDOW_ATTR_FLOATS + 3]).toBe(0);
+    expect(concrete.attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(-BARRIER_TEXTURE.CONCRETE);
+    const corrugated = fence({ fence_type: 'corrugated_metal' });
+    expect(corrugated.attrs[12 * WINDOW_ATTR_FLOATS + 2]).toBe(0);
+    expect(corrugated.attrs[12 * WINDOW_ATTR_FLOATS + 4]).toBe(-BARRIER_TEXTURE.METAL);
     // The distant line coincides with the upper rail.
     expect(plain.lines.length).toBe(8);
     expect(plain.lines[1]).toBeCloseTo(20 + WALL.HEIGHT_M.fence * FENCE_GRID.RAIL_HEIGHTS[2], 4);
@@ -225,7 +239,7 @@ describe('buildWalls', () => {
     expect(caps).toBeGreaterThan(24);
     const pieces = mesh.lines.length / 8;
     expect(pieces).toBeGreaterThan(2);
-    expect(mesh.ramps.length).toBe(24 * pieces + 24);
+    expect(mesh.ramps.length).toBe(12 * pieces + 24);
   });
 
   it('places barriers on the deck of their own layer and follows the grade between mapped vertices', () => {
