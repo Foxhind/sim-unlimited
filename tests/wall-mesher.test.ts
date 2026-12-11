@@ -105,12 +105,51 @@ describe('buildWalls', () => {
     windingAgrees(m.vertices);
   });
 
-  it('a piece by the tile holding its middle only; nothing for a hedge', () => {
+  it('clips a crossing barrier to each tile on its own terrain and owns a border-collinear wall once', () => {
     const b = tileBounds(TILE);
-    const across: OsmLine = { tags: { barrier: 'wall' }, points: [[b.east - 0.0002, c.lat], [b.east + 0.0001, c.lat]] };
-    const here = buildWalls(TILE, [across], flat).ramps.length, east = buildWalls({ ...TILE, x: TILE.x + 1 }, [across], flat).ramps.length;
-    expect(here === 0).not.toBe(east === 0);
+    const eastTile: Tile = { ...TILE, x: TILE.x + 1 };
+    const eb = tileBounds(eastTile);
+    // Clamped per-tile samplers like tinSampler: each tile only knows heights inside its own bounds.
+    const trueGround = (lon: number) => 100 + (lon - b.east) * 50000;
+    const tileGround = (tb: typeof b) => (lon: number) => trueGround(Math.max(tb.west, Math.min(tb.east, lon)));
+    const across: OsmLine = { tags: { barrier: 'fence' }, points: [[b.east - 0.002, c.lat], [b.east + 0.003, c.lat]] };
+    const here = buildWalls(TILE, [across], tileGround(b));
+    const east = buildWalls(eastTile, [across], tileGround(eb));
+    expect(here.ramps.length).toBeGreaterThan(0);
+    expect(east.ramps.length).toBeGreaterThan(0);
+    // Each tile must place the far end on its true ground (not clamped to the border ~100 m higher/lower).
+    expect(Math.min(...col(here.vertices, 1))).toBeCloseTo(trueGround(b.east - 0.002) - WALL.SINK_M, 1);
+    expect(Math.max(...col(east.vertices, 1))).toBeCloseTo(trueGround(b.east + 0.003) + WALL.HEIGHT_M.fence, 1);
+    // Original segment length and continuous UV across the tile border, without internal end caps.
+    const hereLen = here.attrs[2], eastLen = east.attrs[2];
+    expect(hereLen).toBeCloseTo(eastLen, 0);
+    const hereMaxU = Math.max(...Array.from({ length: here.ramps.length }, (_, i) => here.attrs[i * WINDOW_ATTR_FLOATS]));
+    const eastMinU = Math.min(...Array.from({ length: east.ramps.length }, (_, i) => east.attrs[i * WINDOW_ATTR_FLOATS]));
+    expect(hereMaxU).toBeCloseTo(eastMinU, 1);
+    windingAgrees(here.vertices);
+    windingAgrees(east.vertices);
+    // A wall lying exactly on the shared border belongs to one tile only.
+    const onBorder: OsmLine = { tags: { barrier: 'wall' }, points: [[b.east, c.lat - 0.0002], [b.east, c.lat + 0.0002]] };
+    const borderHere = buildWalls(TILE, [onBorder], flat).ramps.length;
+    const borderEast = buildWalls(eastTile, [onBorder], flat).ramps.length;
+    expect(borderHere === 0).not.toBe(borderEast === 0);
     expect(buildWalls(TILE, [{ tags: { barrier: 'hedge' }, points: [at(0, 0), at(20, 0)] }], flat).ramps.length).toBe(0);
+  });
+
+  it('subdivides a long ground fence over undulating terrain so it does not float over a dip', () => {
+    const dip = (lon: number) => {
+      const x = (lon - c.lon) * KX;
+      return 20 - 4 * Math.exp(-((x / 12) ** 2));
+    };
+    const mesh = buildWalls(TILE, [{ tags: { barrier: 'fence' }, points: [at(-40, 0), at(40, 0)] }], dip);
+    // Over the 4 m dip at x = 0, the fence bottom must drop down to ~16 m instead of bridging straight at 20 m.
+    expect(Math.min(...col(mesh.vertices, 1))).toBeLessThan(16.5);
+    expect(mesh.lines.length / 8).toBeGreaterThan(2);
+    // Every vertex still carries the full 80 m original fence segment length for picket continuity.
+    for (let i = 0; i < mesh.ramps.length; i++) {
+      expect(mesh.attrs[i * WINDOW_ATTR_FLOATS + 2]).toBeCloseTo(80, 0);
+    }
+    windingAgrees(mesh.vertices);
   });
 
   it('uses a fence type as a material fallback and accepts tagged heights above four metres', () => {
