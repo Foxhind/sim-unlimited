@@ -6,6 +6,16 @@ import { roadLayer } from './way-styles';
 type XZ = [number, number];
 const MAX_EXTENSION_M = 35;
 const EDGE_TOLERANCE_M = 0.12;
+/** Minimum |edgeDir · roadTangent| for an outer outline wall hit to count as a bridge side edge. */
+const MIN_WALL_ALIGN = 0.5;
+/** Skip widening at sharp bend vertices where the chord-averaged normal is not square to the deck. */
+const MIN_BEND_COS = 0.85;
+const MAX_BEND_NORMAL_DOT = 0.35;
+/** Maximum allowed excursion of a widened edge outside its bridge outline, plus 2% of segment length for gentle curves. */
+const EDGE_OUTSIDE_TOLERANCE_M = 0.6;
+const EDGE_OUTSIDE_RATIO = 0.02;
+/** Maximum width jump per metre of deck next to a locked joint or sharp bend vertex. */
+const MAX_TAPER_SLOPE = 0.2;
 
 interface Outline {
   rings: XZ[][];
@@ -24,6 +34,26 @@ function section(s: DeckStation, a: XZ, b: XZ): { u: number; t: number } | undef
   if ((f > 0) === (g > 0)) return undefined;
   const t = f / (f - g);
   return { u: (ax + (bx - ax) * t) * s.nx + (az + (bz - az) * t) * s.nz, t };
+}
+
+/** Span along the station's cross-section axis where a non-parallel segment enters the section strip. */
+function segmentOverlapAlongRay(s: DeckStation, a: DeckStation, b: DeckStation): [number, number] | undefined {
+  const w = Math.max(a.half, b.half) + EDGE_TOLERANCE_M;
+  const ax = a.x - s.x, az = a.z - s.z, bx = b.x - s.x, bz = b.z - s.z;
+  const au = ax * s.nx + az * s.nz, av = -ax * s.nz + az * s.nx;
+  const bu = bx * s.nx + bz * s.nz, bv = -bx * s.nz + bz * s.nx;
+  const dv = bv - av;
+  let t0 = 0, t1 = 1;
+  if (Math.abs(dv) < 1e-6) {
+    if (Math.abs(av) > w) return undefined;
+  } else {
+    const p0 = (-w - av) / dv, p1 = (w - av) / dv;
+    t0 = Math.max(0, Math.min(p0, p1));
+    t1 = Math.min(1, Math.max(p0, p1));
+    if (t0 > t1) return undefined;
+  }
+  const u0 = au + (bu - au) * t0, u1 = au + (bu - au) * t1;
+  return [Math.min(u0, u1), Math.max(u0, u1)];
 }
 
 /** Limit widening to the mapped area while leaving each road ribbon on its original profile. */
@@ -53,46 +83,152 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
     return outline;
   }));
 
-  for (const [ri, run] of runs.entries()) for (const [si, s] of run.stations.entries()) {
-    const outline = matched[ri][si];
-    if (!outline) continue;
-    let left = Infinity, right = Infinity;
-    for (const ring of outline.rings) for (let i = 1; i < ring.length; i++) {
-      const hit = section(s, ring[i - 1], ring[i]);
-      if (!hit) continue;
-      if (hit.u > 0) left = Math.min(left, hit.u);
-      if (hit.u < 0) right = Math.min(right, -hit.u);
+  for (const [ri, run] of runs.entries()) {
+    const st = run.stations;
+    const proposed: Array<[number | undefined, number | undefined]> = st.map(() => [undefined, undefined]);
+    const locked: boolean[] = st.map(() => false);
+    for (const [si, s] of st.entries()) {
+      const outline = matched[ri][si];
+      if (!outline) continue;
+      // Preserve shared mitred corners at multi-deck joints (deckJoint).
+      if ((si === 0 && run.joined?.[0]) || (si === st.length - 1 && run.joined?.[1])) {
+        locked[si] = true;
+        continue;
+      }
+      if (si > 0 && si + 1 < st.length) {
+        const a = st[si - 1], b = st[si + 1];
+        const dx0 = s.x - a.x, dz0 = s.z - a.z, l0 = Math.hypot(dx0, dz0);
+        const dx1 = b.x - s.x, dz1 = b.z - s.z, l1 = Math.hypot(dx1, dz1);
+        if (l0 > 1e-6 && l1 > 1e-6) {
+          const tx0 = dx0 / l0, tz0 = dz0 / l0, tx1 = dx1 / l1, tz1 = dz1 / l1;
+          if (tx0 * tx1 + tz0 * tz1 < MIN_BEND_COS ||
+            Math.abs(tx0 * s.nx + tz0 * s.nz) > MAX_BEND_NORMAL_DOT ||
+            Math.abs(tx1 * s.nx + tz1 * s.nz) > MAX_BEND_NORMAL_DOT) {
+            locked[si] = true;
+            continue;
+          }
+        }
+      }
+
+      const tx = -s.nz, tz = s.nx;
+      let left = Infinity, right = Infinity;
+      let leftAlign = 0, rightAlign = 0;
+      for (const ring of outline.rings) for (let i = 1; i < ring.length; i++) {
+        const p = ring[i - 1], q = ring[i];
+        const hit = section(s, p, q);
+        if (!hit) continue;
+        const ex = q[0] - p[0], ez = q[1] - p[1], elen = Math.hypot(ex, ez) || 1;
+        const align = Math.abs(ex * tx + ez * tz) / elen;
+        if (hit.u > 0 && hit.u < left) { left = hit.u; leftAlign = align; }
+        if (hit.u < 0 && -hit.u < right) { right = -hit.u; rightAlign = align; }
+      }
+      const at = (u: number): XZ => [s.x + s.nx * u, s.z + s.nz * u];
+      const rayInside = (signedU: number): boolean => {
+        const dist = Math.abs(signedU);
+        if (!Number.isFinite(dist) || dist <= EDGE_TOLERANCE_M) return false;
+        const fracs = dist > s.half * 2 ? [0.25, 0.5, 0.75] : [0.5];
+        return fracs.every((f) => {
+          const [px, pz] = at(signedU * f);
+          return signedOutlineDistance(outline.rings, px, pz) <= EDGE_TOLERANCE_M;
+        });
+      };
+      if (!rayInside(left)) left = Infinity;
+      if (!rayInside(-right)) right = Infinity;
+
+      const outerLeft = left, outerRight = right;
+      let splitLeft = false, splitRight = false;
+      // Split between adjacent ribbons (including opposite legs of a hairpin) and stop before branching arms.
+      for (const oi of outline.runs) {
+        if (runs[oi].layer !== run.layer) continue;
+        const other = runs[oi].stations;
+        for (let i = 1; i < other.length; i++) {
+          if (oi === ri && (i === si || i - 1 === si)) continue;
+          if (matched[oi][i - 1] !== outline && matched[oi][i] !== outline) continue;
+          const a = other[i - 1], b = other[i];
+          const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+          if (len < 1e-6) continue;
+          const segNx = dz / len, segNz = -dx / len;
+          if (Math.abs(segNx * s.nx + segNz * s.nz) >= 0.65) {
+            const hit = section(s, [a.x, a.z], [b.x, b.z]);
+            if (!hit || Math.abs(hit.u) < EDGE_TOLERANCE_M) continue;
+            const width = a.half + (b.half - a.half) * hit.t;
+            const edge = (Math.abs(hit.u) - width + s.half) / 2;
+            if (hit.u > 0 && hit.u < outerLeft && edge < left) { left = edge; splitLeft = true; }
+            if (hit.u < 0 && -hit.u < outerRight && edge < right) { right = edge; splitRight = true; }
+          } else {
+            const span = segmentOverlapAlongRay(s, a, b);
+            if (!span) continue;
+            const [uLo, uHi] = span;
+            const w = Math.max(a.half, b.half);
+            if (uHi > EDGE_TOLERANCE_M && uLo < outerLeft) {
+              const edge = Math.max(0, uLo - w);
+              if (edge < left) { left = edge; splitLeft = true; }
+            }
+            if (-uLo > EDGE_TOLERANCE_M && -uHi < outerRight) {
+              const edge = Math.max(0, -uHi - w);
+              if (edge < right) { right = edge; splitRight = true; }
+            }
+          }
+        }
+      }
+      if (!splitLeft && leftAlign < MIN_WALL_ALIGN) left = Infinity;
+      if (!splitRight && rightAlign < MIN_WALL_ALIGN) right = Infinity;
+      if (left > s.half + EDGE_TOLERANCE_M && left < s.half + MAX_EXTENSION_M) proposed[si][0] = left;
+      if (right > s.half + EDGE_TOLERANCE_M && right < s.half + MAX_EXTENSION_M) proposed[si][1] = right;
     }
-    const outerLeft = left, outerRight = right;
-    // Split the footprint between adjacent ribbons, including ramps that slope away in height.
-    for (const oi of outline.runs) {
-      if (oi === ri || runs[oi].layer !== run.layer) continue;
-      const other = runs[oi].stations;
-      for (let i = 1; i < other.length; i++) {
-        if (matched[oi][i - 1] !== outline && matched[oi][i] !== outline) continue;
-        const a = other[i - 1], b = other[i];
-        if (Math.abs(a.nx * s.nx + a.nz * s.nz) < 0.65) continue;
-        const hit = section(s, [a.x, a.z], [b.x, b.z]);
-        if (!hit || Math.abs(hit.u) < EDGE_TOLERANCE_M) continue;
-        const width = a.half + (b.half - a.half) * hit.t;
-        const edge = (Math.abs(hit.u) - width + s.half) / 2;
-        if (hit.u > 0 && hit.u < outerLeft) left = Math.min(left, edge);
-        if (hit.u < 0 && -hit.u < outerRight) right = Math.min(right, edge);
+
+    const edgeOf = (si: number, side: 0 | 1): XZ => {
+      const s = st[si], w = proposed[si][side];
+      const sign = side === 0 ? 1 : -1;
+      if (w !== undefined) return [s.x + s.nx * w * sign, s.z + s.nz * w * sign];
+      return (side === 0 ? s.l : s.r) ?? [s.x + s.nx * s.half * sign, s.z + s.nz * s.half * sign];
+    };
+    const widthOf = (si: number, side: 0 | 1): number => proposed[si][side] ?? st[si].half;
+
+    for (const side of [0, 1] as const) {
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i + 1 < st.length; i++) {
+          if (proposed[i][side] === undefined && proposed[i + 1][side] === undefined) continue;
+          const a = st[i], b = st[i + 1];
+          const dx = b.x - a.x, dz = b.z - a.z, segLen = Math.hypot(dx, dz);
+          const ea = edgeOf(i, side), eb = edgeOf(i + 1, side);
+          if ((eb[0] - ea[0]) * dx + (eb[1] - ea[1]) * dz <= 0) {
+            proposed[i][side] = undefined;
+            proposed[i + 1][side] = undefined;
+            continue;
+          }
+          const outline = matched[ri][i];
+          if (!outline || outline !== matched[ri][i + 1]) continue;
+          const wa = widthOf(i, side), wb = widthOf(i + 1, side);
+          const outsideLimit = Math.max(EDGE_OUTSIDE_TOLERANCE_M, segLen * EDGE_OUTSIDE_RATIO);
+          const leaves = [0.25, 0.5, 0.75].some((f) =>
+            signedOutlineDistance(outline.rings, ea[0] + (eb[0] - ea[0]) * f, ea[1] + (eb[1] - ea[1]) * f) > outsideLimit);
+          const steep = segLen > 1e-6 && Math.abs(wb - wa) > segLen * MAX_TAPER_SLOPE &&
+            ((locked[i] && proposed[i + 1][side] !== undefined) || (locked[i + 1] && proposed[i][side] !== undefined));
+          if (leaves || steep) {
+            if (wa >= wb) proposed[i][side] = undefined;
+            else proposed[i + 1][side] = undefined;
+          }
+        }
       }
     }
-    const widths: XZ = [s.half, s.half];
-    const at = (u: number): XZ => [s.x + s.nx * u, s.z + s.nz * u];
-    if (left > s.half + EDGE_TOLERANCE_M && left < s.half + MAX_EXTENSION_M) {
-      s.l = at(left); s.li = at(left - Math.min(PARAPET_THICK_M, left * 0.4));
-      widths[0] = left;
-    }
-    if (right > s.half + EDGE_TOLERANCE_M && right < s.half + MAX_EXTENSION_M) {
-      s.r = at(-right); s.ri = at(-right + Math.min(PARAPET_THICK_M, right * 0.4));
-      widths[1] = right;
-    }
-    if (widths[0] !== s.half || widths[1] !== s.half) {
-      s.outlineWidths = widths;
-      run.cap = true;
+
+    for (const [si, s] of st.entries()) {
+      const [left, right] = proposed[si];
+      const widths: XZ = [s.half, s.half];
+      const at = (u: number): XZ => [s.x + s.nx * u, s.z + s.nz * u];
+      if (left !== undefined) {
+        s.l = at(left); s.li = at(left - Math.min(PARAPET_THICK_M, left * 0.4));
+        widths[0] = left;
+      }
+      if (right !== undefined) {
+        s.r = at(-right); s.ri = at(-right + Math.min(PARAPET_THICK_M, right * 0.4));
+        widths[1] = right;
+      }
+      if (widths[0] !== s.half || widths[1] !== s.half) {
+        s.outlineWidths = widths;
+        run.cap = true;
+      }
     }
   }
 }

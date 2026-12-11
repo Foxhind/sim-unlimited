@@ -95,7 +95,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 175: align inland cranes perpendicular to the nearest railway track or vehicular road.
 // 176: add chain-link mesh fences, solid masonry/sheet-metal fences, and warmer wood board fences.
 // 177: use a T-shaped single-web cross-section for open metal, chain-link and gate fences.
-export const OSM_MESH_SCHEMA = 177;
+// 178: constrain bridge outline widening at joints, sharp bends, branching arms and concave notches.
+export const OSM_MESH_SCHEMA = 178;
 
 export interface OsmRequest {
   type: 'osm';

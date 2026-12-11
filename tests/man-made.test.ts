@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fitBridgeOutlines } from '../src/world/bridge-outlines';
-import { buildDecks, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
+import { buildDecks, deckJoint, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
 import { enuToLatLon, latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { manMadeKind, MAN_MADE_POINTS } from '../src/world/man-made-tags';
 import { buildManMade } from '../src/world/man-made-mesher';
@@ -154,5 +154,103 @@ describe('bridge outlines', () => {
     expect(fitted.roads.vertices).toEqual(plain.roads.vertices);
     expect(withOutline.tin.tris).toEqual(withoutOutline.tin.tris);
     expect(withOutline.tin.vh).toEqual(withoutOutline.tin.vh);
+  });
+
+  it('does not stretch a cross-section down a perpendicular arm of a multi-arm bridge outline', () => {
+    // T-shaped bridge: east-west main deck (z in [-2, 2], x in [-10, 10]) with a 24 m southern ramp (x in [-2, 2], z in [2, 26]).
+    const tBridge: OsmArea = {
+      rings: [[[-10, -2], [10, -2], [10, 2], [2, 2], [2, 26], [-2, 26], [-2, 2], [-10, 2], [-10, -2]].map(([x, z]) => at(x, z))],
+      tags: { man_made: 'bridge', layer: '1' },
+    };
+    const makeRun = (pts: [number, number][], joined?: [boolean, boolean]): DeckRun => ({
+      bridge: true, earth: 0, layer: 1, level: true, joined,
+      stations: pts.map(([x, z], i) => {
+        const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return { x, z, d: i * 10, y: 32, ground: 20, groundL: 20, groundR: 20, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, half: 1 };
+      }),
+    });
+    // Test both unjoined (road-style) and joined (path-structure) T-junctions.
+    for (const joined of [undefined, [false, true] as [boolean, boolean]]) {
+      const main = makeRun([[-10, 0], [0, 0]], joined);
+      const branch = makeRun([[0, 0], [0, 24]], joined ? [true, false] : undefined);
+      fitBridgeOutlines([main, branch], [tBridge], enu);
+      for (const s of [...main.stations, ...branch.stations]) {
+        const [lw, rw] = s.outlineWidths ?? [s.half, s.half];
+        expect(lw).toBeLessThanOrEqual(2.2);
+        expect(rw).toBeLessThanOrEqual(2.2);
+      }
+    }
+  });
+
+  it('does not self-cross or fold edges around a tight hairpin turn inside one bridge outline', () => {
+    // U-shaped hairpin cycleway ramp inside a single man_made=bridge outline (mirrors London footbridge geometry).
+    const uRing: [number, number][] = [
+      [-5.0, 20.0], [-5.0, 4.6], [-4.3, 3.2], [-2.0, 2.1], [-0.9, 2.1], [0.6, 3.2], [1.3, 4.0],
+      [6.0, 20.0], [3.5, 20.0], [-1.3, 5.4], [-2.0, 5.8], [-2.5, 20.0], [-5.0, 20.0],
+    ];
+    const uBridge: OsmArea = { rings: [uRing.map(([x, z]) => at(x, z))], tags: { man_made: 'bridge', layer: '1' } };
+    const pts: [number, number][] = [
+      [-3.5, 20.0], [-3.5, 6.1], [-3.9, 5.0], [-3.5, 4.6], [-2.4, 3.9], [-1.3, 3.9], [-0.5, 3.9], [-0.2, 5.0], [4.7, 20.0],
+    ];
+    const run: DeckRun = {
+      bridge: true, earth: 0, layer: 1, level: true,
+      stations: pts.map(([x, z], i) => {
+        const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const legs = [];
+        if (i > 0) {
+          const dx = pts[i - 1][0] - x, dz = pts[i - 1][1] - z, l = Math.hypot(dx, dz);
+          legs.push({ dir: [dx / l, dz / l] as [number, number], half: 1 });
+        }
+        if (i + 1 < pts.length) {
+          const dx = pts[i + 1][0] - x, dz = pts[i + 1][1] - z, l = Math.hypot(dx, dz);
+          legs.push({ dir: [dx / l, dz / l] as [number, number], half: 1 });
+        }
+        const j = deckJoint([x, z], legs);
+        const edges = i + 1 < pts.length ? j[j.length - 1] : { l: j[0].r, r: j[0].l };
+        return { x, z, d: i * 2, y: 24, ground: 20, groundL: 20, groundR: 20, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, half: 1, ...edges };
+      }),
+    };
+    fitBridgeOutlines([run], [uBridge], enu);
+    for (const s of run.stations) {
+      const [lw, rw] = s.outlineWidths ?? [s.half, s.half];
+      expect(lw).toBeLessThanOrEqual(2.2);
+      expect(rw).toBeLessThanOrEqual(2.2);
+    }
+    // Widening must not fold edges backwards on any widened segment.
+    for (let i = 0; i + 1 < run.stations.length; i++) {
+      const a = run.stations[i], b = run.stations[i + 1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      if (a.outlineWidths?.[0] !== undefined || b.outlineWidths?.[0] !== undefined) {
+        const la = a.l ?? [a.x + a.nx * a.half, a.z + a.nz * a.half];
+        const lb = b.l ?? [b.x + b.nx * b.half, b.z + b.nz * b.half];
+        expect((lb[0] - la[0]) * dx + (lb[1] - la[1]) * dz).toBeGreaterThan(0);
+      }
+      if (a.outlineWidths?.[1] !== undefined || b.outlineWidths?.[1] !== undefined) {
+        const ra = a.r ?? [a.x - a.nx * a.half, a.z - a.nz * a.half];
+        const rb = b.r ?? [b.x - b.nx * b.half, b.z - b.nz * b.half];
+        expect((rb[0] - ra[0]) * dx + (rb[1] - ra[1]) * dz).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('rejects widening when a ray or widened edge spans open space outside a concave bridge outline', () => {
+    // U-shaped courtyard: two parallel legs at x=-10 and x=+10 connected at z in [10, 14], open gap between x=-8 and x=+8 for z<10.
+    const cRing: [number, number][] = [
+      [-12, 0], [-8, 0], [-8, 10], [8, 10], [8, 0], [12, 0], [12, 14], [-12, 14], [-12, 0],
+    ];
+    const cBridge: OsmArea = { rings: [cRing.map(([x, z]) => at(x, z))], tags: { man_made: 'bridge', layer: '1' } };
+    // Station 0 sits at the courtyard corner z=10 with a slightly skewed normal aiming into the bridge apron at z>10,
+    // which would stretch the right edge from x=+8 down to (-9, 0) straight across the open courtyard.
+    const run: DeckRun = {
+      bridge: true, earth: 0, layer: 1, level: true,
+      stations: [
+        { x: -10, z: 10, d: 0, y: 24, ground: 20, groundL: 20, groundR: 20, nx: -0.99, nz: -0.14, half: 1 },
+        { x: -10, z: 0, d: 10, y: 24, ground: 20, groundL: 20, groundR: 20, nx: -1, nz: 0, half: 1 },
+      ],
+    };
+    fitBridgeOutlines([run], [cBridge], enu);
+    expect((run.stations[0].outlineWidths?.[1] ?? 1)).toBeLessThanOrEqual(2.2);
   });
 });
