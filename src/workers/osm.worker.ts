@@ -90,7 +90,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 170: Russky Bridge pylons and stays replace its building placeholders and main-span piers.
 // 171: a Russky Bridge stay anchor belongs to one tile even where the deck straddles a border.
 // 172: clip walls and fences to each tile and subdivide them along undulating terrain.
-export const OSM_MESH_SCHEMA = 172;
+// 173: orient untagged billboards perpendicular to the nearest vehicular highway.
+export const OSM_MESH_SCHEMA = 173;
 
 export interface OsmRequest {
   type: 'osm';
@@ -385,7 +386,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // Use the whole fetch so a gate at a tile edge can still be matched to its fence.
     const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight, data.points);
     const barriers = buildRoadBarriers(tile, { lines: data.lines, points: data.points, areas: clipped.areas }, drape, mesh.deckHeight);
-    const fixtures = buildStreetFixtures(tile, data.points, drape);
+    const fixtures = buildStreetFixtures(tile, data.points, drape, data.lines);
     const busShelters = buildBusShelters(tile, data, drape);
     const manMade = buildManMade(tile, data, drape);
     // and the stadiums' stands (stadium-mesher.ts), along their long sides, on their level pads

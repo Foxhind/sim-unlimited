@@ -4,9 +4,10 @@ import { SolidMesh } from './crane-mesher';
 import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import { packMesh } from './mesh-buffers';
 import { parseLength } from './osm-length';
-import type { LonLat, OsmPoint } from './osm-types';
+import type { LonLat, OsmLine, OsmPoint } from './osm-types';
 import { compassDirection } from './roof-shapes';
 import type { HeightSampler } from './terrain-source';
+import { classifyLine, isTunnel } from './way-styles';
 
 type Tags = Record<string, string>;
 type V3 = [number, number, number];
@@ -147,9 +148,46 @@ function wasteContainer(mesh: SolidMesh, frame: FixtureFrame, tags: Tags): void 
   if (recycling) frame.block(mesh, 0, depth * 0.53, width * 0.55, depth * 0.08, lid, height * 0.93, STEEL);
 }
 
-export function buildStreetFixtures(tile: Tile, points: ReadonlyArray<OsmPoint>, heightAt: HeightSampler) {
+const BILLBOARD_ROAD_REACH_M = 60;
+
+function isVehicleHighway(tags: Tags): boolean {
+  if (!tags.highway || tags.highway === 'pedestrian' || isTunnel(tags) || tags.location === 'underground' || Number(tags.layer) < 0) return false;
+  const style = classifyLine(tags);
+  return !!style && !style.path && !style.rail;
+}
+
+export function buildStreetFixtures(tile: Tile, points: ReadonlyArray<OsmPoint>, heightAt: HeightSampler, lines: ReadonlyArray<OsmLine> = []) {
   const signs = new SolidMesh(), containers = new SolidMesh();
   const center = tileCenter(tile), bounds = tileBounds(tile);
+  let vehicleRoads: { points: [number, number][]; sign: number }[] | undefined;
+  const highwayDirection = (x: number, z: number): [number, number] | undefined => {
+    if (!lines.length) return undefined;
+    vehicleRoads ??= lines.flatMap(({ tags, points: pts }) => {
+      if (pts.length < 2 || !isVehicleHighway(tags)) return [];
+      const sign = tags.oneway === '-1' ? 1 : -1;
+      return [{ points: pts.map(([lon, lat]): [number, number] => {
+        const [e, n] = latLonToEnu(center, lat, lon, 0);
+        return [e, -n];
+      }), sign }];
+    });
+    let best = BILLBOARD_ROAD_REACH_M;
+    let facing: [number, number] | undefined;
+    for (const road of vehicleRoads) {
+      for (let i = 1; i < road.points.length; i++) {
+        const [ax, az] = road.points[i - 1], [bx, bz] = road.points[i];
+        if (x < Math.min(ax, bx) - best || x > Math.max(ax, bx) + best ||
+            z < Math.min(az, bz) - best || z > Math.max(az, bz) + best) continue;
+        const dx = bx - ax, dz = bz - az, length = Math.hypot(dx, dz);
+        if (length < 0.1) continue;
+        const t = Math.max(0, Math.min(length, ((x - ax) * dx + (z - az) * dz) / length));
+        const d = Math.hypot(x - (ax + t * dx / length), z - (az + t * dz / length));
+        if (d >= best) continue;
+        best = d;
+        facing = [road.sign * dx / length, road.sign * dz / length];
+      }
+    }
+    return facing;
+  };
   for (const { at: [lon, lat], tags } of points) {
     const kind = streetFixtureKind(tags);
     if (!kind || tags.indoor === 'yes' || tags.location === 'indoor') continue;
@@ -159,7 +197,9 @@ export function buildStreetFixtures(tile: Tile, points: ReadonlyArray<OsmPoint>,
     const y = heightAt(lon, lat);
     if (!Number.isFinite(y)) continue;
     const [x, north] = latLonToEnu(center, lat, lon, 0);
-    const frame = fixtureFrame([x, y, -north], compassDirection(tags.direction));
+    const z = -north;
+    const direction = compassDirection(tags.direction) ?? (kind === 'billboard' ? highwayDirection(x, z) : undefined);
+    const frame = fixtureFrame([x, y, z], direction);
     if (kind === 'billboard') billboard(signs, frame, tags, Math.abs(Math.round(lon * 1e5) + Math.round(lat * 1e5)) % POSTERS.length);
     else wasteContainer(containers, frame, tags);
   }

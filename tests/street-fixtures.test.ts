@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { tileBounds, tileCenter } from '../src/world/geodesy';
 import { filterOsmApi } from '../src/world/osm-api';
 import { pmtilesToOverpass } from '../src/world/osm-pmtiles';
-import type { LonLat } from '../src/world/osm-types';
+import type { LonLat, OsmLine } from '../src/world/osm-types';
 import { parseOverpass } from '../src/world/overpass';
 import { buildStreetFixtures } from '../src/world/street-fixtures';
 import { layer, mvt, square } from './mvt-encoder';
@@ -48,6 +48,32 @@ it('sizes and orients a billboard by the mapped tags', () => {
   expect(Math.max(...widths(vertices, 1))).toBeCloseTo(28);
   expect(Math.max(...widths(vertices, 2))).toBeCloseTo(3.5);
   expect(Math.max(...widths(vertices, 0))).toBeLessThan(0.13);
+});
+
+it('orients an untagged billboard perpendicular to the nearest vehicular highway', () => {
+  const kx = 111320 * Math.cos((lat * Math.PI) / 180), ky = 111320;
+  const pt = (x: number, y: number): LonLat => [lon + x / kx, lat + y / ky];
+  const lines: OsmLine[] = [
+    // Closer footway and tunnel running north-south must be ignored.
+    { tags: { highway: 'footway' }, points: [pt(2, -30), pt(2, 30)] },
+    { tags: { highway: 'pedestrian' }, points: [pt(3, -30), pt(3, 30)] },
+    { tags: { highway: 'primary', tunnel: 'yes' }, points: [pt(4, -30), pt(4, 30)] },
+    // Nearest surface vehicular highway runs due east (oneway=yes): panel must run north-south, front facing west.
+    { tags: { highway: 'primary', oneway: 'yes' }, points: [pt(-40, -8), pt(40, -8)] },
+  ];
+  const { billboards } = buildStreetFixtures(tile, [{ at, tags: { advertising: 'billboard', size: '6*3', sides: '1' } }], ground, lines);
+  const { vertices } = billboards;
+  // Panel width (6 m) spans Z (north-south), perpendicular to the east-west road.
+  expect(Math.max(...widths(vertices, 2)) - Math.min(...widths(vertices, 2))).toBeCloseTo(6, 1);
+  expect(Math.max(...widths(vertices, 0)) - Math.min(...widths(vertices, 0))).toBeLessThan(0.35);
+  // Single-sided poster faces west (-X), toward oncoming eastbound traffic.
+  const posterVerts = Array.from({ length: vertices.length / 6 }, (_, i) => i).filter((i) => vertices[i * 6 + 3] < -0.9);
+  expect(posterVerts.length).toBeGreaterThan(0);
+
+  // Explicit direction tag still wins over the nearby highway.
+  const explicit = buildStreetFixtures(tile, [{ at, tags: { advertising: 'billboard', size: '6*3', direction: 'N' } }], ground, lines).billboards;
+  expect(Math.max(...widths(explicit.vertices, 0)) - Math.min(...widths(explicit.vertices, 0))).toBeCloseTo(6, 1);
+  expect(Math.max(...widths(explicit.vertices, 2)) - Math.min(...widths(explicit.vertices, 2))).toBeLessThan(0.35);
 });
 
 it('draws a dumpster only in its owning tile and leaves indoor bins and recycling centres out', () => {
