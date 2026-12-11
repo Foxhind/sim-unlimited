@@ -366,4 +366,26 @@ describe('a bridge over nothing that the levels know of', () => {
     for (let d = 0; d < 20; d += 5) expect(l.liftAt(deck, d + 5) - l.liftAt(deck, d)).toBeLessThanOrEqual(FORK_GRADE_MAX * 5 + 1e-6);
     expect(l.liftAt(leaves, 60)).toBeLessThan(fork);
   });
+
+  it('descends bridge-tagged staircases at path grade without holding full deck height onto ground sidewalks', () => {
+    const rail = way({ railway: 'rail' }, [132, -50], [132, 50]);
+    const span = way({ highway: 'cycleway', bridge: 'yes', layer: '1' }, [100, 0], [140, 0]);
+    const landing = way({ highway: 'footway', bridge: 'yes', layer: '1' }, [141.5, 0], [140, 0]);
+    const steps = way({ highway: 'steps', bridge: 'yes', layer: '1' }, [149.5, 0], [141.5, 0]);
+    const groundLink = way({ highway: 'footway' }, [151.8, 0], [149.5, 0]);
+    const sidewalk = way({ highway: 'footway', footway: 'sidewalk' }, [151.8, -20], [151.8, 0], [151.8, 20]);
+    const l = levels([rail, span, landing, steps, groundLink, sidewalk]);
+    expect(l.liftAt(landing, 0)).toBeCloseTo(LEVEL_M, 2);
+    expect(l.liftAt(steps, 8)).toBeCloseTo(LEVEL_M, 2);
+    expect(l.liftAt(steps, 0)).toBe(0);
+    expect(l.maxLift(groundLink)).toBe(0);
+    expect(l.maxLift(sidewalk)).toBe(0);
+  });
+
+  it('still lifts bridge-tagged steps that themselves cross a railway', () => {
+    const rail = way({ railway: 'rail' }, [100, -50], [100, 50]);
+    const steps = way({ highway: 'steps', bridge: 'yes', layer: '1' }, [85, 0], [115, 0]);
+    const l = levels([rail, steps]);
+    expect(l.liftAt(steps, 15)).toBeCloseTo(LEVEL_M, 2);
+  });
 });

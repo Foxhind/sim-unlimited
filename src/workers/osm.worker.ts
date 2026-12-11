@@ -96,7 +96,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 176: add chain-link mesh fences, solid masonry/sheet-metal fences, and warmer wood board fences.
 // 177: use a T-shaped single-web cross-section for open metal, chain-link and gate fences.
 // 178: constrain bridge outline widening at joints, sharp bends, branching arms and concave notches.
-export const OSM_MESH_SCHEMA = 178;
+// 179: descend bridge-tagged staircases at path grade instead of holding full deck height.
+export const OSM_MESH_SCHEMA = 179;
 
 export interface OsmRequest {
   type: 'osm';

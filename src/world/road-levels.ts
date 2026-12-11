@@ -111,6 +111,10 @@ interface Way {
   stops: { d: number; node: number }[];
 }
 
+/** Staircases tagged bridge=yes without a crossing of their own descend at path grade instead of holding deck height. */
+const isStepsApproach = (w: Way): boolean => w.line.tags.highway === 'steps' && !w.asks.length;
+const pathSlope = (w: Way): number => (w.path && (!w.bridge || isStepsApproach(w)) ? PATH_GRADE : 0);
+
 /** something a bridge may cross: one segment of it */
 interface Under {
   a: XZ;
@@ -410,10 +414,10 @@ export function buildRoadLevels(
     for (let i = 0; i + 1 < w.stops.length; i++) {
       const a = w.stops[i], b = w.stops[i + 1];
       if (a.node === b.node) continue;
-      const steep = w.path && !w.bridge ? PATH_GRADE : 0;
+      const steep = pathSlope(w);
       adj[a.node].push([b.node, b.d - a.d, steep]);
       adj[b.node].push([a.node, b.d - a.d, steep]);
-      if (w.bridge) {
+      if (w.bridge && !isStepsApproach(w)) {
         bridgeAdj[a.node].push([b.node, b.d - a.d]);
         bridgeAdj[b.node].push([a.node, b.d - a.d]);
       }
@@ -541,7 +545,7 @@ export function buildRoadLevels(
     }
     const t = d - s[lo].d, rest = s[hi].d - d;
     let lift = 0;
-    const steep = w.path && !w.bridge ? PATH_GRADE : 0;
+    const steep = pathSlope(w);
     for (const { g, val } of sol.passes) lift = Math.max(lift, val[s[lo].node] - Math.max(g, steep) * t, val[s[hi].node] - Math.max(g, steep) * rest);
     // a held stretch of a bridge: straight between its ends
     if (t + rest > 0 && sol.held.has(edgeKey(s[lo].node, s[hi].node))) lift = Math.max(lift, (sol.nodeLift[s[lo].node] * rest + sol.nodeLift[s[hi].node] * t) / (t + rest));

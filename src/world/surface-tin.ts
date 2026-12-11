@@ -629,7 +629,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
   const kind = ({ line: { tags } }: NetWay) => tags.highway ? 'road' : tags.railway === 'tram' ? 'tram' : 'rail';
   const layer = ({ line: { tags } }: NetWay) => roadLayer(tags);
-  const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2;
+  const deck = (w: RoadNet['ways'][number]) => w.bridge && !w.approach && !w.tunnel && !w.water && w.count >= 2 && w.line.tags.highway !== 'steps';
   const ends = new Map<string, number[]>();
   net.ways.forEach((w, k) => {
     if (!deck(w)) return;
