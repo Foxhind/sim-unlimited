@@ -314,4 +314,76 @@ describe('fetching the walls', () => {
     expect(Math.max(...col(mesh.vertices, 2)) - Math.min(...col(mesh.vertices, 2))).toBeCloseTo(WALL.THICK_M.gate, 3);
     expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(22.5, 4);
   });
+
+  it.each([
+    { barrier: 'stile', width: 0.8 },
+    { barrier: 'swing_gate', width: 4 },
+  ])('cuts a corner fence for $barrier and attaches both ends to its posts along the angle-median tangent', ({ barrier, width }) => {
+    const corner = at(0, 0);
+    const lines: OsmLine[] = [{ tags: { barrier: 'fence', material: 'wood' }, points: [at(-10, 0), corner, at(0, 10)] }];
+    const mesh = buildWalls(TILE, lines, flat, undefined, undefined, [{ at: corner, tags: { barrier } }]);
+    const xs = col(mesh.vertices, 0);
+    const zs = col(mesh.vertices, 2);
+    // Tangent at 90-deg bend ([-1,0] & [0,-1] -> z south: (-1,0) & (0,-1)) has tangent (1,-1)/sqrt(2).
+    // Note at(0, 10) is +10m north -> z = -10 in ENU (x east, z south).
+    const half = width / 2;
+    const expectedAttach = half / Math.SQRT2;
+    const attachedLeft = xs.some((x, i) => Math.abs(x + expectedAttach) < 0.08 && Math.abs(zs[i] - expectedAttach) < 0.08);
+    const attachedRight = xs.some((x, i) => Math.abs(x - expectedAttach) < 0.08 && Math.abs(zs[i] + expectedAttach) < 0.08);
+    expect(attachedLeft).toBe(true);
+    expect(attachedRight).toBe(true);
+    // No fence vertex lies inside the barrier opening around (0, 0).
+    for (let i = 0; i < xs.length; i++) {
+      expect(Math.hypot(xs[i], zs[i])).toBeGreaterThan(expectedAttach - 0.06);
+    }
+    windingAgrees(mesh.vertices);
+  });
+
+  it('cuts an interior fence or wall span for a slightly offset kissing_gate', () => {
+    const tags = { barrier: 'kissing_gate', width: '1.6' };
+    for (const kind of ['fence', 'wall'] as const) {
+      const mesh = buildWalls(
+        TILE,
+        [{ tags: { barrier: kind }, points: [at(-10, 0), at(10, 0)] }],
+        flat,
+        undefined,
+        undefined,
+        [{ at: at(0, 0.25), tags }],
+      );
+      const xs = col(mesh.vertices, 0);
+      expect(xs.some((x) => Math.abs(x + 0.8) < 0.02)).toBe(true);
+      expect(xs.some((x) => Math.abs(x - 0.8) < 0.02)).toBe(true);
+      expect(xs.every((x) => Math.abs(x) >= 0.79)).toBe(true);
+      windingAgrees(mesh.vertices);
+    }
+  });
+
+  it('does not cut a fence for an unshared bollard or a parallel-road cycle_barrier', () => {
+    const fence: OsmLine = { tags: { barrier: 'fence' }, points: [at(-10, 0.5), at(10, 0.5)] };
+    const road: OsmLine = { tags: { highway: 'cycleway' }, points: [at(-10, 0), at(10, 0)] };
+    const plain = buildWalls(TILE, [fence, road], flat);
+    const withBollardAndRoadBarrier = buildWalls(TILE, [fence, road], flat, undefined, undefined, [
+      { at: at(-2, 0.2), tags: { barrier: 'bollard' } },
+      { at: at(2, 0), tags: { barrier: 'cycle_barrier' } },
+    ]);
+    expect(withBollardAndRoadBarrier.vertices).toEqual(plain.vertices);
+  });
+
+  it('clips a fence with a barrier cutout cleanly across a tile boundary without border caps', () => {
+    const b = tileBounds(TILE);
+    const eastTile: Tile = { ...TILE, x: TILE.x + 1 };
+    const across: OsmLine = { tags: { barrier: 'fence' }, points: [[b.east - 0.0004, c.lat], [b.east + 0.0004, c.lat]] };
+    const stile = [{ at: [b.east - 0.00015, c.lat] as LonLat, tags: { barrier: 'stile' } }];
+    const here = buildWalls(TILE, [across], flat, undefined, undefined, stile);
+    const east = buildWalls(eastTile, [across], flat, undefined, undefined, stile);
+    expect(here.ramps.length).toBeGreaterThan(0);
+    expect(east.ramps.length).toBeGreaterThan(0);
+    // East edge fence starts cleanly at the shared border (x = -(b.east - eastCenter.lon)*KX), no border end cap.
+    const hereBorderCaps = col(here.vertices, 3).filter((nx, idx) => Math.abs(nx) > 0.99 && Math.abs(col(here.vertices, 0)[idx] - (b.east - c.lon) * KX) < 0.05);
+    const eastBorderCaps = col(east.vertices, 3).filter((nx, idx) => Math.abs(nx) > 0.99 && Math.abs(col(east.vertices, 0)[idx] - (b.east - tileCenter(eastTile).lon) * KX) < 0.05);
+    expect(hereBorderCaps).toHaveLength(0);
+    expect(eastBorderCaps).toHaveLength(0);
+    windingAgrees(here.vertices);
+    windingAgrees(east.vertices);
+  });
 });

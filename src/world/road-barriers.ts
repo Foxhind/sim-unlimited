@@ -1,16 +1,18 @@
 import earcut from 'earcut';
 import { colourOf, pointValue, snowy, type RGB } from '../engine/palette';
+import {
+  indexFenceBarriers, POINT_BARRIER_SIZES, pointBarrierSpan, positive, roadsNear, type XZ,
+} from './barrier-fences';
 import { isPointBarrier, isSurfaceBarrier, WAY_BARRIER_VALUES, type PointBarrier } from './barrier-tags';
-import { parseLength, taggedMaterialRamp } from './building-mesher';
-import { clipPolyline, clipSegment } from './clip';
+import { taggedMaterialRamp } from './building-mesher';
+import { clipPolyline } from './clip';
 import { SolidMesh } from './crane-mesher';
-import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile, type TileBounds } from './geodesy';
+import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 import type { DeckHeightSampler } from './wall-mesher';
-import { classifyLine, isTunnel, roadLayer } from './way-styles';
+import { roadLayer } from './way-styles';
 
-type XZ = [number, number];
 type V3 = [number, number, number];
 type Tags = Record<string, string>;
 
@@ -23,23 +25,10 @@ const WOOD: RGB = [112, 88, 66];
 const LOG: RGB = [153, 118, 75];
 const PAINT = ['colour', 'color'];
 const BOLLARD_SPACING_M = 1.65;
-const ROAD_REACH_M = 7;
 const RAIL_POST_SPACING_M = 3.5;
 const SINK_M = 0.12;
 const PROFILE_FACES = 8;
 
-// Dimensions are the height, span across the path, and depth along it.
-const SIZES: Record<PointBarrier, [number, number, number]> = {
-  bollard: [0.9, 0.18, 0.18], lift_gate: [1.05, 4.4, 0.12], swing_gate: [1.1, 4, 0.09],
-  block: [0.65, 0.9, 0.8], cycle_barrier: [1.05, 1.8, 0.07], cattle_grid: [0.035, 3.4, 1.8],
-  stile: [1.1, 0.8, 1.35], kissing_gate: [1.1, 1.25, 1.15], chain: [0.85, 3.5, 0.05],
-  log: [0.38, 2.2, 0.38], jersey_barrier: [0.85, 2.8, 0.58],
-};
-
-const positive = (value: string | undefined): number | undefined => {
-  const m = parseLength(value);
-  return m && Number.isFinite(m) ? m : undefined;
-};
 const mix = ([ax, az]: XZ, [bx, bz]: XZ, t: number): XZ => [ax + (bx - ax) * t, az + (bz - az) * t];
 
 /** A tapered octagonal post or an exposed log. Cap only exposed ends. */
@@ -56,58 +45,6 @@ function cylinder(mesh: SolidMesh, a: V3, b: V3, side: V3, other: V3, r0: number
     if (endCap !== undefined) mesh.face([b, s, r], dir, endCap);
     if (startCap !== undefined) mesh.face([a, q, p], [-dir[0], -dir[1], -dir[2]], startCap);
   }
-}
-
-interface RoadSegment {
-  a: XZ;
-  dx: number;
-  dz: number;
-  length: number;
-  width: number;
-  layer: number;
-}
-
-/** Index the paths around road barriers so orientation does not depend on a distant parallel way. */
-function roadsNear(lines: ReadonlyArray<OsmLine>, project: (p: LonLat) => XZ, bounds: TileBounds) {
-  const cellM = 32;
-  const cells = new Map<string, RoadSegment[]>();
-  const padLat = (2 * ROAD_REACH_M) / 111320;
-  const padLon = padLat / Math.max(0.08, Math.cos((bounds.south + bounds.north) * Math.PI / 360));
-  const reach = { west: bounds.west - padLon, east: bounds.east + padLon, south: bounds.south - padLat, north: bounds.north + padLat };
-  for (const { points, tags } of lines) {
-    if (!tags.highway || isTunnel(tags) || tags.location === 'underground') continue;
-    const style = classifyLine(tags);
-    if (!style) continue;
-    const layer = roadLayer(tags);
-    for (let i = 1; i < points.length; i++) {
-      const start = points[i - 1], end = points[i];
-      const clip = clipSegment(start, end, reach);
-      if (!clip) continue;
-      const a = project(mix(start, end, clip[0])), b = project(mix(start, end, clip[1]));
-      const x = b[0] - a[0], z = b[1] - a[1], length = Math.hypot(x, z);
-      if (length < 0.05) continue;
-      const segment = { a, dx: x / length, dz: z / length, length, width: style.width, layer };
-      for (let bx = Math.floor((Math.min(a[0], b[0]) - ROAD_REACH_M) / cellM); bx <= Math.floor((Math.max(a[0], b[0]) + ROAD_REACH_M) / cellM); bx++) {
-        for (let bz = Math.floor((Math.min(a[1], b[1]) - ROAD_REACH_M) / cellM); bz <= Math.floor((Math.max(a[1], b[1]) + ROAD_REACH_M) / cellM); bz++) {
-          const key = `${bx},${bz}`;
-          const list = cells.get(key);
-          if (list) list.push(segment);
-          else cells.set(key, [segment]);
-        }
-      }
-    }
-  }
-  return ([x, z]: XZ, layer: number | undefined): RoadSegment | undefined => {
-    const cell = cells.get(`${Math.floor(x / cellM)},${Math.floor(z / cellM)}`);
-    let best: RoadSegment | undefined, distance = ROAD_REACH_M;
-    for (const s of cell ?? []) {
-      if (layer !== undefined && s.layer !== layer) continue;
-      const t = Math.max(0, Math.min(s.length, (x - s.a[0]) * s.dx + (z - s.a[1]) * s.dz));
-      const d = Math.hypot(x - s.a[0] - t * s.dx, z - s.a[1] - t * s.dz);
-      if (d < distance) { distance = d; best = s; }
-    }
-    return best;
-  };
 }
 
 /** Solid roadside barriers on the fitted surface. Point features belong to one tile; rails are clipped. */
@@ -131,15 +68,14 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
   const points = data.points.filter(({ at, tags }) => isPointBarrier(tags.barrier) && isSurfaceBarrier(tags) && owns(at));
   const ways = data.lines.filter(({ tags, points }) => WAY_BARRIER_VALUES.has(tags.barrier) && isSurfaceBarrier(tags) && points.length >= 2);
   const roadAt = points.length || (deckHeight && ways.length) ? roadsNear(data.lines, project, bounds) : undefined;
+  const fenceBarriers = points.length ? indexFenceBarriers(data.lines, points, project, roadAt) : undefined;
   const bollards: [number, number, number][] = [];
   const spans: { kind: string; a: XZ; b: XZ; layer: number }[] = [];
 
   function draw(kind: PointBarrier, tags: Tags, [x, z]: XZ, [dx, dz]: XZ, layer: number, mappedSpan?: number, roadWidth?: number, at?: LonLat): void {
-    const [defaultHeight, defaultSpan, defaultDepth] = SIZES[kind];
+    const [defaultHeight, , defaultDepth] = POINT_BARRIER_SIZES[kind];
     const h = positive(tags.height) ?? (kind === 'bollard' && tags.bollard === 'low' ? 0.45 : defaultHeight);
-    const followsRoad = kind === 'lift_gate' || kind === 'swing_gate' || kind === 'chain' || kind === 'cattle_grid';
-    const fallbackSpan = followsRoad && roadWidth !== undefined ? Math.max(2, Math.min(8, roadWidth + (kind === 'cattle_grid' ? 0 : 0.35))) : defaultSpan;
-    const w = mappedSpan ?? (kind === 'bollard' ? positive(tags.diameter) : undefined) ?? positive(tags.width) ?? fallbackSpan;
+    const w = mappedSpan ?? pointBarrierSpan(kind, tags, roadWidth);
     const depth = positive(tags.length) ?? defaultDepth;
     const base = terrainAt([x, z], layer, at);
     const paint = taggedMaterialRamp(tags, PAINT, tags.material?.split(';')[0].trim().toLowerCase(), 0.5);
@@ -243,11 +179,23 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
         const count = Math.min(8, Math.max(1, Number.parseInt(tags.step_count, 10) || (ladder ? 4 : 2)));
         for (const u of [-half, half]) {
           post(u, 0, h, 0.11, wood);
-          if (ladder) for (const side of [-1, 1]) beam(u, 0, h, u, side * depth / 2, 0, 0.085, wood);
+          if (ladder) {
+            for (const side of [-1, 1]) {
+              const foot = xy(u, side * depth / 2);
+              beam(u, 0, h, u, side * depth / 2, Math.min(0, terrainAt(foot, layer) - base) - SINK_M, 0.085, wood);
+            }
+          }
         }
+        if (!ladder) box(0, 0, w, 0.06, h * 0.32, h * 0.40, wood);
+        const legU = Math.max(0.05, half - 0.055);
         for (let i = 1; i <= count; i++) {
-          const t = i / count, v = (1 - t) * depth / 2;
-          for (const side of (v > 0 ? [-1, 1] : [1])) box(0, side * v, w, ladder ? 0.095 : 0.24, t * h * 0.73 - 0.06, t * h * 0.73, wood);
+          const t = i / count, v = (1 - t) * depth / 2, stepTop = t * h * 0.73;
+          for (const side of (v > 0 ? [-1, 1] : [1])) {
+            box(0, side * v, w, ladder ? 0.095 : 0.24, stepTop - 0.06, stepTop, wood);
+            if (!ladder && v > 0) {
+              for (const u of [-legU, legU]) post(u, side * v, stepTop - 0.02, 0.085, wood);
+            }
+          }
         }
         break;
       }
@@ -306,7 +254,7 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
   }
 
   function blockArea(area: OsmArea): void {
-    const h = positive(area.tags.height) ?? SIZES.block[0];
+    const h = positive(area.tags.height) ?? POINT_BARRIER_SIZES.block[0];
     const layer = roadLayer(area.tags);
     const ramp = taggedMaterialRamp(area.tags, PAINT, area.tags.material, 0.5) ?? colourOf(CONCRETE);
     const flat: number[] = [], holes: number[] = [], top: V3[] = [];
@@ -347,8 +295,8 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
     const paint = taggedMaterialRamp(tags, PAINT, tags.material, 0.5);
     const rail = kind === 'guard_rail';
     const ramp = paint ?? colourOf(rail ? STEEL : tags.material === 'plastic' ? RED : CONCRETE);
-    const height = positive(tags.height) ?? (rail ? 0.8 : SIZES.jersey_barrier[0]);
-    const thick = positive(tags.width) ?? (rail ? 0.1 : SIZES.jersey_barrier[2]);
+    const height = positive(tags.height) ?? (rail ? 0.8 : POINT_BARRIER_SIZES.jersey_barrier[0]);
+    const thick = positive(tags.width) ?? (rail ? 0.1 : POINT_BARRIER_SIZES.jersey_barrier[2]);
     const lineValue = pointValue(colourOf(DARK));
     for (const piece of clipPolyline(path, bounds)) {
       for (let i = 1; i < piece.length; i++) {
@@ -374,21 +322,27 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
     }
   }
 
-  for (const { at, tags } of points) {
+  for (const pt of points) {
+    const { at, tags } = pt;
     const kind = tags.barrier;
     if (!isPointBarrier(kind)) continue;
     const p = project(at);
     const layer = tags.layer !== undefined || tags.bridge !== undefined ? roadLayer(tags) : undefined;
     const road = roadAt?.(p, layer);
-    const heightLayer = layer ?? road?.layer ?? 0;
+    const fence = fenceBarriers?.byPoint.get(pt);
+    const pos = fence ? fence.center : p;
+    const heightLayer = layer ?? fence?.layer ?? road?.layer ?? 0;
     const onSpan = spans.some(({ kind: type, a, b, layer: spanLayer }) => {
       if (type !== kind || heightLayer !== spanLayer) return false;
       const dx = b[0] - a[0], dz = b[1] - a[1];
-      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz)));
+      const t = Math.max(0, Math.min(1, ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dz) / (dx * dx + dz * dz)));
       const near = mix(a, b, t);
-      return Math.hypot(near[0] - p[0], near[1] - p[1]) < 0.75;
+      return Math.hypot(near[0] - pos[0], near[1] - pos[1]) < 0.75;
     });
-    if (!onSpan) draw(kind, tags, p, road ? [road.dz, -road.dx] : [1, 0], heightLayer, undefined, road?.width, at);
+    if (!onSpan) {
+      const dir: XZ = fence ? fence.dir : road ? [road.dz, -road.dx] : [1, 0];
+      draw(kind, tags, pos, dir, heightLayer, undefined, road?.width, fence ? lonLat(pos) : at);
+    }
   }
 
   for (const { points: path, tags } of ways) {

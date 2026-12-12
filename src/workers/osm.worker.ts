@@ -97,7 +97,7 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 177: use a T-shaped single-web cross-section for open metal, chain-link and gate fences.
 // 178: constrain bridge outline widening at joints, sharp bends, branching arms and concave notches.
 // 179: descend bridge-tagged staircases at path grade instead of holding full deck height.
-export const OSM_MESH_SCHEMA = 179;
+export const OSM_MESH_SCHEMA = 180;
 
 export interface OsmRequest {
   type: 'osm';

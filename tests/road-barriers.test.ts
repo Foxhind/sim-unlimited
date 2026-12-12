@@ -101,4 +101,62 @@ describe('road barriers', () => {
     expect(Math.max(...coord(mesh.vertices, 1))).toBeCloseTo(22, 4);
     expect(mesh.lines.length).toBeGreaterThan(0);
   });
+
+  it('orients a stile at a fence corner perpendicular to the angle median even with a nearby road', () => {
+    const corner = at(0, 0);
+    const fence: OsmLine = { points: [at(-10, 0), corner, at(0, 10)], tags: { barrier: 'fence', material: 'wood' } };
+    const road: OsmLine = { points: [at(2, -10), at(2, 10)], tags: { highway: 'path' } };
+    const mesh = buildRoadBarriers(tile, { points: [{ at: corner, tags: { barrier: 'stile', stile: 'stepover' } }], lines: [fence, road], areas: [] }, flat);
+    const xs = coord(mesh.vertices, 0);
+    const zs = coord(mesh.vertices, 2);
+    // Corner rays are (-1, 0) and (0, 1); tangent is (1, 1)/sqrt(2), so high posts/steps spread equally in x and z, not x-only or z-only.
+    let diagCount = 0;
+    for (let i = 0; i < xs.length; i++) {
+      if (Math.hypot(xs[i], zs[i]) > 0.35 && Math.abs(xs[i] - zs[i]) < 0.25) diagCount++;
+    }
+    expect(diagCount).toBeGreaterThan(10);
+  });
+
+  it('gives identical corner orientation when two separate fence ways meet with opposing directions', () => {
+    const corner = at(0, 0);
+    const pt = { at: corner, tags: { barrier: 'stile', stile: 'stepover' } };
+    const continuous = buildRoadBarriers(tile, { points: [pt], lines: [{ points: [at(-10, 0), corner, at(0, 10)], tags: { barrier: 'fence' } }], areas: [] }, flat);
+    const reversed = buildRoadBarriers(tile, {
+      points: [pt],
+      lines: [
+        { points: [at(-10, 0), corner], tags: { barrier: 'fence' } },
+        { points: [at(0, 10), corner], tags: { barrier: 'fence' } },
+      ],
+      areas: [],
+    }, flat);
+    expect(reversed.vertices).toEqual(continuous.vertices);
+  });
+
+  it('keeps an unshared roadside barrier 0.6 m from a parallel fence oriented across its road', () => {
+    const fence: OsmLine = { points: [at(-12, 0.6), at(12, 0.6)], tags: { barrier: 'fence' } };
+    const road: OsmLine = { points: [at(-12, 0), at(12, 0)], tags: { highway: 'cycleway' } };
+    const mesh = buildRoadBarriers(tile, {
+      points: [{ at: at(0, 0), tags: { barrier: 'cycle_barrier' } }],
+      lines: [fence, road],
+      areas: [],
+    }, flat);
+    // Road runs east-west, so cycle_barrier spans across the road along z, not along the parallel fence in x.
+    expect(Math.max(...coord(mesh.vertices, 2).map(Math.abs))).toBeGreaterThan(0.8);
+    expect(Math.max(...coord(mesh.vertices, 0).map(Math.abs))).toBeLessThan(0.2);
+  });
+
+  it('grounds lower stile step supports down to sloped terrain instead of floating', () => {
+    const slope = (_lon: number, lat: number) => {
+      const north = (lat - center.lat) * 111320;
+      return 20 + north * 0.6;
+    };
+    const stile = { at: at(0, 0), tags: { barrier: 'stile', stile: 'stepover', material: 'wood' } };
+    const mesh = buildRoadBarriers(tile, { points: [stile], lines: [], areas: [] }, slope);
+    // Stile spans z from -0.675 to +0.675; offset step supports reach down into the ground below 20 m on the downhill side (+z).
+    const minY = Math.min(...coord(mesh.vertices, 1));
+    const zs = coord(mesh.vertices, 2);
+    const downhillLow = zs.some((z, i) => z > 0.25 && coord(mesh.vertices, 1)[i] < 19.75);
+    expect(minY).toBeLessThan(19.75);
+    expect(downhillLow).toBe(true);
+  });
 });

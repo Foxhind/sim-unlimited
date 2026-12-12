@@ -1,13 +1,14 @@
 import { BARRIER_TEXTURE, CHAIN_LINK_FENCE, colourOf, FENCE_GRID, GATE_GRID, pointValue, rgbOf, snowy, WOOD_FENCE, WOOD_FLAG, type RGB } from '../engine/palette';
 import { parseLength, taggedMaterialRamp, wallTextureOf } from './building-mesher';
 import { clipSegment } from './clip';
-import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
+import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import type { LonLat, OsmLine, OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
 import { roadLayer } from './way-styles';
-import { isSurfaceBarrier } from './barrier-tags';
+import { isPointBarrier, isSurfaceBarrier } from './barrier-tags';
+import { indexFenceBarriers, isEnclosureLine, roadsNear } from './barrier-fences';
 
 /**
  * Walls (barrier=wall | retaining_wall | city_wall): a garden's or a field's wall following the
@@ -105,65 +106,17 @@ export type DeckHeightSampler = (x: number, z: number, layer: number, ground: nu
 const GRADE_SAMPLE_M = 5;
 /** Maximum vertical chord error before inserting a ground-following vertex on a straight barrier. */
 const GROUND_TOL_M = 0.05;
-const DEFAULT_GATE_WIDTH_M = 4;
-/** Allow for separately quantized point and line coordinates in a vector tile. */
-const GATE_SNAP_M = 0.9;
 
 type Gate = { at: LonLat; width: number; height?: number; finish: ReturnType<typeof finish> };
-type GateStation = { t: number; gate: Gate };
-
-/** Prefer shared vertices. Allow one projected match when a vector tile simplified the fence. */
-function mappedGates(lines: ReadonlyArray<OsmLine>, points: ReadonlyArray<OsmPoint>, toXZ: (at: LonLat) => XZ) {
-  const atVertex = new Map<string, Gate>();
-  const onEdge = new Map<OsmLine, Map<number, GateStation[]>>();
-  for (const { at, tags } of points) {
-    if (tags.barrier !== 'gate' || !isSurfaceBarrier(tags)) continue;
-    atVertex.set(at.join(','), {
-      at,
-      width: parseLength(tags.width) || DEFAULT_GATE_WIDTH_M,
-      height: parseLength(tags.height) || undefined,
-      finish: finish(tags, tagValue(tags.material), WALL.GATE),
-    });
-  }
-  if (!atVertex.size) return { atVertex, onEdge };
-
-  const fences = lines.filter((l) => l.tags.barrier === 'fence' && isSurfaceBarrier(l.tags));
-  const unmatched = new Map(atVertex);
-  for (const line of fences) for (const p of line.points) unmatched.delete(p.join(','));
-  if (!unmatched.size) return { atVertex, onEdge };
-  const paths = fences.map((line) => ({ line, points: line.points.map(toXZ) }));
-  for (const gate of unmatched.values()) {
-    const [x, z] = toXZ(gate.at);
-    let best: { line: OsmLine; i: number; t: number } | undefined;
-    let dist = GATE_SNAP_M;
-    for (const path of paths) {
-      for (let i = 1; i < path.points.length; i++) {
-        const [ax, az] = path.points[i - 1], [bx, bz] = path.points[i];
-        if (x < Math.min(ax, bx) - dist || x > Math.max(ax, bx) + dist || z < Math.min(az, bz) - dist || z > Math.max(az, bz) + dist) continue;
-        const dx = bx - ax, dz = bz - az;
-        const t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz);
-        if (!(t > 0 && t < 1)) continue;
-        const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
-        if (d >= dist) continue;
-        dist = d;
-        best = { line: path.line, i, t };
-      }
-    }
-    if (!best) continue;
-    let edges = onEdge.get(best.line);
-    if (!edges) onEdge.set(best.line, edges = new Map());
-    const gates = edges.get(best.i) ?? [];
-    if (!gates.length) edges.set(best.i, gates);
-    gates.push({ t: best.t, gate });
-  }
-  return { atVertex, onEdge };
-}
 
 /** the walls among `lines` (the whole lines, not clipped), the pieces whose middle `tile` holds */
 export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, roads?: RoadSurface, deckHeight?: DeckHeightSampler, nodes: ReadonlyArray<OsmPoint> = []): WallData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
+  const padLat = 12 / 111320;
+  const padLon = padLat / Math.max(0.08, Math.cos((center.lat * Math.PI) / 180));
+  const paddedB = { west: b.west - padLon, east: b.east + padLon, south: b.south - padLat, north: b.north + padLat };
   const verts: number[] = [];
   const attrs: number[] = [];
   const tops: number[] = [];
@@ -173,7 +126,14 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const [e, n] = latLonToEnu(center, lat, lon, 0);
     return [e, -n];
   };
-  const gates = mappedGates(lines, nodes, toXZ);
+  const toLL = ([x, z]: XZ): LonLat => {
+    const p = enuToLatLon(center, x, -z, 0);
+    return [p.lon, p.lat];
+  };
+  const hasNodes = nodes.some(({ tags }) =>
+    isSurfaceBarrier(tags) && (isPointBarrier(tags.barrier) || tags.barrier === 'gate'));
+  const roadAt = hasNodes ? roadsNear(lines, toXZ, b) : undefined;
+  const fenceBarriers = hasNodes ? indexFenceBarriers(lines, nodes, toXZ, roadAt) : undefined;
   /** a flat face of its own plane's normal, turned to the side of `hint` */
   const face = (p: V3[], uv: XZ[], hint: V3, ramp: number, surface: V3) => {
     const [a, bb, c] = p;
@@ -280,7 +240,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const surface = finish(l.tags, material, fallback);
     const layer = roadLayer(l.tags);
     const sampleDeck = layer > 0 ? deckHeight : undefined;
-    const cutGates = kind === 'fence' && gates.atVertex.size > 0;
+    const lineCutouts = isEnclosureLine(l.tags) ? fenceBarriers?.cutouts.get(l) : undefined;
     const rawPts = l.points.map(toXZ);
     const rawN = rawPts.length;
     const rawLengths: number[] = [];
@@ -316,76 +276,111 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     for (let i = 1; i < rawN; i++) {
       const e = i - 1;
       const aLL = l.points[e], bLL = l.points[i];
-      const edgeClip = clipSegment(aLL, bLL, b);
+      const stations = lineCutouts?.get(i);
+      const edgeClip = clipSegment(aLL, bLL, stations?.length ? paddedB : b);
       if (!edgeClip || edgeClip[0] >= edgeClip[1]) continue;
       const edgeLen = rawLengths[e];
       if (edgeLen < 0.05) continue;
       const edgeDir = rawDir(e);
-      const edgeLeft: XZ = [edgeDir[1], -edgeDir[0]];
+      const aXZ = rawPts[e], bXZ = rawPts[i];
       const llAt = (t: number): LonLat => t === 0 ? aLL : t === 1 ? bLL : [aLL[0] + (bLL[0] - aLL[0]) * t, aLL[1] + (bLL[1] - aLL[1]) * t];
-      const leftAt = (t: number): XZ => t === 0 ? rawLeft[e] : t === 1 ? rawLeft[i] : edgeLeft;
-      /** a retaining wall: its bottom on the lower side's ground, its top over the higher side's */
-      const spanAt = (t: number) => {
-        const ll = llAt(t), xz = toXZ(ll), lv = leftAt(t);
-        const [lon, lat] = ll;
-        const ground = Math.max(0, sampleHeight(lon, lat));
-        const deck = sampleDeck?.(xz[0], xz[1], layer, ground);
-        if (deck !== undefined) return { t, xz, left: lv, y0: deck - WALL.SINK_M, top: deck + H };
-        if (kind !== 'retaining_wall') return { t, xz, left: lv, y0: ground - WALL.SINK_M, top: ground + H };
-        const P = WALL.RETAIN_PROBE_M, kx = 1 / (111320 * Math.cos((lat * Math.PI) / 180)), ky = 1 / 111320;
-        // world (x east, z south) to lon/lat offsets: z south is −lat
-        const side = (s: number) => Math.max(0, sampleHeight(lon + lv[0] * P * s * kx, lat - lv[1] * P * s * ky));
-        const high = side(1), low = side(-1);
-        const cut = rampGrade?.(lon, lat, -lv[1], -lv[0]);
-        const base = Math.min(low, ground, cut?.floor ?? Infinity);
-        if (taggedHeight !== undefined) return { t, xz, left: lv, y0: base - WALL.SINK_M, top: base + H };
-        return { t, xz, left: lv, y0: base - WALL.SINK_M, top: cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H) };
-      };
 
-      const intervals: { from: number; to: number; gate?: Gate }[] = [];
-      const stations = cutGates ? [...(gates.onEdge.get(l)?.get(i) ?? [])] : [];
-      if (cutGates) {
-        const start = gates.atVertex.get(aLL.join(',')), end = gates.atVertex.get(bLL.join(','));
-        if (start) stations.push({ t: 0, gate: start });
-        if (end) stations.push({ t: 1, gate: end });
-      }
-      if (!stations.length) {
-        intervals.push({ from: 0, to: 1 });
+      const intervals: { from: number; to: number; gate?: Gate; startXZ?: XZ; endXZ?: XZ; cutStart: boolean; cutEnd: boolean }[] = [];
+      if (!stations?.length) {
+        intervals.push({ from: 0, to: 1, cutStart: false, cutEnd: false });
       } else {
-        stations.sort((a, c) => a.t - c.t);
+        const sorted = [...stations].sort((a, c) => a.t - c.t);
         let from = 0;
-        for (let j = 0; j < stations.length; j++) {
-          const { t, gate } = stations[j];
-          const next = stations[j + 1]?.t;
-          const half = gate.width / (2 * edgeLen);
-          const start = Math.max(from, t - half);
-          const end = Math.min(next === undefined ? 1 : (t + next) / 2, t + half);
-          if (start > from) intervals.push({ from, to: start });
-          if (end > start) intervals.push({ from: start, to: end, gate });
+        let fromXZ: XZ | undefined;
+        let fromCut = false;
+        for (let j = 0; j < sorted.length; j++) {
+          const s = sorted[j];
+          const next = sorted[j + 1]?.t;
+          const halfT = s.halfAlongM / edgeLen;
+          const start = Math.max(from, s.t - halfT);
+          const end = Math.min(next === undefined ? 1 : (s.t + next) / 2, s.t + halfT);
+          if (start > from) {
+            intervals.push({
+              from, to: start,
+              startXZ: fromXZ,
+              endXZ: !s.gate && s.t === 1 ? s.attachXZ : undefined,
+              cutStart: fromCut,
+              cutEnd: !s.gate,
+            });
+          }
+          if (s.gate && end > start) {
+            intervals.push({
+              from: start, to: end,
+              gate: {
+                at: s.gate.at,
+                width: s.halfAlongM * 2,
+                height: parseLength(s.gate.tags.height) || undefined,
+                finish: finish(s.gate.tags, tagValue(s.gate.tags.material), WALL.GATE),
+              },
+              cutStart: false,
+              cutEnd: false,
+            });
+          }
           from = end;
+          fromXZ = !s.gate && s.t === 0 ? s.attachXZ : undefined;
+          fromCut = !s.gate;
         }
-        if (1 > from) intervals.push({ from, to: 1 });
+        if (1 > from) intervals.push({ from, to: 1, startXZ: fromXZ, cutStart: fromCut, cutEnd: false });
       }
 
-      for (const { from: segFrom, to: segTo, gate } of intervals) {
-        const segLen = (segTo - segFrom) * edgeLen;
-        if (segLen < 0.05) continue;
-        const clipFrom = Math.max(segFrom, edgeClip[0]);
-        const clipTo = Math.min(segTo, edgeClip[1]);
-        const clipLen = (clipTo - clipFrom) * edgeLen;
-        if (clipLen < 1e-4 || !owns(llAt((clipFrom + clipTo) / 2))) continue;
+      for (const { from: segFrom, to: segTo, gate, startXZ, endXZ, cutStart, cutEnd } of intervals) {
+        const segAXZ: XZ = startXZ ?? [aXZ[0] + (bXZ[0] - aXZ[0]) * segFrom, aXZ[1] + (bXZ[1] - aXZ[1]) * segFrom];
+        const segBXZ: XZ = endXZ ?? [aXZ[0] + (bXZ[0] - aXZ[0]) * segTo, aXZ[1] + (bXZ[1] - aXZ[1]) * segTo];
+        const segDx = segBXZ[0] - segAXZ[0], segDz = segBXZ[1] - segAXZ[1];
+        const segLen = Math.hypot(segDx, segDz);
+        if (segLen < 0.05 || segDx * edgeDir[0] + segDz * edgeDir[1] <= 0.01) continue;
+        const segDir: XZ = [segDx / segLen, segDz / segLen];
+        const segLeft: XZ = [segDir[1], -segDir[0]];
+        const segALL: LonLat = startXZ ? toLL(startXZ) : llAt(segFrom);
+        const segBLL: LonLat = endXZ ? toLL(endXZ) : llAt(segTo);
+        const segClip = clipSegment(segALL, segBLL, b);
+        if (!segClip || segClip[0] >= segClip[1]) continue;
+        const [clipU0, clipU1] = segClip;
+        const clipLen = (clipU1 - clipU0) * segLen;
+        const segLLAt = (u: number): LonLat => u === 0 ? segALL : u === 1 ? segBLL : [segALL[0] + (segBLL[0] - segALL[0]) * u, segALL[1] + (segBLL[1] - segALL[1]) * u];
+        if (clipLen < 1e-4 || !owns(segLLAt((clipU0 + clipU1) / 2))) continue;
+
+        const segLeftAt = (u: number): XZ => {
+          if (u === 0 && !cutStart && segFrom === 0 && rawLeft[e][0] * segLeft[0] + rawLeft[e][1] * segLeft[1] > 0.1) return rawLeft[e];
+          if (u === 1 && !cutEnd && segTo === 1 && rawLeft[i][0] * segLeft[0] + rawLeft[i][1] * segLeft[1] > 0.1) return rawLeft[i];
+          return segLeft;
+        };
+        /** a retaining wall: its bottom on the lower side's ground, its top over the higher side's */
+        const segSpanAt = (u: number) => {
+          const ll = segLLAt(u);
+          const xz: XZ = u === 0 ? segAXZ : u === 1 ? segBXZ : toXZ(ll);
+          const lv = segLeftAt(u);
+          const [lon, lat] = ll;
+          const ground = Math.max(0, sampleHeight(lon, lat));
+          const deck = sampleDeck?.(xz[0], xz[1], layer, ground);
+          if (deck !== undefined) return { u, xz, left: lv, y0: deck - WALL.SINK_M, top: deck + H };
+          if (kind !== 'retaining_wall') return { u, xz, left: lv, y0: ground - WALL.SINK_M, top: ground + H };
+          const P = WALL.RETAIN_PROBE_M, kx = 1 / (111320 * Math.cos((lat * Math.PI) / 180)), ky = 1 / 111320;
+          // world (x east, z south) to lon/lat offsets: z south is −lat
+          const side = (s: number) => Math.max(0, sampleHeight(lon + lv[0] * P * s * kx, lat - lv[1] * P * s * ky));
+          const high = side(1), low = side(-1);
+          const cut = rampGrade?.(lon, lat, -lv[1], -lv[0]);
+          const base = Math.min(low, ground, cut?.floor ?? Infinity);
+          if (taggedHeight !== undefined) return { u, xz, left: lv, y0: base - WALL.SINK_M, top: base + H };
+          return { u, xz, left: lv, y0: base - WALL.SINK_M, top: cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H) };
+        };
 
         const steps = Math.max(1, Math.ceil(clipLen / GRADE_SAMPLE_M));
         const samples = Array.from({ length: steps + 1 }, (_, k) =>
-          spanAt(k === 0 ? clipFrom : k === steps ? clipTo : clipFrom + (clipTo - clipFrom) * k / steps));
+          segSpanAt(k === 0 ? clipU0 : k === steps ? clipU1 : clipU0 + (clipU1 - clipU0) * k / steps));
         let kept = samples;
         if (!sampleDeck && steps > 1) {
           const indices = [0];
           const simplify = (a: number, c: number) => {
             let best = -1, maxErr = GROUND_TOL_M;
-            const sA = samples[a], sC = samples[c], dt = sC.t - sA.t;
+            const sA = samples[a], sC = samples[c], du = sC.u - sA.u;
             for (let k = a + 1; k < c; k++) {
-              const f = (samples[k].t - sA.t) / dt;
+              const f = (samples[k].u - sA.u) / du;
               const err = Math.max(
                 Math.abs(samples[k].y0 - (sA.y0 + (sC.y0 - sA.y0) * f)),
                 Math.abs(samples[k].top - (sA.top + (sC.top - sA.top) * f)),
@@ -418,25 +413,25 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           const s0 = kept[k], s1 = kept[k + 1];
           const ya0 = s0.y0, yb0 = s1.y0;
           const ya1 = s0.top + (pieceHeight - H), yb1 = s1.top + (pieceHeight - H);
-          const uFrom = fence ? (s0.t - segFrom) * edgeLen : rawAlong[e] + s0.t * edgeLen;
-          const uTo = fence ? (s1.t - segFrom) * edgeLen : rawAlong[e] + s1.t * edgeLen;
+          const uFrom = fence ? s0.u * segLen : rawAlong[e] + (segFrom + s0.u * (segTo - segFrom)) * edgeLen;
+          const uTo = fence ? s1.u * segLen : rawAlong[e] + (segFrom + s1.u * (segTo - segFrom)) * edgeLen;
           const railOffset = !fence ? 0
             : isGate ? pieceHeight * (1 - GATE_GRID.HIGH)
             : fence.style === 'chain_link' ? pieceHeight * (1 - CHAIN_LINK_FENCE.TOP_WIRE)
             : fence.style === 'wood' ? 0
             : pieceHeight * (1 - FENCE_GRID.RAIL_HEIGHTS[2]);
           if (fence && fence.style !== 'wood') {
-            tPanel(s0.xz, s1.xz, s0.left, s1.left, edgeDir, edgeLeft, ya0, yb0, ya1, yb1,
+            tPanel(s0.xz, s1.xz, s0.left, s1.left, segDir, segLeft, ya0, yb0, ya1, yb1,
               ya1 - railOffset, yb1 - railOffset, thick, ramp, texture, uFrom, uTo,
-              ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.t > segFrom, s1.t < segTo);
+              ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.u > 0, s1.u < 1);
           } else {
             block([corner(s0, 1, ya0), corner(s1, 1, yb0), corner(s1, -1, yb0), corner(s0, -1, ya0),
               corner(s0, 1, ya1), corner(s1, 1, yb1), corner(s1, -1, yb1), corner(s0, -1, ya1)],
-            ramp, texture, uFrom, uTo, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.t > segFrom, s1.t < segTo);
+            ramp, texture, uFrom, uTo, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.u > 0, s1.u < 1);
           }
           tops.push(s0.xz[0], ya1 - railOffset, s0.xz[1], lineValue, s1.xz[0], yb1 - railOffset, s1.xz[1], lineValue);
           if (!crenellated) continue;
-          const pieceFrom = s0.t * edgeLen, pieceTo = s1.t * edgeLen, pieceLen = pieceTo - pieceFrom;
+          const pieceFrom = s0.u * edgeLen, pieceTo = s1.u * edgeLen, pieceLen = pieceTo - pieceFrom;
           if (pieceLen < 1e-4) continue;
           // merlons on its left half, every EVERY_M from the segment's own start along this piece
           const [dx, dz] = edgeDir, lx = dz, lz = -dx;
