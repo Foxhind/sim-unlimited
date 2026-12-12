@@ -140,6 +140,7 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
         for (const part of f.parts) if (part.length >= 2) out.way(part.map(ll), tags);
       } else if (layer.name === 'areas' && f.type === 3) {
         if (waterId !== undefined && wholeWater.has(waterId)) continue;
+        if (tags['piste:type'] && !tags.area) tags.area = 'yes';
         const foundationId = buildingId(f);
         const rings = wholeBuildings.get(foundationId);
         if (rings) {

@@ -9,7 +9,7 @@ import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
-import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
+import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
@@ -446,16 +446,19 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
   float f = clamp(fog, 0.0, 1.0);
   vec3 k = lvl > 0u ? vec3(1.0) : mix(tint, vec3(1.0), f);
   uint id = packedRamp & ${PAYLOAD_MASK}u;
-  bool water = (packedRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool material = (packedRamp & ${MATERIAL_FLAG}u) != 0u;
+  bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool frozen = frozenWater(packedRamp, tempC);
+  bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;
+  bool trail = material && id == ${MAT.TRAIL}u;
   // open water never holds snow; ice does
   bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);
   vec3 lit;
-  if (snow || (packedRamp & ${MATERIAL_FLAG}u) != 0u) {
-    uint ramp = snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id;
+  if (snow || (material && !trail)) {
+    uint ramp = snow ? (seasonalPiste ? ${MAT.PISTE}u : trail ? ${MAT.TRAIL}u : ${MAT.SNOW}u) : seasonalPiste ? ${MAT.FIELD}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id;
     lit = litRamp(lvl * ${LUT_SIZE}u + ramp * 16u, sl);
   } else {
-    lit = imageryShade(rgbOf(packedRamp), sl, lvl);
+    lit = imageryShade(trail ? vec3(${TRAIL_SUMMER_RGB.map((v) => (v / 255).toFixed(4)).join(', ')}) : rgbOf(packedRamp), sl, lvl);
   }
   return min(hazeMix(lit, haze, f) * k, 1.0);
 }
@@ -473,10 +476,12 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   vec3 w = 1.0 - pow(vec3(1.0 - f), vec3(${AIR_HAZE.SPECTRUM.map((v) => v.toFixed(2)).join(', ')}));
   bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool frozen = water && tempC <= ${CLIMATE.ICE_C.toFixed(1)};
+  bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;
+  bool trail = material && id == ${MAT.TRAIL}u;
   bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);
-  bool ramped = snow || material;
-  uint ramp = lvl * ${LUT_SIZE}u + (snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id) * 16u;
-  vec3 rgb = rgbOf(packedRamp);
+  bool ramped = snow || (material && !trail);
+  uint ramp = lvl * ${LUT_SIZE}u + (snow ? (seasonalPiste ? ${MAT.PISTE}u : trail ? ${MAT.TRAIL}u : ${MAT.SNOW}u) : seasonalPiste ? ${MAT.FIELD}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id) * 16u;
+  vec3 rgb = trail ? vec3(${TRAIL_SUMMER_RGB.map((v) => (v / 255).toFixed(4)).join(', ')}) : rgbOf(packedRamp);
   if (lvl > 0u) litA = max(litA, ${GLOW_STEP_BASE}.0 + float(lvl));
   float sa = clamp(litA, 0.0, 11.0);
   vec3 la = ramped ? litRamp(ramp, sa) * (1.0 + uRampShift) : imageryShade(rgb, sa, lvl);

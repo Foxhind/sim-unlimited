@@ -276,6 +276,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   };
   /** the order of the faces: 0 ground and the covers drawn with it, 1 roads, rails and runways, 2 water */
   const GROUND = 0, ROAD = 1, WATER = 2;
+  const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
   const faces: { n: [number, number, number]; ramp: number; group: number }[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
@@ -284,14 +285,17 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     let group = GROUND;
     const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
     if (opts.cover && shape >= 0) {
-      const { kind } = opts.cover.shapes[shape];
+      const s = opts.cover.shapes[shape];
+      const { kind } = s;
       const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
       group = kind === 'water' ? WATER : causeway && shape === surface.cover?.[ti] ? ROAD : GROUND;
       // the sea stays the sea, but for a road across it
       // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
       const imagery = imageryOf(t);
+      const onGlacier = hasGlacier && (kind === 'piste' || ((kind === 'path' || kind === 'carriageway') && !!s.source.tags['piste:type']))
+        && opts.cover.locate((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3, (i) => opts.cover!.shapes[i].kind !== 'glacier') >= 0;
       if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
-        ramp = coverRamp(opts.cover.shapes[shape], styles, imagery, opts.liveAreaColours);
+        ramp = coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
       }
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));

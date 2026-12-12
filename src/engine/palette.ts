@@ -41,6 +41,9 @@ export const MAT = {
   TULIP_IVORY: 26,
   TULIP_MAGENTA: 27,
   TULIP_VIOLET: 28,
+  GLACIER: 29,
+  PISTE: 30,
+  TRAIL: 31,
 } as const;
 
 /** Order used in the Dutch tulip field archive. */
@@ -279,6 +282,9 @@ export const RAMP = {
   HUD_GREEN: material(MAT.HUD_GREEN),
   HUD_AMBER: material(MAT.HUD_AMBER),
   SEA: material(MAT.SEA),
+  GLACIER: material(MAT.GLACIER),
+  PISTE: material(MAT.PISTE),
+  TRAIL: material(MAT.TRAIL),
 } as const;
 
 /** material ramp rows reserved in the LUT (18 used) */
@@ -356,6 +362,13 @@ const MATERIALS: MaterialRamp[] = [
 const ICE: MaterialRamp = { dark: [92, 96, 104], light: [200, 204, 210] };
 /** a frozen sea: steel grey instead of blue */
 const SEA_STEEL: MaterialRamp = { dark: [36, 44, 54], light: [104, 118, 132] };
+/** glacial blue-ice, visible year-round */
+const GLACIER: MaterialRamp = { dark: [74, 112, 148], light: [198, 228, 248] };
+/** crisp groomed packed snow for ski pistes */
+const PISTE: MaterialRamp = { dark: [94, 120, 146], light: [222, 236, 248] };
+/** unpaved trails: beaten earth in summer, cool trodden snow in winter */
+export const TRAIL_SUMMER_RGB: RGB = [166, 148, 116];
+const TRAIL_SNOW: MaterialRamp = { dark: [86, 98, 114], light: [208, 214, 222] };
 const WATER_INDEX = 2;
 
 const EMISSIVE: MaterialRamp = { dark: [0, 0, 0], light: [255, 252, 216] };
@@ -1053,6 +1066,9 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   writeMaterial(MAT.SEA, MATERIALS[WATER_INDEX], p.waterSky);
   writeMaterial(MAT.ICE, ICE);
   writeMaterial(MAT.SEA_ICE, SEA_STEEL);
+  writeMaterial(MAT.GLACIER, GLACIER);
+  writeMaterial(MAT.PISTE, PISTE);
+  writeMaterial(MAT.TRAIL, TRAIL_SNOW);
 
   const bloom = p.tulipBloom ?? 1;
   TULIP_MATERIALS.forEach((id, i) => {

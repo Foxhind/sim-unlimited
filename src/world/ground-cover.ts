@@ -10,7 +10,7 @@
  * where it meets a lifted one at a joint (liftedJoints).
  */
 import earcut from 'earcut';
-import { colour, RAMP, ROAD_EDGE_OFF, ROAD_MARK, withGlow, type RGB } from '../engine/palette';
+import { colour, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
@@ -22,16 +22,20 @@ import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
-import { BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isTunnel, landZone, LINK_RANK, roadRank, LIT_ROAD_GLOW, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle } from './way-styles';
+import {
+  BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
+  LINK_RANK, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
+  roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle,
+} from './way-styles';
 
-export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'tulips' | 'area' | 'zone' | 'belt';
+export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'piste' | 'tulips' | 'glacier' | 'area' | 'zone' | 'belt';
 
 /**
  * seniority of the covers: the lower lies over the higher where they overlap. A path over a road's
  * shoulder (a footway reaches the kerb); a pedestrian crossing's paint (an overlay) over the carriageway.
  */
 export const COVER_RANK: Record<CoverKind, number> = {
-  runway: 1, ballast: 2, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, tulips: 10.75, area: 11, zone: 12, belt: 13,
+  runway: 1, ballast: 2, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, piste: 10.6, tulips: 10.75, glacier: 10.85, area: 11, zone: 12, belt: 13,
 };
 
 export interface CoverShape {
@@ -118,18 +122,21 @@ const isLitPitch = (source: CoverShape['source']): boolean =>
  * bits included; `imagery` the imagery colour of the face under it (none: a material ramp, or no
  * imagery), which an area with a filter draws through the filter
  */
-export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | undefined, liveAreaColours = false): number {
+export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | undefined, liveAreaColours = false, onGlacier = false): number {
   const tags = shape.source.tags;
   const lit = isLitRoad(tags);
   switch (shape.kind) {
     case 'shoulder': return lit ? withGlow(SHOULDER_RAMP, LIT_ROAD_GLOW) : SHOULDER_RAMP;
     case 'path':
     case 'carriageway': {
-      const ramp = classifyLine(tags)?.ramp ?? RAMP.ASPHALT;
-      return lit ? withGlow(ramp, LIT_ROAD_GLOW) : tags.highway ? withGlow(ramp, UNLIT_ROAD_GLOW) : ramp;
+      let ramp = classifyLine(tags)?.ramp ?? RAMP.ASPHALT;
+      if (isPisteType(tags['piste:type']) && (ramp & SNOW_FLAG) !== 0) ramp = pisteRamp(tags, onGlacier);
+      return lit ? withGlow(ramp, LIT_ROAD_GLOW) : tags.highway ? withGlow(ramp, Math.max(rampGlowLevel(ramp), UNLIT_ROAD_GLOW)) : ramp;
     }
     case 'ballast': return BALLAST_RAMP;
     case 'zebra': return shape.paint ?? ZEBRA_WHITE;
+    case 'piste': return shape.paint ?? pisteRamp(tags, onGlacier);
+    case 'glacier': return RAMP.GLACIER;
     case 'tulips': return shape.paint ?? RAMP.FIELD;
     case 'railZone': return RAIL_ZONE_RAMP;
     case 'runway':
@@ -491,6 +498,8 @@ function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
   if (a === 'runway' || a === 'taxiway' || a === 'apron' || a === 'helipad') return 'aeroArea';
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return 'carPark';
   const n = tags.natural;
+  if (isPisteType(tags['piste:type'])) return 'piste';
+  if (n === 'glacier') return 'glacier';
   if (n === 'scrub' || n === 'beach' || n === 'bare_rock' || n === 'scree' || tags.landuse === 'farmland') return 'area';
   if (tags.leisure === 'swimming_pool') return 'pool';
   if (tags.leisure === 'pitch') return 'pitch';
@@ -1451,7 +1460,20 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     add('aeroArea', p, 0, flat([q[0], q[1], q[2], q[0], q[2], q[3]]), [[...q, q[0]]]);
   };
 
-  for (const line of data.lines) buildLine(line);
+  const buildPisteLine = (line: OsmLine): void => {
+    const width = pisteWidth(line.tags);
+    if (width === undefined || line.points.length < 2) return;
+    const c = line.points.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
+    if (c.length < 2) return;
+    const half = width / 2, r = half * latticePerMetre;
+    if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > grid + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > grid + r)) return;
+    ribbon('piste', line, c, half, ROUND_ENDS, 0, tieBreak(line.points[0]));
+  };
+
+  for (const line of data.lines) {
+    buildLine(line);
+    buildPisteLine(line);
+  }
   for (const group of signalGroups) placeSignals(group);
   for (const j of junctions) buildJunction(j);
   buildArrows();

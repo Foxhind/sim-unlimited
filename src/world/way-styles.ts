@@ -102,6 +102,36 @@ export function isWaterArea(tags: Record<string, string>): boolean {
     tags.man_made === 'tailings_pond' || isWetDock(tags);
 }
 
+/** unpaved mountain paths, glaciers and ski pistes */
+export const GLACIER_BIAS = 0.61;
+export const PISTE_BIAS = 0.63;
+export const PISTE_TYPES = new Set(['downhill', 'nordic', 'sled', 'sleigh', 'snow_park', 'playground', 'connection']);
+
+export function isPisteType(value: string | undefined): boolean {
+  return value !== undefined && PISTE_TYPES.has(value);
+}
+
+export function isPisteArea(tags: Record<string, string>, multipolygon = false): boolean {
+  return isPisteType(tags['piste:type']) && tags.area !== 'no' &&
+    (multipolygon || tags.area === 'yes' || tags['piste:type'] === 'snow_park' || tags['piste:type'] === 'playground');
+}
+
+const PISTE_WIDTH_M: Record<string, number> = {
+  downhill: 24, connection: 8, sled: 5, sleigh: 5, nordic: 3.5, snow_park: 20, playground: 20,
+};
+
+export function pisteWidth(tags: Record<string, string>): number | undefined {
+  if (tags.area === 'yes' || !isPisteType(tags['piste:type']) || tags.location === 'underground' || (tags.tunnel && tags.tunnel !== 'no')) {
+    return undefined;
+  }
+  return osmWidthM(tags.width) ?? PISTE_WIDTH_M[tags['piste:type']];
+}
+
+export function pisteRamp(tags: Record<string, string>, onGlacier = false): number {
+  const base = onGlacier ? RAMP.PISTE : snowy(RAMP.PISTE);
+  return tags['piste:lit'] === 'yes' || tags.lit === 'yes' ? withGlow(base, PITCH_GLOW) : base;
+}
+
 /** a dry dock's floor: wet dark concrete (dock-mesher stands its coping and keel blocks on it) */
 export const DRY_DOCK_RGB: RGB = [96, 98, 100];
 export const DRY_DOCK_BIAS = 0.7;
@@ -125,6 +155,8 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: withGlow(RAMP.ASPHALT, UNLIT_ROAD_GLOW), bias: CAR_PARK_BIAS, water: false };
   // an open-air pool: a turquoise patch of its own, not the sea's colour (none under a roof or on one)
   if (leisure === 'swimming_pool') return isOpenPool(tags) ? { ramp: colourOf(POOL_RGB), bias: POOL_BIAS, water: false } : undefined;
+  if (isPisteType(tags['piste:type'])) return { ramp: pisteRamp(tags), bias: PISTE_BIAS, water: false };
+  if (natural === 'glacier') return { ramp: RAMP.GLACIER, bias: GLACIER_BIAS, water: false };
   // a wood's floor under its trees (props-mesher plants them): the shade between the crowns
   if (natural === 'wood' || landuse === 'forest') return ground(RAMP.FOREST, 0.6, 'forest');
   if (natural === 'scrub') return ground(RAMP.FOREST, 0.6, 'scrub');
@@ -287,8 +319,8 @@ export const PATH_KINDS: Record<string, { width: number; paved: boolean }> = {
 };
 /** footways and paved paths: light paving slabs */
 export const PAVING_RAMP = colour(184, 176, 160);
-/** unpaved paths: light beaten earth and fine gravel */
-export const TRAIL_RAMP = colour(166, 148, 116);
+/** unpaved paths: light beaten earth in summer, trodden compacted snow in winter */
+export const TRAIL_RAMP = snowy(RAMP.TRAIL);
 /** service=parking_aisle / driveway: narrower, no shoulder */
 const NARROW_SERVICE = new Set(['parking_aisle', 'driveway', 'drive-through', 'alley']);
 /** shoulders: compacted gravel and earth */
@@ -393,7 +425,9 @@ export function classifyLine(tags: Record<string, string>): LineStyle | undefine
     const path = PATH_KINDS[hw];
     if (path) {
       const surface = tags.surface;
-      const paved = surface === undefined ? path.paved : PAVED_SURFACES.has(surface) || !(GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface));
+      const unpaved = surface !== undefined && (GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface) ||
+        surface === 'rock' || surface === 'scree' || surface === 'stone' || surface === 'snow' || surface === 'ice');
+      const paved = surface === undefined ? path.paved : PAVED_SURFACES.has(surface) || (path.paved && !unpaved);
       const ramp = surface === 'asphalt' ? RAMP.ASPHALT : paved ? PAVING_RAMP : TRAIL_RAMP;
       return { ramp, width: Math.min(osmWidthM(tags.width) ?? path.width, 8), shoulder: 0, minor: true, marks: 0, path: true };
     }

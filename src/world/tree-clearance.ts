@@ -2,7 +2,7 @@ import earcut, { flatten } from 'earcut';
 import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
 import type { CoverShape } from './ground-cover';
 import type { OsmArea, OsmLine } from './osm-types';
-import { classifyLine, isTunnel } from './way-styles';
+import { classifyLine, isPisteType, isTunnel, pisteWidth } from './way-styles';
 import { parseLength } from './osm-length';
 
 export interface TreeRoadCover {
@@ -84,11 +84,15 @@ export function treeClearance(
   // Use the whole lines so a road just across the tile border still protects its edge.
   for (const { tags, points } of lines) {
     if (points.length < 2) continue;
-    const clearing = tags.man_made === 'cutline';
-    const style = tags.highway && !isTunnel(tags) && tags.location !== 'underground' ? classifyLine(tags) : undefined;
+    const underground = isTunnel(tags) || tags.location === 'underground';
+    const style = tags.highway && !underground ? classifyLine(tags) : undefined;
+    const pisteW = !underground ? pisteWidth(tags) : undefined;
+    const cutline = tags.man_made === 'cutline';
+    const clearing = cutline || pisteW !== undefined;
     if (!style && !clearing) continue;
     const roadHalf = style ? style.width / 2 + (style.shoulder ?? 0) + (style.path ? PATH_MARGIN_M : ROAD_MARGIN_M) : 0;
-    const clearHalf = clearing ? Math.min(100, parseLength(tags.width) || CUTLINE_WIDTH_M) / 2 : 0;
+    const cutHalf = cutline ? Math.min(100, parseLength(tags.width) || CUTLINE_WIDTH_M) / 2 : 0;
+    const clearHalf = Math.max(cutHalf, pisteW ? pisteW / 2 : 0);
     let a = enu(...points[0]);
     for (let i = 1; i < points.length; i++) {
       const b = enu(...points[i]);
@@ -100,7 +104,7 @@ export function treeClearance(
 
   // Use whole pitches so their edges stay clear of crowns across tile borders too.
   for (const { tags, rings } of areas) {
-    const clearing = tags.man_made === 'clearcut';
+    const clearing = tags.man_made === 'clearcut' || tags.natural === 'glacier' || isPisteType(tags['piste:type']);
     if ((!clearing && tags.leisure !== 'pitch') || (rings[0]?.length ?? 0) < 3) continue;
     const { vertices, holes } = flatten(rings);
     const triangles = earcut(vertices, holes);

@@ -40,7 +40,9 @@
 // 197: render spoil heaps and landfills separately, and include tailings ponds and refugee sites.
 // 198: give the Russky Bridge's navigation span its engineering profile.
 // 199: preserve tulip beds as seasonal terrain covers.
-export const SCHEMA_VERSION = 199;
+// 200: cover unpaved mountain paths with winter snow and render glaciers and ski pistes.
+// 201: render snow-covered mountain trails as compacted trodden snow so they stay visible.
+export const SCHEMA_VERSION = 201;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

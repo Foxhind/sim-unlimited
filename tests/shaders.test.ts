@@ -72,7 +72,9 @@ describe('snow and ice by climate', () => {
       expect(vs).toContain('uniform float uOriginLat;');
       expect(vs).not.toContain('uSnow');
       expect(vs).toContain(`bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);`);
-      expect(vs).toContain(`uint ramp = snow ? ${MAT.SNOW}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id;`);
+      expect(vs).toContain(`bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;`);
+      expect(vs).toContain(`bool trail = material && id == ${MAT.TRAIL}u;`);
+      expect(vs).toContain(`uint ramp = snow ? (seasonalPiste ? ${MAT.PISTE}u : trail ? ${MAT.TRAIL}u : ${MAT.SNOW}u) : seasonalPiste ? ${MAT.FIELD}u : frozen ? (id == ${MAT.SEA}u ? ${MAT.SEA_ICE}u : ${MAT.ICE}u) : id;`);
       // the snow flag must not leak into the glow level
       expect(vs).toMatch(/>> 24u\) & 7u/);
     }

@@ -10,7 +10,7 @@ import { underbridges } from './underbridge';
 import { normalizeBridgeWidths } from './bridge-widths';
 import { isRusskyPylonPlaceholder } from './cable-stayed-sites';
 import { normalizeBuildingPassages } from './building-passages';
-import { RAIL_KINDS } from './way-styles';
+import { isPisteArea, isPisteType, PISTE_TYPES, RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
 import { isPointBarrier, POINT_BARRIERS, WAY_BARRIERS, WAY_BARRIER_VALUES } from './barrier-tags';
 import { isSurfacePipeline, MAN_MADE_AREAS, MAN_MADE_POINTS, manMadeAreaKinds } from './man-made-tags';
@@ -27,6 +27,8 @@ const BARRIER_WAY_SELECTOR = `way["barrier"~"^(${WAY_BARRIERS.join('|')})$"]`;
 const LOADING_DOCK_SELECTOR = 'node["amenity"="loading_dock"]';
 const MAN_MADE_AREA_PATTERN = `^(${MAN_MADE_AREAS.join('|')})$`;
 const BRIDGE_AND_CLEARCUT_PATTERN = '^(bridge|clearcut)$';
+const PISTE_PATTERN = `^(${[...PISTE_TYPES].join('|')})$`;
+const PISTE_WAY_SELECTOR = `way["piste:type"~"${PISTE_PATTERN}"]`;
 const CUTLINE_SELECTOR = 'way["man_made"="cutline"]';
 const PIPELINE_SELECTOR = 'way["man_made"="pipeline"]["location"~"^(overground|overhead|surface)$"]';
 const SHELTER_SELECTORS = BUS_SHELTER_FILTERS.flatMap((filter) => [
@@ -72,6 +74,7 @@ export const REACH_SELECTORS = [
   BARRIER_WAY_SELECTOR,
   LOADING_DOCK_SELECTOR,
   CUTLINE_SELECTOR,
+  PISTE_WAY_SELECTOR,
   PIPELINE_SELECTOR,
   ...SHELTER_SELECTORS,
   `way["man_made"~"${BRIDGE_AND_CLEARCUT_PATTERN}"]`,
@@ -112,7 +115,8 @@ const FULL_FILTER = `
   ${RAIL_POINT_SELECTOR};
   way["aeroway"~"runway|taxiway|apron|helipad"]; node["aeroway"="helipad"];
   way["aeroway"="aerodrome"]; relation["aeroway"="aerodrome"];
-  way["natural"~"water|wood|scrub|beach|bare_rock"]; relation["natural"="water"];
+  way["natural"~"water|wood|scrub|beach|bare_rock|glacier"]; relation["natural"~"^(water|glacier)$"];
+  ${PISTE_WAY_SELECTOR}; relation["piste:type"~"${PISTE_PATTERN}"]["type"="multipolygon"];
   way["landuse"="forest"]; relation["landuse"="forest"]; relation["natural"="wood"];
   way["waterway"~"^(river|riverbank|canal|stream|brook|ditch|drain)$"];
   way["natural"="coastline"];
@@ -154,6 +158,7 @@ const FULL_FILTER = `
 const LARGE_FILTER = `
   node["natural"="peak"];
   way["natural"="water"]; relation["natural"="water"];
+  way["natural"="glacier"]; relation["natural"="glacier"];
   way["landuse"="farmland"]; relation["landuse"="farmland"];
   way["landuse"~"${TOWN_LAND_ZONES}"]; relation["landuse"~"${TOWN_LAND_ZONES}"];
   ${REFUGEE_SITE_AREAS}
@@ -217,14 +222,15 @@ export type OverpassJson = { waterReferences?: Record<string, import('./water-re
 
 const AREA_KEYS = ['natural', 'landuse', 'leisure', 'aeroway', 'waterway', 'building'];
 
-function isAreaTags(tags: Record<string, string>): boolean {
+function isAreaTags(tags: Record<string, string>, multipolygon = false): boolean {
   if (tags.area === 'no') return false;
   // an island's coastline closes on itself, but it is a line: land on its left (see coast.ts);
   // so is a cliff round a plateau: the low side on its right (cliffs.ts)
   if (tags.natural === 'coastline' || tags.natural === 'cliff') return false;
   // a closed pier or breakwater is its outline (pier-mesher.ts)
   return AREA_KEYS.some((k) => tags[k] !== undefined) || tags.amenity === 'parking' || tags.amenity === 'grave_yard' ||
-    tags.amenity === 'refugee_site' || tags.barrier === 'block' || isPierTags(tags) || manMadeAreaKinds.has(tags.man_made);
+    tags.amenity === 'refugee_site' || tags.barrier === 'block' || isPierTags(tags) || manMadeAreaKinds.has(tags.man_made) ||
+    isPisteArea(tags, multipolygon);
 }
 
 function isPierTags(tags: Record<string, string>): boolean {
@@ -233,7 +239,7 @@ function isPierTags(tags: Record<string, string>): boolean {
 
 function isLineTags(tags: Record<string, string>): boolean {
   return tags.highway !== undefined || tags.railway !== undefined || tags.waterway !== undefined || tags.aeroway !== undefined ||
-    tags.man_made === 'cutline' || isSurfacePipeline(tags) ||
+    tags.man_made === 'cutline' || isSurfacePipeline(tags) || isPisteType(tags['piste:type']) ||
     tags.natural === 'coastline' || tags.natural === 'cliff' || isPierTags(tags) || tags.power === 'line' || tags.power === 'minor_line' || tags.aerialway !== undefined ||
     tags.barrier === 'wall' || tags.barrier === 'retaining_wall' || tags.barrier === 'city_wall' || tags.barrier === 'fence' || tags.barrier === 'gate' || WAY_BARRIER_VALUES.has(tags.barrier) || tags.natural === 'tree_row';
 }
@@ -375,7 +381,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       for (const [outer] of memberRings(rel).rings) points.push(streetFixtureOnWay(outer, tags, isTransitShelter(tags)));
       continue;
     }
-    if (!isAreaTags(tags) && tags['building:part'] === undefined) continue;
+    if (!isAreaTags(tags, true) && tags['building:part'] === undefined) continue;
     const { rings } = memberRings(rel);
     if (hasBuildingTags(tags)) {
       const group = groupOfPartRel.get(rel.id);

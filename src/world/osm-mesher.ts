@@ -32,8 +32,9 @@ import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isTunnel, LIT_ROAD_GLOW, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M,
-  RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
+  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
+  PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
+  SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
 export {
   AEROWAY_AREA_BIAS, AEROWAY_LINE_BIAS, BALLAST_RAMP, BALLAST_WIDTH_M, CAR_PARK_BIAS, classifyLine, DIRT_ROAD_RAMP, GRAVEL_ROAD_RAMP, isLitRoad,
@@ -1180,7 +1181,21 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
   const buildRibbon = (line: OsmLine): void => {
     const look = lineLook(line);
-    if (!look || !tin) return;
+    if (!tin) return;
+    if (!look) {
+      if (!cover && line.points.length >= 2) {
+        const width = pisteWidth(line.tags);
+        if (width !== undefined) {
+          const c = line.points.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
+          const r = (width / 2) * latticePerMetre;
+          const g = tin.grid;
+          if (c.length >= 2 && !(c.every((p) => p[0] < -r) || c.every((p) => p[0] > g + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > g + r))) {
+            ribbon(c, width / 2, pisteRamp(line.tags), PISTE_BIAS, main, undefined, ROUND_ENDS);
+          }
+        }
+      }
+      return;
+    }
     let pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(ll[0], ll[1]) }))
       .filter((p, i, a) => i === 0 || p.c[0] !== a[i - 1].c[0] || p.c[1] !== a[i - 1].c[1]);
     if (pts.length < 2) return;
@@ -1359,6 +1374,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     /** per face: 0 not asked, 1 a road's bank, 2 not */
     const banks = new Uint8Array(tin.tris.length);
     const onBank = (f: number): boolean => (banks[f] ||= tin.bank?.(f) ? 1 : 2) === 1;
+    const hasGlacier = cover.shapes.some((s) => s.kind === 'glacier');
     for (const si of tin.looseShapes) {
       const shape = cover.shapes[si], wet = shape.kind === 'water';
       if (shape.kind === 'railZone') {
@@ -1376,6 +1392,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         ? classifyArea(shape.source.tags, styles) : undefined;
       const filter = belt ? beltFilter(shape.source.tags, styles) : style?.filter;
       const ramp = coverRamp(shape, styles, undefined);
+      const checkGlacier = hasGlacier && (shape.kind === 'piste' || ((shape.kind === 'path' || shape.kind === 'carriageway') && !!shape.source.tags['piste:type']));
+      const glacierRamp = checkGlacier ? coverRamp(shape, styles, undefined, false, true) : ramp;
       const colour = filter && ((base: RGB) => areaSurfaceRamp(base, filter, ramp, opts.liveAreaColours ? style?.kind : undefined, belt));
       // an overlay (a junction's shoulders) on the ground and the areas, not on a road's cover, water or a bank
       const over: LeftOut = shape.kind === 'zebra'
@@ -1388,7 +1406,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           return base === si || (base >= 0 && base < si) || (wet ? onBank(f) : isSeaFace(tin, f));
         };
       const t = shape.tris;
-      for (let k = 0; k < t.length; k += 6) onFaces([[t[k], t[k + 1]], [t[k + 2], t[k + 3]], [t[k + 4], t[k + 5]]], ramp, 0, part, colour, undefined, undefined, over);
+      for (let k = 0; k < t.length; k += 6) {
+        const p0: P2 = [t[k], t[k + 1]], p1: P2 = [t[k + 2], t[k + 3]], p2: P2 = [t[k + 4], t[k + 5]];
+        const triRamp = checkGlacier && cover.locate((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3, (i) => cover.shapes[i].kind !== 'glacier') >= 0
+          ? glacierRamp : ramp;
+        onFaces([p0, p1, p2], triRamp, 0, part, colour, undefined, undefined, over);
+      }
       if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si) });
     }
   };

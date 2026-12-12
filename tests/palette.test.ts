@@ -319,6 +319,21 @@ describe('ice ramps (climate)', () => {
       expect(entry(buildLUT(paletteAt(0)), rampIndex(material(m), 9))).toEqual(entry(plain, rampIndex(material(m), 9)));
     }
   });
+
+  it('glacier and piste ramps are populated in the LUT and cool-tinted relative to snow', () => {
+    const [gr, gg, gb] = lit(RAMP.GLACIER);
+    const [pr, pg, pb] = lit(RAMP.PISTE);
+    const [sr, sg, sb] = lit(RAMP.SNOW);
+    expect(gb).toBeGreaterThan(gr);
+    expect(gb - gr).toBeGreaterThan(30);
+    expect(pb).toBeGreaterThan(pr);
+    expect(pr + pg + pb).toBeGreaterThan(gr + gg + gb);
+    expect(sr + sg + sb).toBeGreaterThan(pr + pg + pb);
+
+    const [tr, tg, tb] = lit(RAMP.TRAIL);
+    expect(tb).toBeGreaterThanOrEqual(tr); // cool compacted snow, not warm sand
+    expect(tr + tg + tb).toBeLessThan(sr + sg + sb); // darker than surrounding raw snow
+  });
 });
 
 describe('land palette', () => {

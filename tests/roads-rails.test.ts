@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, withGlow } from '../src/engine/palette';
+import { RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, withGlow } from '../src/engine/palette';
 import { WORLD_FS } from '../src/engine/shaders';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
@@ -79,6 +79,11 @@ describe('road kinds', () => {
     expect(classifyLine({ highway: 'footway', surface: 'gravel' })?.ramp).toBe(TRAIL_RAMP);
     expect(classifyLine({ highway: 'cycleway', surface: 'asphalt' })?.ramp).toBe(RAMP.ASPHALT);
     expect(classifyLine({ highway: 'footway', width: '3' })?.width).toBe(3);
+    // Unpaved mountain paths carry winter snow just like gravel and dirt roads.
+    expect((TRAIL_RAMP & SNOW_FLAG) !== 0).toBe(true);
+    for (const surface of ['rock', 'scree', 'stone', 'snow', 'ice']) {
+      expect(classifyLine({ highway: 'path', surface })?.ramp).toBe(TRAIL_RAMP);
+    }
     // under every road where they meet
     expect(roadRank({ highway: 'footway' })).toBeLessThan(roadRank({ highway: 'service' }));
   });
