@@ -135,7 +135,7 @@ describe('railways', () => {
     expect(mesh.lamps.length).toBe(4);
     expect(mesh.lampPosts).toHaveLength(0);
     const map = streetLightMap(0, 0, [{ offset: [0, 0, 0], lamps: mesh.lamps }]);
-    expect(map.some((brightness) => brightness > 200)).toBe(true);
+    expect(map.some((word, i) => i % 4 === 3 && word !== 0)).toBe(true);
   });
 
   it('keeps untagged, unlit and underground tracks out of the lighting map', () => {

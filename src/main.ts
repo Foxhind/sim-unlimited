@@ -1149,14 +1149,12 @@ function frame(now: number): void {
   applyFlameColors(frameLut, now / 1000);
   renderer.beginFrame(flashing ? flashLut : frameLut, flashing ? FLASH_LIGHT : frameLight);
   const lightsOn = sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG;
-  // the faces' own night glow (night-glow.ts: every face of a built-up place lit alike, the houses
-  // washed out) is off: the ground and the foot of the houses have the light the street lamps throw
-  // on them (street-light.ts), from a map round the camera
+  // Static scenery shares a local grid of street lamps instead of per-face glow.
   renderer.nightGlow = false;
   {
     const g = lightsOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
     renderer.streetGain = g;
-    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz, deck) => renderer.setStreetLight(map, cx, cz, deck));
+    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   }
   // the windows come on over about an hour either side of the lamps (palette.ts windowsOn), by
   // the sun's climb or fall now

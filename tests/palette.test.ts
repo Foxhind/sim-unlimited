@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLUT, canopyColour, colour, FLASH_LIGHT, glowParams, greenColour, isGreen, isMaterial, isWater, lightUniforms, LUT_ENTRIES, LUT_SIZE, LUT_TOTAL, MAT,
-  material, OVERLAY_LUT_BASE, paletteAt, saturate, sunlight, sunniness, pointValue, RAMP, RAMP_STEPS, rampGlowLevel, rampIndex, rgbOf, shadeColour, snowy, SNOW_FLAG, withGlow,
+  material, OVERLAY_LUT_BASE, paletteAt, saturate, sunColour, sunlight, sunniness, pointValue, RAMP, RAMP_STEPS, rampGlowLevel, rampIndex, rgbOf, shadeColour, snowy, SNOW_FLAG, withGlow,
 } from '../src/engine/palette';
 import { RESOLVE_FS } from '../src/engine/shaders';
 
@@ -84,7 +84,7 @@ describe('sunset sky', () => {
     return (h * 60 + 360) % 360;
   };
 
-  it('runs violet at the zenith, magenta half-way down, orange above the horizon, gold toward the sun', () => {
+  it('runs violet at the zenith, magenta half-way down, orange above the horizon, orange toward the sun', () => {
     const lut = buildLUT(paletteAt(0));
     const zenith = hue(entry(lut, rampIndex(RAMP.SKY, 0)));
     const mid = hue(entry(lut, rampIndex(RAMP.SKY, 4)));
@@ -95,12 +95,12 @@ describe('sunset sky', () => {
     expect(mid).toBeGreaterThan(310);
     expect(low).toBeGreaterThan(10);
     expect(low).toBeLessThan(30);
-    expect(hue(glow)).toBeGreaterThan(25);
-    expect(hue(glow)).toBeLessThan(55);
+    expect(hue(glow)).toBeGreaterThan(15);
+    expect(hue(glow)).toBeLessThan(25);
     expect(lightUniforms(paletteAt(0)).sunGlow).toBe(1);
   });
 
-  it('runs blue and cyan instead of violet and magenta in the morning, with the same glow', () => {
+  it('keeps the cool morning sky under cloud cover', () => {
     const lut = buildLUT(paletteAt(0, 0, true));
     for (const s of [0, 4, 8]) {
       const h = hue(entry(lut, rampIndex(RAMP.SKY, s)));
@@ -109,6 +109,24 @@ describe('sunset sky', () => {
     }
     expect(lightUniforms(paletteAt(0, 0, true)).sunGlow).toBe(1);
     expect(paletteAt(45, 1, true)).toEqual(paletteAt(45, 1));
+  });
+
+  it('carries the low sun tint into its halo and the clear morning and winter horizons', () => {
+    for (const morning of [false, true]) {
+      for (const el of [-0.25, 0, 1, 2]) {
+        const p = paletteAt(el, 1, morning, 1);
+        const lut = buildLUT(p);
+        const halo = entry(lut, MAT.SKY_GLOW * RAMP_STEPS + 8);
+        expect(Math.abs(hue(halo) - hue(sunColour(el)))).toBeLessThan(4);
+        expect(p.skyLow[0]).toBeGreaterThan(p.skyLow[1]);
+        expect(p.skyLow[1]).toBeGreaterThan(p.skyLow[2]);
+        expect(p.skyMid[2]).toBeGreaterThan(p.skyMid[0]);
+        expect(p.zenith[2]).toBeGreaterThan(p.zenith[0]);
+        expect(p.horizon[0]).toBeGreaterThan(paletteAt(el, 0, morning, 1).horizon[0]);
+      }
+    }
+    const blueHour = paletteAt(-5, 1, true, 1);
+    expect(blueHour.skyLow[2]).toBeGreaterThan(blueHour.skyLow[0]);
   });
 
   it('lays a glitter path on the water under a low sun only', () => {

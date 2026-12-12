@@ -46,7 +46,7 @@ describe('rim light', () => {
     expect(off.outline[0]).toBe(0);
   });
 
-  it('takes its colour between the sunset glow and the sun disc', () => {
+  it('takes its colour between the sunset glow and the atmospheric solar tint', () => {
     const glow = at(0, { ...DEFAULT_RIM, sunColour: 0 }).colour;
     expect(Array.from(glow, (v) => Math.round(v * 255))).toEqual([...paletteAt(0).sunGlow].map(Math.round));
     const sun = at(0, { ...DEFAULT_RIM, sunColour: 1 }).colour;
@@ -70,7 +70,7 @@ describe('rim light', () => {
 
   it('keeps self-lit faces out of the silhouette rim, including lights in mixed meshes', () => {
     expect(WORLD_FS).toContain('float selfLit = max(uSelfLit, vSelfLit);');
-    expect(WORLD_FS).toContain('float alpha = vDirectSun * uOutlined * (1.0 - selfLit);');
+    expect(WORLD_FS).toContain('float alpha = visibility * vDirectSun * uOutlined * (1.0 - selfLit);');
     expect(WORLD_FS).toContain('if (selfLit > 0.5) c = emitLight(c, uEmit);');
     expect(WORLD_FS).toContain('if (windowAt(c, wallBase, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;');
     expect(WORLD_FS).toContain('oColor = vec4(c, alpha);');

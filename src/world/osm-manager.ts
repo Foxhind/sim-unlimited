@@ -1,6 +1,6 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
-import { STREET_LIGHT, type LampSet } from './street-light';
+import type { LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, TRACK_EDGE } from '../engine/palette';
 import { RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { OsmRequest } from '../workers/osm.worker';
@@ -995,9 +995,7 @@ export class OsmManager {
           renderer.rimWeight = houseRim;
           renderer.outlined = true;
           renderer.eaveShading = near;
-          renderer.streetTopM = STREET_LIGHT.TOP_M; // the street lamps light the foot of a house
           for (const h of houses) renderer.drawWorld(h, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
-          renderer.streetTopM = 0;
           renderer.outlined = false;
           renderer.eaveShading = false;
           renderer.rimWeight = 0;

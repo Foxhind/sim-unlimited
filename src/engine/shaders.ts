@@ -6,7 +6,7 @@
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
-import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
+import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
@@ -304,6 +304,10 @@ float winterHorizonGlow(vec2 dir, vec3 sun) {
   float toward = clamp(dot(dir, sun.xz) * inversesqrt(max(len, 1e-8)), -1.0, 1.0);
   return exp(-4.0 * (1.0 - toward));
 }
+// Whiten the disc and the scattered light together as the winter sun rises.
+float winterWhite(float sunY) {
+  return smoothstep(0.0, 0.075, sunY);
+}
 vec3 winterSkyAt(vec3 dir, vec3 sun) {
   float up = max(dir.y, 0.0);
   vec3 mid = lutColor(${MAT.SKY * 16 + 4}u);
@@ -313,9 +317,10 @@ vec3 winterSkyAt(vec3 dir, vec3 sun) {
   base = mix(base, gold, winterHorizonGlow(dir.xz, sun) * exp(-7.5 * up));
   float separation = max(0.0, 1.0 - dot(dir, sun));
   float halo = 0.87 * exp(-16.0 * separation) * mix(0.30, 1.0, smoothstep(0.0, 0.16, up));
-  vec3 cream = vec3(1.0, 0.92, 0.78);
-  base = mix(base, cream, halo);
-  return mix(base, vec3(1.0, 0.98, 0.92), 0.68 * exp(-290.0 * separation));
+  float white = winterWhite(sun.y);
+  base = mix(base, mix(gold, vec3(1.0, 0.92, 0.78), white), halo);
+  vec3 core = mix(gold, vec3(1.0, 0.98, 0.92), white);
+  return mix(base, core, 0.68 * exp(-290.0 * separation));
 }
 // the day's aureole round the sun (uAureole, palette.ts aureole), 0..1: rings by the angle from the
 // sun alone, in steps like the bands, so they are circles centred on it; within them the glow is
@@ -329,22 +334,23 @@ float aureoleAt(vec3 dir, vec3 sun) {
   float up = clamp((sun.y - 0.02) / 0.15, 0.0, 1.0);
   return min(uAureole * up * ring * (${AUREOLE.HIGH.toFixed(2)} + ${(AUREOLE.LOW - AUREOLE.HIGH).toFixed(2)} * low * low), 1.0);
 }
+// Share the same colour and falloff with the horizon haze. Ring colour depends
+// on angular distance alone, even when the winter palette dims the glow.
+vec3 sunHalo(vec3 sky, float cosine) {
+  if (uSunGlow <= 0.0 || cosine <= ${Math.cos(GLOW_RADIUS).toFixed(6)}) return sky;
+  float ang = acos(min(cosine, 1.0));
+  float f = clamp((${GLOW_RADIUS.toFixed(2)} - ang) / ${(GLOW_RADIUS - 0.03).toFixed(2)}, 0.0, 1.0);
+  float band = ceil(f * ${GLOW_RINGS}.0);
+  uint ring = ${SKY_BANDS - 1 - GLOW_RINGS}u + uint(band);
+  float strength = mix(f, band / ${GLOW_RINGS}.0, 0.18) * f;
+  return mix(sky, lutColor(${MAT.SKY_GLOW * 16}u + ring), min(1.0, strength * uSunGlow * 1.16));
+}
 vec3 skyAt(vec3 dir, vec3 sun) {
   if (uWinterSun >= 1.0) return winterSkyAt(dir, sun);
   float t = clamp(dir.y, 0.0, 1.0);
   float h = pow(1.0 - t, 1.6) * ${SKY_BANDS}.0;
-  // Sunset glow: rings round the sun disc, by the angle from the sun (so they are circles centred
-  // on it), in steps like the sky bands: coral outside, gold at the disc. The inner rings cover the
-  // bands, the outer ones let them show through.
-  float ang = acos(clamp(dot(dir, sun), -1.0, 1.0));
-  float g = uSunGlow * clamp(1.0 - ang / ${GLOW_RADIUS.toFixed(2)}, 0.0, 1.0);
-  g = floor(g * ${GLOW_RINGS}.0 + 0.5) / ${GLOW_RINGS}.0;
   uint band = uint(min(floor(h), ${SKY_BANDS - 1}.0));
-  vec3 col = lutColor(${MAT.SKY * 16}u + band);
-  if (g > 0.0) {
-    uint ring = ${SKY_BANDS - 1 - GLOW_RINGS}u + uint(g * ${GLOW_RINGS}.0 + 0.5);
-    col = mix(col, lutColor(${MAT.SKY_GLOW * 16}u + ring), min(1.0, g * 1.25));
-  }
+  vec3 col = sunHalo(lutColor(${MAT.SKY * 16}u + band), dot(dir, sun));
   // The far side: the sky turns darker and bluer the further round from the sun's azimuth, most
   // low down (the zenith stays as it is), strongest at dusk, in steps like the bands.
   vec2 dh = dir.xz, sh = sun.xz;
@@ -375,14 +381,7 @@ ${COLOUR_GLSL}${SUNLIGHT_GLSL}${SKY_COLOUR_GLSL}
 // skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
 // powers of the look's height gone (they are 1); run for every vertex (hazeAt)
 vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
-  float ang = acos(clamp(dot(dh, sun.xz), -1.0, 1.0));
-  float g = uSunGlow * clamp(1.0 - ang / ${GLOW_RADIUS.toFixed(2)}, 0.0, 1.0);
-  g = floor(g * ${GLOW_RINGS}.0 + 0.5) / ${GLOW_RINGS}.0;
-  vec3 col = lutColor(${MAT.SKY * 16 + SKY_BANDS - 1}u);
-  if (g > 0.0) {
-    uint ring = ${SKY_BANDS - 1 - GLOW_RINGS}u + uint(g * ${GLOW_RINGS}.0 + 0.5);
-    col = mix(col, lutColor(${MAT.SKY_GLOW * 16}u + ring), min(1.0, g * 1.25));
-  }
+  vec3 col = sunHalo(lutColor(${MAT.SKY * 16 + SKY_BANDS - 1}u), dot(dh, sun.xz));
   vec2 sh = sun.xz;
   if (dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(dh, normalize(sh)));
@@ -926,6 +925,8 @@ const WINDOW_GLSL = `${WINDOW_LIGHT_GLSL}
 // the facade at this fragment (WORLD_FS main): unit view ray from the eye, the face's normal toward the eye
 vec3 gWinD;
 vec3 gWinN;
+vec3 gWinRef;
+float gWinSun;
 // an edge's glass tint: cool blue, neutral grey, green, bronze or dark
 vec3 glassTint(uint seed) {
   uint t = winHash(seed * 17u + 9u) % 5u;
@@ -942,7 +943,7 @@ vec3 glassShine(vec3 g, float r, float fog) {
   float fres = pow(1.0 - clamp(dot(-gWinD, n), 0.0, 1.0), 4.0);
   g = mix(g, uHaze, (floor(fres * 3.0 + 0.5) / 3.0) * 0.35 * (1.0 - fog));
   float sunUp = clamp((uGlitterSun.y + 0.01) / 0.05, 0.0, 1.0);
-  float power = sunUp * vDirectSun * (1.0 - fog);
+  float power = sunUp * gWinSun * (1.0 - fog);
   if (power > 0.0) {
     float m = max(dot(reflect(gWinD, n), uGlitterSun), 0.0);
     float spot = pow(m, 300.0) * power;
@@ -956,7 +957,7 @@ vec3 glassShine(vec3 g, float r, float fog) {
 // a pane's glass: the lit white of the wall's light in the edge's tint, a little lighter or darker per
 // pane, with its reflections; into the wall's colour with the fog
 vec3 paneGlass(vec3 wall, uint seed, float r, float fog) {
-  vec3 g = vRef * glassTint(seed) * (0.92 + 0.16 * fract(r * 97.0));
+  vec3 g = gWinRef * glassTint(seed) * (0.92 + 0.16 * fract(r * 97.0));
   return mix(glassShine(g, r, fog), wall, fog);
 }
 // an edge's window frames: colour (white, anthracite, brown, wood, silver), bar width, and the bars
@@ -973,7 +974,7 @@ bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh
     float sw = max(min(0.36 * cw, 1.6), 0.6 * fw.x);
     if (abs(du) < sw && dv > 0.86 * fh && dv < 0.97 * fh) {
       vec3 pastel = 0.74 + 0.26 * cos(6.2832 * (winRand(seed + uint(k) * 13u) + vec3(0.0, 0.33, 0.67)));
-      c = vRef * mix(pastel, vec3(1.0), fog);
+      c = gWinRef * mix(pastel, vec3(1.0), fog);
       return false;
     }
   }
@@ -1007,7 +1008,7 @@ ${ARCH_GLSL}
 // the style's detail colour on this wall, into the wall's with the fog
 vec3 archTrim(uint prof, vec3 c, float fog) {
   vec3 t = ARCH_TRIM[prof];
-  return t.x < 0.0 ? min(c * 1.18, vec3(1.0)) : mix(vRef * t, c, fog);
+  return t.x < 0.0 ? min(c * 1.18, vec3(1.0)) : mix(gWinRef * t, c, fog);
 }
 // inside an opening centred on x = 0, y = 0 (metres), hw × hh its half box, grown by e: a flat, segmental,
 // round, pointed (equilateral) or horseshoe head (arch-styles HEAD)
@@ -1079,7 +1080,7 @@ bool archWindow(inout vec3 c, uint prof, float du, float dv, float fh, float cw,
   // a surround changing floor by floor: plain, under a cornice bar, with a keystone
   if ((bits & 8u) != 0u) frame = 1u + uint(mod(f, 3.0));
   float dy = dv - 0.55 * fh;
-  vec3 fc = mix(vRef * (ARCH_TRIM[prof].x < 0.0 ? vec3(0.27, 0.28, 0.3) : ARCH_TRIM[prof]), c, fog);
+  vec3 fc = mix(gWinRef * (ARCH_TRIM[prof].x < 0.0 ? vec3(0.27, 0.28, 0.3) : ARCH_TRIM[prof]), c, fog);
   if (head == 5u) {
     // a ribbon along the floor, mullions about every 1.3 m
     if (abs(dy) > hh || ux < 0.3 || ux > len - 0.3) return false;
@@ -1128,7 +1129,7 @@ bool archWindow(inout vec3 c, uint prof, float du, float dv, float fh, float cw,
       uint fs = winHash(ws * 13u + 5u);
       uint bars = (fs >> 5u) % 3u;
       on = on || (bars >= 1u && hw > 0.45 && abs(du) < 0.5 * bar) || (bars == 2u && abs(dy - 0.33 * hh) < 0.5 * bar);
-      if (ARCH_TRIM[prof].x < 0.0) fc = mix(vRef * frameColour(fs), c, fog);
+      if (ARCH_TRIM[prof].x < 0.0) fc = mix(gWinRef * frameColour(fs), c, fog);
     }
     if (on) { c = fc; return false; }
   }
@@ -1258,7 +1259,7 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
     bool inFrame = hw - abs(du) < max(bar, fw.x) || hh - abs(dy) < max(bar, fw.y)
       || (real && bars >= 1u && hw > 0.45 && abs(du) < 0.5 * bar)
       || (real && bars == 2u && abs(dy - 0.33 * hh) < 0.5 * bar);
-    if (inFrame) { c = mix(vRef * frameColour(fs), c, fog); return false; }
+    if (inFrame) { c = mix(gWinRef * frameColour(fs), c, fog); return false; }
   }
   if (lit) { c = light; return true; }
   c = glass;
@@ -1371,10 +1372,9 @@ const SHADOW_PENUMBRA_CUT = { SHADE: 0.3, LIT: 0.7 };
 /** the shadows fade out from this share of the shadow map's half-width to its edge */
 const SHADOW_FADE = 0.8;
 /**
- * Sun shadows (renderer.ts beginShadows): a depth map of the casters seen along the sun's rays, a
- * square of the ground's plane near the camera. uShadowMat takes a world point (the curvature drop
- * applied, as everywhere) to its clip space there: xy −1..1 across the square, where its ray meets
- * the plane; z −1..1 from the highest caster the map holds to the lowest. With REVERSED_Z the map stores 1 − depth
+ * Sun shadows (renderer.ts beginShadows). The ground projection uses height for depth.
+ * Near the horizon the map faces the sun and measures depth along the rays. In both
+ * projections the nearest caster has the smallest clip z. REVERSED_Z stores 1 − depth
  * (cleared to 0, GREATER), as the world's own depth buffer does.
  */
 const SHADOW_CLIP_GLSL = `
@@ -1407,7 +1407,7 @@ void shadowCoord(vec3 wp, vec3 n) {
 `;
 /**
  * See SHADOW_RECEIVE_VS. sunLit: the share of the sun that reaches the fragment, 0 in a cast
- * shadow, 1 in full sun: four hardware 2×2 tests on a rotated grid uShadowSoft (shadow-map UV)
+ * shadow, 1 in full sun. One hardware 2×2 test at the horizon, otherwise four on a rotated grid
  * round it, so the shadow's outline follows a smooth field, not the map's texel grid.
  * sunShaded: the fragment's colour from it in three steps, like the palette's own: the shade
  * (vShade), the penumbra band (uPenumbra: rgb its tint, a its place between shade and sun;
@@ -1424,10 +1424,10 @@ flat in vec3 vShade;
 in vec3 vShadow;
 const float SHADOW_BAYER[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
 float sunLit() {
-  if (uShadowOn < 0.5 || vShade == vColor) return 1.0;
-  vec2 e2 = abs(vShadow.xy * 2.0 - 1.0);
-  float edge = max(e2.x, e2.y);
-  if (edge >= 1.0 || vShadow.z <= 0.0 || vShadow.z >= 1.0) return 1.0;
+  if (uShadowOn < 0.5 || (vShade == vColor && uOutlined == 0.0)) return 1.0;
+  vec3 e = abs(vShadow * 2.0 - 1.0);
+  float edge = max(max(e.x, e.y), e.z);
+  if (edge >= 1.0) return 1.0;
 #ifdef REVERSED_Z
   float ref = 1.0 - vShadow.z + uShadowBias;
 #else
@@ -1436,13 +1436,15 @@ float sunLit() {
   // the shadows fade out toward the map's edge in a dither, not along a line
   ivec2 q = ivec2(gl_FragCoord.xy) & 3;
   if (smoothstep(${SHADOW_FADE.toFixed(2)}, 1.0, edge) > (SHADOW_BAYER[q.y * 4 + q.x] + 0.5) / 16.0) return 1.0;
+  // The horizon projection already resolves individual floors. One hardware PCF
+  // lookup keeps the edge sharp without paying for four more at grazing angles.
+  if (uShadowSoft == 0.0) return texture(uShadowMap, vec3(vShadow.xy, ref));
   // a grid turned off the texels' axes (atan 1/3): no row of taps lines up with a row of texels
   vec2 a = vec2(0.949, 0.316) * uShadowSoft, b = vec2(-a.y, a.x);
   return 0.25 * (texture(uShadowMap, vec3(vShadow.xy + a, ref)) + texture(uShadowMap, vec3(vShadow.xy - a, ref))
     + texture(uShadowMap, vec3(vShadow.xy + b, ref)) + texture(uShadowMap, vec3(vShadow.xy - b, ref)));
 }
-vec3 sunShaded() {
-  float f = sunLit();
+vec3 sunShaded(float f) {
   if (f > ${SHADOW_PENUMBRA_CUT.LIT.toFixed(2)}) return vColor;
   if (f < ${SHADOW_PENUMBRA_CUT.SHADE.toFixed(2)}) return vShade;
   vec3 p = mix(vShade, vColor, uPenumbra.a);
@@ -2033,24 +2035,52 @@ uniform vec3 uMoon;
 uniform vec4 uDirect;
 uniform sampler2D uLut;
 vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u)), 0).rgb; }
-// the street lamps' light on the ground round the camera (street-light.ts): the map, where it lies
-// (xy its corner in the world's x and z, z 1 / its side in metres), and how it lights what is drawn
-// (rgb: times the face's own colour under a lamp, by channel; w: the height it reaches up a wall,
-// metres; all 0: none — the day, and what the lamps do not light)
-uniform sampler2D uStreetMap;
-uniform highp sampler2DArray uDeckMap;
-uniform bool uDeckMapOn;
+// XY is the grid corner in world XZ. Z is the reciprocal grid width in metres.
+uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
-uniform vec4 uStreetGain;
+uniform vec3 uStreetGain;
+vec3 streetLight(vec2 local) {
+  vec2 uv = local * uStreet.z;
+  vec2 edge = min(uv, 1.0 - uv);
+  float fade = clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0);
+  if (fade <= 0.0) return vec3(0.0);
+  ivec2 cell = ivec2(uv * ${STREET_LIGHT.SIZE}.0);
+  // Undo the curvature drop to compare with the lamps' tile heights.
+  float y = uCamPos.y + vRay.y + dot(vRay.xz, vRay.xz) / (2.0 * 6371000.0);
+  vec3 light = vec3(0.0);
+  for (int i = 0; i < ${STREET_LIGHT.SLOTS}; ++i) {
+    uvec4 lamp = texelFetch(uStreetMap, ivec3(cell, i), 0);
+    if (lamp.w == 0u) break;
+    bool raised = (lamp.w & ${STREET_LAMP.ELEVATED}u) != 0u;
+    if (!raised && vElevated > 0.5) continue;
+    vec2 dxz = vec2(lamp.xz) / ${STREET_LIGHT.XZ_SCALE}.0 - ${STREET_LIGHT.RADIUS_M}.0 - local;
+    float dy = float(lamp.y) / ${STREET_LIGHT.Y_SCALE}.0 - ${STREET_LIGHT.Y_BIAS}.0 - y;
+    float height = ${STREET_LIGHT.HEAD_M.toFixed(3)} - dy;
+    float r = max(0.0, 1.0 - dot(dxz, dxz) / ${(STREET_LIGHT.RADIUS_M ** 2).toFixed(1)});
+    // The slab shields the level below, including the fascia immediately under the road.
+    float below = raised ? smoothstep(-0.3 - 2.7 * max(0.0, vStreetNormal.y), 0.1, height)
+                         : smoothstep(-12.0, -2.0, height);
+    // The upper roadway also blocks light from fixtures on the span below it.
+    float h = below * (vElevated > 0.5 ? 1.0 - smoothstep(1.5, 4.0, height) : smoothstep(-2.0, 5.0, dy));
+    vec3 ray = vec3(dxz.x, dy, dxz.y);
+    vec3 toLamp = ray * inversesqrt(max(0.01, dot(ray, ray)));
+    float incidence = max(0.0, dot(vStreetNormal, toLamp));
+    float temperature = float(lamp.w & ${STREET_LAMP.LEVELS - 1}u) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)};
+    vec3 tint = mix(vec3(1.0, 0.93, 0.70), vec3(0.94, 1.20, 1.95), temperature);
+    // A little diffuse spill softens grazing angles. Never multiply overlapping pools.
+    light = max(light, tint * (r * r * h * (0.18 + 0.82 * incidence)));
+  }
+  return light * fade;
+}
 out vec4 oColor;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 void main() {
   writeLogDepth();
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
-  vec3 c = sunShaded();
+  float visibility = sunLit();
+  vec3 c = sunShaded(visibility);
   // a cloud deck's underside: the sun behind it (the true sun, uSun: the light's direction is the moon's by night)
   if (vCloudSun > 0.0) c = mix(c, ${glslRgb(CLOUD_SUN.RGB)}, vCloudSun * cloudSunGlow(normalize(vRay), uSun));
-  // the derivative is taken on every fragment: fwidth is undefined in non-uniform control flow
   vec2 wxz = uCamPos.xz + vRay.xz;
 #ifdef CLOUD_GLOW
   if (uCloudGlowCount > 0 && vCloudUnderside > 0.0 && vRay.y > 0.0) {
@@ -2058,42 +2088,22 @@ void main() {
     c += cloudGlow(wxz, h) * vCloudUnderside * (1.0 - fogAt(vRay, uCamPos.y));
   }
 #endif
-  if (uStreetGain.w > 0.0) {
-    // smooth over the ground (the map is read between its cells), fading out at the map's edge and
-    // up a wall (vWinUV.y: a building's face carries its height over the ground), then in steps
-    vec2 uv = (wxz - uStreet.xy) * uStreet.z;
-    vec2 edge = min(uv, 1.0 - uv);
-    vec2 lamps = textureLod(uStreetMap, uv, 0.0).rg;
-    // the ground: the pools under the lamps and a little of their wide light; a wall, which stands
-    // back from the street and faces it: the wide light
-    float street = uStreetGain.w > 1e8 ? max(lamps.r, ${STREET_LIGHT.GROUND_WIDE.toFixed(2)} * lamps.g) : lamps.g;
-    street *= clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0) * clamp(1.0 - vWinUV.y / uStreetGain.w, 0.0, 1.0);
-    street = floor(street * ${STREET_LIGHT.STEPS}.0 + 0.5) / ${STREET_LIGHT.STEPS}.0;
-    if (vElevated > 0.5) street = 0.0;
-    c *= 1.0 + street * uStreetGain.rgb;
-    if (uDeckMapOn && min(edge.x, edge.y) > 0.0) {
-      vec2 local = wxz - uStreet.xy;
-      ivec2 cell = ivec2(uv * ${DECK_LIGHT.SIZE}.0);
-      float y = uCamPos.y + vRay.y + dot(vRay.xz, vRay.xz) / (2.0 * 6371000.0);
-      vec3 deck = vec3(0.0);
-      for (int i = 0; i < ${DECK_LIGHT.SLOTS}; ++i) {
-        vec4 lamp = texelFetch(uDeckMap, ivec3(cell, i), 0);
-        if (lamp.w < 1.0) continue;
-        vec2 offset = local - lamp.xz;
-        float height = y - lamp.y;
-        float h = 1.0 - smoothstep(0.0, ${DECK_LIGHT.HEIGHT_M.toFixed(1)}, abs(height));
-        float r = max(0.0, 1.0 - dot(offset, offset) / ${(DECK_LIGHT.RADIUS_M ** 2).toFixed(1)});
-        // The fixture is above the deck. Use the mesh normal before two-sided shading flips it.
-        vec3 toLamp = normalize(vec3(-offset.x, ${DECK_LIGHT.HEAD_M.toFixed(3)} - height, -offset.y));
-        float incidence = max(0.0, dot(vStreetNormal, toLamp));
-        // The slab also occludes the lamp from the fascia below the roadway.
-        float exposed = mix(smoothstep(-0.12, 0.10, height), 1.0, smoothstep(0.0, 0.6, vStreetNormal.y));
-        vec3 tint = mix(vec3(1.0, 0.93, 0.70), vec3(0.86, 1.26, 2.25), lamp.w - 1.0);
-        deck = max(deck, tint * (r * r * h * incidence * exposed));
-      }
-      c *= 1.0 + deck * uStreetGain.rgb;
-    }
+#ifndef NO_WINDOWS
+  // Frames, glazing and trim are painted from a white reference instead of the wall.
+  gWinSun = visibility * vDirectSun;
+  gWinRef = vRef;
+  if (visibility < 1.0) gWinRef *= c / max(vColor, vec3(0.001));
+#endif
+  vec3 illumination = vec3(0.0);
+  if (uStreetGain.r > 0.0 && vSelfLit < 0.5 && vWater < 0.5) {
+    illumination = streetLight(wxz - uStreet.xy) * uStreetGain;
+    // A small diffuse floor keeps dark materials such as asphalt readable under a lamp.
+    c += max(c, vec3(0.035, 0.042, 0.084)) * illumination;
   }
+#ifndef NO_WINDOWS
+  gWinRef *= 1.0 + illumination;
+#endif
+  // Derivatives must be taken outside non-uniform control flow.
   vec2 fw = fwidth(wxz);
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
   vec2 winFw = fwidth(vWinUV);
@@ -2129,7 +2139,7 @@ void main() {
   }
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
-  float alpha = vDirectSun * uOutlined * (1.0 - selfLit);
+  float alpha = visibility * vDirectSun * uOutlined * (1.0 - selfLit);
 #ifndef NO_ROADS
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (!fence && vWinEdge.x < ${TRACK_EDGE + 0.5}) {
@@ -2187,7 +2197,7 @@ void main() {
     // the sun mirrored to the eye: a stepped hot spot, opaque at its core
     float s = dot(reflect(gWinD, gWinN), uSunDir);
     float g = s > ${GLASS_GLINT[0]} ? 1.0 : s > ${GLASS_GLINT[1]} ? 0.55 : s > ${GLASS_GLINT[2]} ? 0.25 : 0.0;
-    c = min(c + uGloss.rgb * g, vec3(1.0));
+    c = min(c + uGloss.rgb * (g * visibility), vec3(1.0));
     alpha = mix(alpha, 1.0, g);
   }
   if (uWire > 0) {
@@ -2256,21 +2266,21 @@ void main() {
   vWood = 0.0;
   vSelfLit = 0.0;
   vElevated = 0.0;
-  vStreetNormal = vec3(0.0, 1.0, 0.0);
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
   // widened more than raised: the normal by the inverse
   vec3 ln = propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
   vWater = 0.0;
-  vRay = vec3(0.0, 1.0, 0.0);
   vCloudSun = 0.0;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
   float height = wp.y;
   vDirectSun = directSunAt(height);
   wp.y -= (d * d) / (2.0 * 6371000.0);
+  vRay = wp - uCamPos;
   vec3 n = normalize(toWorldDir(ln));
+  vStreetNormal = n;
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
@@ -2874,7 +2884,8 @@ void main() {
   float disc = 1.0 - step(0.03, ang);
   if (uWinterSun > 0.0) disc = mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun);
   if (disc > 0.0) {
-    vec3 sun = mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), uWinterSun);
+    float white = uWinterSun * winterWhite(uSunDir.y);
+    vec3 sun = mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), white);
     col = mix(col, emitLight(sun, uSunEmit), disc);
   }
   oColor = vec4(col, 1.0);

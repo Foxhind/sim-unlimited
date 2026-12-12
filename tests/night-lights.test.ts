@@ -34,12 +34,20 @@ const entry = (lut: Uint8Array, i: number) => [lut[i * 4], lut[i * 4 + 1], lut[i
 const quads = (a: Float32Array) => Array.from({ length: a.length / 4 }, (_, i) => Array.from(a.subarray(i * 4, i * 4 + 4)));
 
 describe('sun colour', () => {
-  it('is white by day and yellow in the morning and evening', () => {
+  it('warms the atmospheric tint continuously from white to red-orange as the sun sets', () => {
     expect(sunColour(45)).toEqual([255, 255, 255]);
-    const low = sunColour(4);
-    expect(low[0]).toBe(255);
-    expect(low[2]).toBeLessThan(100); // yellow: little blue
-    expect(sunColour(10)).toEqual(low); // the "morning" preset puts the sun at +10°
+    expect(sunColour(20)).toEqual([255, 255, 255]);
+    expect(sunColour(0)[1]).toBeLessThan(100);
+    expect(sunColour(0)[2]).toBeLessThan(20);
+    expect(sunColour(-2)).toEqual(sunColour(-0.5));
+    let last = sunColour(-0.5);
+    for (const el of [0, 1, 4, 8, 10, 12]) {
+      const tint = sunColour(el);
+      expect(tint[0]).toBe(255);
+      expect(tint[1]).toBeGreaterThan(last[1]);
+      expect(tint[2]).toBeGreaterThan(last[2]);
+      last = tint;
+    }
   });
 
   it('the moon glows on XDR like the lit windows, far below the sun', async () => {
@@ -51,13 +59,25 @@ describe('sun colour', () => {
   });
 
   it('the sun uses its LUT colour, with a soft disc in clear winter light', () => {
-    expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), uWinterSun)`);
+    expect(SKY_FS).toContain('float white = uWinterSun * winterWhite(uSunDir.y);');
+    expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), white)`);
     expect(SKY_FS).toContain('mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun)');
     const lut = buildLUT(paletteAt(45));
     applySunColors(lut, 45);
     expect(entry(lut, LIGHT.SUN)).toEqual([255, 255, 255]);
-    applySunColors(lut, 3);
-    expect(entry(lut, LIGHT.SUN)[2]).toBeLessThan(100);
+  });
+
+  it('keeps the visible disc warm white against a saturated halo at the horizon', () => {
+    for (const el of [-0.5, 0, 1, 3]) {
+      const p = paletteAt(el, 1, true, 1);
+      const lut = buildLUT(p);
+      applySunColors(lut, el);
+      const [r, g, b] = entry(lut, LIGHT.SUN);
+      expect(r).toBe(255);
+      expect(g).toBeGreaterThan(b);
+      expect(b).toBeGreaterThanOrEqual(239);
+      expect(p.sunGlow[2]).toBeLessThan(b - 100);
+    }
   });
 
   it('light colours do not darken at night', () => {

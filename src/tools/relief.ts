@@ -522,11 +522,10 @@ function frame(now: number): void {
   const duskWindows = !night && windowsFade > 0;
   renderer.orthoFar = fly.on ? 0 : 2 * EYE_DISTANCE_M;
   renderer.originLat = chunks.origin.lat;
-  // as in the simulator (main.ts): the faces do not glow by themselves, the street lamps light the
-  // ground and the foot of the houses from a map round the camera; the seasons on the ground's colours
+  // Use the same local street lights as the simulator (main.ts).
   renderer.nightGlow = false;
   renderer.streetGain = night && osmOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
-  if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz, deck) => renderer.setStreetLight(map, cx, cz, deck));
+  if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
   {
     const shift = seasonShift(autumn, sunny);
@@ -537,7 +536,7 @@ function frame(now: number): void {
   // the lit windows' flicker and the water's glitter run on it
   renderer.time = now / 1000;
   // Fit the shadow map to the local ground under the flying camera.
-  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir)) {
+  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, true)) {
     chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
     if (fly.on) clouds.drawShadows(renderer);

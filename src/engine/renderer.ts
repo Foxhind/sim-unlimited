@@ -9,7 +9,7 @@ import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrCondi
 import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
-import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
+import { STREET_LIGHT } from '../world/street-light';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
@@ -109,8 +109,12 @@ export class Renderer {
   private shadowCentre: [number, number] = [0, 0];
   /** the shadow square's half-width this frame, m */
   private shadowR = 0;
-  /** the sine of the sun's elevation this frame */
-  private shadowSunY = 1;
+  /** At grazing incidence depth is measured along the sun, not by world height. */
+  private horizonShadows = false;
+  private shadowDepthScale = 0;
+  private horizonDrawnAt = -Infinity;
+  private horizonSun = vec3.create();
+  private horizonCentre = vec3.create();
   /** the shadow box's centre on the ground this frame (world, m): casters tested against it take its height */
   readonly shadowGround = vec3.create();
   /** the shadow map holds this frame's casters: the world passes take shadows */
@@ -143,19 +147,11 @@ export class Renderer {
   /** the season on the roads' ramps (palette.ts WINTER_ROAD × winterOf), and whether drawWorld draws roads next */
   roadShift: ArrayLike<number> = [0, 0, 0];
   roads = false;
-  /**
-   * the street lamps' light (street-light.ts): how many times its night colour a face under a lamp
-   * is brightened, by channel (streetGain; 0 by day), and how far up what drawWorld draws next it
-   * reaches, metres (the houses: STREET_LIGHT.TOP_M; 0: not lit). Terrain, OSM areas and track
-   * surfaces receive the full ground light.
-   */
+  /** Per-channel gain under a lamp. Zero during daylight. */
   streetGain: ArrayLike<number> = [0, 0, 0];
-  streetTopM = 0;
   /** The close building LOD has the eaves that the facade detail follows. */
   eaveShading = false;
   private streetTex!: WebGLTexture;
-  private deckLightTex!: WebGLTexture;
-  private hasDeckLight = false;
   private streetAt = [0, 0, 0];
   /** how strongly the sun shows through an overcast deck from below (palette.ts cloudSun; 0: none) */
   deckSun = 0;
@@ -312,7 +308,7 @@ export class Renderer {
     gl.bindVertexArray(null);
 
     const worldNames = [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain', 'uDeckMap', 'uDeckMapOn',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -331,7 +327,7 @@ export class Renderer {
     // trees have none of the surface effects
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.treeU = uniformMap(gl, this.treeProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uDeckMap',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
@@ -428,23 +424,14 @@ export class Renderer {
     // the street lamps' light map on its own unit too (street-light.ts; setStreetLight fills it)
     this.streetTex = must(gl.createTexture(), 'street light map');
     gl.activeTexture(gl.TEXTURE0 + STREET_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, this.streetTex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.deckLightTex = must(gl.createTexture(), 'elevated street lights');
-    gl.activeTexture(gl.TEXTURE0 + DECK_LIGHT_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.deckLightTex);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, DECK_LIGHT.SIZE, DECK_LIGHT.SIZE, DECK_LIGHT.SLOTS);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.streetTex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16UI, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE, STREET_LIGHT.SLOTS);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.activeTexture(gl.TEXTURE0);
     for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uStreetMap, STREET_UNIT);
-      gl.uniform1i(u.uDeckMap ?? null, DECK_LIGHT_UNIT);
     }
 
     // sun shadows: a float depth map, compared in hardware (sampler2DShadow), on its own unit
@@ -479,44 +466,65 @@ export class Renderer {
   /**
    * Sun shadows, step 1 of 3, before beginFrame: fit the shadow map round `ground` (a point on the
    * ground near the camera) for the sun in `sunDir`, and start drawing casters into it (shadowMesh,
-   * shadowTrees). The map is the ground's plane seen along the sun's rays: a point lies where its
+   * shadowTrees). Near the horizon use a sun-facing box (horizonShadowMatrix). Higher up
+   * the map is the ground's plane seen along the sun's rays: a point lies where its
    * ray meets the plane at the ground's height, and its depth is its height. So the map covers a
    * square of the ground whatever the sun's height (a box seen from a low sun covered a strip of it
    * 1 / sin(elevation) longer than wide, its texels as long, and took every caster along the strip),
    * with square texels on level ground. The square's half-width grows with the camera's height over
    * that ground, in steps, and its centre snaps to whole texels in light space.
-   * Returns false (and the world takes no shadows this frame) when shadows are off or the
-   * sun is down.
+   * Returns true when casters must be drawn. Without moving aircraft the inspector
+   * can briefly reuse a nearby horizon map, including its original receiver transform.
    */
-  beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3): boolean {
+  beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3, staticScene = false): boolean {
+    const reuse = staticScene && this.shadowsOn && this.horizonShadows;
     this.shadowsOn = false;
-    if (!this.shadows || this.orthoFar > 0 || sunDir[1] < SHADOW_MIN_SUN_Y) return false;
+    if (!this.shadows || this.orthoFar > 0) return false;
     const gl = this.gl;
     const agl = Math.max(0, camPos[1] - groundY);
     const want = Math.min(SHADOW_MAX_R, Math.max(SHADOW_MIN_R, SHADOW_R_PER_AGL * agl + SHADOW_MIN_R));
     // half-width in steps of √2 from the smallest
-    this.shadowR = SHADOW_MIN_R * Math.SQRT2 ** Math.ceil(Math.log(want / SHADOW_MIN_R) / Math.log(Math.SQRT2) - 1e-6);
-    const r = this.shadowR;
+    const r = SHADOW_MIN_R * Math.SQRT2 ** Math.ceil(Math.log(want / SHADOW_MIN_R) / Math.log(Math.SQRT2) - 1e-6);
+    // Match sunlightAt: even after sunset the highest nearby receivers can see the sun.
+    if (!shadowSunVisible(sunDir[1], groundY + r * HORIZON_HEIGHT)) return false;
     // the ground under the camera, moved SHADOW_AHEAD of the half-width the way it looks
     const fx = -view[2], fz = -view[10];
     const fl = Math.hypot(fx, fz);
     const ahead = fl > 1e-3 ? (SHADOW_AHEAD * r) / fl : 0;
     const ground = vec3.set(this.shadowGround, camPos[0] + fx * ahead, groundY, camPos[2] + fz * ahead);
-    // Snap in light space (x − y·kx, z − y·kz), so changes in ground height cannot slide the texel grid.
-    const kx = sunDir[0] / sunDir[1], kz = sunDir[2] / sunDir[1], g = groundY, H = SHADOW_DEPTH_M;
-    const texel = (2 * r) / SHADOW_SIZE;
-    const cx = Math.round((ground[0] - kx * g) / texel) * texel;
-    const cz = Math.round((ground[2] - kz * g) / texel) * texel;
-    this.shadowSlant = [kx, kz];
-    this.shadowCentre = [cx + kx * g, cz + kz * g];
-    this.shadowSunY = sunDir[1];
-    // clip x, y: the plane's x and z within the square; z: −(y − g) / H, the higher the nearer the sun
-    mat4.set(this.shadowMat,
-      1 / r, 0, 0, 0,
-      -kx / r, -kz / r, -1 / H, 0,
-      0, 1 / r, 0, 0,
-      -cx / r, -cz / r, g / H, 1);
+    this.horizonShadows = sunDir[1] < HORIZON_SUN_Y;
+    if (this.horizonShadows) {
+      const now = performance.now();
+      // Limit the delay for arriving tiles and moving clouds. A sun or view change that
+      // would move the coverage appreciably always refreshes the map immediately.
+      if (reuse && r === this.shadowR && now - this.horizonDrawnAt < 100 &&
+        vec3.exactEquals(this.horizonSun, sunDir) && vec3.distance(ground, this.horizonCentre) < r * 0.04) {
+        this.shadowsOn = true;
+        return false;
+      }
+      this.horizonDrawnAt = now;
+      vec3.copy(this.horizonSun, sunDir);
+      vec3.copy(this.horizonCentre, ground);
+      horizonShadowMatrix(this.shadowMat, ground, sunDir, r);
+      this.shadowDepthScale = 1 / (2 * r * HORIZON_DEPTH);
+    } else {
+      // Snap in light space (x − y·kx, z − y·kz), so changes in ground height cannot slide the texel grid.
+      const kx = sunDir[0] / sunDir[1], kz = sunDir[2] / sunDir[1], g = groundY, H = SHADOW_DEPTH_M;
+      const texel = (2 * r) / SHADOW_SIZE;
+      const cx = Math.round((ground[0] - kx * g) / texel) * texel;
+      const cz = Math.round((ground[2] - kz * g) / texel) * texel;
+      this.shadowSlant = [kx, kz];
+      this.shadowCentre = [cx + kx * g, cz + kz * g];
+      this.shadowDepthScale = sunDir[1] / (2 * H);
+      // clip x, y: the plane's x and z within the square; z: −(y − g) / H, the higher the nearer the sun
+      mat4.set(this.shadowMat,
+        1 / r, 0, 0, 0,
+        -kx / r, -kz / r, -1 / H, 0,
+        0, 1 / r, 0, 0,
+        -cx / r, -cz / r, g / H, 1);
+    }
 
+    this.shadowR = r;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.depthMask(true);
@@ -540,6 +548,7 @@ export class Renderer {
 
   /** Height error in metres that projects to at most one shadow texel at the current sun angle. */
   get shadowHeightTolerance(): number {
+    if (this.horizonShadows) return this.shadowTexel * HORIZON_HEIGHT;
     const slant = Math.hypot(this.shadowSlant[0], this.shadowSlant[1]);
     return this.shadowTexel / Math.max(slant, 1);
   }
@@ -550,6 +559,7 @@ export class Renderer {
    * stretch from where its foot's falls to where its top's does, `radius` round it.
    */
   shadowSees(x: number, z: number, radius: number, lo: number, hi: number): boolean {
+    if (this.horizonShadows) return horizonShadowSees(this.shadowMat, x, z, radius, lo, hi);
     const g = this.shadowGround[1];
     return shadowOnSquare(x - this.shadowCentre[0], z - this.shadowCentre[1], lo - g, hi - g, this.shadowSlant, this.shadowR + radius);
   }
@@ -688,9 +698,9 @@ export class Renderer {
     gl.uniformMatrix4fv(u.uShadowMat, false, this.shadowMat);
     const texel = (2 * this.shadowR) / SHADOW_SIZE;
     gl.uniform1f(u.uShadowNormal, texel * SHADOW_NORMAL_TEXELS);
-    // texels along the sun's ray, as a height (the map's depth)
-    gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel * this.shadowSunY / (2 * SHADOW_DEPTH_M));
-    gl.uniform1f(u.uShadowSoft, Math.max(SHADOW_PENUMBRA.RADIUS_M, SHADOW_PENUMBRA.MIN_TEXELS * texel) / (2 * this.shadowR));
+    // Convert the bias along the ray to texture depth in either projection.
+    gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel * this.shadowDepthScale);
+    gl.uniform1f(u.uShadowSoft, this.horizonShadows ? 0 : Math.max(SHADOW_PENUMBRA.RADIUS_M, SHADOW_PENUMBRA.MIN_TEXELS * texel) / (2 * this.shadowR));
     const [tr, tg, tb] = SHADOW_PENUMBRA.TINT;
     // Keep the transition between warm snow and cool shade free of a painted fringe in winter light.
     const tint = 1 - (this.light?.winterSun ?? 0);
@@ -835,22 +845,21 @@ export class Renderer {
   }
 
   /** the street lamps' light map (street-light.ts streetLightMap) round a centre at x, z in the world */
-  setStreetLight(map: Uint8Array, cx: number, cz: number, deck?: Float32Array): void {
+  setStreetLight(map: Uint16Array, cx: number, cz: number): void {
     const gl = this.gl;
-    const side = STREET_LIGHT.SIZE * STREET_LIGHT.CELL_M;
+    const { SIZE, CELL_M, SLOTS } = STREET_LIGHT;
+    const side = SIZE * CELL_M;
     this.streetAt = [cx - side / 2, cz - side / 2, 1 / side];
     gl.activeTexture(gl.TEXTURE0 + STREET_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, this.streetTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, STREET_LIGHT.SIZE, STREET_LIGHT.SIZE, gl.RG, gl.UNSIGNED_BYTE, map);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    this.hasDeckLight = deck !== undefined;
-    if (deck) {
-      gl.activeTexture(gl.TEXTURE0 + DECK_LIGHT_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.deckLightTex);
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, DECK_LIGHT.SIZE, DECK_LIGHT.SIZE, DECK_LIGHT.SLOTS, gl.RGBA, gl.FLOAT, deck);
-    }
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.streetTex);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, SIZE, SIZE, SLOTS, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, map);
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private setStreet(u: Uniforms, enabled: boolean): void {
+    const g = this.streetGain;
+    this.gl.uniform3f(u.uStreetGain, enabled ? g[0] : 0, enabled ? g[1] : 0, enabled ? g[2] : 0);
+    this.gl.uniform3f(u.uStreet, this.streetAt[0], this.streetAt[1], this.streetAt[2]);
   }
 
   /** Update the area editor's filter uniforms. Already-loaded meshes use them on the next draw. */
@@ -1078,15 +1087,7 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
-    {
-      // The ground light also falls on the ribbons and track details drawn over the terrain.
-      const top = this.speckle || this.roads ? GROUND_TOP : this.streetTopM;
-      const g = this.streetGain;
-      const lit = top > 0 && g[0] + g[1] + g[2] > 0;
-      gl.uniform4f(u.uStreetGain, lit ? g[0] : 0, lit ? g[1] : 0, lit ? g[2] : 0, lit ? top : 0);
-      gl.uniform3f(u.uStreet, this.streetAt[0], this.streetAt[1], this.streetAt[2]);
-      gl.uniform1i(u.uDeckMapOn, this.hasDeckLight && lit ? 1 : 0);
-    }
+    this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0);
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
     this.setRim(u, this.selfLit ? 0 : this.rimWeight);
@@ -1160,6 +1161,7 @@ export class Renderer {
     gl.uniform1i(this.treeU.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(this.treeU.uOriginLat, this.originLat);
     gl.uniform1f(this.treeU.uSeason, this.season);
+    this.setStreet(this.treeU, true);
     this.setLight(this.treeU, true);
     this.setRim(this.treeU, this.rimTreeWeight);
     gl.uniform1i(this.treeU.uTwoSided, 1);
@@ -1547,9 +1549,6 @@ const LUT_UNIT = 5;
 const SHADOW_UNIT = 6;
 /** texture unit the street lamps' light map stays bound to */
 const STREET_UNIT = 7;
-const DECK_LIGHT_UNIT = 8;
-/** the street light's reach up the ground's own faces (WORLD_FS uStreetGain.w): all of them, and by this the shader knows the ground from a wall */
-const GROUND_TOP = 1e9;
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
 const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
 /** shadow map texels a side */
@@ -1563,8 +1562,48 @@ const SHADOW_MAX_R = 6000;
 const SHADOW_R_PER_AGL = 1.2;
 /** the map holds casters this far above its ground and below it, m (clouds included) */
 const SHADOW_DEPTH_M = 15000;
-/** no shadows with the sun this low (sine of its elevation): it no longer lights the faces */
-const SHADOW_MIN_SUN_Y = 0.01;
+/** Switch before a normal city block projects outside the ground map. */
+const HORIZON_SUN_Y = 0.1;
+const HORIZON_HEIGHT = 0.32;
+const HORIZON_DEPTH = 2;
+
+/** Lower end of sunlightAt's visibility ramp, including the dip of the horizon. */
+export function shadowSunVisible(sunY: number, top: number): boolean {
+  return sunY > Math.sin(-0.01 - Math.sqrt(2 * Math.max(0, top) / 6371000));
+}
+
+/**
+ * At sunrise and sunset the ground projection divides by nearly zero. Look straight
+ * along the rays instead, with a shorter vertical extent to resolve individual floors.
+ * Snap the two image axes in light space. Depth increases away from the sun even
+ * when the centre of the disc is slightly below the horizon.
+ */
+export function horizonShadowMatrix(out: mat4, centre: vec3, sun: vec3, r: number): void {
+  const [x, y, z] = sun, horizontal = Math.hypot(x, z);
+  const w = 1 / (r * horizontal), h = w / HORIZON_HEIGHT, d = -1 / (r * HORIZON_DEPTH);
+  mat4.set(out,
+    z * w, -x * y * h, x * d, 0,
+    0, horizontal * horizontal * h, y * d, 0,
+    -x * w, -z * y * h, z * d, 0,
+    0, 0, 0, 1);
+  const texel = 2 / SHADOW_SIZE;
+  for (let i = 0; i < 3; i++) {
+    const t = -(out[i] * centre[0] + out[4 + i] * centre[1] + out[8 + i] * centre[2]);
+    out[12 + i] = i === 2 ? t : Math.round(t / texel) * texel;
+  }
+}
+
+/** Project a tile's bounding cylinder onto the same three axes, including finite depth. */
+export function horizonShadowSees(m: mat4, x: number, z: number, radius: number, lo: number, hi: number): boolean {
+  const y = (lo + hi) * 0.5, half = (hi - lo) * 0.5;
+  for (let i = 0; i < 3; i++) {
+    const centre = m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i];
+    const reach = Math.hypot(m[i], m[8 + i]) * radius + Math.abs(m[4 + i]) * half;
+    if (Math.abs(centre) > 1 + reach) return false;
+  }
+  return true;
+}
+
 /** against shadow acne: receivers nudged along their normal and their depth, in shadow texels; casters' slope offset */
 const SHADOW_NORMAL_TEXELS = 2;
 const SHADOW_BIAS_TEXELS = 2;

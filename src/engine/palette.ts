@@ -439,7 +439,7 @@ const NIGHT: PaletteParams = {
 };
 /**
  * Sunset and sunrise (sun on the horizon): a violet zenith, magenta-pink half-way down, coral
- * orange above the horizon, gold around the sun; warm pink light on the ground, water mirroring the
+ * orange above the horizon, warm pink light on the ground, water mirroring the
  * violet and pink sky. The haze is a dusky mauve, darker than the bright sky above the horizon, so
  * fully fogged far ground (beyond the fog end, up to the true horizon from altitude) still reads as
  * ground and the horizon stays a line.
@@ -459,7 +459,7 @@ const DUSK: PaletteParams = {
 };
 /**
  * Sunrise (sun on the horizon, rising): the same glow as the sunset in the cool colours of a
- * morning — a deep blue zenith, azure half-way down, pale cyan above the horizon, pale gold round
+ * morning — a deep blue zenith, azure half-way down, pale cyan above the horizon, peach round
  * the sun; cool light on the ground, water mirroring the blue sky. The haze is a dusky steel blue,
  * darker than the sky above the horizon, as DUSK's is.
  */
@@ -730,7 +730,8 @@ export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, w
   if (sunElevationDeg <= -8) return NIGHT;
   if (sunElevationDeg < 0) {
     const k = (sunElevationDeg + 8) / 8;
-    return lerpParams(NIGHT, low, w > 0 ? lerp(k, k ** WINTER_DUSK_HOLD, w) : k);
+    const p = lerpParams(NIGHT, low, w > 0 ? lerp(k, k ** WINTER_DUSK_HOLD, w) : k);
+    return withLowSunSky(p, sunElevationDeg, clear);
   }
   // the low-sun colours hold while the sun is low and give way to the day faster as it climbs
   if (sunElevationDeg < DUSK_DAY_DEG) {
@@ -741,7 +742,8 @@ export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, w
     p.horizon = lerpRGB(low.horizon, day.horizon, k ** HAZE_EXP);
     const winterSun = clear * winterAmount
       * smoothstep(0, 3, sunElevationDeg) * (1 - smoothstep(6, DUSK_DAY_DEG, sunElevationDeg));
-    return winterSun > 0 ? { ...lerpParams(p, WINTER_LOW_SUN, winterSun), winterSun } : p;
+    const sky = winterSun > 0 ? { ...lerpParams(p, WINTER_LOW_SUN, winterSun), winterSun } : p;
+    return withLowSunSky(sky, sunElevationDeg, clear);
   }
   return day;
 }
@@ -1116,7 +1118,12 @@ export function skyColour(p: PaletteParams, s: number): RGB {
 export function skyGlowColour(p: PaletteParams, s: number): RGB {
   const mid = (SKY_BANDS - 1) / 2;
   if (s <= mid) return lerpRGB(p.zenith, p.skyLow, s / mid);
-  return lerpRGB(p.skyLow, p.sunGlow, Math.min(1, (s - mid) / mid));
+  // Bias the outer rings toward peach before they blend with a blue sky. Mixing
+  // the cyan horizon into orange twice would leave a grey-green band.
+  const t = Math.min(1, (s - mid) / mid);
+  const cool = smoothstep(0, 65, p.skyLow[2] - p.skyLow[0]);
+  const edge = lerpRGB(p.skyLow, [255, 190, 170], cool);
+  return lerpRGB(edge, p.sunGlow, t);
 }
 
 /**
@@ -1128,7 +1135,7 @@ export const LIGHT = {
   WINDOW_WHITE: MAT.SKY * RAMP_STEPS + 11,
   RED: MAT.SKY * RAMP_STEPS + 12,
   WINDOW_FIXED: MAT.SKY * RAMP_STEPS + 13,
-  /** the sun disc: white by day, yellow when low (applySunColors) */
+  /** The visible disc stays nearly white even at the horizon (applySunColors). */
   SUN: MAT.SKY * RAMP_STEPS + 14,
   /** blue taxiway edge lights (kept apart from the water ramp, which turns to ice in frost) */
   TAXI_BLUE: MAT.SKY * RAMP_STEPS + 9,
@@ -1405,19 +1412,40 @@ const LIGHT_COLORS: [number, RGB][] = [
 ];
 
 const SUN_DAY: RGB = [255, 255, 255];
-const SUN_LOW: RGB = [255, 232, 72];
-/** fully yellow up to this sun elevation, fully white from SUN_WHITE_DEG */
-const SUN_YELLOW_DEG = 10;
-const SUN_WHITE_DEG = 20;
-
-/** sun disc colour: white by day, yellow in the morning and evening (low sun) */
+/** Solar tint for the halo and rim light, before the disc's highlights saturate.
+ * Hold the last warm colour while the upper limb still shows after the centre sets.
+ */
 export function sunColour(sunElevationDeg: number): RGB {
-  const t = Math.max(0, Math.min(1, (sunElevationDeg - SUN_YELLOW_DEG) / (SUN_WHITE_DEG - SUN_YELLOW_DEG)));
-  return lerpRGB(SUN_LOW, SUN_DAY, t);
+  if (sunElevationDeg >= DUSK_DAY_DEG) return SUN_DAY;
+  const { rgb } = sunlight(Math.sin(Math.max(-0.5, sunElevationDeg) * Math.PI / 180));
+  const tint: RGB = [255, 255 * Math.sqrt(rgb[1]), 255 * Math.sqrt(rgb[2])];
+  return lerpRGB(tint, SUN_DAY, smoothstep(4, DUSK_DAY_DEG, sunElevationDeg));
+}
+
+/**
+ * Scattering dilutes the solar tint across the horizon, then gives way to the
+ * blue dome through a rose band. Preserve the blue hour once the sun has set.
+ */
+function withLowSunSky(p: PaletteParams, elevation: number, clear: number): PaletteParams {
+  const amount = smoothstep(-4, -0.5, elevation) * (1 - smoothstep(2, 7, elevation));
+  if (!amount) return p;
+  const halo = lerpRGB(sunColour(elevation), [255, 222, 197], 0.28);
+  const sunGlow = lerpRGB(p.sunGlow, halo, amount);
+  // The summer sunset already has a coral horizon. Warm the cool dawn and
+  // winter palettes, keeping the zenith and the light in shadow cool.
+  const warm = amount * clear * smoothstep(-30, 15, p.skyLow[2] - p.skyLow[0]);
+  const low = lerpRGB(halo, [255, 224, 208], 0.70);
+  return {
+    ...p, sunGlow,
+    skyLow: lerpRGB(p.skyLow, low, warm),
+    skyMid: lerpRGB(p.skyMid, [165, 131, 191], 0.48 * warm),
+    horizon: lerpRGB(p.horizon, [205, 137, 150], 0.58 * warm),
+  };
 }
 
 export function applySunColors(lut: Uint8Array, sunElevationDeg: number): void {
-  writeEntry(lut, LIGHT.SUN, sunColour(sunElevationDeg));
+  // Only the disc is bright enough to wash out almost all of the atmospheric tint.
+  writeEntry(lut, LIGHT.SUN, lerpRGB(SUN_DAY, sunColour(sunElevationDeg), 0.06));
 }
 
 /**

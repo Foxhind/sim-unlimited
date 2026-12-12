@@ -1,7 +1,8 @@
+import { mat4, vec3 } from 'gl-matrix';
 import { describe, expect, it } from 'vitest';
-import { lightUniforms, paletteAt, skylightHue } from '../src/engine/palette';
+import { lightUniforms, paletteAt, skylightHue, sunlight } from '../src/engine/palette';
 import { SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
-import { shadowOnSquare } from '../src/engine/renderer';
+import { horizonShadowMatrix, horizonShadowSees, shadowOnSquare, shadowSunVisible } from '../src/engine/renderer';
 
 const luma = (c: ArrayLike<number>) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
 
@@ -37,7 +38,9 @@ describe('sun shadows', () => {
       expect(vs).toContain('vec4 shade = sceneShade(n, vDirectSun);');
       expect(vs).toContain('shadowCoord(wp, n);');
     }
-    expect(WORLD_FS).toContain('vec3 c = sunShaded();');
+    expect(WORLD_FS).toContain('float visibility = sunLit();');
+    expect(WORLD_FS).toContain('vec3 c = sunShaded(visibility);');
+    expect(WORLD_FS).toContain('gWinSun = visibility * vDirectSun;');
     expect(WORLD_FS).toContain('return vShade;');
   });
 
@@ -74,5 +77,40 @@ describe('what may shade the shadow map’s square', () => {
   it('with the sun overhead only what stands over the square', () => {
     expect(shadowOnSquare(99, -99, 0, 5000, [0, 0], 100)).toBe(true);
     expect(shadowOnSquare(101, 0, 0, 5000, [0, 0], 100)).toBe(false);
+  });
+});
+
+describe('shadows at the horizon', () => {
+  it('keeps the map while direct sunlight can reach the highest receiver', () => {
+    for (const top of [0, 150, 500]) {
+      for (const y of [-0.04, -0.02, -0.014, -0.003, 0, 0.005, 0.1]) {
+        expect(shadowSunVisible(y, top)).toBe(sunlight(y, top).strength > 0);
+      }
+    }
+  });
+
+  it('projects a blocker onto the lower storey along the sun ray and separates the upper floor', () => {
+    const m = mat4.create();
+    const project = (p: vec3) => vec3.transformMat4(vec3.create(), p, m);
+    for (const y of [-0.003, 0, 0.05]) {
+      const sun = vec3.normalize(vec3.create(), [0.6, y, -0.8]);
+      horizonShadowMatrix(m, [300, 160, -200], sun, 500);
+      const floor = vec3.fromValues(350, 164, -180);
+      const low = project(floor);
+      const blocker = project(vec3.scaleAndAdd(vec3.create(), floor, sun, 100));
+      expect(blocker[0]).toBeCloseTo(low[0], 5);
+      expect(blocker[1]).toBeCloseTo(low[1], 5);
+      expect(blocker[2]).toBeLessThan(low[2]);
+      expect(project([350, 184, -180])[1]).toBeGreaterThan(low[1]);
+    }
+  });
+
+  it('rejects casters outside the finite box and keeps partially overlapping tiles', () => {
+    const m = mat4.create();
+    horizonShadowMatrix(m, [0, 0, 0], [1, 0, 0], 100);
+    expect(horizonShadowSees(m, 180, 105, 10, 0, 60)).toBe(true);
+    expect(horizonShadowSees(m, 180, 115, 10, 0, 60)).toBe(false);
+    expect(horizonShadowSees(m, 220, 0, 10, 0, 60)).toBe(false);
+    expect(horizonShadowSees(m, 0, 0, 10, 40, 60)).toBe(false);
   });
 });

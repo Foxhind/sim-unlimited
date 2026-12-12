@@ -1,67 +1,81 @@
 import { describe, expect, it } from 'vitest';
 import { paletteAt, STREET_LAMP, streetLampRgb } from '../src/engine/palette';
-import { POINTS_FS, POINTS_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
-import { DECK_LIGHT, STREET_LIGHT, deckLightMap, lampFalloff, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
+import { POINTS_FS, POINTS_VS, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { STREET_LIGHT, StreetLightFeed, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
 
-const { SIZE, CELL_M, RADIUS_M } = STREET_LIGHT;
-const at = (map: Uint8Array, cx: number, cz: number, x: number, z: number) => {
-  const half = (SIZE * CELL_M) / 2;
-  return map[2 * (Math.floor((z - cz + half) / CELL_M) * SIZE + Math.floor((x - cx + half) / CELL_M))];
-};
-const wideAt = (map: Uint8Array, cx: number, cz: number, x: number, z: number) => {
-  const half = (SIZE * CELL_M) / 2;
-  return map[2 * (Math.floor((z - cz + half) / CELL_M) * SIZE + Math.floor((x - cx + half) / CELL_M)) + 1];
-};
-const lamp = (x: number, z: number, offset: number[] = [0, 0, 0, 0]): LampSet => ({ offset, lamps: Float32Array.of(x, 9, z, 1 << 20) });
+const { SIZE, CELL_M, RADIUS_M, SLOTS, XZ_SCALE, Y_SCALE, Y_BIAS } = STREET_LIGHT;
+const half = SIZE * CELL_M / 2;
+const lamp = (x: number, z: number, offset: number[] = [0, 0, 0, 0]): LampSet =>
+  ({ offset, lamps: Float32Array.of(x, 9, z, STREET_LAMP.BASE) });
 
-describe('the street lamps\' light map', () => {
-  it('a lamp lights the ground under it and nothing past its radius', () => {
+/** Decode the candidates at a point relative to the grid centre. */
+function at(map: Uint16Array, x: number, z: number) {
+  const i = Math.floor((x + half) / CELL_M), j = Math.floor((z + half) / CELL_M);
+  const found = [];
+  for (let layer = 0; layer < SLOTS; layer++) {
+    const p = ((layer * SIZE + j) * SIZE + i) * 4;
+    if (!map[p + 3]) break;
+    found.push({
+      x: map[p] / XZ_SCALE - RADIUS_M - half,
+      y: map[p + 1] / Y_SCALE - Y_BIAS,
+      z: map[p + 2] / XZ_SCALE - RADIUS_M - half,
+      elevated: !!(map[p + 3] & STREET_LAMP.ELEVATED),
+      temperature: map[p + 3] & (STREET_LAMP.LEVELS - 1),
+    });
+  }
+  return found;
+}
+
+describe('street light grid', () => {
+  it('covers every cell touched by a pool and keeps the same source across cell boundaries', () => {
     const map = streetLightMap(0, 0, [lamp(4, 4)]);
-    expect(at(map, 0, 0, 4, 4)).toBe(255);
-    expect(at(map, 0, 0, 4 + RADIUS_M / 2, 4)).toBeGreaterThan(60);
-    expect(at(map, 0, 0, 4 + RADIUS_M / 2, 4)).toBeLessThan(255);
-    expect(at(map, 0, 0, 4 + RADIUS_M + 2 * CELL_M, 4)).toBe(0);
-    // its wide light goes on to the houses standing back from the street, fainter
-    const out = (RADIUS_M + STREET_LIGHT.WIDE_M) / 2;
-    expect(wideAt(map, 0, 0, 4 + out, 4)).toBeGreaterThan(0);
-    expect(wideAt(map, 0, 0, 4, 4)).toBeLessThan(255);
-    expect(wideAt(map, 0, 0, 4 + STREET_LIGHT.WIDE_M + 2 * CELL_M, 4)).toBe(0);
-    expect(lampFalloff(0)).toBe(1);
-    expect(lampFalloff(RADIUS_M)).toBe(0);
-  });
-
-  it('the lamps of a street run together; more lamps on a spot are no brighter than one', () => {
-    const one = streetLightMap(0, 0, [lamp(4, 4)]);
-    const row = streetLightMap(0, 0, [lamp(4, 4), lamp(4 + RADIUS_M, 4)]);
-    expect(at(row, 0, 0, 4 + RADIUS_M / 2, 4)).toBeGreaterThan(at(one, 0, 0, 4 + RADIUS_M / 2, 4));
-    expect(at(streetLightMap(0, 0, [lamp(4, 4), lamp(4, 4), lamp(4, 4)]), 0, 0, 4, 4)).toBe(255);
-  });
-
-  it('a tile\'s lamps are placed as the tile is: moved and turned about the vertical', () => {
-    // a quarter turn takes the tile's +x to the world's +z (renderer toWorld)
-    const map = streetLightMap(0, 0, [lamp(100, 0, [500, 0, -300, Math.PI / 2])]);
-    expect(at(map, 0, 0, 500, -200)).toBeGreaterThan(200);
-    expect(at(map, 0, 0, 600, -300)).toBe(0);
-  });
-
-  it('keeps the pools of elevated lamps at their own heights and out of the ground map', () => {
-    const code = STREET_LAMP.BASE + 63;
-    const elevated = code | STREET_LAMP.ELEVATED;
-    const deck = { offset: [0, 4, 0], lamps: Float32Array.of(4, 14 + DECK_LIGHT.HEAD_M, 4, elevated, 4, 22 + DECK_LIGHT.HEAD_M, 4, elevated) };
-    const ground = lamp(4, 4);
-    expect(streetLampRgb(elevated)).toEqual(streetLampRgb(code));
-    expect(deckLightMap(0, 0, [ground])).toBeUndefined();
-    expect(streetLightMap(0, 0, [deck]).every((v) => v === 0)).toBe(true);
-    const pool = deckLightMap(0, 0, [ground, deck])!;
-    const { SIZE, SLOTS } = DECK_LIGHT;
-    const cell = (SIZE / 2 * SIZE + SIZE / 2) * 4;
-    for (let i = 0; i < SLOTS; i++) {
-      const p = cell + i * SIZE * SIZE * 4;
-      expect(pool[p]).toBe(2052);
-      expect(pool[p + 1]).toBeCloseTo(18 + i * 8);
-      expect(pool[p + 2]).toBe(2052);
-      expect(pool[p + 3] - 1).toBeCloseTo(63 / 255);
+    const source = [{ x: 4, y: 9, z: 4, elevated: false, temperature: 0 }];
+    for (let i = 0; i < 32; i++) {
+      const a = i * Math.PI / 16;
+      expect(at(map, 4 + (RADIUS_M - 0.01) * Math.cos(a), 4 + (RADIUS_M - 0.01) * Math.sin(a))).toEqual(source);
     }
+    expect(at(map, RADIUS_M + CELL_M + 4, 4)).toEqual([]);
+    expect(at(map, -CELL_M - 1, -CELL_M - 1)).toEqual([]);
+    expect(at(streetLightMap(0, 0, [lamp(-half - 1, 0)]), -half, 0)[0].x).toBe(-half - 1);
+  });
+
+  it('keeps the nearest distinct fixtures in a crowded cell', () => {
+    const sets = [27, 22, 18, 12, 8, 8, 8, 7].map((x) => lamp(x, 8));
+    for (const order of [sets, [...sets].reverse()]) {
+      const lights = at(streetLightMap(0, 0, order), 8, 8);
+      expect(lights.map((p) => p.x).sort((a, b) => a - b)).toEqual([7, 8, 12, 18]);
+    }
+  });
+
+  it('applies tile yaw, XYZ offset and grid placement, including below sea level', () => {
+    const map = streetLightMap(256, -256, [lamp(100, 0, [500, -100.25, -300, Math.PI / 2])]);
+    expect(at(map, 244, 56)).toEqual([{ x: 244, y: -91.25, z: 56, elevated: false, temperature: 0 }]);
+    expect(at(map, 344, -44)).toEqual([]);
+  });
+
+  it('preserves ground and two elevated levels even with competing lamps on the ground', () => {
+    const code = STREET_LAMP.BASE + 63, elevated = code | STREET_LAMP.ELEVATED;
+    const decks = { offset: [0, 4, 0], lamps: Float32Array.of(24, 23, 4, elevated, 4, 31, 4, elevated) };
+    const ground = [8, 9, 10, 11, 12].map((x) => lamp(x, 8));
+    expect(streetLampRgb(elevated)).toEqual(streetLampRgb(code));
+    for (const sets of [[decks, ...ground], [...ground, decks]]) {
+      const lights = at(streetLightMap(0, 0, sets), 4, 4);
+      expect(lights.filter((p) => !p.elevated).map((p) => p.x).sort()).toEqual([8, 9]);
+      expect(lights.filter((p) => p.elevated).map((p) => [p.y, p.temperature]).sort()).toEqual([[27, 63], [35, 63]]);
+    }
+  });
+
+  it('reuses the upload buffer, clears stale lamps and skips unchanged frames', () => {
+    const feed = new StreetLightFeed(), maps: Uint16Array[] = [];
+    const put = (map: Uint16Array) => maps.push(map);
+    const sets = [lamp(0, 0)];
+    feed.update(0, 0, sets, put);
+    feed.update(2, 2, sets, put);
+    expect(maps).toHaveLength(1);
+    expect(at(maps[0], 0, 0)).toHaveLength(1);
+    feed.update(2, 2, [], put);
+    expect(maps[1]).toBe(maps[0]);
+    expect(at(maps[1], 0, 0)).toEqual([]);
   });
 
   it('lamps outside the map are left out, and the map keeps still while the camera moves a little', () => {
@@ -73,7 +87,9 @@ describe('the street lamps\' light map', () => {
     expect(mapKey(0, 0, sets)).toBe(mapKey(0, 0, sets));
     expect(mapKey(0, 0, sets)).not.toBe(mapKey(256, 0, sets));
     expect(mapKey(0, 0, sets)).not.toBe(mapKey(0, 0, [...sets, lamp(3, 4)]));
-    expect(mapKey(0, 0, sets)).not.toBe(mapKey(0, 0, [lamp(1, 2, [50, 0, 0, 0])]));
+    for (const offset of [[50, 0, 0, 0], [0, 5, 0, 0], [0, 0, 0, 0.5]]) {
+      expect(mapKey(0, 0, sets)).not.toBe(mapKey(0, 0, [lamp(1, 2, offset)]));
+    }
   });
 
   it('the light is warm and as strong by dusk as at night: the darker the night, the more times a face is brightened', () => {
@@ -86,20 +102,18 @@ describe('the street lamps\' light map', () => {
     for (const v of gn) expect(v).toBeLessThanOrEqual(STREET_LIGHT.MAX_GAIN);
   });
 
-  it('the shader reads it smoothly, up a wall to the lamps\' height, in steps; no pool sprites', () => {
-    expect(WORLD_FS).toContain('vec2 lamps = textureLod(uStreetMap, uv, 0.0).rg;');
-    // the ground takes the pools, a wall the wide light
-    expect(WORLD_FS).toContain(`uStreetGain.w > 1e8 ? max(lamps.r, ${STREET_LIGHT.GROUND_WIDE.toFixed(2)} * lamps.g) : lamps.g`);
-    expect(WORLD_FS).toContain('clamp(1.0 - vWinUV.y / uStreetGain.w, 0.0, 1.0)');
-    expect(WORLD_FS).toContain(`street = floor(street * ${STREET_LIGHT.STEPS}.0 + 0.5) / ${STREET_LIGHT.STEPS}.0;`);
-    expect(WORLD_FS).toContain('c *= 1.0 + street * uStreetGain.rgb;');
+  it('uses the same world-space lamp calculation for geometry and instanced props', () => {
+    for (const source of [WORLD_VS, TREE_VS]) {
+      expect(source).toContain('vRay = wp - uCamPos;');
+      expect(source).toContain('vStreetNormal = n;');
+      expect(source.indexOf('vStreetNormal = n;')).toBeLessThan(source.indexOf('if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0)'));
+    }
+    const light = WORLD_FS.slice(WORLD_FS.indexOf('vec3 streetLight('), WORLD_FS.indexOf('out vec4 oColor;'));
+    expect(light).toContain('dot(vStreetNormal, toLamp)');
+    expect(light).not.toContain('vWinUV');
+    expect(light).toContain('if (!raised && vElevated > 0.5) continue;');
+    expect(WORLD_FS).toContain('gWinRef *= 1.0 + illumination;');
     expect(POINTS_VS).not.toContain('uPool');
     expect(POINTS_FS).not.toContain('vPool');
-  });
-
-  it('lights the face toward the elevated lamp, with the deck blocking it from the fascia below', () => {
-    expect(WORLD_VS.indexOf('vStreetNormal = n;')).toBeLessThan(WORLD_VS.indexOf('if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0)'));
-    expect(WORLD_FS).toContain('max(0.0, dot(vStreetNormal, toLamp))');
-    expect(WORLD_FS).toContain('r * r * h * incidence * exposed');
   });
 });

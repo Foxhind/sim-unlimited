@@ -18,7 +18,7 @@ export interface RimParams {
   sideBias: number;
   /** quantization levels of the rim (0: smooth) */
   steps: number;
-  /** colour: 0 the sunset glow round the sun, 1 the sun disc's own colour */
+  /** Colour from the halo (0) to the solar tint before highlight saturation (1). */
   sunColour: number;
   /** only while the sun is low: scaled by the palette's sunset glow (0 by day and at night); else by day too */
   lowSunOnly: boolean;
