@@ -5,6 +5,7 @@ import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from './g
 import { signedOutlineDistance } from './level-outline';
 import { packMesh } from './mesh-buffers';
 import { parseLength } from './osm-length';
+import { isRailPlatform } from './rail-sites-tags';
 import type { LonLat, OsmTileData } from './osm-types';
 import { compassDirection } from './roof-shapes';
 import { fixtureFrame } from './street-fixtures';
@@ -57,7 +58,7 @@ function shelterModel(mesh: SolidMesh, frame: ReturnType<typeof fixtureFrame>, t
 
 export function buildBusShelters(tile: Tile, data: Pick<OsmTileData, 'points' | 'lines' | 'buildings'>, heightAt: HeightSampler) {
   const mesh = new SolidMesh();
-  const sites = data.points.filter(({ tags }) => isBusShelter(tags) && tags.indoor !== 'yes' &&
+  const sites = data.points.filter(({ tags }) => isBusShelter(tags) && !isRailPlatform(tags) && tags.indoor !== 'yes' &&
     !['indoor', 'underground'].includes(tags.location) && !(Number(tags.layer) < 0));
   if (!sites.length) return packMesh(mesh);
   const centre = tileCenter(tile), bounds = tileBounds(tile);

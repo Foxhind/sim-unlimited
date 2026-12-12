@@ -22,6 +22,8 @@ import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './roa
 import type { DeckHeightSampler } from './wall-mesher';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
 import { buildRailInfrastructure, type RailInfrastructure } from './rail-infrastructure';
+import type { RailHeight } from './rail-site-geometry';
+import { buildRailSites } from './rail-sites';
 import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
@@ -188,6 +190,7 @@ export interface OsmMeshData extends TerrainMeshData {
   deckHeight?: DeckHeightSampler;
   /** Catenary and railway signals on the same height profile as their tracks. */
   railInfrastructure?: RailInfrastructure;
+  railSites?: ReturnType<typeof buildRailSites>;
   /** far stand-in for the roads: GL line vertex pairs (x, y, z, palette index) on the terrain */
   roadLines: Float32Array;
   /** pitch markings, drawn near: 1 px GL line vertex pairs (x, y, z, palette index) on the terrain */
@@ -2400,13 +2403,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   buildPortals();
   const { deckHeight, beacons, ...bridges } = buildBridges();
   if (tin) for (const line of data.lines) buildLine(line);
+  const trackHeight: RailHeight = (line, [lon, lat], d) => {
+    const lift = levels?.liftAt(line, d) ?? 0;
+    const bias = cover ? (lift >= JUNCTION_LIFT_M ? DECK_OVER_PATH_M : 0) : tin && !line.tags.highway ? RAIL_BIAS : LINE_BIAS;
+    return groundY(lon, lat, bias) + lift;
+  };
   const railInfrastructure = opts.detail === 'full'
-    ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, (line, [lon, lat], d) => {
-      const lift = levels?.liftAt(line, d) ?? 0;
-      const bias = cover ? (lift >= JUNCTION_LIFT_M ? DECK_OVER_PATH_M : 0) : tin && !line.tags.highway ? RAIL_BIAS : LINE_BIAS;
-      return groundY(lon, lat, bias) + lift;
-    }, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks)
+    ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, trackHeight, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks)
     : undefined;
+  const railSites = opts.detail === 'full' ? buildRailSites(tile, opts.data, sampleHeight, trackHeight) : undefined;
 
   let buildings: PackedMesh | undefined;
   if (opts.buildings !== false && data.buildings.length) {
@@ -2444,6 +2449,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     bridgeBeacons: beacons ?? new Float32Array(0),
     deckHeight,
     railInfrastructure,
+    railSites,
     roadLines: new Float32Array(roadLines),
     pitchLines: new Float32Array(pitchLines),
     lamps: new Float32Array(lamps.concat(illuminationLamps)),

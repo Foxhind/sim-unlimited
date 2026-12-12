@@ -72,9 +72,14 @@ The manifest records the z14 tiles present in each archive and lists archives in
 To generate this index for existing archives, pass their paths in that order to
 `node_modules/.bin/vite-node tiles/build-manifest.ts` and save the output as `tiles/data/out/index.json`.
 Rebuild older archives with the current profile to include subway and tram tracks, railway
-electrification, and mapped railway signals and switches. With older archives the simulator can
-still place inferred signals at turnouts visible in the track geometry. The Overpass and OSM API
-sources use the infrastructure tags directly.
+electrification, mapped railway signals and switches, station sites, platforms, and level
+crossings. With older archives the simulator can still place inferred signals at turnouts visible
+in the track geometry. The Overpass and OSM API sources use the infrastructure tags directly.
+
+Station buildings follow mapped footprints. A station or halt mapped without a building can get
+a small station house or shelter. Platforms follow their mapped outlines and take their boarding
+height from nearby tracks and platform tags. Level crossings show decking, warning signs, signal
+heads and open barriers according to the mapped equipment.
 Wind turbines also require archives built with the current profile. To try the Aliağa wind farm
 with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open
 [the low-altitude flight over Aliağa](http://localhost:5173/?wind=290,9#38.815,27.007778,175,325,c150,2026-06-21T09:00:00Z,,,clear).

@@ -81,6 +81,8 @@ public class SimProfile implements Profile {
   /** overpass.ts ROAD_SELECTOR: the drawn roads and paths */
   static final Pattern HIGHWAY = Pattern.compile("^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$");
   static final Pattern RAILWAY = Pattern.compile("^(rail|narrow_gauge|light_rail|subway|tram)$");
+  static final Pattern RAIL_SITE = Pattern.compile("^(platform|station|halt)$");
+  static final Pattern RAIL_TRACK_POINT = Pattern.compile("^(signal|switch|level_crossing|crossing)$");
   static final Pattern AEROWAY = Pattern.compile("runway|taxiway|apron|helipad");
   static final Pattern NATURAL_WAY = Pattern.compile("water|wood|scrub|beach|bare_rock|glacier");
   static final Pattern PISTE_TYPE = Pattern.compile("^(downhill|nordic|sled|sleigh|snow_park|playground|connection)$");
@@ -118,6 +120,7 @@ public class SimProfile implements Profile {
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
     "crossing", "footway", "cycleway",
     "electrified", "electrified:contact_line", "usage", "railway:preferred_direction",
+    "train", "tram", "light_rail", "subway", "station", "level_crossing", "platform:height", "driving_side",
     // Directional lane counts and their turn arrows on junction approaches.
     "lanes:forward", "lanes:backward", "lanes:both_ways", "turn:lanes:both_ways",
     "turn", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:forward", "turn:backward",
@@ -134,7 +137,7 @@ public class SimProfile implements Profile {
     "start_date");
   /** the charted lights' keys, the buoys' shapes, colours and topmarks (lighthouse-mesher.ts) */
   static final String[] SEAMARK_PREFIXES = {"seamark:light:", "seamark:beacon_cardinal:", "seamark:buoy_", "seamark:topmark:"};
-  static final String[] KEY_PREFIXES = {"building:", "roof:", "railway:signal:"};
+  static final String[] KEY_PREFIXES = {"building:", "roof:", "railway:signal:", "crossing:"};
 
   static final String[] AREA_KEYS = {"natural", "landuse", "leisure", "aeroway", "waterway", "building"};
 
@@ -167,7 +170,7 @@ public class SimProfile implements Profile {
   static boolean isAreaTags(SourceFeature f, boolean relation) {
     if ("no".equals(s(f, "area")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural"))) return false;
     for (String k : AREA_KEYS) if (f.hasTag(k)) return true;
-    return isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "block".equals(s(f, "barrier")) ||
+    return isRailSite(f) || isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "block".equals(s(f, "barrier")) ||
       find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made")) ||
       (find(PISTE_TYPE, s(f, "piste:type")) && (relation || "yes".equals(s(f, "area")) || "snow_park".equals(s(f, "piste:type")) || "playground".equals(s(f, "piste:type"))));
   }
@@ -188,11 +191,17 @@ public class SimProfile implements Profile {
     return "parking".equals(s(f, "amenity"));
   }
 
+  static boolean isRailSite(SourceFeature f) {
+    String transit = s(f, "public_transport");
+    return find(RAIL_SITE, s(f, "railway")) || ("platform".equals(transit) || "station".equals(transit)) &&
+      ("yes".equals(s(f, "train")) || "yes".equals(s(f, "tram")) || "yes".equals(s(f, "light_rail")) || "yes".equals(s(f, "subway")));
+  }
+
   /** FULL_FILTER, way statements (relation statements: multipolygons below) */
   static boolean wayWanted(SourceFeature f) {
     return f.hasTag("building") || f.hasTag("building:part") ||
       find(HIGHWAY, s(f, "highway")) ||
-      find(RAILWAY, s(f, "railway")) ||
+      find(RAILWAY, s(f, "railway")) || isRailSite(f) ||
       find(AEROWAY, s(f, "aeroway")) || "aerodrome".equals(s(f, "aeroway")) ||
       find(NATURAL_WAY, s(f, "natural")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
@@ -215,6 +224,7 @@ public class SimProfile implements Profile {
 
   static boolean relationWanted(SourceFeature f) {
     return f.hasTag("building") || f.hasTag("building:part") ||
+      isRailSite(f) ||
       "aerodrome".equals(s(f, "aeroway")) ||
       "water".equals(s(f, "natural")) || "wood".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) ||
       find(PISTE_TYPE, s(f, "piste:type")) ||
@@ -238,7 +248,7 @@ public class SimProfile implements Profile {
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
       // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
       "stop".equals(s(f, "highway")) || "give_way".equals(s(f, "highway")) ||
-      "signal".equals(s(f, "railway")) || "switch".equals(s(f, "railway")) ||
+      find(RAIL_TRACK_POINT, s(f, "railway")) || isRailSite(f) ||
       "crane".equals(s(f, "man_made"));
   }
 
@@ -301,7 +311,7 @@ public class SimProfile implements Profile {
       withTags(fc.centroid("points"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
     }
-    if ((isStreetFixture(f) || isBusShelter(f)) && !isBuilding(f)) {
+    if ((isStreetFixture(f) || isBusShelter(f)) && !isRailSite(f) && !isBuilding(f)) {
       if (f.canBePolygon()) withTags(fc.polygon("areas"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       else if (!relation && f.canBeLine()) withTags(fc.line("lines"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
@@ -336,7 +346,7 @@ public class SimProfile implements Profile {
         collectFoundationCandidate(f, relation, feat.getId());
       }
       else if ("water".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) || find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made"))) feat.setBufferPixels(REACH_BUFFER_PX);
-      else if (find(GROUND, s(f, "leisure"))) feat.setBufferPixels(GROUND_BUFFER_PX);
+      else if (find(GROUND, s(f, "leisure")) || isRailSite(f)) feat.setBufferPixels(GROUND_BUFFER_PX);
     } else if (!relation) {
       withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);
     }

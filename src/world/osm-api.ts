@@ -17,6 +17,7 @@ import { RetryableError } from '../engine/queue';
 import type { TileBounds } from './geodesy';
 import type { OsmDetail } from './osm-types';
 import { osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
+import { isRailSite, isRailTrackPoint } from './rail-sites-tags';
 
 export const OSM_API = 'https://api.openstreetmap.org/api/0.6';
 export const OSM_API_MAP = `${OSM_API}/map.json`;
@@ -234,7 +235,7 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
     const nodes = new Map<number, Element>();
     for (const el of raw) if (el.type === 'node') nodes.set(el.id, el);
     for (const el of raw) {
-      if (el.type === 'node' && (el.tags?.railway === 'signal' || el.tags?.railway === 'switch')) {
+      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags))) {
         railNodes.set(el.id, el);
       }
       // a summit pulls up the ground over the border too (peaks.ts)
@@ -255,7 +256,7 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
       }
     }
   }
-  // Restore tags on a signal or switch that was already present as a way's geometry node.
+  // Restore tags on railway points that were already present as way geometry nodes.
   for (const [i, el] of elements.entries()) {
     if (el.type !== 'node') continue;
     const railway = railNodes.get(el.id);

@@ -102,7 +102,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 184: distinguish glazed building facades from painted walls.
 // 185: store the non-residential window colour on facade vertices and distant window cells.
 // 186: share a seed across glazed facades for floor and room lighting.
-export const OSM_MESH_SCHEMA = 186;
+// 187: railway stations, platform slabs and level-crossing equipment.
+export const OSM_MESH_SCHEMA = 187;
 
 export interface OsmRequest {
   type: 'osm';
@@ -425,6 +426,11 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       ...manMade.parts,
       [fixtures.billboards, STRUCTURE.BILLBOARD], [fixtures.containers, STRUCTURE.WASTE_CONTAINER],
       [busShelters, STRUCTURE.BUS_SHELTER],
+      ...(mesh.railSites ? [
+        [mesh.railSites.platforms, STRUCTURE.RAIL_PLATFORM],
+        [mesh.railSites.stations, STRUCTURE.RAIL_STATION],
+        [mesh.railSites.crossings, STRUCTURE.RAIL_CROSSING],
+      ] as const : []),
     ] as const;
     const solid = {
       vertices: parts.map(([p]) => p.vertices).reduce(concatF32),
