@@ -1,11 +1,12 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { RequestQueue, RetryableError, tileWorkerCount } from '../engine/queue';
+import { RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import type { TerrainTileBuffers } from './terrain-mesher';
-import type { ErrorResponse, MeshResponse } from '../workers/terrain.worker';
+import type { TileRequest } from '../workers/terrain.worker';
+import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
 import { GeometryBounds } from './geometry-bounds';
 import {
@@ -261,12 +262,6 @@ export interface CameraWorld {
   velocity: vec3;
 }
 
-interface WorkerSlot {
-  worker: Worker;
-  nextId: number;
-  waiting: Map<number, { resolve: (m: TerrainTileBuffers) => void; reject: (e: unknown) => void }>;
-}
-
 export class ChunkManager {
   readonly chunks = new Map<string, Chunk>();
   origin: LatLon;
@@ -285,7 +280,7 @@ export class ChunkManager {
   shownDetail = new Set<string>();
   /** two tiles in flight per worker */
   private queue: RequestQueue;
-  private workers: WorkerSlot[] = [];
+  private workers: TileWorker<TileRequest, TerrainTileBuffers>[] = [];
   private rr = 0;
   private vp = mat4.create();
   private planes: Float32Array[] = [];
@@ -294,22 +289,7 @@ export class ChunkManager {
     this.origin = origin;
     this.queue = new RequestQueue(2 * workerCount);
     for (let i = 0; i < workerCount; i++) {
-      const worker = new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), { type: 'module' });
-      const slot: WorkerSlot = { worker, nextId: 1, waiting: new Map() };
-      worker.onmessage = (e) => {
-        const msg = e.data as MeshResponse | ErrorResponse;
-        const w = slot.waiting.get(msg.id);
-        if (!w) return;
-        slot.waiting.delete(msg.id);
-        if (msg.type === 'mesh') w.resolve(msg);
-        else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
-        else w.reject(new Error(msg.message));
-      };
-      worker.onerror = (e) => {
-        for (const w of slot.waiting.values()) w.reject(new Error(e.message));
-        slot.waiting.clear();
-      };
-      this.workers.push(slot);
+      this.workers.push(new TileWorker(() => new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), { type: 'module' })));
     }
   }
 
@@ -431,6 +411,7 @@ export class ChunkManager {
     for (const [key, c] of this.chunks) {
       if (!needed.has(key) && !seen.has(key) && now - c.lastUsed > UNLOAD_DELAY_MS) {
         this.queue.cancel(key);
+        this.queue.cancel(`${key}#rebuild`);
         this.dispose(c);
         this.chunks.delete(key);
       }
@@ -455,11 +436,7 @@ export class ChunkManager {
 
   private buildInWorker(chunk: Chunk): Promise<TerrainTileBuffers> {
     const slot = this.workers[this.rr++ % this.workers.length];
-    const id = slot.nextId++;
-    return new Promise((resolve, reject) => {
-      slot.waiting.set(id, { resolve, reject });
-      slot.worker.postMessage({ type: 'tile', id, tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
-    });
+    return slot.request({ type: 'tile', tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
   }
 
   private upload(chunk: Chunk, data: TerrainTileBuffers): void {
@@ -610,14 +587,14 @@ export class ChunkManager {
     for (const [key, c] of this.chunks) {
       if (tile && key !== `${tile.z}/${tile.x}/${tile.y}`) continue;
       this.queue.cancel(key);
+      this.queue.cancel(`${key}#rebuild`);
       this.dispose(c);
       this.chunks.delete(key);
     }
+    if (!tile) for (const worker of this.workers) worker.reset();
   }
 
   disposeAll(): void {
-    for (const c of this.chunks.values()) this.dispose(c);
-    this.chunks.clear();
-    for (const w of this.workers) w.worker.terminate();
+    this.invalidate();
   }
 }

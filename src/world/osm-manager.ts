@@ -2,7 +2,9 @@ import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
 import { STREET_LIGHT, type LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, TRACK_EDGE } from '../engine/palette';
-import { RequestQueue, RetryableError, tileWorkerCount } from '../engine/queue';
+import { RequestQueue, tileWorkerCount } from '../engine/queue';
+import type { OsmRequest } from '../workers/osm.worker';
+import { TileWorker } from './tile-worker';
 import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
@@ -219,12 +221,6 @@ interface MeshPayload {
   roads: boolean;
 }
 
-interface WorkerSlot {
-  worker: Worker;
-  nextId: number;
-  waiting: Map<number, { resolve: (m: MeshPayload) => void; reject: (e: unknown) => void }>;
-}
-
 /** far building lights at night: one device pixel (pointSize is 3 device pixels) */
 /** street lamp heads, near and far alike (far they are the street-lit roads' dotted line) */
 export function lampSize(pointSize: number): number {
@@ -332,7 +328,7 @@ export class OsmManager {
   private origin: LatLon;
   /** one tile in flight per worker */
   private queue: RequestQueue;
-  private workers: WorkerSlot[] = [];
+  private workers: TileWorker<OsmRequest, Partial<MeshPayload>>[] = [];
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
@@ -345,40 +341,7 @@ export class OsmManager {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.treeGeometry);
     gl.bufferData(gl.ARRAY_BUFFER, TREE_GEOMETRY, gl.STATIC_DRAW);
     for (let i = 0; i < workerCount; i++) {
-      const worker = new Worker(new URL('../workers/osm.worker.ts', import.meta.url), { type: 'module' });
-      const slot: WorkerSlot = { worker, nextId: 1, waiting: new Map() };
-      worker.onmessage = (e) => {
-        const msg = e.data as { type: string; id: number; retryable?: boolean; message?: string } & Partial<MeshPayload>;
-        const w = slot.waiting.get(msg.id);
-        if (!w) return;
-        slot.waiting.delete(msg.id);
-        const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
-        if (msg.type === 'mesh') {
-          w.resolve({
-            vertices: buf(msg.vertices), ramps: buf(msg.ramps),
-            index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
-            midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
-            levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
-            bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures), bEaveShade: buf(msg.bEaveShade),
-            bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
-            gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
-            trees: buf(msg.trees), lights: buf(msg.lights),
-            roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
-            bridgeBeacons: buf(msg.bridgeBeacons),
-            beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
-            rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
-            railGround: buf(msg.railGround),
-            wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
-            lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
-          });
-        } else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
-        else w.reject(new Error(msg.message));
-      };
-      worker.onerror = (e) => {
-        for (const w of slot.waiting.values()) w.reject(new Error(e.message));
-        slot.waiting.clear();
-      };
-      this.workers.push(slot);
+      this.workers.push(new TileWorker(() => new Worker(new URL('../workers/osm.worker.ts', import.meta.url), { type: 'module' })));
     }
   }
 
@@ -481,14 +444,28 @@ export class OsmManager {
       });
   }
 
-  private buildInWorker(chunk: OsmChunk): Promise<MeshPayload> {
+  private async buildInWorker(chunk: OsmChunk): Promise<MeshPayload> {
     // The queue admits one request per worker. A dense tile can outlive several neighbours.
-    const slot = this.workers.find((w) => !w.waiting.size)!;
-    const id = slot.nextId++;
-    return new Promise((resolve, reject) => {
-      slot.waiting.set(id, { resolve, reject });
-      slot.worker.postMessage({ type: 'osm', id, tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
-    });
+    const slot = this.workers.find((w) => w.pendingCount === 0)!;
+    const msg = await slot.request({ type: 'osm', tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
+    const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
+    return {
+      vertices: buf(msg.vertices), ramps: buf(msg.ramps),
+      index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
+      midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
+      levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
+      bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures), bEaveShade: buf(msg.bEaveShade),
+      bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
+      gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
+      trees: buf(msg.trees), lights: buf(msg.lights),
+      roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
+      bridgeBeacons: buf(msg.bridgeBeacons),
+      beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
+      rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
+      railGround: buf(msg.railGround),
+      wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
+      lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
+    };
   }
 
   /**
@@ -1186,11 +1163,13 @@ export class OsmManager {
       this.chunks.delete(key);
       this.readyFired.delete(key);
     }
+    if (!tile) {
+      this.readyFired.clear();
+      for (const worker of this.workers) worker.reset();
+    }
   }
 
   disposeAll(): void {
-    for (const c of this.chunks.values()) this.dispose(c);
-    this.chunks.clear();
-    for (const w of this.workers) w.worker.terminate();
+    this.invalidate();
   }
 }

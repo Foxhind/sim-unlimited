@@ -14,7 +14,7 @@ interface Entry<T> {
   reject: (e: unknown) => void;
   promise: Promise<T>;
   attempts: number;
-  notBefore: number;
+  running: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -29,13 +29,15 @@ export function tileWorkerCount(cores: number | undefined = globalThis.navigator
  * for RetryableError (429/504). Lower priority number runs first.
  */
 export class RequestQueue {
-  private pending = new Map<string, Entry<unknown>>();
+  private entries = new Map<string, Entry<unknown>>();
   private active = 0;
 
   constructor(readonly concurrency: number, private baseBackoffMs = 1000, private maxBackoffMs = 30000) {}
 
   get pendingCount(): number {
-    return this.pending.size;
+    let pending = 0;
+    for (const entry of this.entries.values()) if (!entry.running) pending++;
+    return pending;
   }
 
   get activeCount(): number {
@@ -43,7 +45,7 @@ export class RequestQueue {
   }
 
   submit<T>(key: string, priority: number, run: () => Promise<T>): Promise<T> {
-    const existing = this.pending.get(key);
+    const existing = this.entries.get(key);
     if (existing) {
       existing.priority = Math.min(existing.priority, priority);
       return existing.promise as Promise<T>;
@@ -54,30 +56,29 @@ export class RequestQueue {
       resolve = res;
       reject = rej;
     });
-    const entry: Entry<T> = { key, priority, run, resolve, reject, promise, attempts: 0, notBefore: 0 };
-    this.pending.set(key, entry as Entry<unknown>);
+    const entry: Entry<T> = { key, priority, run, resolve, reject, promise, attempts: 0, running: false };
+    this.entries.set(key, entry as Entry<unknown>);
     this.pump();
     return promise;
   }
 
   cancel(key: string): void {
-    const e = this.pending.get(key);
+    const e = this.entries.get(key);
     if (!e) return;
     if (e.timer) clearTimeout(e.timer);
-    this.pending.delete(key);
+    this.entries.delete(key);
     e.reject(new Error('cancelled'));
   }
 
   private pump(): void {
     while (this.active < this.concurrency) {
-      const now = Date.now();
       let best: Entry<unknown> | undefined;
-      for (const e of this.pending.values()) {
-        if (e.notBefore > now || e.timer) continue;
+      for (const e of this.entries.values()) {
+        if (e.running || e.timer !== undefined) continue;
         if (!best || e.priority < best.priority) best = e;
       }
       if (!best) return;
-      this.pending.delete(best.key);
+      best.running = true;
       this.active++;
       void this.execute(best);
     }
@@ -86,19 +87,23 @@ export class RequestQueue {
   private async execute(e: Entry<unknown>): Promise<void> {
     try {
       const result = await e.run();
+      if (this.entries.get(e.key) !== e) return;
+      this.entries.delete(e.key);
       e.resolve(result);
     } catch (err) {
+      // A reset may have submitted a replacement under this key while the old job was still running.
+      if (this.entries.get(e.key) !== e) return;
       if (err instanceof RetryableError && e.attempts < 6) {
         e.attempts++;
         // a delay the server asked for (Retry-After) is honoured, not capped by the backoff ceiling
         const delay = err.retryMs > 0 ? Math.min(MAX_SERVER_DELAY_MS, err.retryMs) : Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** e.attempts);
-        e.notBefore = Date.now() + delay;
-        this.pending.set(e.key, e);
+        e.running = false;
         e.timer = setTimeout(() => {
           e.timer = undefined;
           this.pump();
         }, delay);
       } else {
+        this.entries.delete(e.key);
         e.reject(err);
       }
     } finally {

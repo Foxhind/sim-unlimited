@@ -1,6 +1,8 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { must } from '../engine/gl';
-import { RequestQueue, RetryableError } from '../engine/queue';
+import { RequestQueue } from '../engine/queue';
+import type { FarOsmRequest } from '../workers/far-osm.worker';
+import { TileWorker } from './tile-worker';
 import type { Renderer } from '../engine/renderer';
 import { frustumPlanes, sphereInFrustum, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
@@ -53,27 +55,14 @@ export class FarOsmManager {
   private renderList: FarChunk[] = [];
   private origin: LatLon;
   private queue = new RequestQueue(4);
-  private workers: Worker[] = [];
-  private waiting = new Map<number, { resolve: (p: Payload) => void; reject: (e: unknown) => void }>();
-  private nextId = 1;
+  private workers: TileWorker<FarOsmRequest, Partial<Payload>>[] = [];
   private rr = 0;
   private vp = mat4.create();
 
   constructor(private gl: WebGL2RenderingContext, origin: LatLon, workerCount = 2) {
     this.origin = origin;
     for (let i = 0; i < workerCount; i++) {
-      const worker = new Worker(new URL('../workers/far-osm.worker.ts', import.meta.url), { type: 'module' });
-      worker.onmessage = (e) => {
-        const msg = e.data as { type: string; id: number; retryable?: boolean; message?: string } & Partial<Payload>;
-        const w = this.waiting.get(msg.id);
-        if (!w) return;
-        this.waiting.delete(msg.id);
-        const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
-        if (msg.type === 'far') w.resolve({ silhouettes: buf(msg.silhouettes), nightDots: buf(msg.nightDots), roadLines: buf(msg.roadLines) });
-        else if (msg.retryable) w.reject(new RetryableError(0, msg.message));
-        else w.reject(new Error(msg.message));
-      };
-      this.workers.push(worker);
+      this.workers.push(new TileWorker(() => new Worker(new URL('../workers/far-osm.worker.ts', import.meta.url), { type: 'module' })));
     }
   }
 
@@ -151,13 +140,11 @@ export class FarOsmManager {
       });
   }
 
-  private build(tile: Tile): Promise<Payload> {
+  private async build(tile: Tile): Promise<Payload> {
     const worker = this.workers[this.rr++ % this.workers.length];
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject });
-      worker.postMessage({ id, tile });
-    });
+    const msg = await worker.request({ tile });
+    const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
+    return { silhouettes: buf(msg.silhouettes), nightDots: buf(msg.nightDots), roadLines: buf(msg.roadLines) };
   }
 
   private points(c: FarChunk, data: ArrayBuffer): PointSet | undefined {
@@ -236,11 +223,10 @@ export class FarOsmManager {
       this.dispose(chunk);
       this.chunks.delete(key);
     }
+    if (!tile) for (const worker of this.workers) worker.reset();
   }
 
   disposeAll(): void {
-    for (const c of this.chunks.values()) this.dispose(c);
-    this.chunks.clear();
-    for (const w of this.workers) w.terminate();
+    this.invalidate();
   }
 }

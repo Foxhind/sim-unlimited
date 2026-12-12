@@ -71,6 +71,28 @@ describe('RequestQueue', () => {
     await expect(p).resolves.toBe('ok');
   });
 
+  it('keeps the replacement tile queued when a cancelled in-flight build fails and would retry', async () => {
+    const q = new RequestQueue(1, 100);
+    const superseded = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      throw new RetryableError(0);
+    });
+    const old = q.submit('14/9902/5123', 0, superseded);
+    const rejected = old.catch((err: unknown) => err);
+    q.cancel('14/9902/5123');
+    const build = vi.fn(async () => 'new mesh');
+    const replacement = q.submit('14/9902/5123', 0, build);
+    expect(q.activeCount).toBe(1);
+    expect(build).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(superseded).toHaveBeenCalledTimes(1);
+    expect(build).toHaveBeenCalledTimes(1);
+    await expect(rejected).resolves.toMatchObject({ message: 'cancelled' });
+    await expect(replacement).resolves.toBe('new mesh');
+    expect(q.activeCount).toBe(0);
+    expect(q.pendingCount).toBe(0);
+  });
+
   it('rejects non-retryable errors and frees the slot', async () => {
     const q = new RequestQueue(1);
     const p = q.submit('bad', 0, async () => {

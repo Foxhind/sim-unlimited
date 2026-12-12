@@ -474,7 +474,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
 }
 
 function frame(now: number): void {
-  if (pacer.capped(now)) {
+  if (cacheResetPending || pacer.capped(now)) {
     requestAnimationFrame(frame);
     return;
   }
@@ -863,6 +863,12 @@ async function dropCache(tiles?: Tile[]): Promise<void> {
   cacheResetPending = true;
   cacheMsg('Очищается кэш мешей…');
   try {
+    // Stop old builds before clearing the store so their writes cannot repopulate it.
+    if (!tiles) {
+      chunks.invalidate();
+      osm.invalidate();
+      farOsm.invalidate();
+    }
     const targets = tiles && new Set(tiles.map((t) => `${t.z}/${t.x}/${t.y}`));
     const n = await deleteCachedMeshes(targets && ((key) => {
       const tileKey = cachedMeshTileKey(key);
@@ -874,18 +880,14 @@ async function dropCache(tiles?: Tile[]): Promise<void> {
         osm.invalidate(t);
         farOsm.invalidate(t);
       }
-    } else {
-      chunks.invalidate();
-      osm.invalidate();
-      farOsm.invalidate();
     }
     showTile();
-    pacer.wake();
     cacheMsg(`Удалено записей кэша — ${n}. Меши загружаются заново.`);
   } catch (err) {
     cacheMsg(`Ошибка сброса кэша — ${(err as Error).message}`, true);
   } finally {
     cacheResetPending = false;
+    pacer.wake();
   }
 }
 
