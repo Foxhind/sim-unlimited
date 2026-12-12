@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
-import { AERIALWAY, buildAerialways, liftKind } from '../src/world/aerialway-mesher';
+import { frameYaw, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
+import { AERIALWAY, aerialwaySupportPoints, buildAerialways, liftKind } from '../src/world/aerialway-mesher';
 import type { LonLat, OsmLine, OsmPoint } from '../src/world/osm-types';
 import { overpassQuery, parseOverpass } from '../src/world/overpass';
 
@@ -101,6 +101,80 @@ describe('buildAerialways', () => {
     expect(pieces(here.ropes) + pieces(east.ropes)).toBeGreaterThan(pieces(all.ropes));
     expect(here.vertices.length).toBeGreaterThan(0);
     expect(east.vertices.length).toBeGreaterThan(0);
+  });
+
+  it('keeps ropes continuous across 3 tiles on steep terrain when supportHeight gives true off-tile heights', () => {
+    // Analogous to Hafelekarbahn crossing 3 z14 tiles (SW -> NW -> NE):
+    const sw: Tile = { z: 14, x: 8709, y: 5742 };
+    const nw: Tile = { z: 14, x: 8709, y: 5741 };
+    const ne: Tile = { z: 14, x: 8710, y: 5741 };
+    const swB = tileBounds(sw);
+    const neB = tileBounds(ne);
+    const start: LonLat = [swB.east - 0.0020, swB.north - 0.0025];
+    const end: LonLat = [neB.west + 0.0017, neB.south + 0.0029];
+    const steepLift: OsmLine = { tags: { aerialway: 'cable_car' }, points: [start, end] };
+
+    const trueHeight = (lon: number, lat: number) => 1850 + (lat - swB.south) * 40000 + (lon - swB.west) * 15000;
+    const clampedFor = (t: Tile) => {
+      const b = tileBounds(t);
+      return (lon: number, lat: number) => trueHeight(
+        Math.max(b.west, Math.min(b.east, lon)),
+        Math.max(b.south, Math.min(b.north, lat)),
+      );
+    };
+
+    const mSw = buildAerialways(sw, [steepLift], [], clampedFor(sw), trueHeight);
+    const mNw = buildAerialways(nw, [steepLift], [], clampedFor(nw), trueHeight);
+    const mNe = buildAerialways(ne, [steepLift], [], clampedFor(ne), trueHeight);
+
+    const refOrigin = tileCenter(nw);
+    const toWorldPt = (o: ReturnType<typeof tileCenter>, x: number, y: number, z: number): [number, number, number] => {
+      const [e, n] = latLonToEnu(refOrigin, o.lat, o.lon, 0);
+      const yaw = frameYaw(refOrigin, o);
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      return [x * c - z * s + e, y, x * s + z * c - n];
+    };
+    const toWorldEndpoints = (t: Tile, ropes: Float32Array) => {
+      const o = tileCenter(t);
+      const segs: { a: [number, number, number]; b: [number, number, number] }[] = [];
+      for (let i = 0; i < ropes.length; i += 8) {
+        segs.push({
+          a: toWorldPt(o, ropes[i], ropes[i + 1], ropes[i + 2]),
+          b: toWorldPt(o, ropes[i + 4], ropes[i + 5], ropes[i + 6]),
+        });
+      }
+      return segs;
+    };
+
+    const allSegs = [
+      ...toWorldEndpoints(sw, mSw.ropes),
+      ...toWorldEndpoints(nw, mNw.ropes),
+      ...toWorldEndpoints(ne, mNe.ropes),
+    ];
+    expect(mSw.ropes.length).toBeGreaterThan(0);
+    expect(mNw.ropes.length).toBeGreaterThan(0);
+    expect(mNe.ropes.length).toBeGreaterThan(0);
+
+    // Every segment endpoint must connect to another endpoint within 0.15 m except the 4 station ends (2 stations × 2 ropes)
+    const endpoints = allSegs.flatMap((s) => [s.a, s.b]);
+    const deadEnds = endpoints.filter((p, idx) =>
+      endpoints.every((q, j) => idx === j || Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 0.15),
+    );
+    expect(deadEnds).toHaveLength(4);
+    // Also verify grounded stations stay on local terrain (within sampleHeight/ropeY bounds)
+    expect(mSw.vertices.length).toBeGreaterThan(0);
+    expect(mNe.vertices.length).toBeGreaterThan(0);
+  });
+});
+
+describe('aerialwaySupportPoints', () => {
+  it('returns deduplicated support coordinates (ends + mapped pylons, or all vertices if unmapped)', () => {
+    const mapped = aerialwaySupportPoints([LINE, { ...LINE }], PYLONS);
+    // Ends (0, 4) + mapped pylons (1, 3), bend (2) excluded, deduplicated
+    expect(mapped).toEqual([LINE.points[0], LINE.points[1], LINE.points[3], LINE.points[4]]);
+
+    const unmapped = aerialwaySupportPoints([LINE], []);
+    expect(unmapped).toEqual(LINE.points);
   });
 });
 

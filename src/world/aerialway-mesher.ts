@@ -66,11 +66,46 @@ export interface AerialwayData {
 type V3 = [number, number, number];
 type XZ = [number, number];
 
+/** Support vertex indices along a lift line: both ends plus mapped pylons (or all inner vertices if none mapped). */
+function liftSupports(l: OsmLine, pylonAt: ReadonlyMap<string, OsmPoint>): number[] {
+  const n = l.points.length;
+  const mapped = l.points.slice(1, -1).some((p) => pylonAt.has(`${p[0]},${p[1]}`));
+  const supports = [0];
+  for (let i = 1; i < n - 1; i++) if (!mapped || pylonAt.has(`${l.points[i][0]},${l.points[i][1]}`)) supports.push(i);
+  supports.push(n - 1);
+  return supports;
+}
+
+/** Deduplicated support coordinates (stations and pylons) for every lift among `lines`. */
+export function aerialwaySupportPoints(lines: ReadonlyArray<OsmLine>, points: ReadonlyArray<OsmPoint>): LonLat[] {
+  const pylonAt = new Map<string, OsmPoint>();
+  for (const p of points) if (p.tags.aerialway === 'pylon') pylonAt.set(`${p.at[0]},${p.at[1]}`, p);
+  const seen = new Set<string>();
+  const out: LonLat[] = [];
+  for (const l of lines) {
+    if (!liftKind(l.tags) || l.points.length < 2) continue;
+    for (const i of liftSupports(l, pylonAt)) {
+      const pt = l.points[i];
+      const key = `${pt[0]},${pt[1]}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(pt);
+    }
+  }
+  return out;
+}
+
 /**
  * The lifts among `lines` (the whole lines, not clipped), their pylons and stations by the nodes
  * among `points` (aerialway=pylon | station), as `tile` draws them
  */
-export function buildAerialways(tile: Tile, lines: ReadonlyArray<OsmLine>, points: ReadonlyArray<OsmPoint>, sampleHeight: HeightSampler): AerialwayData {
+export function buildAerialways(
+  tile: Tile,
+  lines: ReadonlyArray<OsmLine>,
+  points: ReadonlyArray<OsmPoint>,
+  sampleHeight: HeightSampler,
+  supportHeight: HeightSampler = sampleHeight,
+): AerialwayData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
@@ -88,6 +123,7 @@ export function buildAerialways(tile: Tile, lines: ReadonlyArray<OsmLine>, point
     return [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t];
   };
   const ground = ([lon, lat]: LonLat) => Math.max(0, sampleHeight(lon, lat));
+  const ropeGround = ([lon, lat]: LonLat) => Math.max(0, supportHeight(lon, lat));
   const pylonAt = new Map<string, OsmPoint>();
   for (const p of points) if (p.tags.aerialway === 'pylon') pylonAt.set(`${p.at[0]},${p.at[1]}`, p);
   const steel = colourOf(AERIALWAY.STEEL);
@@ -123,13 +159,10 @@ export function buildAerialways(tile: Tile, lines: ReadonlyArray<OsmLine>, point
       return [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
     };
     // the supports: the ends, and the inner vertices with a pylon (every one when the line has none mapped)
-    const mapped = l.points.slice(1, -1).some((p) => pylonAt.has(`${p[0]},${p[1]}`));
-    const supports = [0];
-    for (let i = 1; i < n - 1; i++) if (!mapped || pylonAt.has(`${l.points[i][0]},${l.points[i][1]}`)) supports.push(i);
-    supports.push(n - 1);
+    const supports = liftSupports(l, pylonAt);
     /** the ropes' height over each support */
     const ropeY = supports.map((i) => {
-      const g = ground(l.points[i]);
+      const g = ropeGround(l.points[i]);
       if (i === 0 || i === n - 1) return g + AERIALWAY.STATION_ROPE_M;
       const h = parseLength(pylonAt.get(`${l.points[i][0]},${l.points[i][1]}`)?.tags.height);
       return g + (h !== undefined && h > 3 && h < 150 ? h : AERIALWAY.PYLON_M[kind]) - 0.5;
@@ -183,11 +216,14 @@ export function buildAerialways(tile: Tile, lines: ReadonlyArray<OsmLine>, point
       tx /= tl; tz /= tl;
       if (i === 0 || i === n - 1) {
         const S = AERIALWAY.STATION;
-        box([x, g - 1, z], [tx, tz], S.LENGTH_M, gauge + 2 * S.SIDE_M, S.HEIGHT_M + 1, colourOf(AERIALWAY.STATION_WALL), colourOf(AERIALWAY.STATION_ROOF));
+        const base = Math.min(g, ropeY[k] - AERIALWAY.STATION_ROPE_M) - 1;
+        const top = Math.max(g + S.HEIGHT_M, ropeY[k] + (S.HEIGHT_M - AERIALWAY.STATION_ROPE_M));
+        box([x, base, z], [tx, tz], S.LENGTH_M, gauge + 2 * S.SIDE_M, top - base, colourOf(AERIALWAY.STATION_WALL), colourOf(AERIALWAY.STATION_ROOF));
         return;
       }
       const top = ropeY[k] + 0.5;
-      pushPrism(verts, ramps, steel, [x, g - 1, z], [x, top + 0.3, z], AERIALWAY.COLUMN_M);
+      const base = Math.min(g, top - 3) - 1;
+      pushPrism(verts, ramps, steel, [x, base, z], [x, top + 0.3, z], AERIALWAY.COLUMN_M);
       // the crossbeam square to the line, the sheave trains along it under each rope
       const cx = -tz, cz = tx, half = gauge / 2 + 0.5;
       pushPrism(verts, ramps, steel, [x - cx * half, top, z - cz * half], [x + cx * half, top, z + cz * half], AERIALWAY.BEAM_M);

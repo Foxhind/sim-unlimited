@@ -24,7 +24,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 53: billboards and waste and recycling containers.
 // 54: obelisks, burial grounds, refugee sites, spoil heaps, tailings ponds and bus shelters.
 // 55: glaciers and ski pistes.
-export const OSM_SCHEMA_VERSION = 55;
+// 56: whole clipped aerialway lines and their pylons restored across PMTiles.
+export const OSM_SCHEMA_VERSION = 56;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

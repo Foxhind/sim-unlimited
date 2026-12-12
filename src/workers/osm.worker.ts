@@ -12,7 +12,7 @@ import { buildProps, turbineInstances } from '../world/props-mesher';
 import { insertAt } from '../world/bridge-mesher';
 import { buildPiers } from '../world/pier-mesher';
 import { buildRuins } from '../world/ruin-mesher';
-import { buildAerialways } from '../world/aerialway-mesher';
+import { buildAerialways, aerialwaySupportPoints } from '../world/aerialway-mesher';
 import { buildLighthouses } from '../world/lighthouse-mesher';
 import { buildTombs } from '../world/tomb-mesher';
 import { buildWalls } from '../world/wall-mesher';
@@ -29,7 +29,7 @@ import { buildPower } from '../world/power-mesher';
 import { OsmSource, osmRawKey, osmSourceMode, terrainMeshKey } from '../world/osm-source';
 import { parseOverpass } from '../world/overpass';
 import type { OsmDetail, OsmTileData } from '../world/osm-types';
-import { loadTileDem } from '../world/terrain-source';
+import { demHeights, loadTileDem, type HeightSampler } from '../world/terrain-source';
 import { COAST_LEVEL, tinLocator, tinSampler } from '../world/terrain-tin';
 import { buildSurfaceTin, fetchRoadSurface } from '../world/surface-tin';
 import { isCarriageway } from '../world/road-net';
@@ -97,7 +97,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 177: use a T-shaped single-web cross-section for open metal, chain-link and gate fences.
 // 178: constrain bridge outline widening at joints, sharp bends, branching arms and concave notches.
 // 179: descend bridge-tagged staircases at path grade instead of holding full deck height.
-export const OSM_MESH_SCHEMA = 182;
+// 182: render snowy trails, glaciers and ski pistes.
+// 183: reconstruct whole clipped aerialways across tiles and sample off-tile support elevations from DEM.
+export const OSM_MESH_SCHEMA = 183;
 
 export interface OsmRequest {
   type: 'osm';
@@ -384,7 +386,17 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // and the ruins (ruin-mesher.ts): roofless walls, left out of the houses (building-mesher isRuin)
     const ruins = buildRuins(tile, own, drape, true);
     // and the cable cars and chair lifts (aerialway-mesher.ts) from the whole lines: their ropes with the conductors
-    const lifts = buildAerialways(tile, data.lines, data.points, drape);
+    const liftSupportPts = aerialwaySupportPoints(data.lines, data.points);
+    let liftSupportHeight: HeightSampler = drape;
+    if (liftSupportPts.length > 0) {
+      const hs = await demHeights(liftSupportPts, tile.z);
+      const byPoint = new Map<string, number>();
+      liftSupportPts.forEach((p, i) => {
+        if (Number.isFinite(hs[i])) byPoint.set(`${p[0]},${p[1]}`, hs[i]);
+      });
+      liftSupportHeight = (lon, lat) => byPoint.get(`${lon},${lat}`) ?? drape(lon, lat);
+    }
+    const lifts = buildAerialways(tile, data.lines, data.points, drape, liftSupportHeight);
     // and the lighthouses and the sea's lights (lighthouse-mesher.ts): their towers, their lights flashing at night
     const lighthouses = buildLighthouses(tile, data.points, drape);
     // and the tombs (tomb-mesher.ts): Lycia's rock-cut fronts, sarcophagi and pillar tombs

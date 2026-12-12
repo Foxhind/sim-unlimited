@@ -8,6 +8,7 @@
  * them over whole (and from AERODROME_REACH_DEG around the tile, see overpass.ts).
  */
 import { archiveWaterReference, archiveWaterTile, mvtLonLat, type WaterTile } from './archive-water';
+import { restoreAerialways, type RestoredAerialways } from './archive-aerialways';
 import { nearbyWaterReference, substantialWater, type WaterReference } from './water-reference';
 import { tileBounds, tileForLatLon, type Tile, type TileBounds } from './geodesy';
 import { buildingAnchor } from './clip';
@@ -26,6 +27,8 @@ export interface AerodromeIndex {
 const LAYERS = new Set(['areas', 'lines', 'points']);
 const AREAS = new Set(['areas']);
 const WATER_LAYERS = new Set(['areas', 'lines']);
+const LIFT_LAYERS = new Set(['lines', 'points']);
+export { restoreAerialways };
 
 function cached<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): Promise<V> {
   let pending = cache.get(key);
@@ -124,9 +127,10 @@ export function foundationFootprints(footings: IndexedFooting[]): BuildingFounda
 }
 
 function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: ReadonlyMap<MvtFeature, ArenaFeature>,
-  wholeBuildings: ReadonlyMap<string, LonLat[][]>, outlines?: PadOutlines): void {
+  wholeBuildings: ReadonlyMap<string, LonLat[][]>, outlines?: PadOutlines, wholeAerialways?: RestoredAerialways): void {
   const wholeWater = new Set(outlines?.water.map(({ id }) => id));
   const emitted = new Set<string>();
+  const emittedLifts = new Set<number>();
   for (const layer of layers) {
     const ll = mvtLonLat(tile, layer.extent);
     for (const f of layer.features) {
@@ -137,6 +141,14 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
       if (layer.name === 'points' && f.type === 1) {
         for (const part of f.parts) for (const p of part) out.point(ll(p), tags);
       } else if (layer.name === 'lines' && f.type === 2) {
+        const restoredParts = f.id !== undefined ? wholeAerialways?.lines.get(f.id) : undefined;
+        if (restoredParts && f.id !== undefined) {
+          if (!emittedLifts.has(f.id)) {
+            emittedLifts.add(f.id);
+            for (const pts of restoredParts) if (pts.length >= 2) out.way(pts, tags);
+          }
+          continue;
+        }
         for (const part of f.parts) if (part.length >= 2) out.way(part.map(ll), tags);
       } else if (layer.name === 'areas' && f.type === 3) {
         if (waterId !== undefined && wholeWater.has(waterId)) continue;
@@ -203,11 +215,12 @@ export function pmtilesToOverpass(mvt: Uint8Array | undefined, tile: Tile, index
 }
 
 function layersToOverpass(layers: MvtLayer[], tile: Tile, index: AerodromeIndex, wholeArenas = new Map<MvtFeature, ArenaFeature>(), outlines?: PadOutlines,
-  wholeBuildings = new Map<string, LonLat[][]>(), recoveredBuildings: OsmBuilding[] = []): OverpassJson {
+  wholeBuildings = new Map<string, LonLat[][]>(), recoveredBuildings: OsmBuilding[] = [], wholeAerialways?: RestoredAerialways): OverpassJson {
   const out = new Elements();
   const water = outlines?.water ?? [];
   const footings = outlines?.footings ?? [];
-  addLayers(out, layers, tile, wholeArenas, wholeBuildings, outlines);
+  addLayers(out, layers, tile, wholeArenas, wholeBuildings, outlines, wholeAerialways);
+  for (const point of wholeAerialways?.points ?? []) out.point(point.at, point.tags);
   for (const area of water) out.polygon(area.rings, { ...area.tags, [STANDING_WATER_TAG]: area.id });
   for (const building of recoveredBuildings) out.polygon(building.rings, building.tags);
   addAerodromes(out, index, tile);
@@ -497,6 +510,7 @@ export class PmtilesOsm {
     // the first archive that has the tile serves it; aerodromes come from every archive within reach
     let layers: MvtLayer[] = [];
     let wholeArenas = new Map<MvtFeature, ArenaFeature>();
+    let wholeAerialways: RestoredAerialways | undefined;
     let waterReferences: Record<string, WaterReference> = {};
     for (const archive of own) {
       const mvt = await this.readTile(archive, tile);
@@ -506,6 +520,10 @@ export class PmtilesOsm {
       wholeArenas = await restoreArenaOutlines(layers.find((l) => l.name === 'areas'), tile, async (t) => {
         const neighbour = await this.readTile(archive, t);
         return neighbour && decodeMvt(neighbour, AREAS)[0];
+      });
+      wholeAerialways = await restoreAerialways(layers, tile, async (t) => {
+        const neighbour = await this.readTile(archive, t);
+        return neighbour ? decodeMvt(neighbour, LIFT_LAYERS) : [];
       });
       break;
     }
@@ -523,7 +541,7 @@ export class PmtilesOsm {
       }) : [],
     ]);
     const index: AerodromeIndex = { aerodromes: indexes.flatMap((i) => i.aerodromes), runways: indexes.flatMap((i) => i.runways) };
-    const raw = layersToOverpass(layers, tile, index, wholeArenas, outlines, wholeBuildings, recoveredBuildings);
+    const raw = layersToOverpass(layers, tile, index, wholeArenas, outlines, wholeBuildings, recoveredBuildings, wholeAerialways);
     if (Object.keys(waterReferences).length) raw.waterReferences = waterReferences;
     return JSON.stringify(raw);
   }
