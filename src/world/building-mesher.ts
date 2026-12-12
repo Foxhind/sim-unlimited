@@ -11,7 +11,7 @@ import { crossings, evalPlane, isPitchedRoof, meshCrossings, roundProfile, roofB
 import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
-import { BUILDING_TEXTURE } from '../engine/palette';
+import { BUILDING_TEXTURE, FACADE_FIXED_LIGHT } from '../engine/palette';
 import { pushBuildingSilhouette } from './building-silhouettes';
 import { parseLength } from './osm-length';
 import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
@@ -1444,10 +1444,12 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const uniformSeed = uniform ? Math.floor(styleSeed(b) * (1 << FACADE_SEED_BITS)) : -1;
     // hospitals and supermarkets keep their lights on all night
     // a car park's decks: its edges' FACADE style (edgeCode leaves 0 there off a residential building)
-    const flags = carPark ? FACADE.OPEN_DECKS * (1 << FACADE_SEED_BITS) : (isAllNight(tags) ? FACADE_ALL_NIGHT : 0)
+    const allNight = isAllNight(tags);
+    const flags = carPark ? FACADE.OPEN_DECKS * (1 << FACADE_SEED_BITS) : (allNight ? FACADE_ALL_NIGHT : 0)
       + (uniform ? FACADE_UNIFORM : 0)
       + ((uniform && hasShopFloor(tags)) || hasStorefronts(tags) ? FACADE_SHOPS : 0)
-      + ((arch ? arch.panoramic : hasPanoramicWindows(tags, styleSeed(b))) ? FACADE_PANORAMIC : 0);
+      + ((arch ? arch.panoramic : hasPanoramicWindows(tags, styleSeed(b))) ? FACADE_PANORAMIC : 0)
+      + (allNight || hasFixedWindowColour(tags) ? FACADE_FIXED_LIGHT : 0);
 
     // a plinth of the ground's colour from under the lowest ground up to the walls: a house on a slope
     const hasPlinth = !canopy && h.min < 0.5 && base - low > 0.05;
@@ -2500,6 +2502,17 @@ export function isAllNight(tags: Record<string, string>): boolean {
     || tags.shop === 'supermarket' || tags.shop === 'hypermarket';
 }
 
+/** Keep varied lighting for homes, mixed uses and buildings of unspecified use. */
+function hasFixedWindowColour(tags: Record<string, string>): boolean {
+  const part = tags['building:part'];
+  const type = tags['building:use']
+    || (part && Object.hasOwn(PALETTE_OF_TYPE, part) ? part : undefined)
+    || (tags.building !== 'yes' ? tags.building : undefined)
+    || tags[STYLE_TYPE_TAG];
+  return !!type && !['yes', 'no', 'mixed', 'mixed_use'].includes(type)
+    && type.split(';').every((use) => PALETTE_OF_TYPE[use.trim()] !== 'residential');
+}
+
 /**
  * Buildings with no windows (blank walls, no facade zones) that stay dark at night: nobody lives or
  * works in them, or what they are for has no windows — tanks and silos, a hangar's doors and blank
@@ -2538,7 +2551,7 @@ export interface NightLights {
   roofLights: Float32Array;
   /**
    * far at night: window cell dots on the facades (FAR_WINDOWS; palette
-   * index WINDOW_YELLOW, WINDOW_WHITE on a building lit all night), red at roof height for tall ones
+   * index WINDOW_YELLOW, WINDOW_FIXED or WINDOW_WHITE for all-night lighting), red at roof height for tall ones
    */
   dots: Float32Array;
 }
@@ -2584,7 +2597,7 @@ export function buildingNightLights(
     if (lit && cellM > 0 && hasFacadeZones(tags)) {
       const winBase = wallBase + (h.min < 0.5 ? FACADE_ZONES.PLINTH_M : 0);
       const winTop = wallBase + h.wall - band;
-      const index = isAllNight(tags) ? LIGHT.WINDOW_WHITE : LIGHT.WINDOW_YELLOW;
+      const index = isAllNight(tags) ? LIGHT.WINDOW_WHITE : hasFixedWindowColour(tags) ? LIGHT.WINDOW_FIXED : LIGHT.WINDOW_YELLOW;
       if (winTop - winBase >= WINDOWS.MIN_WALL_M) {
         const rows = Math.max(1, Math.round((winTop - winBase) / (cellM * FAR_WINDOWS.CELL_ASPECT)));
         const rowH = (winTop - winBase) / rows;

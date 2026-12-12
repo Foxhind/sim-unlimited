@@ -1117,7 +1117,8 @@ export const LIGHT = {
   WINDOW_YELLOW: MAT.SKY * RAMP_STEPS + 10,
   WINDOW_WHITE: MAT.SKY * RAMP_STEPS + 11,
   RED: MAT.SKY * RAMP_STEPS + 12,
-  /** the sun disc: white by day, yellow when low (applySunColors); step 13 is free */
+  WINDOW_FIXED: MAT.SKY * RAMP_STEPS + 13,
+  /** the sun disc: white by day, yellow when low (applySunColors) */
   SUN: MAT.SKY * RAMP_STEPS + 14,
   /** blue taxiway edge lights (kept apart from the water ramp, which turns to ice in frost) */
   TAXI_BLUE: MAT.SKY * RAMP_STEPS + 9,
@@ -1135,7 +1136,7 @@ export const LIGHT = {
  * Windows of the near buildings (building-mesher wall attributes, drawn in WORLD_FS): a slot every
  * SPACING_M along each wall on every FLOOR_M floor; at night litShare(hour) of them lit (LIT_SHARE at
  * the evening peak), in the WINDOW_LIGHT colours (YELLOW_SHARE picks the far dot's LUT colour; the dots follow the
- * same share). Hospitals and supermarkets (FACADE_ALL_NIGHT) keep ALL_NIGHT_SHARE lit, mostly white.
+ * same share). Hospitals and supermarkets (FACADE_ALL_NIGHT) keep ALL_NIGHT_SHARE lit.
  */
 export const WINDOWS = {
   SPACING_M: 4,
@@ -1158,13 +1159,14 @@ export const WINDOWS = {
  * (POINTS_VS). Most lit windows are lamps of a random colour temperature between KELVIN_MIN and
  * KELVIN_MAX (kelvinRgb); a few are rare colours, RARE_SHARE each: saturated yellow, orange, pale
  * blue and pale green. GROW_SHARE of all windows (1 in 2000) hold grow lamps: red-violet, lit all
- * night whatever the hour. Hospitals, supermarkets and shops take the cooler half (KELVIN_COOL_MIN up).
+ * night whatever the hour. Known non-residential uses share a fixed warm-white colour.
  * Lit windows dim with distance from the eye: FADE_MIN + (1 − FADE_MIN) / (1 + d / FADE_HALF_M).
  */
 export const WINDOW_LIGHT = {
   KELVIN_MIN: 2700,
   KELVIN_MAX: 5000,
   KELVIN_COOL_MIN: 4000,
+  FIXED: [246, 241, 229] as RGB,
   YELLOW: [255, 204, 72] as RGB,
   ORANGE: [255, 146, 52] as RGB,
   BLUE: [178, 200, 238] as RGB,
@@ -1307,7 +1309,7 @@ export const FACADE = { WINDOWS: 0, GLAZED_BALCONIES: 1, OPEN_BALCONIES: 2, OPEN
  * under the next floor, posts SPACING_M apart at most, POST_M wide. At night its ceiling lamps light every
  * opening alike, LAMP of a window's glow under the ceiling, LAMP_LOW of that at the parapet, in LAMP_RGB (cool LED).
  */
-export const DECKS = { SILL: 0.36, SLAB_M: 0.35, SHADE: 0.2, SPACING_M: 7.5, POST_M: 0.45, LAMP: 0.6, LAMP_LOW: 0.4, LAMP_RGB: [226, 234, 246] as RGB } as const;
+export const DECKS = { SILL: 0.36, SLAB_M: 0.35, SHADE: 0.2, SPACING_M: 7.5, POST_M: 0.45, LAMP: 0.6, LAMP_LOW: 0.4 } as const;
 /**
  * A wall edge's code (building-mesher BuildingMeshData.windows), an integer below 2^24 (exact in a
  * float): FACADE_SEED_BITS of seed, the FACADE style in the next two bits, then the flags.
@@ -1372,10 +1374,13 @@ export const TRACK_EDGE = -1;
 export const RAIL_GROUND_MULTIPLIER = 0.76;
 /** the edge is on a building lit all night (hospital, supermarket): its windows ignore litShare */
 export const FACADE_ALL_NIGHT = 1 << 23;
+/** Non-residential window colour uses the sign; the existing 24 low bits stay exact in a float. */
+export const FACADE_FIXED_LIGHT = -(1 << 24);
 const LIGHT_COLORS: [number, RGB][] = [
   [LIGHT.TAXI_BLUE, [64, 128, 255]],
   [LIGHT.WINDOW_YELLOW, [255, 204, 72]],
-  [LIGHT.WINDOW_WHITE, [236, 240, 255]],
+  [LIGHT.WINDOW_WHITE, WINDOW_LIGHT.FIXED],
+  [LIGHT.WINDOW_FIXED, WINDOW_LIGHT.FIXED],
   [LIGHT.RED, [255, 24, 16]],
   [LIGHT.STREET, [255, 176, 80]],
   [LIGHT.SEA_WHITE, [255, 250, 232]],

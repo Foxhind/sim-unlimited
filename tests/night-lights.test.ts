@@ -16,7 +16,7 @@ import { antennaHeight, beaconHeights, buildMasts, isAntenna, isMonopole } from 
 import { parseFilter } from '../src/world/osm-api';
 import { buildOsmMesh, isLitRoad, LAMP_HEIGHT_M, lampSide, LAMP_SPACING_M, LIT_ROAD_GLOW, streetLampKey, UNLIT_ROAD_GLOW } from '../src/world/osm-mesher';
 import { osmFilter } from '../src/world/overpass';
-import type { OsmBuilding } from '../src/world/osm-types';
+import { STYLE_TYPE_TAG, type OsmBuilding } from '../src/world/osm-types';
 import { townFixture, townMesh, vertexOfFace } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
@@ -63,7 +63,9 @@ describe('sun colour', () => {
   it('light colours do not darken at night', () => {
     const day = buildLUT(paletteAt(45));
     const night = buildLUT(paletteAt(-20));
-    for (const i of [LIGHT.WINDOW_YELLOW, LIGHT.WINDOW_WHITE, LIGHT.RED]) expect(entry(night, i)).toEqual(entry(day, i));
+    for (const i of [LIGHT.WINDOW_YELLOW, LIGHT.WINDOW_WHITE, LIGHT.WINDOW_FIXED, LIGHT.RED]) expect(entry(night, i)).toEqual(entry(day, i));
+    expect(entry(night, LIGHT.WINDOW_WHITE)).toEqual(WINDOW_LIGHT.FIXED);
+    expect(entry(night, LIGHT.WINDOW_FIXED)).toEqual(WINDOW_LIGHT.FIXED);
     expect(entry(night, LIGHT.RED)[0]).toBe(255);
   });
 
@@ -347,6 +349,27 @@ describe('building night lights', () => {
     const flatDots = buildingNightLights([house], TILE, flat, 4).dots;
     expect(flatDots.length).toBeGreaterThan(0);
     expect(buildingNightLights([pitched], TILE, flat, 4).dots).toEqual(flatDots);
+  });
+
+  it.each([
+    [{ building: 'office' }, LIGHT.WINDOW_FIXED],
+    [{ building: 'yes', 'building:part': 'yes', [STYLE_TYPE_TAG]: 'commercial', 'building:material': 'glass' }, LIGHT.WINDOW_FIXED],
+    [{ building: 'hospital' }, LIGHT.WINDOW_WHITE],
+    [{ building: 'house' }, LIGHT.WINDOW_YELLOW],
+    [{ building: 'yes', 'building:part': 'yes', [STYLE_TYPE_TAG]: 'apartments', 'building:material': 'glass' }, LIGHT.WINDOW_YELLOW],
+    [{ building: 'yes' }, LIGHT.WINDOW_YELLOW],
+  ] satisfies [Record<string, string>, number][])('uses matching window colour classes nearby and in the distance for %j', (tags, index) => {
+    const building = { ...house, tags: { ...tags, 'roof:shape': 'flat', 'building:levels': '5', height: '15' } };
+    const mesh = buildBuildingMesh({ tile: TILE, buildings: [building], sampleHeight: flat });
+    const codes = [];
+    for (let i = 0; i < mesh.windows.length; i += WINDOW_ATTR_FLOATS) {
+      if (mesh.windows[i + 3] > 0) codes.push(mesh.windows[i + 4]);
+    }
+    expect(codes.length).toBeGreaterThan(0);
+    expect(codes.every((code) => (code < 0) === (index !== LIGHT.WINDOW_YELLOW))).toBe(true);
+    const dots = quads(buildingNightLights([building], TILE, flat).dots);
+    expect(dots.length).toBeGreaterThan(0);
+    expect(dots.every((dot) => dot[3] === index)).toBe(true);
   });
 
   it('far window dots keep a pane-sized footprint and weight the chance of lighting by cell area', () => {

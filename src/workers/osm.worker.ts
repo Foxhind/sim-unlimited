@@ -100,7 +100,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 182: render snowy trails, glaciers and ski pistes.
 // 183: reconstruct whole clipped aerialways across tiles and sample off-tile support elevations from DEM.
 // 184: distinguish glazed building facades from painted walls.
-export const OSM_MESH_SCHEMA = 184;
+// 185: store the non-residential window colour on facade vertices and distant window cells.
+export const OSM_MESH_SCHEMA = 185;
 
 export interface OsmRequest {
   type: 'osm';

@@ -854,6 +854,7 @@ const glslRgb = (c: RGB) => `vec3(${c.map((v) => (v / 255).toFixed(3)).join(', '
  * windowFade), for the near facades (WORLD_FS) and the far building dots (POINTS_VS).
  */
 const WINDOW_LIGHT_GLSL = `
+const vec3 FIXED_WINDOW_LIGHT = ${glslRgb(WINDOW_LIGHT.FIXED)};
 vec3 kelvinRgb(float k) {
   float t = k / 100.0;
   return vec3(1.0, clamp((99.4708025861 * log(t) - 161.1195681661) / 255.0, 0.0, 1.0),
@@ -958,7 +959,7 @@ vec3 frameColour(uint fs) {
     : t == 3u ? vec3(0.56, 0.39, 0.23) : vec3(0.64, 0.65, 0.67);
 }
 // the ground floor of a building of two floors and more (windowAt)
-bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh, vec2 uv, vec3 edge, uint seed, bool resid, bool allNight, float r, vec2 fw, float fog) {
+bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh, vec2 uv, vec3 edge, uint seed, bool resid, bool allNight, bool fixedLight, float r, vec2 fw, float fog) {
   // rare pastel signs over the shop windows of residential buildings
   if (resid && winRand(seed ^ winHash(uint(k) + 0x51u)) < 0.14) {
     float sw = max(min(0.36 * cw, 1.6), 0.6 * fw.x);
@@ -971,7 +972,8 @@ bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh
   // shops are lit more often than flats, mostly white; they close at night with the flats going dark
   float open = allNight ? 0.85 * uLitFade : 0.5 * uLitShare / ${WINDOWS.LIT_SHARE.toFixed(2)};
   bool lit = uWindows == 2 && r < open;
-  vec3 shop = windowGlow(windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)}), uWinEmit, eyeDist(vRay), fog);
+  vec3 light = fixedLight ? FIXED_WINDOW_LIGHT : windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
+  vec3 shop = windowGlow(light, uWinEmit, eyeDist(vRay), fog);
   vec3 glass = paneGlass(c, seed, r, fog);
   if (winRand(seed * 5u + 11u) < (resid ? 0.15 : 0.4)) {
     // the whole floor glazed along the edge, mullions every half slot
@@ -1132,7 +1134,7 @@ bool deckAt(inout vec3 c, float x, float dv, float fh, float len, vec2 fw, float
     // the lamps under the ceiling: brightest there, dimmer down to the parapet
     float k = ${DECKS.LAMP.toFixed(2)} * mix(${DECKS.LAMP_LOW.toFixed(2)}, 1.0, smoothstep(sill, head, dv)) * uLitFade;
     // (windowGlow brings a window's colour to full brightness: the lamps' dimmer light scales its result)
-    c = windowGlow(${glslRgb(DECKS.LAMP_RGB)}, uWinEmit, eyeDist(vRay), fog) * k;
+    c = windowGlow(FIXED_WINDOW_LIGHT, uWinEmit, eyeDist(vRay), fog) * k;
     return true;
   }
   c *= mix(vec3(${DECKS.SHADE.toFixed(2)}), vec3(1.0), fog);
@@ -1150,7 +1152,9 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
   if (prof > 0u) archWall(c, prof, uv, edge.x, fh, cw, slots, fw, fog);
   if (uv.y < 0.0 || f >= floors) return false;
   float k = clamp(floor(uv.x / cw), 0.0, slots - 1.0);
-  uint code = uint(edge.z);
+  // Convert through a signed integer to preserve the low bits when the colour flag sets the sign.
+  uint code = uint(int(edge.z));
+  bool fixedLight = edge.z < 0.0;
   uint seed = code & ${(1 << FACADE_SEED_BITS) - 1}u;
   uint style = (code >> ${FACADE_SEED_BITS}u) & 3u;
   bool resid = (code & ${FACADE_RESIDENTIAL}u) != 0u;
@@ -1177,12 +1181,12 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
   }
   // the wall round a door: no openings
   if (blind) return false;
-  if (ground) return groundFloorAt(c, du, dv, k, cw, fh, uv, edge, seed, resid, allNight, r, fw, fog);
+  if (ground) return groundFloorAt(c, du, dv, k, cw, fh, uv, edge, seed, resid, allNight, fixedLight, r, fw, fog);
   float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
   // grow lamps: a window in 2000, on all night whatever the hour
-  bool grow = winRand(seed * 0x2c1b3c6du ^ winHash(uint(k) * 0x297a2d39u + uint(f) * 0x6c8e9cf5u + 101u)) < ${WINDOW_LIGHT.GROW_SHARE} * uLitFade;
+  bool grow = !fixedLight && winRand(seed * 0x2c1b3c6du ^ winHash(uint(k) * 0x297a2d39u + uint(f) * 0x6c8e9cf5u + 101u)) < ${WINDOW_LIGHT.GROW_SHARE} * uLitFade;
   bool lit = uWindows == 2 && (r < share || grow);
-  vec3 lc = grow ? ${glslRgb(WINDOW_LIGHT.GROW)} : windowLightColour(r / max(share, 1e-6), allNight ? ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)} : ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
+  vec3 lc = fixedLight ? FIXED_WINDOW_LIGHT : grow ? ${glslRgb(WINDOW_LIGHT.GROW)} : windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
   vec3 light = windowGlow(lc, uWinEmit, eyeDist(vRay), fog);
   // the window's own style: the wall's, a whole floor refitted alike (any building), or one window
   // changed by its owner (residential only), so frames and glass vary up a wall and along it
@@ -1624,7 +1628,7 @@ bool facadeGlassAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   vec2 frame = (1.0 - smoothstep(bar, bar + width, distanceToFrame)) * (1.0 - smoothstep(vec2(0.16), vec2(0.40), width));
   float mullion = max(frame.x, frame.y);
   float show = textureVisibility(width);
-  uint code = uint(edge.z);
+  uint code = uint(int(edge.z));
   uvec2 panel = uvec2(max(floor(p), vec2(0.0)));
   uint seed = (code & ${(1 << FACADE_SEED_BITS) - 1}u) ^ winHash(panel.x + winHash(panel.y * 7919u));
   float r = winRand(seed);
@@ -1635,7 +1639,7 @@ bool facadeGlassAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
   bool lit = uWindows == 2 && uv.y >= 0.0 && uv.y < edge.y && r < share && show > 0.0;
   if (lit) {
-    vec3 light = windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
+    vec3 light = edge.z < 0.0 ? FIXED_WINDOW_LIGHT : windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
     pane = mix(pane, windowGlow(light, uWinEmit, eyeDist(vRay), fog), show);
   }
   c = mix(c, mix(pane, c * 0.46, mullion), 1.0 - fog);
@@ -2300,7 +2304,7 @@ void main() {
   bool emits = lamp, shines = lamp;
   if (aIndex >= 0.0 && !lamp) {
     uint li = uint(aIndex);
-    emits = (li >= ${LIGHT.TAXI_BLUE}u && li <= ${LIGHT.RED}u) || li == ${LIGHT.STREET}u || (li >= ${LIGHT.SEA_WHITE}u && li <= ${LIGHT.SEA_ORANGE}u);
+    emits = (li >= ${LIGHT.TAXI_BLUE}u && li <= ${LIGHT.WINDOW_FIXED}u) || li == ${LIGHT.STREET}u || (li >= ${LIGHT.SEA_WHITE}u && li <= ${LIGHT.SEA_ORANGE}u);
     // the runway's edge, centre and threshold lights are steps of the emissive and HUD ramps
     uint ramp = li / 16u;
     shines = emits || ramp == ${MAT.EMISSIVE}u || ramp == ${MAT.HUD_GREEN}u || ramp == ${MAT.HUD_AMBER}u;
@@ -2333,7 +2337,7 @@ void main() {
   }
   // Sample the facade with pane-sized dots. Account for each cell's area in the lit probability
   // so changing the grid size does not change the size or expected coverage of the visible lights.
-  if (aIndex == ${LIGHT.WINDOW_YELLOW}.0 || aIndex == ${LIGHT.WINDOW_WHITE}.0) {
+  if (aIndex == ${LIGHT.WINDOW_YELLOW}.0 || aIndex == ${LIGHT.WINDOW_WHITE}.0 || aIndex == ${LIGHT.WINDOW_FIXED}.0) {
     bool allNight = aIndex == ${LIGHT.WINDOW_WHITE}.0;
     uint hx = pointHash(aPos);
     float hLit = float(hx & 0xffffu) / 65536.0;
@@ -2346,7 +2350,7 @@ void main() {
     if (hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen * cellToPane * cellToPane) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
     } else gl_PointSize = panePx;
-    vec3 lc = windowLightColour(hCol, allNight ? ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)} : ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
+    vec3 lc = aIndex == ${LIGHT.WINDOW_YELLOW}.0 ? windowLightColour(hCol, ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}) : FIXED_WINDOW_LIGHT;
     vColor = windowGlow(lc, uEmit, eyeDist(rel), fog);
   }
 }
