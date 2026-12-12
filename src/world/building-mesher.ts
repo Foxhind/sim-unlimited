@@ -742,11 +742,14 @@ const WOOD_SHADES: Record<string, RGB[]> = {
   log: [[150, 106, 64], [130, 92, 56], [104, 72, 46], [120, 106, 88]],
 };
 
+const GLAZING_MATERIALS = new Set(['glass', 'glass_block', 'glass_blocks', 'acrylic_glass', 'plexiglass', 'polycarbonate']);
+const GLAZING_RGB: RGB = [150, 190, 210];
+
 /** typical colour of an OSM material value (building:material / roof:material) */
 const MATERIAL_RGB: Record<string, RGB> = {
   brick: [156, 88, 64], concrete: [150, 150, 150], cement: [150, 150, 150], cement_block: [150, 150, 150],
   concrete_block: [150, 150, 150], cinder_block: [150, 150, 150],
-  glass: [150, 190, 210], metal: [128, 132, 138], steel: [128, 132, 138], metal_sheet: [128, 132, 138],
+  metal: [128, 132, 138], steel: [128, 132, 138], metal_sheet: [128, 132, 138],
   tin: [150, 154, 158], aluminium: [170, 174, 178], zinc: [140, 146, 152], copper: [96, 160, 140],
   tile: [168, 104, 80], tiles: [168, 104, 80], roof_tiles: [168, 104, 80], clay: [168, 104, 80],
   slate: [72, 76, 84], stone: [150, 140, 125], sandstone: [190, 165, 120], limestone: [200, 190, 165],
@@ -916,6 +919,7 @@ export function taggedMaterialRamp(tags: Record<string, string>, colourKeys: rea
     if (c) return boards(isNamedColor(tags[k]) ? mutedRamp(c) : rgbRamp(pastelColour(c)));
   }
   if (wood) return boards(rgbRamp(wood[Math.min(wood.length - 1, Math.floor(t * wood.length))]));
+  if (GLAZING_MATERIALS.has(mat)) return rgbRamp(GLAZING_RGB);
   return Object.hasOwn(MATERIAL_RGB, mat) ? rgbRamp(MATERIAL_RGB[mat]) : undefined;
 }
 
@@ -1388,7 +1392,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const wallTop = wallBase + h.wall;
     const wRamp = wallRamp(tags, styleSeed(b));
     const rRamp = roofRamp(tags, styleSeed(b), outerLL[0][1]);
-    const wallTexture = wallTextureOf(tags['building:material']);
+    const wallMaterial = tags['building:material'];
+    const glazedFacade = GLAZING_MATERIALS.has(materialValue(wallMaterial));
+    const wallTexture = glazedFacade ? BUILDING_TEXTURE.GLASS : wallTextureOf(wallMaterial);
     let roofTexture = ROOF_TEXTURES.get(materialValue(tags['roof:material'])) ?? 0;
     const canopy = isCanopy(tags);
     const glassy = isGlasshouse(tags);
@@ -1415,11 +1421,11 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // between the plinth and the technical floor where the roof has one (FACADE_ZONES)
     const zoned = hasFacadeZones(tags);
     const carPark = isCarPark(tags);
-    const winBase = wallBase + (zoned && h.min < 0.5 && !carPark ? FACADE_ZONES.PLINTH_M : 0);
+    const winBase = wallBase + (zoned && h.min < 0.5 && !carPark && !glazedFacade ? FACADE_ZONES.PLINTH_M : 0);
     // in steps a float32 keeps under a style's profile (FACADE_PROFILE_M): the shader counts the same floors
     let winH = Math.round((wallTop - winBase - band) * 1024) / 1024;
     // an architectural style: its windows and wall paint (the profile rides on the wall height), its cornice and belts
-    const arch = archProfile(tags);
+    const arch = glazedFacade ? undefined : archProfile(tags);
     const profile = arch?.id ?? 0;
     // a crowning cornice with no technical floor to sit on: a windowless frieze of its height under the
     // wall top (computeHeights adds it to counted levels); where that would cost a floor (a wall of a
@@ -1490,7 +1496,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
               dock = true;
             }
           } else if (e.kind !== 'loading_dock') {
-            detail(() => door(e, rings, wallBase, wallTop, wRamp, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, wallTexture));
+            detail(() => door(e, rings, wallBase, wallTop, wRamp, windowed && !glazedFacade ? winH : 0, winBase, balconies, flags, uniformSeed, profile, wallTexture));
           }
         }
         // a garage without mapped entrances: its row of doors on the wall facing the road
@@ -1510,7 +1516,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
         const height = archedHangar ? archDoorHeight(2 * frame.halfV, h.roof, Math.min(width, 2 * frame.halfV * share)) : h.wall * HANGAR.BOX_DOOR_H;
         detail(() => hangarDoor(outer, doorEdge, wallBase, height, share));
       }
-      if (windowed && AC_TYPES.has(tags.building)) airConditioners(outer, winBase, winH, arch, passages);
+      if (windowed && !glazedFacade && AC_TYPES.has(tags.building)) airConditioners(outer, winBase, winH, arch, passages);
       if (arch && !glassy) detail(() => styleBands(arch, [outer, ...holes], wallTop, h.wall, windowed ? winH : 0, winBase, wRamp, corniceMax, passages));
     }
 
@@ -1539,7 +1545,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
           }
         }
       }
-      markTexture(coreTextures, core.count + first, core.count + core.ramps.length, wallTexture);
+      if (!glazedFacade) markTexture(coreTextures, core.count + first, core.count + core.ramps.length, wallTexture);
     }
 
     // ceiling under elevated parts (arches, bridges)

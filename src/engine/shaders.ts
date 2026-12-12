@@ -10,7 +10,7 @@ import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
+import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 
@@ -1612,6 +1612,36 @@ float textureVisibility(vec2 fw) {
   return 1.0 - smoothstep(0.16, 0.40, max(fw.x, fw.y));
 }
 
+// Curtain walls reflect the sky across the full face. Mullions and pane variation fade out as the
+// grid becomes too small to resolve, while the continuous reflection remains visible.
+bool facadeGlassAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
+  float columns = max(1.0, round(edge.x / ${FACADE_GLASS.WIDTH_M.toFixed(2)}));
+  vec2 size = vec2(edge.x / columns, ${FACADE_GLASS.HEIGHT_M.toFixed(2)});
+  vec2 p = uv / size;
+  vec2 width = max(fw / size, vec2(0.001));
+  vec2 distanceToFrame = abs(fract(p + 0.5) - 0.5);
+  vec2 bar = vec2(${FACADE_GLASS.MULLION_M.toFixed(3)}, ${FACADE_GLASS.RAIL_M.toFixed(3)}) / size;
+  vec2 frame = (1.0 - smoothstep(bar, bar + width, distanceToFrame)) * (1.0 - smoothstep(vec2(0.16), vec2(0.40), width));
+  float mullion = max(frame.x, frame.y);
+  float show = textureVisibility(width);
+  uint code = uint(edge.z);
+  uvec2 panel = uvec2(max(floor(p), vec2(0.0)));
+  uint seed = (code & ${(1 << FACADE_SEED_BITS) - 1}u) ^ winHash(panel.x + winHash(panel.y * 7919u));
+  float r = winRand(seed);
+  vec3 pane = c * vec3(0.57, 0.65, 0.74) * (1.0 + (r - 0.5) * 0.24 * show);
+  pane = glassShine(pane, mix(0.5, r, show), fog);
+
+  bool allNight = (code & ${FACADE_ALL_NIGHT}u) != 0u;
+  float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
+  bool lit = uWindows == 2 && uv.y >= 0.0 && uv.y < edge.y && r < share && show > 0.0;
+  if (lit) {
+    vec3 light = windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
+    pane = mix(pane, windowGlow(light, uWinEmit, eyeDist(vRay), fog), show);
+  }
+  c = mix(c, mix(pane, c * 0.46, mullion), 1.0 - fog);
+  return lit && show * (1.0 - mullion) > 0.5;
+}
+
 float textureGrain(vec2 uv, vec2 fw, float scale) {
   float show = textureVisibility(fw / scale);
   if (show <= 0.0) return 0.0;
@@ -1788,7 +1818,7 @@ void main() {
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
-  if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE}) {
+  if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE} && vSurfaceTexture <= ${BUILDING_TEXTURE.SHUTTER}) {
     // Project onto the roof plane: u along the eave and v down the slope, in tile coordinates.
     vec3 eave = vec3(aNormal.z, 0.0, -aNormal.x);
     eave = dot(eave, eave) > 1e-8 ? normalize(eave) : vec3(1.0, 0.0, 0.0);
@@ -2059,7 +2089,7 @@ void main() {
     c = boardsAt(c, vWinUV.y, winFw.y, fogAt(vRay, uCamPos.y));
   }
   if (vSurfaceTexture > 0) {
-    c = surfaceTextureAt(c, vSurfaceUV, surfaceFw, vSurfaceTexture, fogAt(vRay, uCamPos.y));
+    if (vSurfaceTexture != ${BUILDING_TEXTURE.GLASS}) c = surfaceTextureAt(c, vSurfaceUV, surfaceFw, vSurfaceTexture, fogAt(vRay, uCamPos.y));
   } else if ((fence || vWinEdge.xy == vec2(0.0)) && vWinEdge.z < 0.0 && abs(gWinN.y) < ${BOARDS.MAX_UP}) {
     c = surfaceTextureAt(c, vWinUV, winFw, int(-vWinEdge.z), fogAt(vRay, uCamPos.y));
   }
@@ -2069,7 +2099,9 @@ void main() {
     c *= 1.0 - shade;
     wallBase *= 1.0 - shade;
   }
-  if (uWindows > 0 && vWinEdge.y > 0.0) {
+  if (vSurfaceTexture == ${BUILDING_TEXTURE.GLASS}) {
+    if (facadeGlassAt(c, vSurfaceUV, vWinEdge, surfaceFw, fogAt(vRay, uCamPos.y))) alpha = 0.0;
+  } else if (uWindows > 0 && vWinEdge.y > 0.0) {
     float fog = fogAt(vRay, uCamPos.y);
     // a lit window is a light source: alpha 0 keeps the silhouette rim pass off it
     if (windowAt(c, wallBase, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;

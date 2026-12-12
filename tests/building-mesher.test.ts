@@ -36,6 +36,7 @@ import {
   isCarPark,
   isLitBuilding,
   SMALL_WALL_M,
+  WINDOW_ATTR_FLOATS,
 } from '../src/world/building-mesher';
 import type { OsmBuilding } from '../src/world/osm-types';
 import { parseOverpass, shareStyleInParts, type OverpassJson } from '../src/world/overpass';
@@ -894,6 +895,8 @@ describe('buildBuildingMesh', () => {
     ['brick', BUILDING_TEXTURE.BRICK, 'roof_tiles', BUILDING_TEXTURE.ROOF_TILE, 'gabled'],
     ['plaster', BUILDING_TEXTURE.PLASTER, 'metal sheet', BUILDING_TEXTURE.ROOF_METAL, 'hipped'],
     ['cement_block', BUILDING_TEXTURE.CEMENT_BLOCK, 'tar_paper', BUILDING_TEXTURE.ROOF_FELT, 'flat'],
+    ['glass', BUILDING_TEXTURE.GLASS, 'metal', BUILDING_TEXTURE.ROOF_METAL, 'flat'],
+    ['Acrylic glass', BUILDING_TEXTURE.GLASS, 'roof_tiles', BUILDING_TEXTURE.ROOF_TILE, 'gabled'],
   ] as const)('keeps %s walls and %s roof textures when recoloured', (wall, wallId, roof, roofId, shape) => {
     const tags = { building: 'house', height: '12', 'roof:shape': shape, 'building:material': wall, 'roof:material': roof };
     const paint = { 'building:colour': '#46644f', 'roof:color': '#547a8b' };
@@ -911,6 +914,20 @@ describe('buildBuildingMesh', () => {
     expect(rgbOf(painted.ramps[roofVertex])).toEqual([84, 122, 139]);
     expect(rgbOf(bare.ramps[wallVertex])).not.toEqual(rgbOf(painted.ramps[wallVertex]));
     expect(rgbOf(bare.ramps[roofVertex])).not.toEqual(rgbOf(painted.ramps[roofVertex]));
+  });
+
+  it('gives an elevated glass part facade coordinates measured from its own base', () => {
+    const tags = {
+      building: 'office', 'building:part': 'yes', 'building:material': 'glass',
+      'roof:material': 'concrete', 'roof:shape': 'flat', min_height: '8.4', height: '12.6',
+    };
+    const m = build([{ rings: [rect()], tags }]);
+    const glassVertices = Array.from(m.textures.keys()).filter((i) => m.textures[i] === BUILDING_TEXTURE.GLASS);
+    const v = glassVertices.map((i) => m.windows[i * WINDOW_ATTR_FLOATS + 1]);
+    expect(Math.min(...v)).toBe(0);
+    expect(Math.max(...v)).toBeCloseTo(4.2);
+    expect(glassVertices.every((i) => m.vertices[i * 6 + 4] === 0)).toBe(true);
+    expect(m.glass.vertexCount).toBe(0);
   });
 
   it('winter: snow can lie on a flat roof only (not on walls or a pitched roof)', () => {

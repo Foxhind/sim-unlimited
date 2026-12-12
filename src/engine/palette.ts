@@ -210,10 +210,14 @@ export const BOARDS = { M: 0.2, SEAM: 0.14, SEAM_SHADE: 0.7, TONE: 0.06, MAX_UP:
 /** Barrier textures, encoded as negative values in the last surface attribute. */
 export const BARRIER_TEXTURE = { BRICK: 1, STONE: 2, CONCRETE: 3, METAL: 4 } as const;
 
-/** Building textures. IDs from ROOF_TILE onwards use coordinates projected along the slope. */
+/** Building surface types. ROOF_TILE through SHUTTER use projected surface coordinates. */
 export const BUILDING_TEXTURE = {
   BRICK: BARRIER_TEXTURE.BRICK, PLASTER: 5, CEMENT_BLOCK: 6, ROOF_TILE: 7, ROOF_METAL: 8, ROOF_FELT: 9, SHUTTER: 10,
+  GLASS: 11,
 } as const;
+
+/** Glazing bays in metres, with a thin vertical mullion and a wider horizontal rail. */
+export const FACADE_GLASS = { WIDTH_M: 1.5, HEIGHT_M: 2.1, MULLION_M: 0.045, RAIL_M: 0.075 } as const;
 
 /** Dimensions of the cutout used by the fence's visible and shadow passes. */
 export const FENCE_GRID = {

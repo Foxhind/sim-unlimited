@@ -99,7 +99,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 179: descend bridge-tagged staircases at path grade instead of holding full deck height.
 // 182: render snowy trails, glaciers and ski pistes.
 // 183: reconstruct whole clipped aerialways across tiles and sample off-tile support elevations from DEM.
-export const OSM_MESH_SCHEMA = 183;
+// 184: distinguish glazed building facades from painted walls.
+export const OSM_MESH_SCHEMA = 184;
 
 export interface OsmRequest {
   type: 'osm';
