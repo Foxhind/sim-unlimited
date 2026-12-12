@@ -10,7 +10,7 @@ import { DECK_LIGHT, STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
+import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 
@@ -855,6 +855,17 @@ const glslRgb = (c: RGB) => `vec3(${c.map((v) => (v / 255).toFixed(3)).join(', '
  */
 const WINDOW_LIGHT_GLSL = `
 const vec3 FIXED_WINDOW_LIGHT = ${glslRgb(WINDOW_LIGHT.FIXED)};
+const float FIXED_WINDOW_INTENSITIES[${WINDOW_LIGHT.FIXED_INTENSITIES.length}] = float[${WINDOW_LIGHT.FIXED_INTENSITIES.length}](${WINDOW_LIGHT.FIXED_INTENSITIES.map((gain) => gain.toFixed(2)).join(', ')});
+uint winHash(uint x) {
+  x ^= x >> 16u; x *= 0x7feb352du;
+  x ^= x >> 15u; x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+float winRand(uint x) { return float(winHash(x)) / 4294967296.0; }
+float fixedWindowIntensity(uint seed) {
+  return FIXED_WINDOW_INTENSITIES[winHash(seed ^ 0xa511e9b3u) % ${WINDOW_LIGHT.FIXED_INTENSITIES.length}u];
+}
 vec3 kelvinRgb(float k) {
   float t = k / 100.0;
   return vec3(1.0, clamp((99.4708025861 * log(t) - 161.1195681661) / 255.0, 0.0, 1.0),
@@ -875,6 +886,10 @@ float windowFade(float d) {
 // Apply distance and fog to the visible light, including on SDR where the emission gain is 1.
 vec3 windowGlow(vec3 c, float g, float d, float fog) {
   return mix(uHaze, emitLight(c, g), windowFade(d) * (1.0 - 0.5 * fog));
+}
+vec3 fixedWindowGlow(float intensity, float g, float d, float fog) {
+  vec3 light = srgbToLinear(FIXED_WINDOW_LIGHT) * (min(g, ${WINDOW_LIGHT.FIXED_HDR_GAIN.toFixed(1)}) * intensity);
+  return windowGlow(linearToSrgb(light), 1.0, d, fog);
 }
 `;
 
@@ -908,13 +923,6 @@ vec3 windowGlow(vec3 c, float g, float d, float fog) {
  * Returns true on a lit pane.
  */
 const WINDOW_GLSL = `${WINDOW_LIGHT_GLSL}
-uint winHash(uint x) {
-  x ^= x >> 16u; x *= 0x7feb352du;
-  x ^= x >> 15u; x *= 0x846ca68bu;
-  x ^= x >> 16u;
-  return x;
-}
-float winRand(uint x) { return float(winHash(x)) / 4294967296.0; }
 // the facade at this fragment (WORLD_FS main): unit view ray from the eye, the face's normal toward the eye
 vec3 gWinD;
 vec3 gWinN;
@@ -959,7 +967,7 @@ vec3 frameColour(uint fs) {
     : t == 3u ? vec3(0.56, 0.39, 0.23) : vec3(0.64, 0.65, 0.67);
 }
 // the ground floor of a building of two floors and more (windowAt)
-bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh, vec2 uv, vec3 edge, uint seed, bool resid, bool allNight, bool fixedLight, float r, vec2 fw, float fog) {
+bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh, vec2 uv, vec3 edge, uint seed, bool resid, bool allNight, bool fixedLight, uint slotSeed, vec2 fw, float fog) {
   // rare pastel signs over the shop windows of residential buildings
   if (resid && winRand(seed ^ winHash(uint(k) + 0x51u)) < 0.14) {
     float sw = max(min(0.36 * cw, 1.6), 0.6 * fw.x);
@@ -971,9 +979,13 @@ bool groundFloorAt(inout vec3 c, float du, float dv, float k, float cw, float fh
   }
   // shops are lit more often than flats, mostly white; they close at night with the flats going dark
   float open = allNight ? 0.85 * uLitFade : 0.5 * uLitShare / ${WINDOWS.LIT_SHARE.toFixed(2)};
+  float r = winRand(slotSeed);
   bool lit = uWindows == 2 && r < open;
-  vec3 light = fixedLight ? FIXED_WINDOW_LIGHT : windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
-  vec3 shop = windowGlow(light, uWinEmit, eyeDist(vRay), fog);
+  vec3 shop = vec3(0.0);
+  if (lit) {
+    shop = fixedLight ? fixedWindowGlow(fixedWindowIntensity(slotSeed), uWinEmit, eyeDist(vRay), fog)
+      : windowGlow(windowLightColour(r / max(open, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)}), uWinEmit, eyeDist(vRay), fog);
+  }
   vec3 glass = paneGlass(c, seed, r, fog);
   if (winRand(seed * 5u + 11u) < (resid ? 0.15 : 0.4)) {
     // the whole floor glazed along the edge, mullions every half slot
@@ -1168,7 +1180,7 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
   if (style == ${FACADE.OPEN_DECKS}u) return blind ? false : deckAt(c, uv.x, dv, fh, edge.x, fw, fog);
   // the edges of a uniform building share its seed: which windows are lit differs by the edge's length
   uint litSeed = alike ? seed ^ winHash(uint(edge.x * 16.0) + 0x3c6eu) : seed;
-  float r = winRand(litSeed ^ winHash(uint(k) + winHash(uint(f) * 7919u)));
+  uint slotSeed = litSeed ^ winHash(uint(k) + winHash(uint(f) * 7919u));
   // a shop floor (FACADE_SHOPS): shop windows on the ground floor whatever the floors
   bool shops = (code & ${FACADE_SHOPS}u) != 0u;
   // a styled facade: its own windows on the ground floor too, unless it has shop windows
@@ -1181,13 +1193,18 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
   }
   // the wall round a door: no openings
   if (blind) return false;
-  if (ground) return groundFloorAt(c, du, dv, k, cw, fh, uv, edge, seed, resid, allNight, fixedLight, r, fw, fog);
+  if (ground) return groundFloorAt(c, du, dv, k, cw, fh, uv, edge, seed, resid, allNight, fixedLight, slotSeed, fw, fog);
   float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
   // grow lamps: a window in 2000, on all night whatever the hour
   bool grow = !fixedLight && winRand(seed * 0x2c1b3c6du ^ winHash(uint(k) * 0x297a2d39u + uint(f) * 0x6c8e9cf5u + 101u)) < ${WINDOW_LIGHT.GROW_SHARE} * uLitFade;
+  float r = winRand(slotSeed);
   bool lit = uWindows == 2 && (r < share || grow);
-  vec3 lc = fixedLight ? FIXED_WINDOW_LIGHT : grow ? ${glslRgb(WINDOW_LIGHT.GROW)} : windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
-  vec3 light = windowGlow(lc, uWinEmit, eyeDist(vRay), fog);
+  vec3 light = vec3(0.0);
+  if (lit) {
+    vec3 lc = grow ? ${glslRgb(WINDOW_LIGHT.GROW)} : windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
+    light = fixedLight ? fixedWindowGlow(fixedWindowIntensity(slotSeed), uWinEmit, eyeDist(vRay), fog)
+      : windowGlow(lc, uWinEmit, eyeDist(vRay), fog);
+  }
   // the window's own style: the wall's, a whole floor refitted alike (any building), or one window
   // changed by its owner (residential only), so frames and glass vary up a wall and along it
   uint ws = seed;
@@ -1610,10 +1627,35 @@ vec3 boardsAt(vec3 c, float y, float fwy, float fog) {
 }
 `;
 
+const meanFixedWindowIntensity = WINDOW_LIGHT.FIXED_INTENSITIES.reduce((sum, gain) => sum + gain, 0) / WINDOW_LIGHT.FIXED_INTENSITIES.length;
 /** Material relief changes the brightness of the face colour, including painted surfaces. */
 const SURFACE_TEXTURE_GLSL = `
 float textureVisibility(vec2 fw) {
   return 1.0 - smoothstep(0.16, 0.40, max(fw.x, fw.y));
+}
+
+vec2 facadeRoomLight(uvec2 panel, float wallV, uint buildingSeed, uint edgeSeed, float share) {
+  // Undo the vertex curvature drop and place the floor in world height, so staggered parts of a
+  // tower use the same occupancy where they meet.
+  float wallBase = uCamPos.y + vRay.y + dot(vRay.xz, vRay.xz) / (2.0 * 6371000.0) - wallV;
+  uint floorIndex = uint(int(round(wallBase / ${(FACADE_GLASS.HEIGHT_M * FACADE_ROOMS.ROWS_PER_FLOOR).toFixed(2)})))
+    + panel.y / ${FACADE_ROOMS.ROWS_PER_FLOOR}u;
+  uint floorSeed = winHash(buildingSeed ^ winHash(floorIndex));
+  float rank = winRand(floorSeed);
+  float dark = mix(${FACADE_ROOMS.DARK_FLOOR_SHARE[1].toFixed(2)}, ${FACADE_ROOMS.DARK_FLOOR_SHARE[0].toFixed(2)}, smoothstep(0.0, ${WINDOWS.LIT_SHARE.toFixed(2)}, share));
+  if (rank < dark) return vec2(0.0);
+  float activity = mix(${FACADE_ROOMS.FLOOR_ACTIVITY[0].toFixed(2)}, ${FACADE_ROOMS.FLOOR_ACTIVITY[1].toFixed(2)}, (rank - dark) / (1.0 - dark));
+  float floorShare = min(1.0, share * activity / (1.0 - dark));
+
+  // Divide each block into two rooms of varying widths, and stagger the blocks on each floor.
+  uint blockWidth = ${FACADE_ROOMS.MIN_PANES + FACADE_ROOMS.MAX_PANES}u;
+  uint layoutSeed = winHash(floorSeed ^ winHash(edgeSeed));
+  uint col = panel.x + layoutSeed % blockWidth;
+  uint block = col / blockWidth;
+  uint divider = ${FACADE_ROOMS.MIN_PANES}u + winHash(layoutSeed + block) % ${FACADE_ROOMS.MAX_PANES - FACADE_ROOMS.MIN_PANES + 1}u;
+  uint room = 2u * block + (col % blockWidth < divider ? 0u : 1u);
+  uint roomSeed = layoutSeed ^ winHash(room + 0x3c6eu);
+  return vec2(winRand(roomSeed) < floorShare ? fixedWindowIntensity(roomSeed) : 0.0, floorShare);
 }
 
 // Curtain walls reflect the sky across the full face. Mullions and pane variation fade out as the
@@ -1630,20 +1672,42 @@ bool facadeGlassAt(inout vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog) {
   float show = textureVisibility(width);
   uint code = uint(int(edge.z));
   uvec2 panel = uvec2(max(floor(p), vec2(0.0)));
-  uint seed = (code & ${(1 << FACADE_SEED_BITS) - 1}u) ^ winHash(panel.x + winHash(panel.y * 7919u));
+  uint edgeSeed = code & ${(1 << FACADE_SEED_BITS) - 1}u;
+  uint seed = edgeSeed ^ winHash(panel.x + winHash(panel.y * 7919u));
   float r = winRand(seed);
   vec3 pane = c * vec3(0.57, 0.65, 0.74) * (1.0 + (r - 0.5) * 0.24 * show);
   pane = glassShine(pane, mix(0.5, r, show), fog);
 
   bool allNight = (code & ${FACADE_ALL_NIGHT}u) != 0u;
   float share = allNight ? ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)} * uLitFade : uLitShare;
-  bool lit = uWindows == 2 && uv.y >= 0.0 && uv.y < edge.y && r < share && show > 0.0;
-  if (lit) {
-    vec3 light = edge.z < 0.0 ? FIXED_WINDOW_LIGHT : windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)});
-    pane = mix(pane, windowGlow(light, uWinEmit, eyeDist(vRay), fog), show);
+  float buildingSeed = floor(edge.y / ${FACADE_PROFILE_M.toFixed(1)});
+  float wallH = edge.y - buildingSeed * ${FACADE_PROFILE_M.toFixed(1)};
+  bool fixedLight = edge.z < 0.0;
+  float coverage = 0.0;
+  if (uWindows == 2 && share > 0.0 && uv.y >= 0.0 && uv.y < wallH) {
+    bool grouped = buildingSeed > 0.0;
+    vec2 lamp = grouped ? facadeRoomLight(panel, uv.y, uint(buildingSeed) - 1u, edgeSeed, share)
+      : vec2(r < share ? (fixedLight ? fixedWindowIntensity(seed) : 1.0) : 0.0, share);
+
+    // Mullions lose detail before the light does. Average unresolved rooms along their floor,
+    // then average the floors too when a pixel spans more than one floor.
+    vec2 footprint = grouped ? width / vec2(${FACADE_ROOMS.MIN_PANES}.0, ${FACADE_ROOMS.ROWS_PER_FLOOR}.0) : width;
+    vec2 blur = smoothstep(vec2(${FACADE_GLASS.LIGHT_FILTER[0].toFixed(2)}), vec2(${FACADE_GLASS.LIGHT_FILTER[1].toFixed(2)}), footprint);
+    float filtered = max(blur.x, blur.y);
+    float sampleWeight = lamp.x > 0.0 ? 1.0 - filtered : 0.0;
+    float averageWeight = filtered * mix(lamp.y, share, blur.y) * ${FAR_WINDOWS.PANE_FILL.toFixed(2)};
+    coverage = sampleWeight + averageWeight;
+    if (coverage > 0.0) {
+      float average = averageWeight / coverage;
+      float dist = eyeDist(vRay);
+      vec3 light = fixedLight
+        ? fixedWindowGlow(mix(lamp.x, ${meanFixedWindowIntensity.toFixed(3)}, average), uWinEmit, dist, fog)
+        : windowGlow(mix(windowLightColour(r / max(share, 1e-6), ${WINDOW_LIGHT.KELVIN_COOL_MIN.toFixed(1)}), kelvinRgb(4500.0), average), uWinEmit, dist, fog);
+      pane = mix(pane, light, coverage);
+    }
   }
   c = mix(c, mix(pane, c * 0.46, mullion), 1.0 - fog);
-  return lit && show * (1.0 - mullion) > 0.5;
+  return coverage * (1.0 - mullion) > 0.5;
 }
 
 float textureGrain(vec2 uv, vec2 fw, float scale) {
@@ -2350,8 +2414,12 @@ void main() {
     if (hLit >= ${FAR_WINDOW_LIT_FACTOR.toFixed(3)} * share * seen * cellToPane * cellToPane) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0;
     } else gl_PointSize = panePx;
-    vec3 lc = aIndex == ${LIGHT.WINDOW_YELLOW}.0 ? windowLightColour(hCol, ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}) : FIXED_WINDOW_LIGHT;
-    vColor = windowGlow(lc, uEmit, eyeDist(rel), fog);
+    if (aIndex == ${LIGHT.WINDOW_YELLOW}.0) {
+      vec3 lc = windowLightColour(hCol, ${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)});
+      vColor = windowGlow(lc, uEmit, eyeDist(rel), fog);
+    } else {
+      vColor = fixedWindowGlow(fixedWindowIntensity(hx), uEmit, eyeDist(rel), fog);
+    }
   }
 }
 `;

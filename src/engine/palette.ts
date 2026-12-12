@@ -217,7 +217,17 @@ export const BUILDING_TEXTURE = {
 } as const;
 
 /** Glazing bays in metres, with a thin vertical mullion and a wider horizontal rail. */
-export const FACADE_GLASS = { WIDTH_M: 1.5, HEIGHT_M: 2.1, MULLION_M: 0.045, RAIL_M: 0.075 } as const;
+export const FACADE_GLASS = {
+  WIDTH_M: 1.5, HEIGHT_M: 2.1, MULLION_M: 0.045, RAIL_M: 0.075,
+  /** Start and end of the light filter, in rooms (or individual panes) per pixel. */
+  LIGHT_FILTER: [0.65, 1.55],
+} as const;
+
+/** Interior lighting behind glazing, in pane rows and columns. */
+export const FACADE_ROOMS = {
+  BUILDING_SEEDS: 256, ROWS_PER_FLOOR: 2, MIN_PANES: 2, MAX_PANES: 5,
+  DARK_FLOOR_SHARE: [0.2, 0.5], FLOOR_ACTIVITY: [0.6, 1.4],
+} as const;
 
 /** Dimensions of the cutout used by the fence's visible and shadow passes. */
 export const FENCE_GRID = {
@@ -1159,7 +1169,7 @@ export const WINDOWS = {
  * (POINTS_VS). Most lit windows are lamps of a random colour temperature between KELVIN_MIN and
  * KELVIN_MAX (kelvinRgb); a few are rare colours, RARE_SHARE each: saturated yellow, orange, pale
  * blue and pale green. GROW_SHARE of all windows (1 in 2000) hold grow lamps: red-violet, lit all
- * night whatever the hour. Known non-residential uses share a fixed warm-white colour.
+ * night whatever the hour. Known non-residential uses share a warm-white tint at several intensities.
  * Lit windows dim with distance from the eye: FADE_MIN + (1 − FADE_MIN) / (1 + d / FADE_HALF_M).
  */
 export const WINDOW_LIGHT = {
@@ -1167,6 +1177,9 @@ export const WINDOW_LIGHT = {
   KELVIN_MAX: 5000,
   KELVIN_COOL_MIN: 4000,
   FIXED: [246, 241, 229] as RGB,
+  FIXED_INTENSITIES: [0.24, 0.44, 0.7, 1],
+  /** Keep the levels distinct on HDR displays with modest headroom. */
+  FIXED_HDR_GAIN: 3,
   YELLOW: [255, 204, 72] as RGB,
   ORANGE: [255, 146, 52] as RGB,
   BLUE: [178, 200, 238] as RGB,
@@ -1333,8 +1346,8 @@ export const FACADE_RESIDENTIAL = 1 << 21;
 export const FACADE_BLIND = 1 << 22;
 /**
  * A facade vertex's wall height (aWinEdge.y) carries the building's architectural style above it:
- * wall height + profile × FACADE_PROFILE_M (arch-styles ARCH_PROFILES; 0: no style). Walls stay
- * under this height; up to 31 profiles keep the height within 4 mm in a float.
+ * wall height + profile × FACADE_PROFILE_M (arch-styles ARCH_PROFILES; 0: no style). For glazed
+ * office lighting the same field carries a building seed instead. Walls stay below the stride.
  */
 export const FACADE_PROFILE_M = 1024;
 /**

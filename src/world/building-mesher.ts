@@ -11,7 +11,7 @@ import { crossings, evalPlane, isPitchedRoof, meshCrossings, roundProfile, roofB
 import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
-import { BUILDING_TEXTURE, FACADE_FIXED_LIGHT } from '../engine/palette';
+import { BUILDING_TEXTURE, FACADE_FIXED_LIGHT, FACADE_ROOMS } from '../engine/palette';
 import { pushBuildingSilhouette } from './building-silhouettes';
 import { parseLength } from './osm-length';
 import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
@@ -1426,7 +1426,11 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     let winH = Math.round((wallTop - winBase - band) * 1024) / 1024;
     // an architectural style: its windows and wall paint (the profile rides on the wall height), its cornice and belts
     const arch = glazedFacade ? undefined : archProfile(tags);
-    const profile = arch?.id ?? 0;
+    const allNight = isAllNight(tags);
+    const fixedLight = allNight || hasFixedWindowColour(tags);
+    // Glazing has no architectural profile. Use that field for the seed shared by all parts and faces.
+    const rooms = glazedFacade && !carPark && fixedLight && !allNight;
+    const profile = rooms ? 1 + Math.floor(styleSeed(b) * FACADE_ROOMS.BUILDING_SEEDS) : arch?.id ?? 0;
     // a crowning cornice with no technical floor to sit on: a windowless frieze of its height under the
     // wall top (computeHeights adds it to counted levels); where that would cost a floor (a wall of a
     // told height, a building:part), the cornice shrinks to the wall left above the top windows
@@ -1441,15 +1445,14 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const balconies = windowed && !carPark && hasBalconies(tags, winH) && (!arch || arch.balconies);
     // two floors: every window alike, one seed for the whole building (FACADE_UNIFORM)
     const uniform = windowed && !carPark && facadeFloors(winH) === 2;
-    const uniformSeed = uniform ? Math.floor(styleSeed(b) * (1 << FACADE_SEED_BITS)) : -1;
+    const uniformSeed = uniform && !rooms ? Math.floor(styleSeed(b) * (1 << FACADE_SEED_BITS)) : -1;
     // hospitals and supermarkets keep their lights on all night
     // a car park's decks: its edges' FACADE style (edgeCode leaves 0 there off a residential building)
-    const allNight = isAllNight(tags);
     const flags = carPark ? FACADE.OPEN_DECKS * (1 << FACADE_SEED_BITS) : (allNight ? FACADE_ALL_NIGHT : 0)
       + (uniform ? FACADE_UNIFORM : 0)
       + ((uniform && hasShopFloor(tags)) || hasStorefronts(tags) ? FACADE_SHOPS : 0)
       + ((arch ? arch.panoramic : hasPanoramicWindows(tags, styleSeed(b))) ? FACADE_PANORAMIC : 0)
-      + (allNight || hasFixedWindowColour(tags) ? FACADE_FIXED_LIGHT : 0);
+      + (fixedLight ? FACADE_FIXED_LIGHT : 0);
 
     // a plinth of the ground's colour from under the lowest ground up to the walls: a house on a slope
     const hasPlinth = !canopy && h.min < 0.5 && base - low > 0.05;
@@ -1796,7 +1799,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * windowH: the height of the facade with windows (0: none), from winBase up (the facade's v is
    * measured from there: the plinth under it is negative, no windows); balconies: some edges may carry them;
    * uniformSeed: the building's seed for every edge (FACADE_UNIFORM), -1: each edge its own;
-   * profile: the architectural style (arch-styles), carried above the wall height (FACADE_PROFILE_M)
+   * profile: the architectural style or the seed for glazed offices, carried above the wall height
    */
   function wallUnderRoof(
     p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean, passages: BuildingPassage[],

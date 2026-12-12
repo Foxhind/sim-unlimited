@@ -390,6 +390,26 @@ describe('building night lights', () => {
     expect(POINTS_VS).toContain('seen * min(1.0, lampPx * lampPx)');
   });
 
+  it('varies the intensity of warm-white office lights by room, window or distant point', () => {
+    const levels = WINDOW_LIGHT.FIXED_INTENSITIES.map((gain) => gain.toFixed(2)).join(', ');
+    for (const shader of [WORLD_FS, POINTS_VS]) {
+      expect(shader).toContain(`float[${WINDOW_LIGHT.FIXED_INTENSITIES.length}](${levels})`);
+      expect(shader).toContain('srgbToLinear(FIXED_WINDOW_LIGHT) * (min(g, ');
+    }
+    expect(WORLD_FS).toContain('? fixedWindowIntensity(roomSeed) : 0.0, floorShare);');
+    expect(WORLD_FS).toContain('fixedWindowGlow(fixedWindowIntensity(slotSeed), uWinEmit');
+    expect(WORLD_FS).toContain('fixedWindowGlow(mix(lamp.x,');
+    expect(POINTS_VS).toContain('fixedWindowGlow(fixedWindowIntensity(hx), uEmit');
+  });
+
+  it('keeps glass windows lit when the mullion detail disappears', () => {
+    const glassShader = WORLD_FS.slice(WORLD_FS.indexOf('bool facadeGlassAt('), WORLD_FS.indexOf('float textureGrain('));
+    expect(glassShader).toContain('float show = textureVisibility(width);');
+    expect(glassShader).toContain('if (uWindows == 2 && share > 0.0 && uv.y >= 0.0 && uv.y < wallH)');
+    expect(glassShader).toContain('float averageWeight = filtered * mix(lamp.y, share, blur.y)');
+    expect(glassShader).toContain('pane = mix(pane, light, coverage);');
+  });
+
   it(`buildings over ${TALL_BUILDING_M} m get red lights on the roof (near) and in the air at roof height (far)`, () => {
     const { roofLights, dots } = buildingNightLights([tower], TILE, flat);
     const nearRed = quads(roofLights).filter((q) => q[3] === LIGHT.RED);

@@ -101,7 +101,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 183: reconstruct whole clipped aerialways across tiles and sample off-tile support elevations from DEM.
 // 184: distinguish glazed building facades from painted walls.
 // 185: store the non-residential window colour on facade vertices and distant window cells.
-export const OSM_MESH_SCHEMA = 185;
+// 186: share a seed across glazed facades for floor and room lighting.
+export const OSM_MESH_SCHEMA = 186;
 
 export interface OsmRequest {
   type: 'osm';

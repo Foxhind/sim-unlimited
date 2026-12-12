@@ -38,12 +38,12 @@ import {
   SMALL_WALL_M,
   WINDOW_ATTR_FLOATS,
 } from '../src/world/building-mesher';
-import type { OsmBuilding } from '../src/world/osm-types';
+import { STYLE_AT_TAG, type OsmBuilding } from '../src/world/osm-types';
 import { parseOverpass, shareStyleInParts, type OverpassJson } from '../src/world/overpass';
 import { FOOTING_TAG } from '../src/world/temples';
 import { roundProfile } from '../src/world/roof-shapes';
 import { AC_SIZE, INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
-import { FACADE, FACADE_SEED_BITS, WINDOWS } from '../src/engine/palette';
+import { FACADE, FACADE_PROFILE_M, FACADE_SEED_BITS, WINDOWS } from '../src/engine/palette';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 
@@ -928,6 +928,27 @@ describe('buildBuildingMesh', () => {
     expect(Math.max(...v)).toBeCloseTo(4.2);
     expect(glassVertices.every((i) => m.vertices[i * 6 + 4] === 0)).toBe(true);
     expect(m.glass.vertexCount).toBe(0);
+  });
+
+  it('uses a common room-lighting seed across the glazed parts of an office', () => {
+    const tags = {
+      building: 'office', 'building:part': 'yes', 'building:material': 'glass',
+      'roof:shape': 'flat', [STYLE_AT_TAG]: rect()[0].join(','),
+    };
+    const seeds = (building: OsmBuilding) => {
+      const mesh = build([building]);
+      return new Set(Array.from(mesh.textures.keys())
+        .filter((i) => mesh.textures[i] === BUILDING_TEXTURE.GLASS)
+        .map((i) => Math.floor(mesh.windows[i * WINDOW_ATTR_FLOATS + 3] / FACADE_PROFILE_M)));
+    };
+    const lower = { rings: [rect()], tags: { ...tags, height: '42' } };
+    const upper = { rings: [rect(0.00025, 0.0002)], tags: { ...tags, min_height: '42', height: '84' } };
+    const common = seeds(lower);
+    expect(common.size).toBe(1);
+    expect(common.has(0)).toBe(false);
+    expect(seeds(upper)).toEqual(common);
+    expect(seeds({ ...lower, tags: { ...lower.tags, building: 'hospital', 'building:part': 'hospital' } })).toEqual(new Set([0]));
+    expect(seeds({ ...lower, tags: { ...lower.tags, building: 'apartments' } })).toEqual(new Set([0]));
   });
 
   it('winter: snow can lie on a flat roof only (not on walls or a pitched roof)', () => {
