@@ -113,7 +113,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 190: cut mapped entrances through all linear barriers.
 // 191: honor min_height on elevated fences and walls.
 // 192: join pier and breakwater bends and orient polygon pier walls by ring winding.
-export const OSM_MESH_SCHEMA = 192;
+// 193: align fuel pumps with drive-throughs under their canopies.
+export const OSM_MESH_SCHEMA = 193;
 
 export interface OsmRequest {
   type: 'osm';
@@ -432,7 +433,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const docks = buildDocks(tile, data.areas, drape);
     const rocks = await buildRocks(tile, data.areas, data.points, drape, tin);
     const landUse = buildLandUse(tile, data.areas, drape);
-    const pumps = buildFuelPumps(tile, own, drape);
+    const pumps = buildFuelPumps(tile, own, drape, data.lines);
     // each part of the solids with its structure kind (structure-kinds), in this order
     const parts = [
       [mesh.bridges, STRUCTURE.BRIDGE], [piers, STRUCTURE.PIER], [minarets, STRUCTURE.MINARET], [power, STRUCTURE.POWER],

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
 import { FUEL_SITE_TAG } from '../src/world/building-amenities';
 import { buildFuelPumps } from '../src/world/fuel-mesher';
-import { gridLatLon, tileCenter, type Tile } from '../src/world/geodesy';
+import { gridLatLon, latLonToEnu, tileCenter, type Tile } from '../src/world/geodesy';
 import { buildLandUse } from '../src/world/landuse-mesher';
 import { filterOsmApi } from '../src/world/osm-api';
 import type { LonLat } from '../src/world/osm-types';
@@ -154,5 +154,36 @@ describe('session landmarks', () => {
     expect(buildings.filter((b) => b.tags[FUEL_SITE_TAG]).map((b) => b.tags.building)).toEqual(['roof', 'service']);
     expect(buildings.some((b) => b.tags.religion === 'christian' && b.tags.denomination === 'orthodox')).toBe(true);
     expect(buildFuelPumps(tile, buildings, ground).vertices.length).toBeGreaterThan(0);
+  });
+
+  it('turns fuel islands along the drive beneath the roof and keeps both drive lanes clear', () => {
+    const roof = { rings: [ring(-18, -11, 36, 22)], tags: { building: 'roof', amenity: 'fuel' } };
+    const drives = [-3, 3].map((x) => ({
+      points: Array.from({ length: 31 }, (_, i) => at(x, i - 15)),
+      tags: { highway: 'service', width: '4' },
+    }));
+    const centers: LonLat[] = [];
+    const { vertices, ramps } = buildFuelPumps(tile, [roof], (lon, lat) => {
+      const [x, north] = latLonToEnu(center, lat, lon, 0);
+      centers.push([x, -north]);
+      return 50;
+    }, drives);
+    expect(centers.length).toBeGreaterThanOrEqual(3);
+    for (const [x] of centers) expect(Math.abs(x)).toBeLessThan(0.57);
+    expect(Math.abs(centers[0][1] - centers[centers.length - 1][1])).toBeGreaterThan(10);
+    const firstIsland = ramps.findIndex((ramp) => ramp !== ramps[0]);
+    const xs = Array.from({ length: firstIsland }, (_, i) => vertices[i * 6]);
+    const zs = Array.from({ length: firstIsland }, (_, i) => vertices[i * 6 + 2]);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(0.85, 2);
+    expect(Math.max(...zs) - Math.min(...zs)).toBeCloseTo(2.2, 2);
+  });
+
+  it('keeps the canopy layout when nearby roads do not pass through it at ground level', () => {
+    const roof = { rings: [ring(-15, -7, 30, 14)], tags: { building: 'roof', amenity: 'fuel' } };
+    const nearby = { points: [at(-30, 12), at(30, 12)], tags: { highway: 'service' } };
+    const underground = { points: [at(0, -12), at(0, 12)], tags: { highway: 'service', tunnel: 'yes', layer: '-1' } };
+    const fallback = buildFuelPumps(tile, [roof], ground);
+    expect(fallback.vertices.length).toBeGreaterThan(0);
+    expect(buildFuelPumps(tile, [roof], ground, [nearby, underground])).toEqual(fallback);
   });
 });
