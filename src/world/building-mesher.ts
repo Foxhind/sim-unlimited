@@ -307,6 +307,7 @@ const DEFAULT_PITCH_DEG = 30;
  * `height` runs from the ground to the roof top; the facade is height − roof:height. The roof height is
  * roof:height, else from roof:angle over `run` (the horizontal run of a slope: roofRun), else
  * positive roof:levels × 3 m, else a default for the shape (30° pitch, a hemisphere for a dome).
+ * A roof:levels count at least as large as building:levels is treated as a total storey count.
  * With zero roof levels, the default is capped at one storey's height. Without
  * `height`: building:levels × 3 m plus that roof; without levels either, the facade from the footprint
  * (FOOTPRINT_WALL_TAG, set by withDefaultTags for building=residential) plus that roof; else
@@ -318,11 +319,13 @@ const DEFAULT_PITCH_DEG = 30;
  */
 export function computeHeights(tags: Record<string, string>, run?: number, eaves?: boolean): { min: number; wall: number; roof: number } {
   const shape = roofShape(tags);
+  const levels = parseLength(tags['building:levels']);
+  let roofLevels = parseLength(tags['roof:levels']);
+  if (roofLevels !== undefined && levels !== undefined && roofLevels >= levels) roofLevels -= levels;
 
   let roof = 0;
   if (shape !== 'flat') {
     const angle = parseFloat(tags['roof:angle']);
-    const roofLevels = parseLength(tags['roof:levels']);
     roof = parseLength(tags['roof:height'])
       ?? (Number.isFinite(angle) && angle > 0 && angle < 89 && run ? Math.tan((angle * Math.PI) / 180) * run : undefined)
       ?? (roofLevels ? roofLevels * LEVEL_M : undefined)
@@ -336,9 +339,8 @@ export function computeHeights(tags: Record<string, string>, run?: number, eaves
 
   let height = parseLength(tags.height);
   if (height === undefined) {
-    const levels = parseLength(tags['building:levels']);
     // roof levels under a flat roof are still storeys on top of the facade levels
-    const flatRoofLevels = shape === 'flat' ? (parseLength(tags['roof:levels']) ?? 0) * LEVEL_M : 0;
+    const flatRoofLevels = shape === 'flat' ? (roofLevels ?? 0) * LEVEL_M : 0;
     const footprintWall = parseLength(tags[FOOTPRINT_WALL_TAG]);
     const band = roofBandHeight(tags, shape, roof >= 0.01 && (eaves ?? supportsEaves(tags, shape)));
     if (footprintWall !== undefined && levels === undefined) {

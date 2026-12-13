@@ -142,6 +142,19 @@ describe('roof shapes (S3DB)', () => {
     expect(computeHeights({ height: '10', 'building:min_level': '2' }).min).toBe(6);
   });
 
+  it('subtracts facade storeys from roof levels tagged as a total', () => {
+    const tags = { building: 'apartments', 'building:levels': '12', 'roof:shape': 'quadruple_saltbox' };
+    const height = (roofLevels: string) => computeHeights({ ...tags, 'roof:levels': roofLevels }, 12);
+    expect(height('13')).toEqual(height('1'));
+    expect(height('12')).toEqual(height('0'));
+    expect(height('2').roof).toBe(6);
+    expect(computeHeights({ ...tags, 'roof:levels': '13', 'roof:height': '4' }, 12).roof).toBe(4);
+    expect(computeHeights({ ...tags, 'roof:levels': '13', 'roof:angle': '45' }, 12).roof).toBeCloseTo(12);
+    const flat = { ...tags, 'roof:shape': 'flat' };
+    expect(computeHeights({ ...flat, 'roof:levels': '12' })).toEqual(computeHeights(flat));
+    expect(computeHeights({ ...flat, 'roof:levels': '13' })).toEqual(computeHeights({ ...flat, 'roof:levels': '1' }));
+  });
+
   it('keeps a wide conical roof without storeys low unless its height or pitch is mapped', () => {
     const tags = { building: 'office', 'building:levels': '6', 'roof:shape': 'cone', 'roof:levels': '0' };
     const footprint = ring([[-17, -17], [17, -17], [17, 17], [-17, 17]]);

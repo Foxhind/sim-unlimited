@@ -44,7 +44,8 @@
 // 201: render snow-covered mountain trails as compacted trodden snow so they stay visible.
 // 202: join mapped bridge decks whose abutment nodes are shared across layer tags.
 // 203: retain the track bed of a separately layered tramway on a shared slab.
-export const SCHEMA_VERSION = 203;
+// 204: correct roof level tags that include facade storeys.
+export const SCHEMA_VERSION = 204;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
