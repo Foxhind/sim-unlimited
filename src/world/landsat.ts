@@ -38,11 +38,9 @@ export type FaceColor = (ax: number, ay: number, bx: number, by: number, cx: num
 /** one imagery tile (z ≤ 12) from the Cache API or GIBS, decoded to RGBA (OffscreenCanvas) */
 export async function fetchLandsatTile(s: Tile): Promise<RgbaImage> {
   const url = LANDSAT_URL(s);
-  const cache = await caches.open(IMAGE_CACHE);
-  let buf: ArrayBuffer;
-  const hit = await cache.match(url);
-  if (hit) buf = await hit.arrayBuffer();
-  else {
+  const cache = await globalThis.caches?.open(IMAGE_CACHE).catch(() => undefined);
+  let buf = await cache?.match(url).then((res) => res?.arrayBuffer()).catch(() => undefined);
+  if (!buf) {
     let res: Response;
     try {
       res = await fetch(url, { signal: AbortSignal.timeout(20000) });
@@ -52,7 +50,7 @@ export async function fetchLandsatTile(s: Tile): Promise<RgbaImage> {
     if (res.status === 429 || res.status >= 500) throw new RetryableError(5000, `landsat ${res.status}`);
     if (!res.ok) throw new Error(`landsat fetch failed: ${res.status}`);
     buf = await res.arrayBuffer();
-    await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': 'image/jpeg' } }));
+    await cache?.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': 'image/jpeg' } })).catch(() => {});
   }
   const bitmap = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);

@@ -21,9 +21,9 @@ const HILLY_LOCAL_RANGE_M = 40;
 /** raw tiles live in the Cache API; responses are immutable DEM data */
 async function fetchDemImage(tile: Tile): Promise<Blob | null> {
   const url = MAPTERHORN_URL(tile);
-  const cache = await caches.open(MAPTERHORN_CACHE);
-  const hit = await cache.match(url);
-  if (hit) return hit.blob();
+  const cache = await globalThis.caches?.open(MAPTERHORN_CACHE).catch(() => undefined);
+  const hit = await cache?.match(url).then((res) => res?.blob()).catch(() => undefined);
+  if (hit) return hit;
   const res = await fetch(url);
   // The planet archive omits tiles with no elevation coverage, such as open ocean.
   // https://github.com/mapterhorn/mapterhorn/discussions/284
@@ -33,7 +33,7 @@ async function fetchDemImage(tile: Tile): Promise<Blob | null> {
   }
   if (!res.ok) throw new Error(`mapterhorn fetch failed: ${res.status}`);
   const image = await res.blob();
-  await cache.put(url, new Response(image));
+  await cache?.put(url, new Response(image)).catch(() => {});
   return image;
 }
 

@@ -133,3 +133,16 @@ it('retries temporary Mapterhorn failures without caching them as sea level', as
   expect((await demTileElev(tile))[0]).toBe(100);
   expect(fetchTile.mock.calls).toEqual([[MAPTERHORN_URL(tile)], [MAPTERHORN_URL(tile)]]);
 });
+
+it('decodes DEM tiles with zero storage quota or unavailable Cache Storage', async () => {
+  const fetchTile = mockDem(() => 100);
+  const quotaError = new DOMException('Cache is full', 'QuotaExceededError');
+  const cache = { match: async () => undefined, put: vi.fn().mockRejectedValue(quotaError) };
+  vi.stubGlobal('caches', { open: vi.fn().mockResolvedValueOnce(cache).mockRejectedValueOnce(quotaError) });
+  const withoutWrites = { ...TILE, x: TILE.x + 10 };
+  const withoutCache = { ...TILE, x: TILE.x + 11 };
+  expect((await demTileElev(withoutWrites))[0]).toBe(100);
+  expect((await demTileElev(withoutCache))[0]).toBe(100);
+  expect(cache.put).toHaveBeenCalledOnce();
+  expect(fetchTile.mock.calls).toEqual([[MAPTERHORN_URL(withoutWrites)], [MAPTERHORN_URL(withoutCache)]]);
+});

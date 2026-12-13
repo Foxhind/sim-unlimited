@@ -221,20 +221,24 @@ function openDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>, store = STORE): Promise<T> {
-  return openDB().then(
-    (db) =>
-      new Promise<T>((resolve, reject) => {
-        const t = db.transaction(store, mode);
-        const req = fn(t.objectStore(store));
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      }),
-  );
+function committed(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    // Quota checks can abort the commit after every individual request has succeeded.
+    transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
+  });
+}
+
+async function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>, store = STORE): Promise<T> {
+  const db = await openDB();
+  const transaction = db.transaction(store, mode);
+  const request = fn(transaction.objectStore(store));
+  await committed(transaction);
+  return request.result;
 }
 
 export async function getCachedMesh(key: string): Promise<CachedMesh | undefined> {
-  const hit = await tx<CachedMesh | undefined>('readonly', (s) => s.get(key));
+  const hit = await tx<CachedMesh | undefined>('readonly', (s) => s.get(key)).catch(() => undefined);
   if (hit) {
     const meta: CacheEntryMeta = { key, ts: Date.now(), bytes: meshBytes(hit) };
     // bookkeeping must never fail the tile read
@@ -249,31 +253,20 @@ export async function putCachedMesh(mesh: CachedMesh): Promise<void> {
     ts: mesh.ts,
     bytes: meshBytes(mesh),
   };
-  await openDB().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const t = db.transaction([STORE, META], 'readwrite');
-        t.objectStore(STORE).put(mesh);
-        t.objectStore(META).put(meta);
-        t.oncomplete = () => resolve();
-        t.onerror = () => reject(t.error);
-      }),
-  );
+  const db = await openDB();
+  const write = db.transaction([STORE, META], 'readwrite');
+  write.objectStore(STORE).put(mesh);
+  write.objectStore(META).put(meta);
+  await committed(write);
   const all = await tx<CacheEntryMeta[]>('readonly', (s) => s.getAll(), META);
   const evict = pickEvictions(all, MAX_ENTRIES, await meshBudget());
   if (evict.length) {
-    await openDB().then(
-      (db) =>
-        new Promise<void>((resolve, reject) => {
-          const t = db.transaction([STORE, META], 'readwrite');
-          for (const key of evict) {
-            t.objectStore(STORE).delete(key);
-            t.objectStore(META).delete(key);
-          }
-          t.oncomplete = () => resolve();
-          t.onerror = () => reject(t.error);
-        }),
-    );
+    const cleanup = db.transaction([STORE, META], 'readwrite');
+    for (const key of evict) {
+      cleanup.objectStore(STORE).delete(key);
+      cleanup.objectStore(META).delete(key);
+    }
+    await committed(cleanup);
   }
 }
 
@@ -336,7 +329,7 @@ const stampOf = async (key: string): Promise<string | undefined> =>
   rawStamp && key.startsWith(rawStamp.prefix) ? rawStamp.stamp().catch(() => undefined) : undefined;
 
 export async function getOsmRaw(key: string): Promise<CachedOsmRaw | undefined> {
-  const hit = await tx<CachedOsmRaw | undefined>('readonly', (s) => s.get(key), OSM_STORE);
+  const hit = await tx<CachedOsmRaw | undefined>('readonly', (s) => s.get(key), OSM_STORE).catch(() => undefined);
   if (hit && Date.now() - hit.ts > OSM_TTL_MS) return undefined;
   if (hit) {
     const now = await stampOf(key);

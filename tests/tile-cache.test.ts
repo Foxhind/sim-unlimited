@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { cacheBudget, CACHE_BYTES, cachedMeshTileKey, meshBytes, pickEvictions } from '../src/world/tile-cache';
+import { describe, expect, it, vi } from 'vitest';
+import { cacheBudget, CACHE_BYTES, cachedMeshTileKey, meshBytes, pickEvictions, putCachedMesh, putOsmRaw } from '../src/world/tile-cache';
 
 const entries = [
   { key: 'a', ts: 300, bytes: 400 },
@@ -55,4 +55,41 @@ describe('cacheBudget', () => {
     expect(cacheBudget(4.3e9)).toBe(2.15e9);
     expect(cacheBudget(100e9)).toBe(CACHE_BYTES.MAX);
   });
+});
+
+it('rejects cache writes when quota aborts the transaction after successful put requests', async () => {
+  const error = new DOMException('Cache is full', 'QuotaExceededError');
+  const db = {
+    transaction() {
+      const transaction = {
+        error,
+        onabort: undefined as (() => void) | undefined,
+        objectStore: () => ({
+          put() {
+            const request = { result: 'tile', onsuccess: undefined as (() => void) | undefined };
+            queueMicrotask(() => request.onsuccess?.());
+            return request;
+          },
+        }),
+      };
+      setTimeout(() => transaction.onabort?.(), 0);
+      return transaction;
+    },
+  };
+  vi.stubGlobal('indexedDB', {
+    open() {
+      const request = { result: db, onsuccess: undefined as (() => void) | undefined };
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    },
+  });
+  try {
+    const empty = new ArrayBuffer(0);
+    await Promise.all([
+      expect(putCachedMesh({ key: 'mesh', ts: 0, vertices: empty, ramps: empty })).rejects.toBe(error),
+      expect(putOsmRaw({ key: 'raw', ts: 0, json: '{}' })).rejects.toBe(error),
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

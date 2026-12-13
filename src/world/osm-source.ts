@@ -145,7 +145,7 @@ export class OsmSource implements TileSource {
     if (cached) return parseOverpass(JSON.parse(cached.json) as OverpassJson);
     const json = await this.fetchJson(tile, detail);
     if (json === null) return EMPTY;
-    await putOsmRaw({ key, ts: Date.now(), json });
+    await putOsmRaw({ key, ts: Date.now(), json }).catch(() => {});
     return parseOverpass(JSON.parse(json) as OverpassJson);
   }
 

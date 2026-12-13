@@ -4,10 +4,11 @@ const store = new Map<string, string>();
 vi.mock('../src/world/tile-cache', () => ({
   setOsmRawStamp: () => undefined,
   getOsmRaw: async (key: string) => (store.has(key) ? { key, ts: 0, json: store.get(key)! } : undefined),
-  putOsmRaw: async (r: { key: string; json: string }) => void store.set(r.key, r.json),
+  putOsmRaw: vi.fn(async (r: { key: string; json: string }) => void store.set(r.key, r.json)),
 }));
 
 const { OsmSource } = await import('../src/world/osm-source');
+const { putOsmRaw } = await import('../src/world/tile-cache');
 
 const TILE = { z: 14, x: 9516, y: 6398 };
 const API_REPLY = {
@@ -56,6 +57,14 @@ describe('OsmSource', () => {
     expect(cached.elements.map((e) => e.id)).toEqual([1, 2, 3, 4, 10]);
     await new OsmSource('osm-api').fetch(TILE, 'full');
     expect(calls).toEqual(['api', 'api', 'api', 'api', 'api']); // the tile and the strips round it, once
+  });
+
+  it('uses downloaded OSM data when there is no quota to cache it', async () => {
+    stubFetch(() => new Response('', { status: 502 }));
+    vi.mocked(putOsmRaw).mockRejectedValueOnce(new DOMException('Cache is full', 'QuotaExceededError'));
+    const data = await new OsmSource('osm-api').fetch(TILE, 'full');
+    expect(data.buildings).toHaveLength(1);
+    expect(store.size).toBe(0);
   });
 
   it('far tiles are not served by the API and not cached', async () => {
