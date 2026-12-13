@@ -5,6 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START } from './palette';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -1832,6 +1833,7 @@ out vec2 vForkSize;
 flat out vec3 vWinEdge;
 out vec2 vSurfaceUV;
 flat out highp int vSurfaceTexture;
+flat out highp uint vGroundMaterial;
 out float vEaveShade;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
 flat out float vWood;
@@ -1895,6 +1897,8 @@ void main() {
     vSurfaceUV = vec2(dot(aPos, eave), dot(aPos, cross(eave, aNormal)));
   }
   uint id = ramp & ${PAYLOAD_MASK}u;
+  vGroundMaterial = !snowCover && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
+    && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id : 0u;
   bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
@@ -1977,6 +1981,7 @@ in vec3 vRay;
 in vec2 vWinUV;
 in vec2 vForkSize;
 flat in vec3 vWinEdge;
+flat in highp uint vGroundMaterial;
 #ifndef NO_WINDOWS
 in vec2 vSurfaceUV;
 flat in highp int vSurfaceTexture;
@@ -2105,6 +2110,31 @@ void main() {
 #endif
   // Derivatives must be taken outside non-uniform control flow.
   vec2 fw = fwidth(wxz);
+  if (vGroundMaterial != 0u) {
+    vec2 size = vec2(0.24);
+    bool laid = false;
+    switch (vGroundMaterial - ${GROUND_SURFACE_START}u) {
+      case ${GROUND_SURFACE_NAMES.indexOf('concrete:plates')}u: size = vec2(5.0, 3.0); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('paving_stones')}u: size = vec2(0.4, 0.22); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('sett')}u: size = vec2(0.25, 0.16); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('cobblestone')}u: size = vec2(0.18, 0.19); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('grass_paver')}u: size = vec2(0.46, 0.44); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('wood')}u: size = vec2(2.8, 0.21); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('metal')}u: size = vec2(2.0, 0.5); laid = true; break;
+      case ${GROUND_SURFACE_NAMES.indexOf('grass')}u: size = vec2(1.0); break;
+      case ${GROUND_SURFACE_NAMES.indexOf('fine_gravel')}u: size = vec2(0.10); break;
+      case ${GROUND_SURFACE_NAMES.indexOf('sand')}u: size = vec2(0.6, 0.28); break;
+      default: break;
+    }
+    vec2 uv = wxz / size;
+    if (laid && size.x < 1.0) uv.x += 0.5 * mod(floor(uv.y), 2.0);
+    vec2 sampleWidth = fw / size;
+    float detail = 1.0 - smoothstep(0.18, 0.55, max(sampleWidth.x, sampleWidth.y));
+    vec2 joint = min(fract(uv), 1.0 - fract(uv));
+    float shade = 0.09 * (glitterHash(floor(uv)) - 0.5);
+    if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
+    c *= 1.0 + detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
+  }
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
   vec2 winFw = fwidth(vWinUV);
 #ifndef NO_WINDOWS

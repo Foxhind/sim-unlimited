@@ -130,6 +130,7 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
   wholeBuildings: ReadonlyMap<string, LonLat[][]>, outlines?: PadOutlines, wholeAerialways?: RestoredAerialways): void {
   const wholeWater = new Set(outlines?.water.map(({ id }) => id));
   const emitted = new Set<string>();
+  const emittedLandmarks = new Set<string>();
   const emittedLifts = new Set<number>();
   for (const layer of layers) {
     const ll = mvtLonLat(tile, layer.extent);
@@ -152,6 +153,20 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
         for (const part of f.parts) if (part.length >= 2) out.way(part.map(ll), tags);
       } else if (layer.name === 'areas' && f.type === 3) {
         if (waterId !== undefined && wholeWater.has(waterId)) continue;
+        const wholeLandmark = tags['sim:landmark_outline'];
+        if (wholeLandmark) {
+          delete tags['sim:landmark_outline'];
+          const key = f.id === undefined ? wholeLandmark : String(f.id);
+          if (emittedLandmarks.has(key)) continue;
+          try {
+            const polygons: LonLat[][][] = JSON.parse(wholeLandmark);
+            for (const rings of polygons) out.polygon(rings, tags);
+            emittedLandmarks.add(key);
+            continue;
+          } catch {
+            // A damaged outline can still use the vector tile's local geometry.
+          }
+        }
         if (tags['piste:type'] && !tags.area) tags.area = 'yes';
         const foundationId = buildingId(f);
         const rings = wholeBuildings.get(foundationId);
@@ -160,7 +175,8 @@ function addLayers(out: Elements, layers: MvtLayer[], tile: Tile, wholeArenas: R
           emitted.add(foundationId);
           continue;
         }
-        if (f.id && !waterId && (tags.natural === 'water' || tags.man_made === 'tailings_pond' || ['riverbank', 'river', 'canal'].includes(tags.waterway))) {
+        if (f.id && !waterId && (tags.natural === 'water' || tags.man_made === 'tailings_pond' ||
+          tags.landuse === 'basin' && tags.water && tags.water !== 'no' || ['riverbank', 'river', 'canal'].includes(tags.waterway))) {
           tags[WATER_ID_TAG] = String(f.id);
         }
         const arena = isArena(f);

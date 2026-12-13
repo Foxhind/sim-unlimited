@@ -308,9 +308,29 @@ export function buildRailInfrastructure(
     pushPrism(vertices, ramps, ramp, a, b, thickness);
   };
   const heightAt = (seg: Segment, t: number) => railHeight(seg.track.line, pointAt(seg, t), seg.d + seg.length * t);
+  const mappedMasts = new Map<Track, (Site & { at: LonLat })[]>();
+  for (const p of points) {
+    if (p.tags.power !== 'catenary_mast') continue;
+    const [x, z] = project(p.at);
+    let best = 14;
+    let site: Site | undefined;
+    for (const seg of nearby(x, z)) {
+      if (!seg.track.overhead) continue;
+      const { t, distance } = nearestOn(seg, x, z);
+      if (distance < best) {
+        site = { seg, t };
+        best = distance;
+      }
+    }
+    if (!site) continue;
+    const track = site.seg.track;
+    const list = mappedMasts.get(track);
+    const value = { ...site, at: p.at };
+    if (list) list.push(value); else mappedMasts.set(track, [value]);
+  }
 
-  function support({ seg, t }: Site, contact: number, messenger: boolean): void {
-    const at = pointAt(seg, t);
+  function support({ seg, t }: Site, contact: number, messenger: boolean, mappedAt?: LonLat): void {
+    const at = mappedAt ?? pointAt(seg, t);
     if (!owns(at)) return;
     const [x, z] = projectedAt(seg, t);
     const tram = seg.track.line.tags.railway === 'tram';
@@ -319,9 +339,9 @@ export function buildRailInfrastructure(
     const sign = (Math.abs(seg.dx) >= Math.abs(seg.dz) ? seg.dx : seg.dz) >= 0 ? 1 : -1;
     const nx = -seg.dz * sign, nz = seg.dx * sign;
     const mounts = seg.track.bridge ? [offset, -offset, 2, -2] : [offset, -offset, 2, -2, offset + 1.3, -offset - 1.3];
-    for (const side of mounts) {
-      const px = x + nx * side, pz = z + nz * side;
-      if (!clearOfTracks(px, pz, seg.track.layer)) continue;
+    const feet = mappedAt ? [project(mappedAt)] : mounts.map((side): P2 => [x + nx * side, z + nz * side]);
+    for (const [px, pz] of feet) {
+      if (!mappedAt && !clearOfTracks(px, pz, seg.track.layer)) continue;
       const deck = heightAt(seg, t), wire = deck + contact;
       const base = seg.track.bridge ? deck - 0.05 : groundHeight(unproject(px, pz));
       if (base >= wire - 1) continue;
@@ -373,8 +393,16 @@ export function buildRailInfrastructure(
       }
     }
     stations.push({ seg: end, t: 1 });
-    const distances = stations.map(stationOf);
+    const mappedSites = mappedMasts.get(track) ?? [];
+    const firstD = stationOf(stations[0]), last = stationOf(stations[stations.length - 1]);
+    const marked = mappedSites.map(stationOf);
+    const distances = [...new Set([
+      ...stations.map(stationOf).filter((d) => d === firstD || d === last || !marked.some((m) => Math.abs(m - d) < spacing * 0.55)),
+      ...marked,
+    ])].sort((a, b) => a - b);
+    for (const site of mappedSites) support(site, contact, messenger, site.at);
     stations.forEach((site, i) => {
+      if (marked.some((m) => Math.abs(m - stationOf(site)) < spacing * 0.55)) return;
       const node = i === 0 ? start.a : i === stations.length - 1 ? end.b : undefined;
       const continued = node?.legs.some((leg) => {
         const other = leg.seg.track;

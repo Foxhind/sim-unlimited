@@ -1,3 +1,4 @@
+import { surfaceMaterial } from './surface-materials';
 import earcut from 'earcut';
 import { colourOf, type RGB } from '../engine/palette';
 import { parseLength } from './building-mesher';
@@ -21,7 +22,6 @@ export const PIER = {
   /** width without a `width` tag: a pontoon's */
   WIDTH_M: 2.5,
   CONCRETE: [196, 192, 184] as RGB,
-  WOOD: [150, 118, 86] as RGB,
 } as const;
 
 export const MOUND = {
@@ -50,7 +50,7 @@ export function pierWidth(tags: Record<string, string>): number {
 
 function pierColour(tags: Record<string, string>): number {
   if (pierKind(tags) !== 'pier') return colourOf(MOUND.ROCK);
-  return colourOf(tags.surface === 'wood' ? PIER.WOOD : PIER.CONCRETE);
+  return surfaceMaterial(tags.surface) ?? colourOf(PIER.CONCRETE);
 }
 
 export interface PierMeshData {

@@ -3,6 +3,7 @@
  * the aerodrome pads, the coastline and the ground under the roads) and the buildings as prisms. Built off
  * the main thread (ground.worker.ts) and handed over as plain arrays.
  */
+import { applyQuarryBenches } from './quarry-benches';
 import { applyPads, loadPads, type Pad } from './aerodrome';
 import { applyPeaks, groundPeaks, peaksOf } from './peaks';
 import { applyBuildingFootings, buildingHeights, standingOf } from './building-mesher';
@@ -74,6 +75,7 @@ export async function buildGroundTile(tile: Tile): Promise<GroundTile> {
     areas: [...(data?.areas ?? []), ...(coarsePads?.areas ?? [])], lines: data?.lines ?? [], arenas: data?.arenas,
     foundations: [...(data?.foundations ?? []), ...(coarsePads?.foundations ?? [])],
   });
+  if (data) applyQuarryBenches(tile, grid, lattice, data.areas, data.lines);
   applyPads(dem, tile, grid, pads);
   // mapped summits up to their height, as the terrain mesh has them
   if (data) applyPeaks(dem, tile, grid, await groundPeaks(peaksOf(data.points), tile.z));

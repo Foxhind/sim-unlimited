@@ -6,6 +6,7 @@ import com.onthegomap.planetiler.reader.SourceFeature;
 import com.onthegomap.planetiler.reader.osm.OsmElement;
 import com.onthegomap.planetiler.reader.osm.OsmSourceFeature;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,6 +55,7 @@ public class SimProfile implements Profile {
 
   static final int Z = 14;
   static final String STANDING_WATER_KEY = "sim:standing_water";
+  static final String LANDMARK_OUTLINE_KEY = "sim:landmark_outline";
   static final Set<String> STANDING_WATER = Set.of("lake", "pond", "reservoir");
   static final Set<String> NON_FOUNDATION_BUILDINGS = Set.of("no", "stadium", "roof", "bridge", "carport");
   static final Set<String> NON_GROUND_LOCATIONS = Set.of("roof", "rooftop", "underground", "underwater", "indoor", "elevated");
@@ -84,7 +86,11 @@ public class SimProfile implements Profile {
   static final Pattern RAIL_SITE = Pattern.compile("^(platform|station|halt)$");
   static final Pattern RAIL_TRACK_POINT = Pattern.compile("^(signal|switch|level_crossing|crossing)$");
   static final Pattern AEROWAY = Pattern.compile("runway|taxiway|apron|helipad");
-  static final Pattern NATURAL_WAY = Pattern.compile("water|wood|scrub|beach|bare_rock|glacier");
+  static final Pattern NATURAL_WAY = Pattern.compile("^(water|wood|scrub|beach|bare_rock|glacier|wetland|scree|sand|rock|stone)$");
+  static final Pattern NATURAL_POINT = Pattern.compile("^(rock|stone)$");
+  static final Pattern POWER_SUPPORT = Pattern.compile("^(tower|pole|portal|catenary_mast)$");
+  static final Pattern BUILDING_AMENITY_POINT = Pattern.compile("^(fuel|place_of_worship)$");
+  static final Pattern SURFACE_MATERIAL = Pattern.compile("^(asphalt|unpaved|concrete|paving_stones|paved|ground|gravel|dirt|grass|compacted|sand|sett|fine_gravel|wood|concrete:plates|pebblestone|earth|cobblestone|grass_paver|metal)$");
   static final Pattern PISTE_TYPE = Pattern.compile("^(downhill|nordic|sled|sleigh|snow_park|playground|connection)$");
   static final Pattern WATERWAY = Pattern.compile("^(river|riverbank|canal|stream|brook|ditch|drain)$");
   static final Pattern LEISURE = Pattern.compile("park|pitch|golf_course|swimming_pool|track|stadium");
@@ -92,7 +98,7 @@ public class SimProfile implements Profile {
   static final Pattern ORCHARD = Pattern.compile("^(orchard|vineyard)$");
   static final Pattern PIER = Pattern.compile("^(pier|breakwater|groyne)$");
   /** overpass.ts LAND_ZONES, and the open land's natural ones (way-styles landZone) */
-  static final Pattern LAND_ZONE = Pattern.compile("^(residential|commercial|retail|industrial|cemetery|quarry|landfill|construction|brownfield|grass|meadow|village_green|recreation_ground)$");
+  static final Pattern LAND_ZONE = Pattern.compile("^(residential|commercial|retail|industrial|cemetery|quarry|landfill|construction|brownfield|grass|meadow|village_green|recreation_ground|allotments|basin)$");
   static final Pattern NATURAL_ZONE = Pattern.compile("^(grassland|heath)$");
   /** overpass.ts: the lifts aerialway-mesher draws, and their pylons and stations */
   static final Pattern LIFT = Pattern.compile("^(gondola|cable_car|chair_lift|mixed_lift)$");
@@ -170,10 +176,17 @@ public class SimProfile implements Profile {
   static boolean isAreaTags(SourceFeature f, boolean relation) {
     if ("no".equals(s(f, "area")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural"))) return false;
     for (String k : AREA_KEYS) if (f.hasTag(k)) return true;
-    return isRailSite(f) || isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "block".equals(s(f, "barrier")) ||
+    return isRailSite(f) || isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "fuel".equals(s(f, "amenity")) ||
+      isSurfaceArea(f, relation) || "block".equals(s(f, "barrier")) ||
       ("hedge".equals(s(f, "barrier")) && (relation || "yes".equals(s(f, "area")))) ||
       find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made")) ||
       (find(PISTE_TYPE, s(f, "piste:type")) && (relation || "yes".equals(s(f, "area")) || "snow_park".equals(s(f, "piste:type")) || "playground".equals(s(f, "piste:type"))));
+  }
+
+  static boolean isSurfaceArea(SourceFeature f, boolean relation) {
+    return find(SURFACE_MATERIAL, s(f, "surface")) && !"no".equals(s(f, "area")) &&
+      (relation || "yes".equals(s(f, "area")) ||
+        (!f.hasTag("highway") && !f.hasTag("railway") && !f.hasTag("barrier") && !f.hasTag("power")));
   }
 
   static boolean isGraveYard(SourceFeature f) {
@@ -205,6 +218,7 @@ public class SimProfile implements Profile {
       find(RAILWAY, s(f, "railway")) || isRailSite(f) ||
       find(AEROWAY, s(f, "aeroway")) || "aerodrome".equals(s(f, "aeroway")) ||
       find(NATURAL_WAY, s(f, "natural")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural")) ||
+      "fuel".equals(s(f, "amenity")) || (f.canBePolygon() && isSurfaceArea(f, false)) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
       isLandZone(f) || isGraveYard(f) || isRefugeeSite(f) ||
       find(WATERWAY, s(f, "waterway")) ||
@@ -227,7 +241,7 @@ public class SimProfile implements Profile {
     return f.hasTag("building") || f.hasTag("building:part") ||
       isRailSite(f) ||
       "aerodrome".equals(s(f, "aeroway")) ||
-      "water".equals(s(f, "natural")) || "wood".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) ||
+      find(NATURAL_WAY, s(f, "natural")) || "fuel".equals(s(f, "amenity")) || find(SURFACE_MATERIAL, s(f, "surface")) ||
       find(PISTE_TYPE, s(f, "piste:type")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
       isLandZone(f) || isGraveYard(f) || isRefugeeSite(f) || "park".equals(s(f, "leisure")) ||
@@ -242,6 +256,7 @@ public class SimProfile implements Profile {
 
   static boolean nodeWanted(SourceFeature f) {
     return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
+      find(NATURAL_POINT, s(f, "natural")) || find(POWER_SUPPORT, s(f, "power")) || find(BUILDING_AMENITY_POINT, s(f, "amenity")) ||
       "gate".equals(s(f, "barrier")) || "entrance".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
       "toll_booth".equals(s(f, "barrier")) || "toll_booth".equals(s(f, "highway")) ||
       find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
@@ -330,6 +345,10 @@ public class SimProfile implements Profile {
         return;
       }
       boolean area = f.canBePolygon() && (isBuilding(f) || isAreaTags(f, relation));
+      if (area && !isBuilding(f) && (find(NATURAL_POINT, s(f, "natural")) && f.hasTag("height") ||
+        "vineyard".equals(s(f, "landuse")) || "allotments".equals(s(f, "landuse")))) {
+        keepLandmarkOutline(f.latLonGeometry(), tags);
+      }
       if ("runway".equals(aeroway) && !area) {
         if (f.latLonGeometry() instanceof LineString l) runways.add(Map.of("tags", tags, "points", coords(l.getCoordinates())));
         return;
@@ -347,7 +366,9 @@ public class SimProfile implements Profile {
         feat.setBufferPixels(BUILDING_BUFFER_PX);
         collectFoundationCandidate(f, relation, feat.getId());
       }
-      else if ("water".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) || find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made")) || "hedge".equals(s(f, "barrier"))) feat.setBufferPixels(REACH_BUFFER_PX);
+      else if ("water".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) || find(NATURAL_POINT, s(f, "natural")) ||
+        "fuel".equals(s(f, "amenity")) || find(ORCHARD, s(f, "landuse")) || "allotments".equals(s(f, "landuse")) ||
+        find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made")) || "hedge".equals(s(f, "barrier"))) feat.setBufferPixels(REACH_BUFFER_PX);
       else if (find(GROUND, s(f, "leisure")) || isRailSite(f)) feat.setBufferPixels(GROUND_BUFFER_PX);
     } else if (!relation) {
       withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);
@@ -480,8 +501,9 @@ public class SimProfile implements Profile {
   void collectStandingWater(SourceFeature f, boolean relation, Map<String, Object> tags) {
     String water = s(f, "water");
     boolean tailings = "tailings_pond".equals(s(f, "man_made"));
+    boolean basin = "basin".equals(s(f, "landuse")) && water != null && !water.equals("no");
     if (f.hasTag("waterway") || "yes".equals(s(f, "intermittent"))) return;
-    if (!tailings && (!"water".equals(s(f, "natural")) || water == null || !STANDING_WATER.contains(water))) return;
+    if (!tailings && !basin && (!"water".equals(s(f, "natural")) || water == null || !STANDING_WATER.contains(water))) return;
     Geometry geometry;
     try {
       geometry = f.latLonGeometry();
@@ -548,6 +570,27 @@ public class SimProfile implements Profile {
     out.add(coords(p.getExteriorRing().getCoordinates()));
     for (int i = 0; i < p.getNumInteriorRing(); i++) out.add(coords(p.getInteriorRingN(i).getCoordinates()));
     return out;
+  }
+
+  /** Keep the footprint used for rock bases and planting rows when a vector tile clips it. */
+  static void keepLandmarkOutline(Geometry g, Map<String, Object> tags) throws IOException {
+    var envelope = g.getEnvelopeInternal();
+    double n = 1 << Z;
+    if (Math.floor((envelope.getMinX() + 180) / 360 * n) == Math.floor((envelope.getMaxX() + 180) / 360 * n) &&
+      Math.floor(mercatorY(envelope.getMinY()) * n) == Math.floor(mercatorY(envelope.getMaxY()) * n)) return;
+    var polygons = new ArrayList<List<List<double[]>>>();
+    for (int i = 0; i < g.getNumGeometries(); i++) {
+      if (g.getGeometryN(i) instanceof Polygon p) polygons.add(rings(p));
+    }
+    if (polygons.isEmpty()) return;
+    var writer = new StringWriter();
+    json(writer, polygons);
+    tags.put(LANDMARK_OUTLINE_KEY, writer.toString());
+  }
+
+  static double mercatorY(double lat) {
+    var sin = Math.sin(Math.toRadians(Math.max(-85.05112878, Math.min(85.05112878, lat))));
+    return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
   }
 
   static List<double[]> coords(Coordinate[] cs) {

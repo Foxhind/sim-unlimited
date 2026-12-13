@@ -1,3 +1,4 @@
+import { surfaceMaterial } from '../src/world/surface-materials';
 import { describe, expect, it } from 'vitest';
 import { rampGlowLevel, RAMP, withGlow } from '../src/engine/palette';
 import { enuToLatLon, tileCenter, type Tile } from '../src/world/geodesy';
@@ -16,11 +17,11 @@ describe('pitch kinds', () => {
     expect(pitchSport({ sport: 'hockey' })).toBe('field_hockey');
     expect(pitchSport({ sport: 'skateboard' })).toBeUndefined();
   });
-  it('surfaces: grass keeps the imagery, others a solid colour, by sport when untagged', () => {
+  it('uses the common materials when tagged and keeps the sport defaults', () => {
     expect(pitchSurface({ sport: 'soccer' })).toBeUndefined();
     expect(pitchSurface({ sport: 'soccer', surface: 'artificial_turf' })).toBeDefined();
     expect(pitchSurface({ sport: 'basketball' })).toBeDefined();
-    expect(pitchSurface({ sport: 'tennis', surface: 'grass' })).toBeUndefined();
+    expect(pitchSurface({ sport: 'tennis', surface: 'grass' })).toBe(surfaceMaterial('grass'));
   });
 });
 

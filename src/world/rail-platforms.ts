@@ -1,3 +1,4 @@
+import { surfaceMaterial } from './surface-materials';
 import earcut from 'earcut';
 import { colour, snowy } from '../engine/palette';
 import { taggedMaterialRamp } from './building-mesher';
@@ -66,7 +67,7 @@ function emitPlatform(mesh: SolidMesh, scene: RailSiteGeometry, { tags, rings }:
     levels.set(key, result);
     return result;
   };
-  const ramp = snowy(taggedMaterialRamp(tags, ['colour', 'color'], tags.surface ?? tags.material, 0.5) ?? PLATFORM_CONCRETE);
+  const ramp = surfaceMaterial(tags.surface) ?? snowy(taggedMaterialRamp(tags, ['colour', 'color'], tags.surface ?? tags.material, 0.5) ?? PLATFORM_CONCRETE);
   const flat: P2[] = [], holes: number[] = [];
   for (const ring of rings) {
     if (ring.length < 4) continue;

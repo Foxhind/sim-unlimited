@@ -1,3 +1,4 @@
+import { surfaceMaterial } from '../src/world/surface-materials';
 import { describe, expect, it } from 'vitest';
 import { colourOf } from '../src/engine/palette';
 import { tileCenter, type Tile } from '../src/world/geodesy';
@@ -79,7 +80,7 @@ describe('buildPiers', () => {
     const ring = [at(-10, -5), at(10, -5), at(10, 5), at(-10, 5), at(-10, -5)];
     const m = buildPiers(TILE, [], [{ rings: [ring], tags: { man_made: 'pier', surface: 'wood' } }], sea);
     expect(Math.max(...ys(m.vertices))).toBeCloseTo(PIER.DECK_M, 5);
-    for (const r of m.ramps) expect(r).toBe(colourOf(PIER.WOOD));
+    for (const r of m.ramps) expect(r).toBe(surfaceMaterial('wood'));
     // 2 deck triangles and 4 walls of 2
     expect(m.ramps.length).toBe((2 + 8) * 3);
   });

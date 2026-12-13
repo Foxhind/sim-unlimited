@@ -12,6 +12,7 @@ import { buildingCoverage, glowLevels } from './night-glow';
 import type { Tile } from './geodesy';
 import { climateFaceColor } from './climate-colour';
 import { loadTileDem } from './terrain-source';
+import { applyQuarryBenches } from './quarry-benches';
 
 /** Prepare the lattice, surface constraints and colours for one rendered terrain tile. */
 export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { json: string }, coarsePads?: Pick<OsmTileData, 'areas' | 'foundations'>) {
@@ -32,6 +33,7 @@ export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { jso
     areas: [...(data?.areas ?? []), ...(coarsePads?.areas ?? [])], lines: data?.lines ?? [], arenas: data?.arenas,
     foundations: [...(data?.foundations ?? []), ...(coarsePads?.foundations ?? [])],
   });
+  if (data) applyQuarryBenches(tile, grid, heights, data.areas, data.lines);
   applyPads(dem, tile, grid, pads);
   if (data) {
     // mapped summits up to their height (peaks.ts)

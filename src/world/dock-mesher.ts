@@ -1,3 +1,4 @@
+import { surfaceMaterial } from './surface-materials';
 import { colourOf, type RGB } from '../engine/palette';
 import { SolidMesh } from './crane-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
@@ -110,7 +111,7 @@ export function buildDocks(tile: Tile, areas: ReadonlyArray<OsmArea>, sampleHeig
     const beam = f.v1 - f.v0, length = f.u1 - f.u0;
     const um = (f.u0 + f.u1) / 2, vm = (f.v0 + f.v1) / 2;
     const [cx, cz] = P(um, vm);
-    m.block(cx, cz, f.u[0], f.u[1], length, beam, g - D.HULL_SINK_M, g + D.DECK_M, hull);
+    m.block(cx, cz, f.u[0], f.u[1], length, beam, g - D.HULL_SINK_M, g + D.DECK_M, surfaceMaterial(a.tags.surface) ?? hull);
     const ww = Math.max(D.WING_W[0], Math.min(D.WING_W[1], beam * D.WING_SHARE));
     const wh = Math.max(D.WING_H[0], Math.min(D.WING_H[1], beam * D.WING_H_SHARE));
     for (const side of [f.v0 + ww / 2, f.v1 - ww / 2]) {

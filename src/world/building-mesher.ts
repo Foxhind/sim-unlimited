@@ -1,3 +1,4 @@
+import { FUEL_SITE_TAG } from './building-amenities';
 import { joinMeshes, packMesh, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
 import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
@@ -2505,6 +2506,7 @@ const MALL_SHOPS = new Set(['supermarket', 'hypermarket', 'mall', 'department_st
  */
 export function hasStorefronts(tags: Record<string, string>): boolean {
   const b = tags['building:part'] || tags.building;
+  if ((tags[FUEL_SITE_TAG] || tags.amenity === 'fuel') && !isCanopy(tags)) return true;
   if (MALL_SHOPS.has(b) || MALL_SHOPS.has(tags.building) || MALL_SHOPS.has(tags.shop)) return true;
   const year = startYear(tags);
   return (b === 'retail' || b === 'commercial' || tags.building === 'retail' || tags.building === 'commercial')

@@ -1,8 +1,8 @@
 import { colourOf, RAMP, rampIndex, type RGB } from '../engine/palette';
 import { parseLength } from './building-mesher';
-import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
+import { enuToLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import { pushPrism } from './mast-mesher';
-import type { LonLat, OsmLine } from './osm-types';
+import type { LonLat, OsmLine, OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 
 /**
@@ -104,13 +104,14 @@ interface Support {
   H: number;
   pylon: boolean;
   arm: [number, number];
+  mapped?: OsmPoint;
 }
 
 /**
  * The supports standing in `tile` and the spans whose middle is in it, of the whole power lines
  * among `lines` (not clipped: a span past the border is drawn by the tile holding its middle).
  */
-export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler): PowerData {
+export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeight: HeightSampler, points: ReadonlyArray<OsmPoint> = []): PowerData {
   const center = tileCenter(tile);
   const b = tileBounds(tile);
   const owns = ([lon, lat]: LonLat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north;
@@ -123,31 +124,80 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   };
   const steel = colourOf(POWER.STEEL), concrete = colourOf(POWER.CONCRETE);
 
-  // every vertex of every power line a support, turned square to its own line (the bisector at a bend)
+  const mapped = points.filter(({ tags }) => tags.power === 'tower' || tags.power === 'pole' || tags.power === 'portal');
+  const reach = 3;
+  const mappedSites = mapped.map((point) => ({ point, p: toXZ(point.at) }));
+  const used = new Set<OsmPoint>();
+  const stand = (at: LonLat, H: number, pylon: boolean, arm: [number, number], point?: OsmPoint): Support => {
+    const [lon, lat] = point?.at ?? at;
+    const [x, z] = toXZ([lon, lat]);
+    const h = parseLength(point?.tags.height);
+    if (point) used.add(point);
+    return { lon, lat, x, z, y0: Math.max(0, sampleHeight(lon, lat)), H: h !== undefined && h > 2 ? h : H, pylon, arm, mapped: point };
+  };
+  // MVT simplification can drop a collinear line vertex. Restore its mapped support first.
   const power = lines.filter((l) => isPowerLine(l.tags) && l.points.length >= 2);
   const own: Support[][] = power.map((l) => {
-    const pylon = l.tags.power === 'line';
-    const H = supportHeight(l.tags);
-    const pts = l.points.map(toXZ);
-    const n = pts.length;
+    const lineSites = l.points.map((at) => ({ at, p: toXZ(at), mapped: undefined as OsmPoint | undefined }));
+    const n = lineSites.length;
+    const [west, south, east, north] = lineSites.reduce(([w, s, e, n], { p: [x, z] }) =>
+      [Math.min(w, x), Math.min(s, z), Math.max(e, x), Math.max(n, z)], [Infinity, Infinity, -Infinity, -Infinity]);
+    const insert = new Map<number, { at: LonLat; p: [number, number]; mapped: OsmPoint; t: number }[]>();
+    for (const { point, p } of mappedSites) {
+      if (p[0] < west - reach || p[0] > east + reach || p[1] < south - reach || p[1] > north + reach) continue;
+      let best = reach, vertex = -1, segment = -1, fraction = 0;
+      for (let i = 0; i < n; i++) {
+        const a = lineSites[i].p;
+        const d = Math.hypot(a[0] - p[0], a[1] - p[1]);
+        if (d <= best) { best = d; vertex = i; segment = -1; }
+      }
+      if (vertex < 0) for (let i = 0; i + 1 < n; i++) {
+        const [ax, az] = lineSites[i].p, [bx, bz] = lineSites[i + 1].p;
+        const dx = bx - ax, dz = bz - az, length2 = dx * dx + dz * dz;
+        const t = ((p[0] - ax) * dx + (p[1] - az) * dz) / length2;
+        if (!(t > 0 && t < 1)) continue;
+        const d = Math.hypot(p[0] - ax - t * dx, p[1] - az - t * dz);
+        if (d < best) { best = d; segment = i; fraction = t; }
+      }
+      if (vertex >= 0) {
+        const site = lineSites[vertex];
+        const previous = site.mapped && toXZ(site.mapped.at);
+        if (!previous || best < Math.hypot(previous[0] - site.p[0], previous[1] - site.p[1])) site.mapped = point;
+      } else if (segment >= 0) {
+        const site = { at: point.at, p, mapped: point, t: fraction };
+        const list = insert.get(segment);
+        if (list) list.push(site); else insert.set(segment, [site]);
+      }
+    }
+    const sites = lineSites.flatMap((site, i) => [site, ...(insert.get(i)?.sort((a, b) => a.t - b.t) ?? [])]);
+    const pts = sites.map(({ p }) => p);
     const dir = (a: [number, number], c: [number, number]): [number, number] => {
       const dx = c[0] - a[0], dz = c[1] - a[1], len = Math.hypot(dx, dz) || 1;
       return [dx / len, dz / len];
     };
     return pts.map((p, i) => {
       const d0 = i > 0 ? dir(pts[i - 1], p) : dir(p, pts[i + 1]);
-      const d1 = i < n - 1 ? dir(p, pts[i + 1]) : d0;
+      const d1 = i < pts.length - 1 ? dir(p, pts[i + 1]) : d0;
       let tx = d0[0] + d1[0], tz = d0[1] + d1[1];
       const tl = Math.hypot(tx, tz);
       if (tl < 1e-6) [tx, tz] = d0; else { tx /= tl; tz /= tl; }
-      const [lon, lat] = l.points[i];
-      return { lon, lat, x: p[0], z: p[1], y0: Math.max(0, sampleHeight(lon, lat)), H, pylon, arm: [-tz, tx] as [number, number] };
+      const point = sites[i].mapped;
+      const kind = point?.tags.power;
+      const pylon = kind === 'tower' || (kind !== 'pole' && l.tags.power === 'line');
+      const H = supportHeight({ ...l.tags, ...point?.tags, power: pylon ? 'line' : 'minor_line' });
+      return stand(sites[i].at, H, pylon, [-tz, tx], point);
     });
+  });
+  const detached = mapped.filter((p) => !used.has(p)).map((p) => {
+    const pylon = p.tags.power === 'tower';
+    const H = supportHeight({ ...p.tags, power: pylon ? 'line' : 'minor_line' });
+    const dir = (Number(p.tags.direction) || 0) * Math.PI / 180;
+    return stand(p.at, H, pylon, [Math.cos(dir), Math.sin(dir)], p);
   });
 
   // merged: the tallest first (the same order in every tile), each kept unless a kept one stands
   // within both arms' reach
-  const order = own.flat().sort((p, q) => Number(q.pylon) - Number(p.pylon) || q.H - p.H || p.lon - q.lon || p.lat - q.lat);
+  const order = [...own.flat(), ...detached].sort((p, q) => Number(!!q.mapped) - Number(!!p.mapped) || Number(q.pylon) - Number(p.pylon) || q.H - p.H || p.lon - q.lon || p.lat - q.lat);
   const CELL = POWER.MERGE_MAX_M;
   const grid = new Map<string, Support[]>();
   const keyOf = (cx: number, cz: number) => `${cx},${cz}`;
@@ -158,6 +208,7 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     let best = Infinity;
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
       for (const k of grid.get(keyOf(cx + dx, cz + dz)) ?? []) {
+        if (k.mapped && s.mapped && k.mapped !== s.mapped) continue;
         const d = Math.hypot(k.x - s.x, k.z - s.z);
         if (d < Math.min(POWER.MERGE_MAX_M, armReach(k.pylon, k.H) + armReach(s.pylon, s.H)) && d < best) {
           best = d;
@@ -182,6 +233,10 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const { x, z, y0 } = s;
     const ax = s.arm[0] * sign, az = s.arm[1] * sign;
     const at = (d: number, y: number): V3 => [x + ax * d, y, z + az * d];
+    if (s.mapped?.tags.power === 'portal') {
+      const w = (parseLength(s.mapped.tags.width) ?? 12) / 2, count = pylon ? 7 : 3;
+      return Array.from({ length: count }, (_, i) => at(w * (1.6 * i / (count - 1) - 0.8), y0 + H - 0.25));
+    }
     if (!pylon) return [at(-POWER.POLE_ARM_M, y0 + H - 0.4), at(POWER.POLE_ARM_M, y0 + H - 0.4), at(0, y0 + H + 0.4)];
     const out: V3[] = [];
     for (const [hy, arm] of POWER.TIERS) for (const side of [-1, 1]) out.push(at(side * arm * H, y0 + (hy - POWER.INSULATOR) * H));
@@ -195,6 +250,19 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     if (kept.get(s) !== s || !owns([s.lon, s.lat])) continue;
     const { x, z, y0, H } = s;
     const [ax, az] = s.arm;
+    if (s.mapped?.tags.power === 'portal') {
+      const w = (parseLength(s.mapped.tags.width) ?? 12) / 2;
+      const ends = [-w, w].map((d): V3 => [x + ax * d, y0 + H, z + az * d]);
+      for (const end of ends) {
+        const { lon, lat } = enuToLatLon(center, end[0], -end[2], 0);
+        const foot: V3 = [end[0], Math.min(y0, sampleHeight(lon, lat)) - 0.5, end[2]];
+        pushPrism(verts, ramps, steel, foot, end, 0.45);
+        supportLines.push(...foot, SUPPORT_LINE_INDEX, ...end, SUPPORT_LINE_INDEX);
+      }
+      pushPrism(verts, ramps, steel, ends[0], ends[1], 0.4);
+      supportLines.push(...ends[0], SUPPORT_LINE_INDEX, ...ends[1], SUPPORT_LINE_INDEX);
+      continue;
+    }
     const hangs = attach(s, s.pylon, H, 1);
     supportLines.push(x, y0, z, SUPPORT_LINE_INDEX, x, y0 + H, z, SUPPORT_LINE_INDEX);
     if (s.pylon) {
@@ -262,14 +330,20 @@ export function buildPower(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   // the conductors of the spans whose middle this tile holds, from support to support
   power.forEach((l, li) => {
     const sup = own[li].map((s) => kept.get(s)!);
+    const pylon = l.tags.power === 'line';
     const hangs = own[li].map((s, i) => {
       const k = sup[i];
       const sign = s.arm[0] * k.arm[0] + s.arm[1] * k.arm[1] < 0 ? -1 : 1;
-      return attach(k, s.pylon, k.pylon === s.pylon ? k.H : s.H, sign);
+      if (k.mapped?.tags.power === 'portal') return attach(k, pylon, k.H, sign);
+      if (!k.mapped) return attach(k, pylon, k.pylon === pylon ? k.H : s.H, sign);
+      const physical = attach(k, k.pylon, k.H, sign);
+      if (k.pylon === pylon) return physical;
+      return pylon ? [physical[0], physical[1], physical[0], physical[1], physical[0], physical[1], physical[2]]
+        : [physical[0], physical[1], physical[6]];
     });
-    for (let i = 0; i + 1 < l.points.length; i++) {
+    for (let i = 0; i + 1 < sup.length; i++) {
       if (sup[i] === sup[i + 1]) continue;
-      const [alon, alat] = l.points[i], [blon, blat] = l.points[i + 1];
+      const { lon: alon, lat: alat } = sup[i], { lon: blon, lat: blat } = sup[i + 1];
       if (!owns([(alon + blon) / 2, (alat + blat) / 2])) continue;
       const span = Math.hypot(sup[i + 1].x - sup[i].x, sup[i + 1].z - sup[i].z);
       const sag = span * POWER.SAG;

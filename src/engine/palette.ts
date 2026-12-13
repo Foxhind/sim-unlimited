@@ -301,8 +301,28 @@ export const RAMP = {
   TRAIL: material(MAT.TRAIL),
 } as const;
 
-/** material ramp rows reserved in the LUT (18 used) */
-export const RAMP_COUNT = 32;
+/** Tagged ground surfaces use their own ramps so the shader can identify the material. */
+export const GROUND_SURFACE_RGB = {
+  asphalt: [82, 83, 83],
+  concrete: [178, 176, 163],
+  'concrete:plates': [181, 179, 168],
+  paving_stones: [178, 168, 150],
+  sett: [166, 157, 143],
+  cobblestone: [155, 150, 139],
+  grass_paver: [136, 148, 111],
+  earth: [132, 112, 86],
+  gravel: [150, 138, 114],
+  fine_gravel: [167, 156, 132],
+  pebblestone: [162, 152, 137],
+  compacted: [146, 130, 104],
+  grass: [108, 142, 69],
+  sand: [208, 185, 133],
+  wood: [156, 126, 93],
+  metal: [151, 160, 165],
+} as const satisfies Record<string, RGB>;
+export const GROUND_SURFACE_START = MAT.TRAIL + 1;
+export const GROUND_SURFACE_NAMES = Object.keys(GROUND_SURFACE_RGB) as (keyof typeof GROUND_SURFACE_RGB)[];
+export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
 export const RAMP_STEPS = 16;
 /** LUT entries of one world palette: the material ramps, 16 steps each (256-wide rows) */
 export const LUT_SIZE = RAMP_COUNT * RAMP_STEPS;
@@ -1085,6 +1105,10 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   writeMaterial(MAT.GLACIER, GLACIER);
   writeMaterial(MAT.PISTE, PISTE);
   writeMaterial(MAT.TRAIL, TRAIL_SNOW);
+  GROUND_SURFACE_NAMES.forEach((name, i) => {
+    const [r, g, b] = GROUND_SURFACE_RGB[name];
+    writeMaterial(GROUND_SURFACE_START + i, { light: [r, g, b], dark: [r * 0.5, g * 0.5, b * 0.5] });
+  });
 
   const bloom = p.tulipBloom ?? 1;
   TULIP_MATERIALS.forEach((id, i) => {

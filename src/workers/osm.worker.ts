@@ -1,3 +1,7 @@
+import { applyQuarryBenches } from '../world/quarry-benches';
+import { buildRocks } from '../world/rock-mesher';
+import { buildLandUse } from '../world/landuse-mesher';
+import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
 import { SCHEMA_VERSION, getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import { tileKey, tileLattice, type Tile } from '../world/geodesy';
@@ -334,6 +338,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const dem = await loadTileDem(tile, grid);
     const { heights: lattice, borders } = dem;
     const pads = detail === 'full' ? await loadPads(data) : [];
+    applyQuarryBenches(tile, grid, lattice, data.areas, data.lines);
     applyPads(dem, tile, grid, pads);
     // mapped summits up to their height, as the terrain worker raises them (peaks.ts)
     applyPeaks(dem, tile, grid, await groundPeaks(peaksOf(data.points), tile.z));
@@ -390,7 +395,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     ];
     const minarets = buildMinarets(minaretSites(clipped.points, own, known), tile, drape);
     // and the power lines' pylons and poles (power-mesher.ts), from the whole lines; their conductors are GL lines
-    const power = buildPower(tile, data.lines, drape);
+    const power = buildPower(tile, data.lines, drape, data.points);
     // and the ruins (ruin-mesher.ts): roofless walls, left out of the houses (building-mesher isRuin)
     const ruins = buildRuins(tile, own, drape, true);
     // and the cable cars and chair lifts (aerialway-mesher.ts) from the whole lines: their ropes with the conductors
@@ -423,6 +428,9 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // and the cranes (crane-mesher.ts), their booms over the whole fetch's water; the dry and floating docks (dock-mesher.ts)
     const cranes = buildCranes(tile, data.points, data.lines, data.areas, drape);
     const docks = buildDocks(tile, data.areas, drape);
+    const rocks = await buildRocks(tile, data.areas, data.points, drape, tin);
+    const landUse = buildLandUse(tile, data.areas, drape);
+    const pumps = buildFuelPumps(tile, own, drape);
     // each part of the solids with its structure kind (structure-kinds), in this order
     const parts = [
       [mesh.bridges, STRUCTURE.BRIDGE], [piers, STRUCTURE.PIER], [minarets, STRUCTURE.MINARET], [power, STRUCTURE.POWER],
@@ -431,6 +439,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       ...manMade.parts,
       [fixtures.billboards, STRUCTURE.BILLBOARD], [fixtures.containers, STRUCTURE.WASTE_CONTAINER],
       [busShelters, STRUCTURE.BUS_SHELTER],
+      [rocks, STRUCTURE.ROCK], [landUse, STRUCTURE.MAN_MADE], [pumps, STRUCTURE.CANOPY],
       ...(mesh.railSites ? [
         [mesh.railSites.platforms, STRUCTURE.RAIL_PLATFORM],
         [mesh.railSites.stations, STRUCTURE.RAIL_STATION],

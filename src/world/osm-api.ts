@@ -17,7 +17,7 @@ import { RetryableError } from '../engine/queue';
 import { isEnclosurePoint, isTollBooth } from './barrier-tags';
 import type { TileBounds } from './geodesy';
 import type { OsmDetail } from './osm-types';
-import { osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
+import { isLandmarkPoint, osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { isRailSite, isRailTrackPoint } from './rail-sites-tags';
 
 export const OSM_API = 'https://api.openstreetmap.org/api/0.6';
@@ -31,6 +31,7 @@ type Element = RawNode | RawWay | RawRelation;
 
 interface Selector {
   type: Element['type'];
+  closed?: boolean;
   /** every clause must hold: key present, key = value, or key ~ regex (unanchored, like Overpass) */
   clauses: Array<{ key: string; op?: '=' | '~'; value?: string; re?: RegExp }>;
 }
@@ -38,13 +39,13 @@ interface Selector {
 /** `way["highway"~"motorway|trunk"]; relation["building"]["type"="multipolygon"];` → selectors */
 export function parseFilter(text: string): Selector[] {
   const out: Selector[] = [];
-  for (const m of text.matchAll(/(node|way|relation)((?:\[[^\]]*\])+)\s*;/g)) {
+  for (const m of text.matchAll(/(node|way|relation)((?:\[[^\]]*\])+)(\(if:is_closed\(\)\))?\s*;/g)) {
     const clauses: Selector['clauses'] = [];
     for (const c of m[2].matchAll(/\["([^"]+)"(?:(=|~)"([^"]*)")?\]/g)) {
       const op = c[2] as '=' | '~' | undefined;
       clauses.push({ key: c[1], op, value: c[3], re: op === '~' ? new RegExp(c[3]) : undefined });
     }
-    out.push({ type: m[1] as Selector['type'], clauses });
+    out.push({ type: m[1] as Selector['type'], clauses, ...(m[3] ? { closed: true } : {}) });
   }
   return out;
 }
@@ -55,6 +56,7 @@ function matches(el: Element, selectors: Selector[]): boolean {
   return selectors.some(
     (s) =>
       s.type === el.type &&
+      (!s.closed || (el.type === 'way' && el.nodes.length >= 4 && el.nodes[0] === el.nodes[el.nodes.length - 1])) &&
       s.clauses.every((c) => {
         const v = tags[c.key];
         if (v === undefined) return false;
@@ -236,7 +238,7 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
     const nodes = new Map<number, Element>();
     for (const el of raw) if (el.type === 'node') nodes.set(el.id, el);
     for (const el of raw) {
-      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags) || isTollBooth(el.tags))) {
+      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags) || isTollBooth(el.tags) || isLandmarkPoint(el.tags))) {
         taggedNodes.set(el.id, el);
       }
       // a summit pulls up the ground over the border too (peaks.ts)

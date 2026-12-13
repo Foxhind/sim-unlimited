@@ -7,6 +7,7 @@
  * middle, shrunk only when the plot is smaller; field sports stretch to the plot.
  */
 
+import { surfaceMaterial } from './surface-materials';
 import { colour, RAMP, snowy } from '../engine/palette';
 
 /** a pitch at least this big (m²) has floodlights on its corners and is lit at night */
@@ -85,6 +86,8 @@ const SPORT_SURFACE: Partial<Record<PitchSport, string>> = {
 
 /** the face colour of a pitch's surface; undefined: natural grass (drawn with the grass filter) */
 export function pitchSurface(tags: Record<string, string>): number | undefined {
+  const material = surfaceMaterial(tags.surface);
+  if (material !== undefined) return material;
   const sport = pitchSport(tags);
   const surface = tags.surface ?? (sport ? SPORT_SURFACE[sport] : undefined) ?? (tags.sport === 'beachvolleyball' ? 'sand' : undefined);
   if (!surface || surface === 'grass') return undefined;

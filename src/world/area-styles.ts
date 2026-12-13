@@ -6,7 +6,7 @@ import { blend, colourOf, rampGlowLevel, snowy, withGlow, type BlendMode, type R
  * blended with the kind's colour in the kind's mode, `strength` 0..1 of the way from the imagery.
  * Area style editor (areas.html) tunes them; the game uses DEFAULT_AREA_STYLES.
  */
-export type AreaKind = 'forest' | 'scrub' | 'beach' | 'rock' | 'cliff' | 'farmland' | 'orchard' | 'vineyard' | 'pitch' | 'park' | 'garden' | 'golf' | 'wetland' |
+export type AreaKind = 'forest' | 'scrub' | 'beach' | 'rock' | 'scree' | 'cliff' | 'farmland' | 'orchard' | 'vineyard' | 'pitch' | 'park' | 'garden' | 'golf' | 'wetland' |
   'grass' | 'meadow' | 'cemetery' | 'quarry' | 'construction' | 'residential' | 'commercial' | 'industrial' | 'landfill' | 'spoil_heap' | 'refugee_site';
 
 export interface AreaFilter {
@@ -29,8 +29,9 @@ export const AREA_KINDS: ReadonlyArray<{ kind: AreaKind; name: string; tags: str
   { kind: 'forest', name: 'Лес (земля под кронами)', tags: 'landuse=forest, natural=wood' },
   { kind: 'scrub', name: 'Кустарник', tags: 'natural=scrub' },
   { kind: 'wetland', name: 'Болото', tags: 'natural=wetland' },
-  { kind: 'beach', name: 'Пляж', tags: 'natural=beach' },
-  { kind: 'rock', name: 'Скалы и осыпи', tags: 'natural=bare_rock, scree' },
+  { kind: 'beach', name: 'Пляж и песок', tags: 'natural=beach, sand' },
+  { kind: 'rock', name: 'Скалы', tags: 'natural=bare_rock, rock, stone' },
+  { kind: 'scree', name: 'Осыпь', tags: 'natural=scree' },
   { kind: 'cliff', name: 'Обрыв (полоса под линией)', tags: 'natural=cliff' },
   { kind: 'grass', name: 'Газон', tags: 'landuse=grass, village_green, recreation_ground' },
   { kind: 'meadow', name: 'Луг, степь, пустошь', tags: 'landuse=meadow, natural=grassland, heath' },
@@ -63,6 +64,7 @@ export const DEFAULT_AREA_STYLES: AreaStyles = {
   wetland: { colour: [88, 144, 112], mode: 'soft-light', strength: 1 },
   beach: { colour: [179, 164, 122], mode: 'normal', strength: 0.74 },
   rock: { colour: [150, 138, 122], mode: 'soft-light', strength: 1 },
+  scree: { colour: [182, 169, 150], mode: 'soft-light', strength: 1 },
   // a cliff's face must stand out of the wooded slope round it: pale limestone over the imagery (first guess)
   cliff: { colour: [176, 170, 158], mode: 'normal', strength: 0.75 },
   // land zones (first guesses, not yet tuned in areas.html). Without imagery the climate colours the

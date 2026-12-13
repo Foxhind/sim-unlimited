@@ -3,6 +3,7 @@
  * paint, ramp) and of an area, a road's rank, priority and layer where it meets others, and the
  * biases and glows the ground cover is drawn with
  */
+import { surfaceMaterial } from './surface-materials';
 import { colour, colourOf, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
@@ -99,7 +100,8 @@ export function isWetDock(tags: Record<string, string>): boolean {
 export function isWaterArea(tags: Record<string, string>): boolean {
   const { natural, waterway } = tags;
   return natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' ||
-    tags.man_made === 'tailings_pond' || isWetDock(tags);
+    tags.man_made === 'tailings_pond' || isWetDock(tags) ||
+    (tags.landuse === 'basin' && Boolean(tags.water) && tags.water !== 'no' && tags.intermittent !== 'yes');
 }
 
 /** unpaved mountain paths, glaciers and ski pistes */
@@ -138,7 +140,10 @@ export const DRY_DOCK_BIAS = 0.7;
 
 export function classifyArea(tags: Record<string, string>, styles: AreaStyles): AreaStyle | undefined {
   /** open ground (fields, parks, beaches...): snow covers it in winter */
-  const ground = (ramp: number, bias: number, kind: AreaKind): AreaStyle => ({ ramp: snowy(ramp), bias, water: false, filter: styles[kind], kind });
+  const material = surfaceMaterial(tags.surface);
+  const ground = (ramp: number, bias: number, kind: AreaKind): AreaStyle => material !== undefined
+    ? { ramp: material, bias, water: false }
+    : { ramp: snowy(ramp), bias, water: false, filter: styles[kind], kind };
   const natural = tags.natural;
   const landuse = tags.landuse;
   const leisure = tags.leisure;
@@ -146,25 +151,27 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (isWaterArea(tags)) {
     return { ramp: RAMP.WATER, bias: 0.3, water: true };
   }
-  if (dockKind(tags) === 'dry') return { ramp: colourOf(DRY_DOCK_RGB), bias: DRY_DOCK_BIAS, water: false };
+  if (dockKind(tags) === 'dry') return { ramp: material ?? colourOf(DRY_DOCK_RGB), bias: DRY_DOCK_BIAS, water: false };
   if (aeroway === 'runway' || aeroway === 'taxiway' || aeroway === 'apron' || aeroway === 'helipad') {
     // on the aerodrome's flat pad (aerodrome.ts): a hair above it, where the aircraft's wheels are
-    return { ramp: RAMP.ASPHALT, bias: AEROWAY_AREA_BIAS, water: false };
+    return { ramp: material ?? RAMP.ASPHALT, bias: AEROWAY_AREA_BIAS, water: false };
   }
   // open car parks: the roads' asphalt, a little lit at night like an unlit road
-  if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: withGlow(RAMP.ASPHALT, UNLIT_ROAD_GLOW), bias: CAR_PARK_BIAS, water: false };
+  if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: withGlow(material ?? RAMP.ASPHALT, UNLIT_ROAD_GLOW), bias: CAR_PARK_BIAS, water: false };
   // an open-air pool: a turquoise patch of its own, not the sea's colour (none under a roof or on one)
   if (leisure === 'swimming_pool') return isOpenPool(tags) ? { ramp: colourOf(POOL_RGB), bias: POOL_BIAS, water: false } : undefined;
-  if (isPisteType(tags['piste:type'])) return { ramp: pisteRamp(tags), bias: PISTE_BIAS, water: false };
-  if (natural === 'glacier') return { ramp: RAMP.GLACIER, bias: GLACIER_BIAS, water: false };
+  if (isPisteType(tags['piste:type'])) return { ramp: material ?? pisteRamp(tags), bias: PISTE_BIAS, water: false };
+  if (natural === 'glacier') return { ramp: material ?? RAMP.GLACIER, bias: GLACIER_BIAS, water: false };
   // a wood's floor under its trees (props-mesher plants them): the shade between the crowns
   if (natural === 'wood' || landuse === 'forest') return ground(RAMP.FOREST, 0.6, 'forest');
   if (natural === 'scrub') return ground(RAMP.FOREST, 0.6, 'scrub');
-  if (natural === 'beach') return ground(RAMP.SAND, 0.6, 'beach');
+  if (natural === 'beach' || natural === 'sand') return ground(RAMP.SAND, 0.6, 'beach');
   // a cliff's band (cliffs.ts) before the bare rock it is tagged as
   if (tags[CLIFF_TAG] === 'yes') return ground(RAMP.ROCK, 0.6, 'cliff');
-  if (natural === 'bare_rock' || natural === 'scree') return ground(RAMP.ROCK, 0.6, 'rock');
-  if (landuse === 'farmland') return ground(RAMP.FIELD, 0.6, 'farmland');
+  if (natural === 'scree') return ground(RAMP.ROCK, 0.6, 'scree');
+  if (natural === 'bare_rock' || natural === 'rock' || natural === 'stone') return ground(RAMP.ROCK, 0.6, 'rock');
+  if (landuse === 'farmland' || landuse === 'allotments') return ground(RAMP.FIELD, 0.6, 'farmland');
+  if (landuse === 'basin') return ground(RAMP.SAND, 0.6, 'construction');
   // the orchard's trees are props (props-mesher plantOrchard); the ground between the rows is tinted
   if (landuse === 'orchard') return ground(RAMP.FIELD, 0.6, 'orchard');
   if (landuse === 'vineyard') return ground(RAMP.FIELD, 0.6, 'vineyard');
@@ -176,11 +183,11 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (leisure === 'park') return ground(RAMP.GRASS, 0.6, 'park');
   if (leisure === 'garden') return ground(RAMP.GRASS, 0.6, 'garden');
   if (leisure === 'golf_course') return ground(RAMP.GRASS, 0.6, 'golf');
-  if (tags.building) return { ramp: RAMP.BRICK, bias: 0.7, water: false };
+  if (tags.building) return { ramp: material ?? RAMP.BRICK, bias: 0.7, water: false };
   if (natural === 'wetland') return ground(RAMP.GRASS, 0.5, 'wetland');
   const zone = landZone(tags);
   if (zone) return ground(ZONE_RAMP[zone], ZONE_BIAS[zone], zone);
-  return undefined;
+  return material === undefined ? undefined : { ramp: material, bias: 0.6, water: false };
 }
 
 /**
@@ -459,7 +466,7 @@ export function classifyLine(tags: Record<string, string>): LineStyle | undefine
     if (tags.location === 'underground') return undefined;
     return { ramp: RAMP.WATER, width: osmWidthM(tags.width) ?? WATERWAY_WIDTH_M[ww] };
   }
-  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: RAMP.ASPHALT, width: 30 };
+  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, width: 30 };
   return undefined;
 }
 

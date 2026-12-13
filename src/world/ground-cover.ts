@@ -9,6 +9,7 @@
  * run over it; a bridge the levels leave on the ground is a cover like any way. A way ends square
  * where it meets a lifted one at a joint (liftedJoints).
  */
+import { surfaceMaterial } from './surface-materials';
 import earcut from 'earcut';
 import { colour, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -135,13 +136,13 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     }
     case 'ballast': return BALLAST_RAMP;
     case 'zebra': return shape.paint ?? ZEBRA_WHITE;
-    case 'piste': return shape.paint ?? pisteRamp(tags, onGlacier);
-    case 'glacier': return RAMP.GLACIER;
+    case 'piste': return shape.paint ?? surfaceMaterial(tags.surface) ?? pisteRamp(tags, onGlacier);
+    case 'glacier': return surfaceMaterial(tags.surface) ?? RAMP.GLACIER;
     case 'tulips': return shape.paint ?? RAMP.FIELD;
     case 'railZone': return RAIL_ZONE_RAMP;
     case 'runway':
-    case 'aeroArea': return RAMP.ASPHALT;
-    case 'carPark': return withGlow(RAMP.ASPHALT, UNLIT_ROAD_GLOW);
+    case 'aeroArea': return surfaceMaterial(tags.surface) ?? RAMP.ASPHALT;
+    case 'carPark': return withGlow(surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, UNLIT_ROAD_GLOW);
     case 'pitchPaint': return isLitPitch(shape.source) ? withGlow(RAMP.SNOW, PITCH_GLOW) : RAMP.SNOW;
     case 'water': return RAMP.WATER;
     case 'pitch':

@@ -121,6 +121,7 @@ interface OsmChunk {
   bKinds?: Uint32Array;
   /** bmesh and bcore cut to the shown structure kinds, for the mask they were cut for */
   bParts?: { mask: number; near: Mesh[]; far: Mesh[] };
+  rocks?: Mesh[];
   silhouettes?: PropSet;
   /** one set per tree type present */
   trees?: TreeSet[];
@@ -864,7 +865,7 @@ export class OsmManager {
     chunk.buffers = [];
     chunk.vaos = [];
     chunk.mesh = chunk.bmesh = chunk.bcore = undefined;
-    chunk.bKinds = chunk.bParts = undefined;
+    chunk.bKinds = chunk.bParts = chunk.rocks = undefined;
     chunk.silhouettes = chunk.trees = chunk.lights = undefined;
     chunk.roofLights = chunk.nightDots = chunk.beacons = chunk.mastLines = chunk.poleLines = chunk.propLines = chunk.wires = chunk.flashes = chunk.flashData = undefined;
     chunk.bridgeBeacons = undefined;
@@ -1022,6 +1023,12 @@ export class OsmManager {
           }
         }
       } else {
+        if (this.shows(STRUCTURE.ROCK) && c.bcore) {
+          const { vao, vertexCount } = c.bcore;
+          c.rocks ??= shownRanges(c.bKinds ?? [], vertexCount, 1 << STRUCTURE.ROCK)
+            .map(([first, vertexCount]) => ({ vao, first, vertexCount }));
+          for (const rock of c.rocks) renderer.drawWorld(rock, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+        }
         // Far buildings use silhouettes by day and lit facade cells by night. At dusk and dawn,
         // both passes can be visible as the windows come on or go off.
         if (!lightsOn && c.silhouettes && buildingsOn) {
