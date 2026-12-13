@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ICE_ROAD_LINE_INDEX } from '../src/engine/palette';
 import { buildFarOsm, FAR_OSM_RADIUS_M, farOsmTiles, mvtBuildings, mvtRoads } from '../src/world/far-osm';
 import { BUILDING_SILHOUETTE_STRIDE } from '../src/world/building-silhouettes';
 import { tileBounds, tileForLatLon, type Tile } from '../src/world/geodesy';
@@ -117,6 +118,15 @@ describe('far OSM ring data', () => {
     // the 1.6 km road split into ≤ 150 m pieces, each a vertex pair at the DEM height
     expect(out.roadLines.length / 8).toBeGreaterThanOrEqual(11);
     for (let i = 1; i < out.roadLines.length; i += 4) expect(out.roadLines[i]).toBe(600);
+  });
+
+  it('uses the tagged crossing in place of the ordinary OpenFreeMap line', () => {
+    const data = mvt(layer('transportation', [{ type: 2, props: { class: 'tertiary' }, parts: [[[0, 2000], [4096, 2000]]] }]));
+    const { west, east, north, south } = tileBounds(TILE);
+    const lat = (north + south) / 2;
+    const out = buildFarOsm(data, TILE, () => 100, [{ points: [[west, lat], [east, lat]], tags: { highway: 'tertiary', ice_road: 'yes' } }]);
+    expect(out.roadLines.length).toBeGreaterThan(0);
+    for (let i = 3; i < out.roadLines.length; i += 4) expect(out.roadLines[i]).toBe(ICE_ROAD_LINE_INDEX);
   });
 });
 

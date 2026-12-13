@@ -1,6 +1,7 @@
 import { RetryableError } from '../engine/queue';
 import { buildFarOsm, FAR_OSM_SCHEMA, openFreeMapTemplate } from '../world/far-osm';
 import { tileKey, type Tile } from '../world/geodesy';
+import { PmtilesOsm } from '../world/osm-pmtiles';
 import { demSampler } from '../world/terrain-source';
 import { getCachedMesh, putCachedMesh } from '../world/tile-cache';
 
@@ -30,6 +31,7 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope;
 /** the coarse terrain under the ring is z ≤ 13: heights from a z12 DEM tile (shared by 16 far tiles, cached) */
 const DEM_Z = 12;
+const archive = new PmtilesOsm();
 
 async function fetchMvt(tile: Tile): Promise<Uint8Array> {
   const url = (await openFreeMapTemplate()).replace('{z}', String(tile.z)).replace('{x}', String(tile.x)).replace('{y}', String(tile.y));
@@ -48,12 +50,13 @@ async function fetchMvt(tile: Tile): Promise<Uint8Array> {
 
 ctx.onmessage = async (e: MessageEvent<FarOsmRequest>) => {
   const { id, tile } = e.data;
-  const key = tileKey('farosm', tile, FAR_OSM_SCHEMA);
   const send = (silhouettes: ArrayBuffer, nightDots: ArrayBuffer, roadLines: ArrayBuffer) => {
     const res: FarOsmResponse = { type: 'far', id, silhouettes, nightDots, roadLines };
     ctx.postMessage(res, [silhouettes, nightDots, roadLines]);
   };
   try {
+    const stamp = await archive.stamp().catch(() => undefined);
+    const key = tileKey('farosm', tile, FAR_OSM_SCHEMA) + (stamp ? `/op@${stamp}` : '');
     const cached = await getCachedMesh(key).catch(() => undefined);
     if (cached) {
       send(cached.silhouettes ?? new ArrayBuffer(0), cached.nightDots ?? new ArrayBuffer(0), cached.roadLines ?? new ArrayBuffer(0));
@@ -61,11 +64,13 @@ ctx.onmessage = async (e: MessageEvent<FarOsmRequest>) => {
     }
     const k = 2 ** (tile.z - DEM_Z);
     const demTile = { z: DEM_Z, x: Math.floor(tile.x / k), y: Math.floor(tile.y / k) };
-    const [mvt, sample] = await Promise.all([fetchMvt(tile), demSampler(demTile)]);
-    const data = buildFarOsm(mvt, tile, sample);
+    const [mvt, sample, roads] = await Promise.all([
+      fetchMvt(tile), demSampler(demTile), stamp ? archive.farRoads(tile).catch(() => null) : undefined,
+    ]);
+    const data = buildFarOsm(mvt, tile, sample, roads ?? undefined);
     const out = { silhouettes: data.silhouettes.slice().buffer, nightDots: data.nightDots.slice().buffer, roadLines: data.roadLines.slice().buffer };
     const empty = new ArrayBuffer(0);
-    await putCachedMesh({ key, ts: Date.now(), vertices: empty, ramps: empty, ...out }).catch(() => {});
+    if (roads !== null) await putCachedMesh({ key, ts: Date.now(), vertices: empty, ramps: empty, ...out }).catch(() => {});
     send(out.silhouettes, out.nightDots, out.roadLines);
   } catch (err) {
     ctx.postMessage({

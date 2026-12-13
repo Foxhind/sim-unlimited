@@ -425,10 +425,15 @@ export function roadMarks(hw: string, tags: Record<string, string>): number {
   return !oneway && lanes < 2 && !(code & ROAD_MARK.EDGES) ? 0 : code;
 }
 
-export function classifyLine(tags: Record<string, string>): LineStyle | undefined {
+export function isIceRoad(tags: Readonly<Record<string, unknown>>): boolean {
+  return !!tags.highway && tags.area !== 'yes' && tags.ice_road !== 'no' &&
+    (tags.ice_road === 'yes' || tags.winter_road === 'yes');
+}
+
+export function classifyLine(tags: Record<string, string>, includeIceRoad = false): LineStyle | undefined {
   const hw = tags.highway;
   if (hw) {
-    if (tags.area === 'yes') return undefined;
+    if (tags.area === 'yes' || (!includeIceRoad && isIceRoad(tags))) return undefined;
     const path = PATH_KINDS[hw];
     if (path) {
       const surface = tags.surface;

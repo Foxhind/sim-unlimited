@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, withGlow } from '../src/engine/palette';
+import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, withGlow } from '../src/engine/palette';
 import { WORLD_FS } from '../src/engine/shaders';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
@@ -13,7 +13,7 @@ import { osmFilter, parseOverpass } from '../src/world/overpass';
 import { lineNetwork, painted, ribbonGeom } from '../src/world/ribbon-shapes';
 import { streetLightMap } from '../src/world/street-light';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
-import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, rail, road, TILE as COVER_TILE } from './roads-helpers';
+import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, pond, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 const GRID = 16;
@@ -91,6 +91,20 @@ describe('road kinds', () => {
   it('a lit footway gets no street lamps', () => {
     expect(meshOf({ highway: 'footway', lit: 'yes' }).lampPosts.length).toBe(0);
     expect(meshOf({ highway: 'residential' }).lampPosts.length).toBeGreaterThan(0);
+  });
+
+  it.each(['ice_road', 'winter_road'])('drapes %s on the river surface without replacing its water', (tag) => {
+    const crossing = road({ highway: 'tertiary', [tag]: 'yes' }, [[20, 32], [44, 32]]);
+    const withCrossing = osmMeshOf({ lines: [crossing], areas: [pond()], points: [] }, () => 100);
+    const waterOnly = osmMeshOf({ lines: [], areas: [pond()], points: [] }, () => 100);
+    const mesh = buildOsmMesh({ ...withCrossing.opts, cover: withCrossing.cover });
+    const baseline = buildOsmMesh({ ...waterOnly.opts, cover: waterOnly.cover });
+    expect(mesh.water.vertexCount).toBeGreaterThan(0);
+    expect(mesh.water.vertices).toEqual(baseline.water.vertices);
+    expect(mesh.roads.ramps.length).toBeGreaterThan(0);
+    expect(new Set(mesh.roads.ramps)).toEqual(new Set([ICE_ROAD_RAMP]));
+    expect(mesh.roadLines[3]).toBe(ICE_ROAD_LINE_INDEX);
+    expect(mesh.lampPosts).toHaveLength(0);
   });
 
   it('the full-detail query fetches them (anchored: not highway=services or footway)', () => {

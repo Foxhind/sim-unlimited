@@ -7,16 +7,17 @@
 import { buildingSilhouettes, buildingNightLights } from './building-mesher';
 import { latLonToEnu, tileBounds, tileCenter, tileForLatLon, type LatLon, type Tile } from './geodesy';
 import { decodeMvt, ringArea, type MvtLayer } from './mvt';
-import type { LonLat, OsmBuilding } from './osm-types';
-import { FAR_WINDOWS, rampIndex, RAMP } from '../engine/palette';
+import type { LonLat, OsmBuilding, OsmLine } from './osm-types';
+import { FAR_WINDOWS, ICE_ROAD_LINE_INDEX, rampIndex, RAMP } from '../engine/palette';
 import type { HeightSampler } from './terrain-source';
 import { detail as detailProfile, FULL_DETAIL } from './detail';
+import { classifyLine, isIceRoad, isTunnel } from './way-styles';
 
 /** OSM is drawn out to this slant distance (the full profile's: detail.ts); within DETAIL_RADIUS_M the detailed tiles take over */
 export const FAR_OSM_RADIUS_M = FULL_DETAIL.farOsmRadiusM;
 export const FAR_OSM_Z = 14;
 /** bump when what a far tile is built from or into changes (cached far tiles are rebuilt) */
-export const FAR_OSM_SCHEMA = 8;
+export const FAR_OSM_SCHEMA = 9;
 /** far window dots here cover larger facade cells than on the detailed tiles (palette.ts FAR_WINDOWS) */
 export const FAR_RING_CELL_M = FAR_WINDOWS.CELL_M * FAR_WINDOWS.FAR_RING_SCALE;
 
@@ -90,14 +91,18 @@ export function mvtRoads(layer: MvtLayer | undefined, tile: Tile): LonLat[][] {
   return out;
 }
 
-export function buildFarOsm(mvt: Uint8Array, tile: Tile, sampleHeight: HeightSampler): FarOsmData {
+export function buildFarOsm(mvt: Uint8Array, tile: Tile, sampleHeight: HeightSampler, archiveRoads?: OsmLine[]): FarOsmData {
   const layers = decodeMvt(mvt, new Set(['building', 'transportation']));
   const buildings = mvtBuildings(layers.find((l) => l.name === 'building'), tile);
-  const roads = mvtRoads(layers.find((l) => l.name === 'transportation'), tile);
+  const roads = archiveRoads ? archiveRoads.flatMap(({ points, tags }) => {
+    const style = classifyLine(tags, true);
+    if (!style || style.minor || isTunnel(tags)) return [];
+    return [{ points, index: isIceRoad(tags) ? ICE_ROAD_LINE_INDEX : ROAD_LINE_INDEX }];
+  }) : mvtRoads(layers.find((l) => l.name === 'transportation'), tile).map((points) => ({ points, index: ROAD_LINE_INDEX }));
 
   const center = tileCenter(tile);
   const lines: number[] = [];
-  for (const road of roads) {
+  for (const { points: road, index } of roads) {
     let prev: [number, number, number] | undefined;
     for (let i = 0; i < road.length; i++) {
       const [lon, lat] = road[i];
@@ -111,7 +116,7 @@ export function buildFarOsm(mvt: Uint8Array, tile: Tile, sampleHeight: HeightSam
           const t = s / steps;
           const slon = plon + (lon - plon) * t, slat = plat + (lat - plat) * t;
           const b: [number, number, number] = [prev[0] + (cur[0] - prev[0]) * t, Math.max(0, sampleHeight(slon, slat)), prev[2] + (cur[2] - prev[2]) * t];
-          lines.push(a[0], a[1], a[2], ROAD_LINE_INDEX, b[0], b[1], b[2], ROAD_LINE_INDEX);
+          lines.push(a[0], a[1], a[2], index, b[0], b[1], b[2], index);
           a = b;
         }
         cur[1] = a[1];

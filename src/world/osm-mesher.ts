@@ -1,6 +1,6 @@
 import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
-import { colour, colourOf, ELEVATED_SURFACE_FLAG, isMaterial, LUT_SIZE, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -34,7 +34,7 @@ import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
+  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
   PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
   SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
@@ -1084,15 +1084,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   };
   /** how a line is drawn: undefined when it is not drawn at all */
   const lineLook = (line: OsmLine) => {
-    const style = classifyLine(line.tags);
+    const style = classifyLine(line.tags, true);
     if (!style || line.points.length < 2 || isTunnel(line.tags)) return undefined;
+    const iceRoad = isIceRoad(line.tags);
     const road = !!line.tags.highway;
     const tram = line.tags.railway === 'tram';
-    const lit = road && isLitRoad(line.tags);
-    const bridge = isBridge(line.tags);
+    const lit = road && !iceRoad && isLitRoad(line.tags);
+    const bridge = !iceRoad && isBridge(line.tags);
     return {
       half: style.width / 2,
       road,
+      iceRoad,
       lit,
       rail: !!style.rail,
       tram,
@@ -1116,7 +1118,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         : LINE_BIAS,
       // a street-lit surface glows at night (the shader shows the level only then); an unlit road
       // a little too, lighter than the ground round it
-      ramp: lit ? withGlow(style.ramp, LIT_ROAD_GLOW) : road ? withGlow(style.ramp, UNLIT_ROAD_GLOW) : style.ramp,
+      ramp: iceRoad ? ICE_ROAD_RAMP : lit ? withGlow(style.ramp, LIT_ROAD_GLOW) : road ? withGlow(style.ramp, UNLIT_ROAD_GLOW) : style.ramp,
     };
   };
   /** where roads meet (the whole ways, not this tile's share): ribbon ends, forks, paint gaps */
@@ -1206,6 +1208,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     let pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(ll[0], ll[1]) }))
       .filter((p, i, a) => i === 0 || p.c[0] !== a[i - 1].c[0] || p.c[1] !== a[i - 1].c[1]);
     if (pts.length < 2) return;
+    // Paint the crossing over the existing surface, which may be open water on the sim date.
+    if (look.iceRoad) {
+      const c = pts.map((p) => p.c);
+      if (cover) looseRibbon('shoulder', 0, 0, c, look.half, look.ramp, look.bias, roads);
+      else ribbon(c, look.half, look.ramp, look.bias, roads);
+      return;
+    }
     if (look.road) pts = net.forkShift(line, pts);
     // with the cover a way is the terrain's faces but where it is lifted (or the TIN dropped its edges)
     const asCover = !!cover && !tin.loose?.has(line);
@@ -1584,14 +1593,14 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (!look) return;
     const { half, road, lit, out, ramp } = look;
     // a tile's share of a line: its lift by the tags it shares with the whole way
-    const lift: Lift | undefined = levels?.liftedTags(line.tags) ? (p) => levels.liftNear(line.tags, p.x, p.z) : undefined;
+    const lift: Lift | undefined = !look.iceRoad && levels?.liftedTags(line.tags) ? (p) => levels.liftNear(line.tags, p.x, p.z) : undefined;
     if (lit && !look.path) placeLamps(line.points, half, lampSide(line.tags), line.tags, lift, isBridge(line.tags));
     else if (opts.detail === 'full' && (look.rail || look.tram) && line.tags.lit === 'yes' && line.tags.indoor !== 'yes') placeRailLights(line, lift);
 
     if (tin) {
       // far lines: roads but the minor ones, and railways
       if (!(road && !look.minor) && !look.rail && !look.tram) return;
-      const index = look.rail || look.tram ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
+      const index = look.iceRoad ? ICE_ROAD_LINE_INDEX : look.rail || look.tram ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
       const c = line.points.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
       for (let i = 0; i < c.length - 1; i++) {
         // a lifted line in pieces of LIFT_STEP_M, each end at its own height
@@ -1649,7 +1658,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (!look.tram || road || look.bridge) drape(look.zone ? look.zone : half, 0, look.rail && track ? trackSegs(track, look.zone ? 'sleepers' : 'ballast') : undefined);
     if (track) drape(RAIL_BAND_M, RAIL_TOP_M, trackSegs(track, 'rails'));
     if (road || track) {
-      const index = track ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
+      const index = look.iceRoad ? ICE_ROAD_LINE_INDEX : track ? RAIL_LINE_INDEX : ROAD_LINE_INDEX;
       for (let i = 0; i < centers.length - 1; i++) {
         const a = centers[i], b = centers[i + 1];
         roadLines.push(a.x, a.y, a.z, index, b.x, b.y, b.z, index);

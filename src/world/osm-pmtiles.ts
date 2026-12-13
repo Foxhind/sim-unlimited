@@ -11,13 +11,14 @@ import { archiveWaterReference, archiveWaterTile, mvtLonLat, type WaterTile } fr
 import { restoreAerialways, type RestoredAerialways } from './archive-aerialways';
 import { nearbyWaterReference, substantialWater, type WaterReference } from './water-reference';
 import { tileBounds, tileForLatLon, type Tile, type TileBounds } from './geodesy';
-import { buildingAnchor } from './clip';
+import { buildingAnchor, clipPolyline } from './clip';
 import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
 import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { COVERAGE_ZOOM, coversZ14, decodeZ14Coverage, type PmtilesManifest } from './pmtiles-manifest';
 import { httpRange, Pmtiles, zxyToTileId } from './pmtiles';
-import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, outlineKey, type BuildingFoundation, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding } from './osm-types';
+import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, outlineKey, type BuildingFoundation, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding, type OsmLine } from './osm-types';
+import { isIceRoad } from './way-styles';
 
 export interface AerodromeIndex {
   aerodromes: { tags: Record<string, string>; rings: LonLat[][] }[];
@@ -28,6 +29,7 @@ const LAYERS = new Set(['areas', 'lines', 'points']);
 const AREAS = new Set(['areas']);
 const WATER_LAYERS = new Set(['areas', 'lines']);
 const LIFT_LAYERS = new Set(['lines', 'points']);
+const LINE_LAYER = new Set(['lines']);
 export { restoreAerialways };
 
 function cached<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): Promise<V> {
@@ -448,6 +450,26 @@ export class PmtilesOsm {
   /** Raw tiles cached from another build are stale (tile-cache getOsmRaw). */
   async stamp(): Promise<string> {
     return (await this.open()).stamp;
+  }
+
+  /** Use the tagged road network where OpenFreeMap would flatten an ice road into a regular road. */
+  async farRoads(tile: Tile): Promise<OsmLine[] | undefined> {
+    const bounds = tileBounds(tile);
+    for (const archive of (await this.open()).archives) {
+      if (!meets(bounds, archive.bounds)) continue;
+      const bytes = await this.readTile(archive, tile);
+      if (!bytes) continue;
+      const [layer] = decodeMvt(bytes, LINE_LAYER);
+      if (!layer?.features.some((f) => f.type === 2 && isIceRoad(f.props))) return undefined;
+      const ll = mvtLonLat(tile, layer.extent);
+      const roads = layer.features.flatMap((f) => {
+        if (f.type !== 2 || !f.props.highway) return [];
+        const tags = strTags(f.props);
+        return f.parts.flatMap((part) => clipPolyline(part.map(ll), bounds).map((points) => ({ points, tags })));
+      });
+      return roads.some((road) => isIceRoad(road.tags)) ? roads : undefined;
+    }
+    return undefined;
   }
 
   /** the map's prepared names (`<archive>.places.json`, tiles/SimProfile.java) of the archives that meet a box */

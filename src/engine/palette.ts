@@ -324,6 +324,9 @@ export const GROUND_SURFACE_START = MAT.TRAIL + 1;
 export const GROUND_SURFACE_NAMES = Object.keys(GROUND_SURFACE_RGB) as (keyof typeof GROUND_SURFACE_RGB)[];
 export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
 export const RAMP_STEPS = 16;
+/** Explicit ice geometry is a crossing. Water uses the ice ramp only as a shader result. */
+export const ICE_ROAD_RAMP = material(MAT.ICE);
+export const ICE_ROAD_LINE_INDEX = MAT.ICE * RAMP_STEPS + 8;
 /** LUT entries of one world palette: the material ramps, 16 steps each (256-wide rows) */
 export const LUT_SIZE = RAMP_COUNT * RAMP_STEPS;
 export const LIT_STEPS = 12; // steps 0..11: lighting range, 12..15: fog range toward haze

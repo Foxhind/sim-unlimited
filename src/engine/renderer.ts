@@ -333,7 +333,7 @@ export class Renderer {
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', ...SUNLIGHT_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', 'uOriginLat', 'uSeason', ...SUNLIGHT_UNIFORMS,
     ]);
     const silhouetteProg = createProgram(gl, depthed(BUILDING_SILHOUETTE_VS), depthed(BUILDING_SILHOUETTE_FS));
     this.buildingSilhouette = {
@@ -1205,6 +1205,8 @@ export class Renderer {
     gl.uniform1f(this.pointsU.uHazeK, this.hazeK());
     gl.uniform2f(this.pointsU.uPull, pull[0], pull[1]);
     gl.uniform1f(this.pointsU.uOrthoFar, this.orthoFar);
+    gl.uniform1f(this.pointsU.uOriginLat, this.originLat);
+    gl.uniform1f(this.pointsU.uSeason, this.season);
     gl.uniformMatrix4fv(this.pointsU.uView, false, view);
     gl.uniformMatrix4fv(this.pointsU.uProj, false, proj);
     setPlacement(gl, this.pointsU.uOffset, offset);

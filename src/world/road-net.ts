@@ -9,7 +9,7 @@
  */
 import { EARTH_R } from './geodesy';
 import type { OsmLine } from './osm-types';
-import { classifyLine, isBridge, isTunnel, roadClassWidth, roadPriority, waterwayWidth } from './way-styles';
+import { classifyLine, isBridge, isIceRoad, isTunnel, roadClassWidth, roadPriority, waterwayWidth } from './way-styles';
 
 /** network samples along a way at most this far apart, metres */
 export const NET_STEP_M = 10;
@@ -211,10 +211,11 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     next[i].push([j, m]);
     next[j].push([i, m]);
   };
-  const pathApproaches = bridgeApproaches(lines.filter((l) => isUrbanPath(l.tags) || isTrail(l.tags)));
+  const pathApproaches = bridgeApproaches(lines.filter((l) => !isIceRoad(l.tags) && (isUrbanPath(l.tags) || isTrail(l.tags))));
   // Approaches carry the bridge's grade on the terrain; ordinary street tracks drape on it.
   const tramApproaches = bridgeApproaches(lines.filter((l) => !l.tags.highway && l.tags.railway === 'tram'));
   for (const line of lines) {
+    if (isIceRoad(line.tags)) continue;
     const water = isWaterWay(line.tags);
     const tram = !line.tags.highway && line.tags.railway === 'tram';
     const rail = !water && (isRailWay(line.tags) || tramApproaches.has(line));

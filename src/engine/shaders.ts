@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START } from './palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP } from './palette';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -372,12 +372,23 @@ vec3 skyAt(vec3 dir, vec3 sun) {
  * terrain at dusk fades into the orange toward the sun, not into one lilac all round; lifted
  * HAZE_LIFT of the way to white, so the haze stands out lighter than the sky behind it.
  */
-const GLOW_VS = `
-uniform int uGlow;
+const CLIMATE_GLSL = `
 // latitude of the world origin (chunks.origin), degrees: the world's z runs south from it
 uniform float uOriginLat;
 // season factor of the sim date (palette.ts seasonOf): 1 in the northern midwinter, -1 in its summer
 uniform float uSeason;
+// mean daily temperature at a world point (x, altitude, z) on the sim date, °C: palette.ts CLIMATE
+float climateTemp(vec3 p) {
+  float lat = radians(clamp(uOriginLat - p.z / 111320.0, -90.0, 90.0));
+  float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
+  return ${CLIMATE.T_POLE.toFixed(1)} + ${CLIMATE.T_AMP.toFixed(1)} * cos(lat) - ${CLIMATE.LAPSE} * max(p.y, 0.0)
+    - ${CLIMATE.SEASON_AMP.toFixed(1)} * k * sin(lat) * uSeason;
+}
+float iceThaw(float tempC) { return tempC - (${CLIMATE.ICE_C.toFixed(1)}); }
+`;
+const GLOW_VS = `
+uniform int uGlow;
+${CLIMATE_GLSL}
 ${COLOUR_GLSL}${SUNLIGHT_GLSL}${SKY_COLOUR_GLSL}
 // skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
 // powers of the look's height gone (they are 1); run for every vertex (hazeAt)
@@ -417,17 +428,10 @@ vec3 hazeAt(vec3 dir) {
 }
 // tint: the colour of the light on the face (sceneLight), faded out with the fog; street-lit faces
 // keep their own light; haze: the haze along the ray (hazeAt)
-// mean daily temperature at a world point (x, altitude, z) on the sim date, °C: palette.ts CLIMATE
-float climateTemp(vec3 p) {
-  float lat = radians(clamp(uOriginLat - p.z / 111320.0, -90.0, 90.0));
-  float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
-  return ${CLIMATE.T_POLE.toFixed(1)} + ${CLIMATE.T_AMP.toFixed(1)} * cos(lat) - ${CLIMATE.LAPSE} * max(p.y, 0.0)
-    - ${CLIMATE.SEASON_AMP.toFixed(1)} * k * sin(lat) * uSeason;
-}
 // water frozen at this temperature
 bool frozenWater(uint packedRamp, float tempC) {
   uint id = packedRamp & ${PAYLOAD_MASK}u;
-  return (packedRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u) && tempC <= ${CLIMATE.ICE_C.toFixed(1)};
+  return (packedRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u) && iceThaw(tempC) <= 0.0;
 }
 // tempC: the climate at the face (climateTemp); a high value for what never holds snow or ice
 vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze, float tempC) {
@@ -475,7 +479,7 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   // hazeMix's share of the haze, and the tint's of the light
   vec3 w = 1.0 - pow(vec3(1.0 - f), vec3(${AIR_HAZE.SPECTRUM.map((v) => v.toFixed(2)).join(', ')}));
   bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
-  bool frozen = water && tempC <= ${CLIMATE.ICE_C.toFixed(1)};
+  bool frozen = water && iceThaw(tempC) <= 0.0;
   bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;
   bool trail = material && id == ${MAT.TRAIL}u;
   bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);
@@ -1825,6 +1829,7 @@ flat out vec3 vColor;
 out float vLogW;
 // water (WATER, SEA material ramps, not snowed over) and the ray from the eye: the glitter path
 flat out float vWater;
+out float vIceThaw;
 // the haze along the ray (hazeAt), for open water's per-pixel haze (WORLD_FS)
 out vec3 vHaze;
 out vec3 vRay;
@@ -1887,6 +1892,7 @@ void main() {
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
+  vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
@@ -1974,6 +1980,7 @@ export const WORLD_FS = `#version 300 es
 precision highp float;
 flat in vec3 vColor;
 flat in float vWater;
+in float vIceThaw;
 #ifndef NO_WATER
 in vec3 vHaze;
 #endif
@@ -2080,6 +2087,7 @@ vec3 streetLight(vec2 local) {
 out vec4 oColor;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 void main() {
+  if (vIceThaw > 0.0) discard;
   writeLogDepth();
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
   float visibility = sunLit();
@@ -2282,7 +2290,9 @@ flat out float vCloudSun;
 out float vDirectSun;
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
+out float vIceThaw;
 void main() {
+  vIceThaw = 0.0;
   // a far tree thinned out (TREE_THIN): off the screen, before any of the lighting
   vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
@@ -2371,7 +2381,8 @@ uniform float uLampFree;
 uniform float uLampRange;
 ${FOG_GLSL}flat out vec3 vColor;
 out float vLogW;
-${COLOUR_GLSL}${SUNLIGHT_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
+out float vIceThaw;
+${COLOUR_GLSL}${SUNLIGHT_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}${CLIMATE_GLSL}
 // a point's own hash, the same from frame to frame
 uint pointHash(vec3 p) {
   uvec3 q = uvec3(ivec3(floor(p * 4.0)) + 1048576);
@@ -2387,6 +2398,7 @@ float canopyRun(vec3 wp, float d) {
 }
 void main() {
   vec3 wp = toWorld(aPos);
+  vIceThaw = aIndex == ${ICE_ROAD_LINE_INDEX}.0 ? iceThaw(climateTemp(wp)) : 0.0;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
   wp.y -= (d * d) / (2.0 * 6371000.0);
@@ -2469,13 +2481,14 @@ void main() {
 export const POINTS_FS = `#version 300 es
 precision highp float;
 flat in vec3 vColor;
+in float vIceThaw;
 uniform int uOn;
 /** 1: round points; 0: GL lines (gl_PointCoord is undefined for lines) */
 uniform int uRound;
 out vec4 oColor;
 ${LOG_DEPTH_FS}
 void main() {
-  if (uOn == 0) discard;
+  if (uOn == 0 || vIceThaw > 0.0) discard;
   writeLogDepth();
   if (uRound == 1) {
     vec2 c = gl_PointCoord - 0.5;
