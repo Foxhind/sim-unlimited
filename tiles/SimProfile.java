@@ -100,7 +100,7 @@ public class SimProfile implements Profile {
   static final Pattern SEA_LIGHT = Pattern.compile("^(lighthouse|beacon)$");
   /** overpass.ts: the walls wall-mesher stands */
   static final Pattern WALL = Pattern.compile("^(wall|retaining_wall|city_wall|fence|gate|hedge)$");
-  static final Pattern POINT_BARRIER = Pattern.compile("^(bollard|lift_gate|swing_gate|block|cycle_barrier|cattle_grid|stile|kissing_gate|chain|log|jersey_barrier)$");
+  static final Pattern POINT_BARRIER = Pattern.compile("^(bollard|lift_gate|swing_gate|block|cycle_barrier|cattle_grid|stile|kissing_gate|wicket_gate|chain|log|jersey_barrier)$");
   static final Pattern MAN_MADE_AREA = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|obelisk|clearcut|bridge|spoil_heap|tailings_pond)$");
   static final Pattern MAN_MADE_POINT = Pattern.compile("^(storage_tank|silo|tower|water_tower|chimney|obelisk|utility_pole|flagpole)$");
   static final Pattern SURFACE_PIPE = Pattern.compile("^(overground|overhead|surface)$");
@@ -114,7 +114,7 @@ public class SimProfile implements Profile {
     "building", "building:part", "height", "min_height", "location", "layer", "colour", "color",
     "highway", "railway", "waterway", "aeroway", "natural", "landuse", "leisure", "man_made", "tower:type", "tower:construction",
     "entrance", "door:width", "door:height", "industrial", "width", "lanes", "lit", "surface", "oneway", "tunnel", "covered", "maxheight", "maxheight:physical", "bridge", "bridge:structure", "bridge:support", "ref", "local_ref",
-    "diameter", "length", "bollard", "lift_gate:type", "cycle_barrier", "spacing", "opening", "overlap", "stile", "step_count", "cutline",
+    "diameter", "length", "bollard", "lift_gate:type", "cycle_barrier", "spacing", "open", "opening", "overlap", "stile", "step_count", "cutline",
     "water", "intermittent", "leaf_type", "leaf_cycle", "wood", "hedge", "icao", "iata", "aerodrome", "aerodrome:type", "area", "name", "name:en",
     "service", "tracktype", "amenity", "parking", "junction", "sport", "shop", "healthcare", "trees", "ele", "religion", "power", "voltage", "indoor", "historic", "ruins", "aerialway", "tomb", "barrier", "material", "wall", "genus", "species", "taxon", "fence_type",
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
@@ -243,6 +243,7 @@ public class SimProfile implements Profile {
   static boolean nodeWanted(SourceFeature f) {
     return "helipad".equals(s(f, "aeroway")) || isMast(f) || isWindTurbine(f) || f.hasTag("entrance") || "peak".equals(s(f, "natural")) ||
       "gate".equals(s(f, "barrier")) || "entrance".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
+      "toll_booth".equals(s(f, "barrier")) || "toll_booth".equals(s(f, "highway")) ||
       find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)

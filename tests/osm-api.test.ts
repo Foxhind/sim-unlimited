@@ -121,6 +121,20 @@ describe('roads round a near tile', () => {
     expect(parsed.points.map((p) => p.tags)).toEqual([signal.tags, turnout.tags]);
   });
 
+  it('keeps both linear barriers and their entrance node across the tile border', async () => {
+    const opening = node(2, 29.01, 36.02001, { barrier: 'entrance', width: '4' });
+    const inner = way(20, [1, 2], { barrier: 'wall' });
+    const outer = way(21, [2, 3], { barrier: 'retaining_wall' });
+    let requests = 0;
+    const fetcher = (async () => Response.json({ elements: ++requests === 1
+      ? [node(1, 29.01, 36.01998), node(2, opening.lon, opening.lat), inner]
+      : [opening, node(3, 29.01, 36.0204), outer],
+    })) as typeof fetch;
+    const parsed = parseOverpass(await fetchOsmApiTile(B, 'full', fetcher));
+    expect(parsed.points).toEqual([{ at: [opening.lon, opening.lat], tags: opening.tags }]);
+    expect(parsed.lines.map(({ tags }) => tags.barrier)).toEqual(['wall', 'retaining_wall']);
+  });
+
   it('the OSM API adds the drawn roads of the strips round the tile, bare nodes only', async () => {
     const urls: string[] = [];
     const f = (async (u: string) => {

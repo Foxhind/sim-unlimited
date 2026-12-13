@@ -3,7 +3,8 @@ import { colourOf, pointValue, snowy, type RGB } from '../engine/palette';
 import {
   indexFenceBarriers, POINT_BARRIER_SIZES, pointBarrierSpan, positive, roadsNear, type XZ,
 } from './barrier-fences';
-import { isPointBarrier, isSurfaceBarrier, WAY_BARRIER_VALUES, type PointBarrier } from './barrier-tags';
+import { cutBarrierEntrances } from './barrier-entrances';
+import { isBarrierEntrance, isPointBarrier, isSurfaceBarrier, WAY_BARRIER_VALUES, type PointBarrier } from './barrier-tags';
 import { taggedMaterialRamp } from './building-mesher';
 import { clipPolyline } from './clip';
 import { SolidMesh } from './crane-mesher';
@@ -66,9 +67,13 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
     return (layer > 0 ? deckHeight?.(...p, layer, ground) : undefined) ?? ground;
   };
   const points = data.points.filter(({ at, tags }) => isPointBarrier(tags.barrier) && isSurfaceBarrier(tags) && owns(at));
-  const ways = data.lines.filter(({ tags, points }) => WAY_BARRIER_VALUES.has(tags.barrier) && isSurfaceBarrier(tags) && points.length >= 2);
-  const roadAt = points.length || (deckHeight && ways.length) ? roadsNear(data.lines, project, bounds) : undefined;
-  const fenceBarriers = points.length ? indexFenceBarriers(data.lines, points, project, roadAt) : undefined;
+  const isBarrierWay = ({ tags, points }: OsmLine) => WAY_BARRIER_VALUES.has(tags.barrier) && isSurfaceBarrier(tags) && points.length >= 2;
+  const ways = data.lines.filter(isBarrierWay);
+  const roadAt = points.length || data.points.some(({ tags }) => isBarrierEntrance(tags)) || (deckHeight && ways.length)
+    ? roadsNear(data.lines, project, bounds) : undefined;
+  const barrierLines = cutBarrierEntrances(data.lines, data.points, project, roadAt);
+  const drawWays = barrierLines === data.lines ? ways : barrierLines.filter(isBarrierWay);
+  const fenceBarriers = points.length ? indexFenceBarriers(barrierLines, points, project, roadAt) : undefined;
   const bollards: [number, number, number][] = [];
   const spans: { kind: string; a: XZ; b: XZ; layer: number }[] = [];
 
@@ -210,6 +215,22 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
         beam(half * 0.3, 0, h * 0.42, half * 0.3, 0, h * 0.95, 0.075, wood);
         break;
       }
+      case 'wicket_gate': {
+        const jamb = Math.min(0.1, w * 0.16), frame = Math.min(0.045, h * 0.08, jamb * 0.5);
+        const hinge = -half + jamb, span = w - 2 * jamb;
+        const open = tags.open === 'yes';
+        const finish = tags.material === 'wood' ? wood : steel;
+        for (const end of [-1, 1]) post(end * (half - jamb / 2), 0, h, jamb, finish);
+        const leafAt = (t: number, up: number): V3 => p(hinge + (open ? 0 : t * span), open ? t * span : 0, up);
+        const low = h * 0.18, high = h * 0.88;
+        for (const up of [low, high]) mesh.beam(leafAt(0, up), leafAt(1, up), depth * 0.55, frame, finish);
+        const bars = Math.min(18, Math.max(2, Math.round(span / 0.125)));
+        for (let i = 0; i <= bars; i++) {
+          mesh.beam(leafAt(i / bars, low), leafAt(i / bars, high), frame, depth * 0.48, finish);
+        }
+        mesh.beam(leafAt(0.88, h * 0.59), leafAt(0.98, h * 0.59), depth * 1.25, frame, dark);
+        break;
+      }
       case 'chain': {
         for (const u of [-half, half]) post(u, 0, h, 0.10, dark);
         const sag = Math.min(0.35, h * 0.45, w * 0.10);
@@ -278,7 +299,7 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
   }
 
   // Register mapped spans before drawing points. A routing node on the same way represents the same barrier.
-  for (const { points: path, tags } of ways) {
+  for (const { points: path, tags } of drawWays) {
     const kind = tags.barrier;
     const layer = tags.layer !== undefined || tags.bridge !== undefined ? roadLayer(tags) : undefined;
     if (kind === 'bollard') continue;
@@ -345,7 +366,7 @@ export function buildRoadBarriers(tile: Tile, data: { lines: OsmLine[]; points: 
     }
   }
 
-  for (const { points: path, tags } of ways) {
+  for (const { points: path, tags } of drawWays) {
     if (tags.barrier !== 'bollard') continue;
     const layer = tags.layer !== undefined || tags.bridge !== undefined ? roadLayer(tags) : undefined;
     for (let i = 1; i < path.length; i++) {

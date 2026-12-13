@@ -82,7 +82,10 @@ height from nearby tracks and platform tags. Level crossings show decking, warni
 heads and open barriers according to the mapped equipment.
 
 Living hedges (`barrier=hedge`) are included in newly built archives. They follow the mapped line,
-use its tagged height and width, and leave gaps at mapped openings and gates.
+use its tagged height and width, and leave gaps at mapped gates. An entrance (`barrier=entrance`)
+cuts an open gap in any supported linear barrier. Its `width` defaults to 1.25 m.
+The current profile also includes pedestrian wicket gates and toll booths. Toll plazas use the
+mapped lanes and reuse existing building and canopy footprints.
 
 Wind turbines also require archives built with the current profile. To try the Aliağa wind farm
 with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open

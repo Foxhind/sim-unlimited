@@ -7,8 +7,9 @@ import type { HeightSampler } from './terrain-source';
 import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
 import { roadLayer } from './way-styles';
-import { isEnclosurePoint, isSurfaceBarrier } from './barrier-tags';
+import { isEnclosurePoint, isSurfaceBarrier, isWallBarrier, type WallBarrier } from './barrier-tags';
 import { indexFenceBarriers, isEnclosureLine, roadsNear } from './barrier-fences';
+import { cutBarrierEntrances } from './barrier-entrances';
 
 /**
  * Walls (barrier=wall | retaining_wall | city_wall): a garden's or a field's wall following the
@@ -48,11 +49,11 @@ export const WALL = {
   CONCRETE: [180, 178, 172] as RGB,
 } as const;
 
-export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence' | 'gate' | 'hedge';
+export type WallKind = WallBarrier;
 
 export function wallKind(tags: Record<string, string>): WallKind | undefined {
   const b = tags.barrier;
-  return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' || b === 'gate' || b === 'hedge' ? b : undefined;
+  return isWallBarrier(b) ? b : undefined;
 }
 
 const COLOUR_KEYS = ['colour', 'color'];
@@ -152,7 +153,8 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   };
   const hasNodes = nodes.some(({ tags }) => isEnclosurePoint(tags));
   const roadAt = hasNodes ? roadsNear(lines, toXZ, b) : undefined;
-  const fenceBarriers = hasNodes ? indexFenceBarriers(lines, nodes, toXZ, roadAt) : undefined;
+  const barrierLines = cutBarrierEntrances(lines, nodes, toXZ, roadAt);
+  const fenceBarriers = hasNodes ? indexFenceBarriers(barrierLines, nodes, toXZ, roadAt) : undefined;
   /** a flat face of its own plane's normal, turned to the side of `hint` */
   const face = (p: V3[], uv: XZ[], hint: V3, ramp: number, surface: V3) => {
     const [a, bb, c] = p;
@@ -261,7 +263,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     }
   };
 
-  for (const l of lines) {
+  for (const l of barrierLines) {
     const kind = wallKind(l.tags);
     if (!kind || l.points.length < 2 || !isSurfaceBarrier(l.tags)) continue;
     const hedge = kind === 'hedge' ? hedgeFinish(l.tags) : undefined;

@@ -11,6 +11,7 @@ export const POINT_BARRIER_SIZES: Record<PointBarrier, [number, number, number]>
   bollard: [0.9, 0.18, 0.18], lift_gate: [1.05, 4.4, 0.12], swing_gate: [1.1, 4, 0.09],
   block: [0.65, 0.9, 0.8], cycle_barrier: [1.05, 1.8, 0.07], cattle_grid: [0.035, 3.4, 1.8],
   stile: [1.1, 0.8, 1.35], kissing_gate: [1.1, 1.25, 1.15], chain: [0.85, 3.5, 0.05],
+  wicket_gate: [1.3, 1.05, 0.10],
   log: [0.38, 2.2, 0.38], jersey_barrier: [0.85, 2.8, 0.58],
 };
 
@@ -29,6 +30,7 @@ export interface RoadSegment {
   length: number;
   width: number;
   layer: number;
+  tags: OsmLine['tags'];
 }
 
 export type RoadLookup = (xz: XZ, layer: number | undefined) => RoadSegment | undefined;
@@ -86,7 +88,7 @@ export function roadsNear(lines: ReadonlyArray<OsmLine>, project: (p: LonLat) =>
       const a = project(mix(start, end, clip[0])), b = project(mix(start, end, clip[1]));
       const x = b[0] - a[0], z = b[1] - a[1], length = Math.hypot(x, z);
       if (length < 0.05) continue;
-      const segment = { a, dx: x / length, dz: z / length, length, width: style.width, layer };
+      const segment = { a, dx: x / length, dz: z / length, length, width: style.width, layer, tags };
       for (let bx = Math.floor((Math.min(a[0], b[0]) - ROAD_REACH_M) / cellM); bx <= Math.floor((Math.max(a[0], b[0]) + ROAD_REACH_M) / cellM); bx++) {
         for (let bz = Math.floor((Math.min(a[1], b[1]) - ROAD_REACH_M) / cellM); bz <= Math.floor((Math.max(a[1], b[1]) + ROAD_REACH_M) / cellM); bz++) {
           const key = `${bx},${bz}`;
@@ -169,7 +171,7 @@ export function indexFenceBarriers(
 ): { byPoint: Map<OsmPoint, FenceAttachment>; cutouts: Map<OsmLine, Map<number, EdgeCutout[]>> } {
   const byPoint = new Map<OsmPoint, FenceAttachment>();
   const cutouts = new Map<OsmLine, Map<number, EdgeCutout[]>>();
-  const candidates = points.filter(({ tags }) => isEnclosurePoint(tags));
+  const candidates = points.filter(({ tags }) => tags.barrier !== 'entrance' && isEnclosurePoint(tags));
   if (!candidates.length) return { byPoint, cutouts };
 
   const vertices = new Map<string, FenceVertex>();
@@ -222,13 +224,12 @@ export function indexFenceBarriers(
 
   for (const pt of candidates) {
     const isGate = pt.tags.barrier === 'gate';
-    const isGap = pt.tags.barrier === 'entrance';
+    const isWicket = pt.tags.barrier === 'wicket_gate';
     const isBollard = pt.tags.barrier === 'bollard';
     const explicitLayer = pt.tags.layer !== undefined || pt.tags.bridge !== undefined ? roadLayer(pt.tags) : undefined;
     const pXZ = toXZ(pt.at);
     const road = roadAt?.(pXZ, explicitLayer);
-    const verticesAt = byCoord.get(pt.at.join(','));
-    const coordList = isGap ? verticesAt?.filter((v) => v.edges.some(({ line }) => line.tags.barrier === 'hedge')) : verticesAt;
+    const coordList = byCoord.get(pt.at.join(','));
     let matchedVertex = explicitLayer !== undefined
       ? coordList?.find((v) => v.layer === explicitLayer)
       : coordList?.find((v) => v.layer === (road?.layer ?? 0)) ?? coordList?.[0];
@@ -239,8 +240,7 @@ export function indexFenceBarriers(
       let bestDist = FENCE_SNAP_M;
       for (const edge of edges) {
         if (edge.layer !== targetLayer) continue;
-        if (isGap && edge.line.tags.barrier !== 'hedge') continue;
-        if (!isGate && road && Math.abs(road.dx * edge.dir[0] + road.dz * edge.dir[1]) >= PARALLEL_ROAD_COS) continue;
+        if (!isGate && !isWicket && road && Math.abs(road.dx * edge.dir[0] + road.dz * edge.dir[1]) >= PARALLEL_ROAD_COS) continue;
         const [ax, az] = edge.aXZ, [bx, bz] = edge.bXZ;
         if (pXZ[0] < Math.min(ax, bx) - bestDist || pXZ[0] > Math.max(ax, bx) + bestDist ||
           pXZ[1] < Math.min(az, bz) - bestDist || pXZ[1] > Math.max(az, bz) + bestDist) continue;
@@ -259,7 +259,7 @@ export function indexFenceBarriers(
     }
 
     if (!matchedVertex && !matchedEdge) continue;
-    const width = isGap ? (positive(pt.tags.width) ?? 1.25) : isGate
+    const width = isGate
       ? (positive(pt.tags.width) ?? DEFAULT_GATE_WIDTH_M)
       : pointBarrierSpan(pt.tags.barrier as PointBarrier, pt.tags, road?.width);
     const gate = isGate ? pt : undefined;
@@ -270,7 +270,6 @@ export function indexFenceBarriers(
       byPoint.set(pt, { center, dir, layer: matchedVertex.layer, atVertex: true, width });
       const halfM = width / 2;
       for (const inc of matchedVertex.edges) {
-        if (isGap && inc.line.tags.barrier !== 'hedge') continue;
         const dot = inc.outwardRay[0] * dir[0] + inc.outwardRay[1] * dir[1];
         const attached = !isGate && Math.abs(dot) >= ATTACH_ALIGN_MIN;
         const sign = dot >= 0 ? 1 : -1;

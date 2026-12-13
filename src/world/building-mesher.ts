@@ -14,7 +14,9 @@ import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind
 import { BUILDING_TEXTURE, FACADE_FIXED_LIGHT, FACADE_ROOMS } from '../engine/palette';
 import { pushBuildingSilhouette } from './building-silhouettes';
 import { parseLength } from './osm-length';
+import { isTollBooth } from './barrier-tags';
 import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
+import { classifyLine, isTunnel } from './way-styles';
 
 export { parseLength } from './osm-length';
 export { lineInside } from './building-passages';
@@ -1335,6 +1337,13 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const points = dedupe(line.points.map(toXZ));
     return points.length < 2 ? [] : [{ line, points, box: bbox(points) }];
   });
+  const tollSites = (opts.points ?? []).filter(({ tags }) => isTollBooth(tags)).map(({ at }) => toXZ(at));
+  const tollRoads = tollSites.length ? (opts.coveredRoads ?? []).flatMap(({ points, tags }) => {
+    const style = tags.highway && !isTunnel(tags) ? classifyLine(tags) : undefined;
+    if (!style || style.path) return [];
+    const pts = points.map(toXZ), half = style.width / 2;
+    return pts.length >= 2 ? [{ pts, half, box: bbox(pts) }] : [];
+  }) : [];
   const roadsXZ = boxed(opts.roads);
   const apronsXZ = boxed(opts.aprons);
   const taxiwaysXZ = boxed(opts.taxiways);
@@ -1672,6 +1681,21 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const roofBox = bbox(outer);
     const inside = (p: XZ, rings: XZ[][]) => inRing(p, rings[0]) && !rings.some((ring, i) => i > 0 && inRing(p, ring));
     const roofRings = [outer, ...holes];
+    // Keep the inferred support grid of mapped toll roofs outside the mapped carriageways.
+    const approach = tollSites.some((p) => inside(p, roofRings)) ? tollRoads.filter(({ box, half }) =>
+      box.minX - half <= roofBox.maxX && box.maxX + half >= roofBox.minX &&
+      box.minZ - half <= roofBox.maxZ && box.maxZ + half >= roofBox.minZ) : [];
+    const blocksLane = ([x, z]: XZ, pad: number): boolean => approach.some(({ pts, half }) => {
+      const limit = (half + pad) ** 2;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+        const dx = bx - ax, dz = bz - az, length2 = dx * dx + dz * dz;
+        if (length2 < 1e-6) continue;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / length2));
+        if ((x - ax - dx * t) ** 2 + (z - az - dz * t) ** 2 < limit) return true;
+      }
+      return false;
+    });
     const obstacles = [];
     for (const b of roofNeighbors) {
       const { rings, box } = supportFootprint(b);
@@ -1699,6 +1723,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
         const b = (j - (rows - 1) / 2) * SPACING_M;
         const p = at(a, b);
         if (!inside(p, roofRings)) continue;
+        if (approach.length && blocksLane(p, Math.SQRT2 * r)) continue;
         const corners = [at(a - r, b - r), at(a + r, b - r), at(a + r, b + r), at(a - r, b + r)];
         if (!corners.every((c) => inside(c, roofRings))) continue;
         const { lon, lat } = enuToLatLon(center, p[0], -p[1], 0);

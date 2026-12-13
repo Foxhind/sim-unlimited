@@ -14,7 +14,7 @@
  * tiles, cached raw in IndexedDB), not a bulk source.
  */
 import { RetryableError } from '../engine/queue';
-import { isEnclosurePoint } from './barrier-tags';
+import { isEnclosurePoint, isTollBooth } from './barrier-tags';
 import type { TileBounds } from './geodesy';
 import type { OsmDetail } from './osm-types';
 import { osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
@@ -236,7 +236,7 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
     const nodes = new Map<number, Element>();
     for (const el of raw) if (el.type === 'node') nodes.set(el.id, el);
     for (const el of raw) {
-      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags))) {
+      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags) || isTollBooth(el.tags))) {
         taggedNodes.set(el.id, el);
       }
       // a summit pulls up the ground over the border too (peaks.ts)

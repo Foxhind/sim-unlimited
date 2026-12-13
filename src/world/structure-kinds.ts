@@ -54,9 +54,10 @@ export const STRUCTURE = {
   RAIL_PLATFORM: 26,
   RAIL_STATION: 27,
   RAIL_CROSSING: 28,
+  TOLL_BOOTH: 29,
 } as const;
 export type StructureKind = (typeof STRUCTURE)[keyof typeof STRUCTURE];
-export const STRUCTURE_KINDS = 29;
+export const STRUCTURE_KINDS = 30;
 /** every kind shown */
 export const ALL_STRUCTURES = (1 << STRUCTURE_KINDS) - 1;
 
@@ -90,6 +91,7 @@ export const STRUCTURE_LABELS: Record<StructureKind, string> = {
   [STRUCTURE.RAIL_PLATFORM]: 'железнодорожные платформы',
   [STRUCTURE.RAIL_STATION]: 'железнодорожные станции и вокзалы',
   [STRUCTURE.RAIL_CROSSING]: 'железнодорожные переезды',
+  [STRUCTURE.TOLL_BOOTH]: 'пункты взимания платы',
 };
 
 const TOWERS = new Set(['tower', 'water_tower', 'cooling_tower', 'transformer_tower']);
@@ -105,6 +107,7 @@ export function structureKind(tags: Record<string, string>): StructureKind {
   if (mm) return STRUCTURE.MAN_MADE;
   if (type === 'roof' || type === 'carport') return STRUCTURE.CANOPY;
   if (type === 'train_station') return STRUCTURE.RAIL_STATION;
+  if (type === 'toll_booth') return STRUCTURE.TOLL_BOOTH;
   return STRUCTURE.BUILDING;
 }
 

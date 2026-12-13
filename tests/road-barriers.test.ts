@@ -8,6 +8,7 @@ import { pmtilesToOverpass } from '../src/world/osm-pmtiles';
 import type { LonLat, OsmLine } from '../src/world/osm-types';
 import { parseOverpass } from '../src/world/overpass';
 import { buildRoadBarriers } from '../src/world/road-barriers';
+import { buildWalls } from '../src/world/wall-mesher';
 import { layer, mvt, square } from './mvt-encoder';
 
 const tile = { z: 14, x: 9517, y: 6398 };
@@ -38,6 +39,28 @@ describe('road barriers', () => {
     expect(Math.max(...coord(mesh.vertices, 2).map(Math.abs))).toBeCloseTo(2.62, 2);
     expect(mesh.ramps).toContain(colourOf([190, 52, 43]));
     expect(mesh.ramps).toContain(colourOf([233, 230, 216]));
+  });
+
+  it('places a wicket within a fence opening and shows its leaf open when tagged', () => {
+    const fence = { points: [at(-8, 0), at(0, 0), at(8, 0)], tags: { barrier: 'fence' } };
+    const tags = { barrier: 'wicket_gate', width: '1.4', height: '1.6', open: 'yes' };
+    const points = [{ at: at(0, 0), tags }];
+    const wall = buildWalls(tile, [fence], flat, undefined, undefined, points);
+    expect(coord(wall.vertices, 0).every((x) => Math.abs(x) >= 0.699)).toBe(true);
+    const gate = buildRoadBarriers(tile, { points, lines: [fence], areas: [] }, flat);
+    expect(Math.max(...coord(gate.vertices, 1))).toBeCloseTo(21.6, 3);
+    expect(Math.max(...coord(gate.vertices, 2).map(Math.abs))).toBeGreaterThan(1.1);
+    const closed = buildRoadBarriers(tile, { points: [{ at: at(0, 0), tags: { ...tags, open: 'no' } }], lines: [fence], areas: [] }, flat);
+    expect(Math.max(...coord(closed.vertices, 2).map(Math.abs))).toBeLessThan(0.12);
+  });
+
+  it('uses the exact span of a mapped wicket way without duplicating its routing node', () => {
+    const tags = { barrier: 'wicket_gate' };
+    const lines = [{ points: [at(-0.9, 0), at(0.9, 0)], tags }];
+    const withNode = buildRoadBarriers(tile, { points: [{ at: at(0, 0), tags }], lines, areas: [] }, flat);
+    const wayOnly = buildRoadBarriers(tile, { points: [], lines, areas: [] }, flat);
+    expect(withNode.vertices).toEqual(wayOnly.vertices);
+    expect(Math.max(...coord(wayOnly.vertices, 0))).toBeCloseTo(0.9, 3);
   });
 
   it('keeps the mapped orientation of a gate way and does not add a second gate at its routing node', () => {

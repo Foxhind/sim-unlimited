@@ -17,6 +17,7 @@ import { buildLighthouses } from '../world/lighthouse-mesher';
 import { buildTombs } from '../world/tomb-mesher';
 import { buildWalls } from '../world/wall-mesher';
 import { buildRoadBarriers } from '../world/road-barriers';
+import { buildTollBooths } from '../world/toll-booths';
 import { buildStreetFixtures } from '../world/street-fixtures';
 import { buildBusShelters } from '../world/bus-shelter';
 import { buildManMade } from '../world/man-made-mesher';
@@ -104,7 +105,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 186: share a seed across glazed facades for floor and room lighting.
 // 187: railway stations, platform slabs and level-crossing equipment.
 // 188: hedge volumes along OSM barriers.
-export const OSM_MESH_SCHEMA = 188;
+// 189: toll booths and pedestrian wicket gates.
+// 190: cut mapped entrances through all linear barriers.
+export const OSM_MESH_SCHEMA = 190;
 
 export interface OsmRequest {
   type: 'osm';
@@ -409,6 +412,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // Use the whole fetch so a gate at a tile edge can still be matched to its fence.
     const walls = buildWalls(tile, data.lines, drape, roads, mesh.deckHeight, data.points);
     const barriers = buildRoadBarriers(tile, { lines: data.lines, points: data.points, areas: clipped.areas }, drape, mesh.deckHeight);
+    const tollBooths = buildTollBooths(tile, data, drape, mesh.deckHeight);
     const fixtures = buildStreetFixtures(tile, data.points, drape, data.lines);
     const busShelters = buildBusShelters(tile, data, drape);
     const manMade = buildManMade(tile, data, drape);
@@ -423,7 +427,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const parts = [
       [mesh.bridges, STRUCTURE.BRIDGE], [piers, STRUCTURE.PIER], [minarets, STRUCTURE.MINARET], [power, STRUCTURE.POWER],
       [ruins, STRUCTURE.RUINS], [lifts, STRUCTURE.LIFT], [lighthouses, STRUCTURE.LIGHTHOUSE], [tombs, STRUCTURE.TOMB],
-      [walls, STRUCTURE.WALL], [barriers, STRUCTURE.WALL], [stadiums, STRUCTURE.STADIUM], [dams, STRUCTURE.DAM], [cranes, STRUCTURE.CRANE], [docks, STRUCTURE.DOCK],
+      [walls, STRUCTURE.WALL], [barriers, STRUCTURE.WALL], [tollBooths, STRUCTURE.TOLL_BOOTH], [stadiums, STRUCTURE.STADIUM], [dams, STRUCTURE.DAM], [cranes, STRUCTURE.CRANE], [docks, STRUCTURE.DOCK],
       ...manMade.parts,
       [fixtures.billboards, STRUCTURE.BILLBOARD], [fixtures.containers, STRUCTURE.WASTE_CONTAINER],
       [busShelters, STRUCTURE.BUS_SHELTER],
