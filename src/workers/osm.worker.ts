@@ -114,7 +114,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 191: honor min_height on elevated fences and walls.
 // 192: join pier and breakwater bends and orient polygon pier walls by ring winding.
 // 193: align fuel pumps with drive-throughs under their canopies.
-export const OSM_MESH_SCHEMA = 193;
+// 194: use parallel pump rows across wide canopies and taller dispensers.
+export const OSM_MESH_SCHEMA = 194;
 
 export interface OsmRequest {
   type: 'osm';

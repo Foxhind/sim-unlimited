@@ -168,14 +168,32 @@ describe('session landmarks', () => {
       centers.push([x, -north]);
       return 50;
     }, drives);
-    expect(centers.length).toBeGreaterThanOrEqual(3);
-    for (const [x] of centers) expect(Math.abs(x)).toBeLessThan(0.57);
-    expect(Math.abs(centers[0][1] - centers[centers.length - 1][1])).toBeGreaterThan(10);
+    const median = centers.filter(([x]) => Math.abs(x) < 0.57);
+    expect(median.length).toBeGreaterThanOrEqual(3);
+    for (const [x] of centers) expect(Math.min(Math.abs(x - 3), Math.abs(x + 3))).toBeGreaterThan(2.42);
+    expect(Math.abs(median[0][1] - median[median.length - 1][1])).toBeGreaterThan(10);
     const firstIsland = ramps.findIndex((ramp) => ramp !== ramps[0]);
     const xs = Array.from({ length: firstIsland }, (_, i) => vertices[i * 6]);
     const zs = Array.from({ length: firstIsland }, (_, i) => vertices[i * 6 + 2]);
     expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(0.85, 2);
     expect(Math.max(...zs) - Math.min(...zs)).toBeCloseTo(2.2, 2);
+  });
+
+  it('uses the width of a long canopy when its drive crosses the short side', () => {
+    const canopy = { rings: [ring(8, 16, 31.8, 9.4)], tags: { building: 'roof', amenity: 'fuel' } };
+    const drive = {
+      points: [at(6.65, 9.36), at(21.73, 12.71), at(22.73, 32.48), at(11, 36.49)],
+      tags: { highway: 'service', oneway: 'yes' },
+    };
+    const centers: number[] = [];
+    const { vertices } = buildFuelPumps(tile, [canopy], (lon, lat) => {
+      centers.push(latLonToEnu(center, lat, lon, 0)[0]);
+      return 50;
+    }, [drive]);
+    expect(centers).toHaveLength(5);
+    expect(Math.min(...centers)).toBeLessThan(18);
+    expect(Math.max(...centers)).toBeGreaterThan(30);
+    expect(heightRange(vertices)[1]).toBeCloseTo(51.75, 3);
   });
 
   it('keeps the canopy layout when nearby roads do not pass through it at ground level', () => {
