@@ -142,6 +142,15 @@ describe('bridge outlines', () => {
     expect(runs[1].stations[1].y - runs[0].stations[1].y).toBe(rise);
   });
 
+  it('stops the outline-widened slab at the deck member tagged on another layer', () => {
+    const group = {};
+    const runs = [{ ...deck(-3), group, outline }, { ...deck(3, 2), group, outline }];
+    fitBridgeOutlines(runs, [outline], enu);
+    expect(runs[0].stations[1].r?.[1]).toBeCloseTo(0, 3);
+    expect(runs[1].stations[1].l?.[1]).toBeCloseTo(0, 3);
+    expect(runs[1].stations[1].r?.[1]).toBeCloseTo(10, 3);
+  });
+
   it('widens the bridge in the world mesh and leaves the road ribbons and terrain intact', () => {
     const roadDeck = road({ highway: 'residential', bridge: 'yes', layer: '1', width: '7' }, [[26, 32], [32, 32], [38, 32]]);
     const bridge = areaOf({ man_made: 'bridge', layer: '1' }, [[26, 32 - 9 * M], [38, 32 - 9 * M], [38, 32 + 13 * M], [26, 32 + 13 * M]]);

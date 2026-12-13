@@ -28,7 +28,7 @@ import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
-import { fitBridgeOutlines } from './bridge-outlines';
+import { bridgeOutlineAtEnds, fitBridgeOutlines } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
@@ -1076,8 +1076,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const RAIL_BAND_M = 1;
   /** the depth key of a track's rails on the faces (with the cover): over every ribbon's */
   const RAIL_KEY = 1e6;
-  const tramOnRoadDeck = (line: OsmLine): boolean =>
-    !line.tags.highway && line.tags.railway === 'tram' && !!opts.roads?.deckGroups?.get(line)?.tags.highway;
+  const tramOnRoadDeck = (line: OsmLine): boolean => {
+    if (line.tags.highway || line.tags.railway !== 'tram') return false;
+    const road = opts.roads?.deckGroups?.get(line);
+    // A separately layered tramway can share the slab while retaining its own track bed.
+    return !!road?.tags.highway && roadLayer(line.tags) === roadLayer(road.tags);
+  };
   /** how a line is drawn: undefined when it is not drawn at all */
   const lineLook = (line: OsmLine) => {
     const style = classifyLine(line.tags);
@@ -2179,10 +2183,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     interface Raw { e: [number, number]; d: number; lift: number; edges?: Edges }
     const runs: DeckRun[] = [];
+    const outlineAtEnds = bridgeOutlineAtEnds(opts.data.areas);
     for (const w of raisedWays) {
       const path = structure(w.line);
       const bridge = isBridge(w.line.tags) || path;
       const group = opts.roads?.deckGroups?.get(w.line);
+      const outline = isBridge(w.line.tags) ? outlineAtEnds(w.line.points[0], w.line.points.at(-1)!) : undefined;
       const lifts = liftsOf.get(w)!;
       const layer = roadLayer(w.line.tags), level = levelDeck(w.line), bias = w.bias * biasScale;
       const supports = barrierDecks.get(layer);
@@ -2213,7 +2219,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           });
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);
           runs.push({
-            stations, bridge, blocked, owner: w.line.tags, level, groundAt, layer, group,
+            stations, bridge, blocked, owner: w.line.tags, level, groundAt, layer, group, outline,
             cut: [overhangFrom > 0, overhangTo > 0], overhang: [overhangFrom, overhangTo],
             earth: groundColourAt(ll.lon, ll.lat),
             // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.

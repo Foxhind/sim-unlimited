@@ -4,7 +4,7 @@
  * below and beside it, built from the deck's centre line.
  */
 import { ELEVATED_SURFACE_FLAG, RAMP } from '../engine/palette';
-import type { OsmLine } from './osm-types';
+import type { OsmArea, OsmLine } from './osm-types';
 
 /** the slab under the deck */
 export const SLAB_THICK_M = 1;
@@ -96,10 +96,12 @@ export interface DeckRun {
   groundAt?: (x: number, z: number) => number;
   /** no pier stands here (the road under the bridge) */
   blocked?: (x: number, z: number) => boolean;
-  /** the way's layer: a deck beside it shares its surface only in the same one */
+  /** The way's layer, used when there is no shared deck profile. */
   layer?: number;
   /** the same profile joins the runs of one deck, including its separately mapped sidewalks */
   group?: object;
+  /** Mapped bridge outline attached to the way at both ends. */
+  outline?: OsmArea;
   /**
    * whether its first and its last station is where the tile's edge cuts the way (the neighbour
    * tile builds the rest): a deck beside it is decked over to it a little past there too
@@ -445,7 +447,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
 }
 
 /**
- * Another bridge's deck of the same layer beside a point of run `self`'s edge: the first met going
+ * Another bridge deck of the same layer or group beside a point of run `self`'s edge: the first met going
  * out along `out` within SHARED_DECK.GAP_M, its top within SHARED_DECK.RISE_M of `y` (a viaduct's
  * tracks, a bridge's carriageways and pavements side by side): which run, how far out its edge is,
  * and its top there
@@ -486,13 +488,13 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
     const half = t < 0 ? a : t > 1 ? b : a + (b - a) * t;
     return Math.abs(off) <= half ? st.a.y + (st.b.y - st.a.y) * t : undefined;
   };
-  /** a deck other than self's of its layer over (x, z) about as high as y */
+  /** A neighbouring deck over (x, z) about as high as y. */
   const over = (self: number, x: number, z: number, y: number, reach: number): { run: number; top: number } | undefined => {
     const { layer, group } = runs[self];
     for (const st of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) {
       if (st.run === self || x < st.minX || x > st.maxX || z < st.minZ || z > st.maxZ) continue;
-      if (runs[st.run].layer !== layer) continue;
-      if (reach > SHARED_DECK.GAP_M && (!group || runs[st.run].group !== group)) continue;
+      const shared = group !== undefined && runs[st.run].group === group;
+      if (!shared && (runs[st.run].layer !== layer || reach > SHARED_DECK.GAP_M)) continue;
       const top = topOver(st, x, z);
       if (top !== undefined && Math.abs(top - y) <= SHARED_DECK.RISE_M) return { run: st.run, top };
     }

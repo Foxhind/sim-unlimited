@@ -1,6 +1,6 @@
 import { PARAPET_THICK_M, type DeckRun, type DeckStation } from './bridge-mesher';
 import { signedOutlineDistance } from './level-outline';
-import type { OsmArea } from './osm-types';
+import type { LonLat, OsmArea } from './osm-types';
 import { roadLayer } from './way-styles';
 
 type XZ = [number, number];
@@ -18,6 +18,7 @@ const EDGE_OUTSIDE_RATIO = 0.02;
 const MAX_TAPER_SLOPE = 0.2;
 
 interface Outline {
+  source: OsmArea;
   rings: XZ[][];
   layer?: number;
   minX: number;
@@ -25,6 +26,29 @@ interface Outline {
   minZ: number;
   maxZ: number;
   runs: Set<number>;
+}
+
+/** The abutment nodes identify deck members even when their layer tags differ from the outline's. */
+export function bridgeOutlineAtEnds(areas: readonly OsmArea[]): (start: LonLat, end: LonLat) => OsmArea | undefined {
+  const key = ([lon, lat]: LonLat): string => `${lon},${lat}`;
+  const atNode = new Map<string, Set<OsmArea>>();
+  for (const area of areas) {
+    if (area.tags.man_made !== 'bridge' || (area.rings[0]?.length ?? 0) < 3) continue;
+    for (const node of area.rings[0]) {
+      const k = key(node);
+      const outlines = atNode.get(k) ?? new Set<OsmArea>();
+      outlines.add(area);
+      atNode.set(k, outlines);
+    }
+  }
+  return (start, end) => {
+    const a = key(start), b = key(end);
+    if (a === b) return undefined;
+    const first = atNode.get(a), last = atNode.get(b);
+    if (!first || !last) return undefined;
+    const shared = [...first].filter((outline) => last.has(outline));
+    return shared.length === 1 ? shared[0] : undefined;
+  };
 }
 
 /** Where the cross-section through this station meets a segment, measured left of the road. */
@@ -69,13 +93,13 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
       box.minX = Math.min(box.minX, x); box.maxX = Math.max(box.maxX, x);
       box.minZ = Math.min(box.minZ, z); box.maxZ = Math.max(box.maxZ, z);
     }
-    outlines.push({ rings, ...box, layer: a.tags.layer === undefined ? undefined : roadLayer(a.tags), runs: new Set() });
+    outlines.push({ source: a, rings, ...box, layer: a.tags.layer === undefined ? undefined : roadLayer(a.tags), runs: new Set() });
   }
   if (!outlines.length) return;
 
   const matched = runs.map((run, i) => run.stations.map((s) => {
     if (!run.bridge || run.solid) return undefined;
-    const outline = outlines.find((o) => (o.layer === undefined || o.layer === run.layer) &&
+    const outline = outlines.find((o) => (run.outline ? o.source === run.outline : o.layer === undefined || o.layer === run.layer) &&
       s.x >= o.minX - EDGE_TOLERANCE_M && s.x <= o.maxX + EDGE_TOLERANCE_M &&
       s.z >= o.minZ - EDGE_TOLERANCE_M && s.z <= o.maxZ + EDGE_TOLERANCE_M &&
       signedOutlineDistance(o.rings, s.x, s.z) <= EDGE_TOLERANCE_M);
@@ -139,7 +163,7 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
       let splitLeft = false, splitRight = false;
       // Split between adjacent ribbons (including opposite legs of a hairpin) and stop before branching arms.
       for (const oi of outline.runs) {
-        if (runs[oi].layer !== run.layer) continue;
+        if (runs[oi].layer !== run.layer && (!run.group || runs[oi].group !== run.group)) continue;
         const other = runs[oi].stations;
         for (let i = 1; i < other.length; i++) {
           if (oi === ri && (i === si || i - 1 === si)) continue;

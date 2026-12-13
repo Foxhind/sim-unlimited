@@ -15,6 +15,7 @@ import type { P2 } from './ribbon-shapes';
 import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
 import { signedOutlineDistance } from './level-outline';
 import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
+import { bridgeOutlineAtEnds } from './bridge-outlines';
 import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { lowerTunnelApproaches } from './road-tunnels';
@@ -624,6 +625,7 @@ const MAPPED_DECK_SIDE_M = 30;
 export const BRIDGE_REACH_M = 80;
 export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Array, inTile?: (lon: number, lat: number) => boolean, areas: readonly OsmArea[] = []): Map<OsmLine, OsmLine> {
   const deckGroups = new Map<OsmLine, OsmLine>();
+  const outlineAtEnds = bridgeOutlineAtEnds(areas);
   const outlines = areas.filter(({ tags }) => tags.man_made === 'bridge' && tags.name);
   const mappedNames = new Set(outlines.map(({ tags }) => tags.name));
   const key = (p: LonLat) => `${p[0]},${p[1]}`;
@@ -654,7 +656,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((lat0 * Math.PI) / 180);
   const xy = (i: number): [number, number] => [(net.samples[i].lon - lon0) * kx, (net.samples[i].lat - lat0) * ky];
   /** a bridge mapped as ways end to end: its samples in order along it (a joint's once), its ways */
-  interface Chain { ways: number[]; kind: string; layer: number; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number]; outline?: OsmArea }
+  interface Chain { ways: number[]; kind: string; layer: number; path: boolean; half: number; pts: [number, number][]; cum: number[]; box: [number, number, number, number]; outline?: OsmArea; attached?: OsmArea }
   const chains: Chain[] = [];
   const done = new Set<number>();
   net.ways.forEach((w0, k0) => {
@@ -683,6 +685,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
       node = rev ? w.line.points[0] : w.line.points[w.line.points.length - 1];
       cur = onFrom(cur, node);
     }
+    const attached = outlineAtEnds(from, node);
     const pts = idx.map(xy), cum = [0];
     for (let n = 1; n < pts.length; n++) cum.push(cum[n - 1] + Math.hypot(pts[n][0] - pts[n - 1][0], pts[n][1] - pts[n - 1][1]));
     const box: Chain['box'] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -692,7 +695,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     const outline = kind(w0) === 'road' && !path ? outlines.find(({ tags, rings }) => tags.name === w0.line.tags.name
       && (tags.layer === undefined || roadLayer(tags) === layer(w0))
       && idx.some((i) => signedOutlineDistance(rings, net.samples[i].lon, net.samples[i].lat) <= 0)) : undefined;
-    chains.push({ ways, kind: kind(w0), layer: layer(w0), path, half, pts, cum, box, outline });
+    chains.push({ ways, kind: kind(w0), layer: layer(w0), path, half, pts, cum, box, outline, attached });
   });
   /** where point p lies along chain c: metres along it (past its ends along its end stretches) and off it */
   const project = (c: Chain, p: [number, number]): { s: number; e: number } => {
@@ -724,12 +727,13 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
   for (let m = 0; m < chains.length; m++) {
     for (let n = m + 1; n < chains.length; n++) {
       const a = chains[m], b = chains[n];
-      if (a.layer !== b.layer || root(m) === root(n)) continue;
+      const sameAttachedOutline = a.attached !== undefined && a.attached === b.attached;
+      if ((!sameAttachedOutline && a.layer !== b.layer) || root(m) === root(n)) continue;
       const tramOnRoad = (a.kind === 'tram' && b.kind === 'road' && !b.path)
         || (b.kind === 'tram' && a.kind === 'road' && !a.path);
       if (a.kind !== b.kind && !tramOnRoad) continue;
       const mixed = a.path !== b.path || tramOnRoad;
-      const sameOutline = a.outline !== undefined && a.outline === b.outline;
+      const sameOutline = sameAttachedOutline || (a.outline !== undefined && a.outline === b.outline);
       const reach = sameOutline ? MAPPED_DECK_SIDE_M : mixed ? Math.max(BRIDGE_SIDE_M, a.half + b.half + SHARED_WALKWAY_GAP_M) : BRIDGE_SIDE_M;
       if (a.box[0] > b.box[2] + reach || b.box[0] > a.box[2] + reach || a.box[1] > b.box[3] + reach || b.box[1] > a.box[3] + reach) continue;
       if (a.path || b.path || tramOnRoad || sameOutline) {

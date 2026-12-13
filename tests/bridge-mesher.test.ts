@@ -194,8 +194,8 @@ describe('bridge bodies and embankments', () => {
   });
 
   it('spans a wider verge only between runs of the same shared deck', () => {
-    const group = {}, road = { ...run(106, true), group };
-    const side = run(106, true);
+    const group = {}, road = { ...run(106, true), group, layer: 2 };
+    const side = { ...run(106, true), layer: 1 };
     side.stations = side.stations.map((s) => ({ ...s, z: 15.5 }));
     const hasSlabOverVerge = (r: DeckRun): boolean => points(buildDecks([road, r])).some((v) => near(v.z, 10.5) && near(v.y, 106 - 0.03));
     expect(hasSlabOverVerge(side)).toBe(false);

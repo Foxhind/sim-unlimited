@@ -42,7 +42,9 @@
 // 199: preserve tulip beds as seasonal terrain covers.
 // 200: cover unpaved mountain paths with winter snow and render glaciers and ski pistes.
 // 201: render snow-covered mountain trails as compacted trodden snow so they stay visible.
-export const SCHEMA_VERSION = 201;
+// 202: join mapped bridge decks whose abutment nodes are shared across layer tags.
+// 203: retain the track bed of a separately layered tramway on a shared slab.
+export const SCHEMA_VERSION = 203;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

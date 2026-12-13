@@ -135,6 +135,32 @@ it('shares a wide mapped deck through a fork and lets its slip road descend to a
   expect(z[net.ways[4].first]).toBe(85);
 });
 
+it('shares a mapped deck across layer tags when the ways attach to its outline at both abutments', () => {
+  const atY = (x: number, y: number): LonLat => [LON0 + x / M_LON, LAT0 + y / M_LAT];
+  const way = (y: number, tags: OsmLine['tags'], length = 40): OsmLine => ({
+    tags: { bridge: 'yes', ...tags }, points: [atY(-length, y), atY(length, y)],
+  });
+  const road = way(-7, { highway: 'secondary', layer: '2', lanes: '2' });
+  const tram = way(0, { railway: 'tram', layer: '1' });
+  const sidewalk = way(13, { highway: 'footway', footway: 'sidewalk' });
+  const upper = way(4, { highway: 'secondary', layer: '3' }, 35);
+  const crossSection = [-15, -7, 0, 13, 15];
+  const outline: OsmArea = {
+    tags: { man_made: 'bridge', layer: '1' },
+    rings: [[...crossSection.map((y) => atY(-40, y)), ...[...crossSection].reverse().map((y) => atY(40, y)), atY(-40, -15)]],
+  };
+  const net = buildRoadNet([road, tram, sidewalk, upper]);
+  const z = Float64Array.from(net.samples, ({ way }) => [10, 11, 12, 16][way]);
+  const groups = straightBridges(net, z, new Float64Array(z.length), undefined, [outline]);
+  expect(groups.get(road)).toBe(road);
+  expect(groups.get(tram)).toBe(road);
+  expect(groups.get(sidewalk)).toBe(road);
+  expect(groups.has(upper)).toBe(false);
+  for (const w of net.ways) {
+    expect([...z.subarray(w.first, w.first + w.count)]).toEqual(Array(w.count).fill(w.line === upper ? 16 : 12));
+  }
+});
+
 describe('a bridge across a tile\'s edge', () => {
   it('as high at the edge in both tiles, each seeing it only so far past the edge', () => {
     const tags = { highway: 'primary' }, bridge = { ...tags, bridge: 'yes', layer: '1' };
