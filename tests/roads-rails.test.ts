@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, withGlow } from '../src/engine/palette';
+import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, withGlow } from '../src/engine/palette';
+import { surfaceMaterial } from '../src/world/surface-materials';
 import { WORLD_FS } from '../src/engine/shaders';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
@@ -704,15 +705,29 @@ describe('car parks', () => {
     buildOsmMesh({ tile: TILE, detail: 'full', data: { areas: [{ rings: [ring], tags }], lines: [], points: [], buildings: [] }, sampleHeight: surface, tin });
 
   it('an open car park is asphalt, above the ground and under the roads', () => {
-    const a = band(meshOfArea({ amenity: 'parking', parking: 'surface' }), RAMP.ASPHALT);
+    const asphalt = RAMP.ASPHALT | PAVED_PARKING_FLAG;
+    const a = band(meshOfArea({ amenity: 'parking', parking: 'surface' }), asphalt);
     expect(a.n).toBeGreaterThan(0);
     expect(a.y).toBeCloseTo(CAR_PARK_BIAS, 1);
-    expect(band(meshOfArea({ amenity: 'parking' }), RAMP.ASPHALT).n).toBeGreaterThan(0);
+    expect(band(meshOfArea({ amenity: 'parking' }), asphalt).n).toBeGreaterThan(0);
+    expect(rampIndex(asphalt, 8)).toBe(rampIndex(RAMP.ASPHALT, 8));
+  });
+
+  it('marks only hard parking surfaces for puddles and keeps the underlying material', () => {
+    for (const surface of ['asphalt', 'paved', 'concrete', 'concrete:plates', 'paving_stones', 'sett', 'cobblestone']) {
+      const m = meshOfArea({ amenity: 'parking', surface });
+      expect(band(m, surfaceMaterial(surface)! | PAVED_PARKING_FLAG).n, surface).toBeGreaterThan(0);
+    }
+    for (const surface of ['unpaved', 'gravel', 'grass', 'compacted', 'dirt', 'grass_paver']) {
+      const m = meshOfArea({ amenity: 'parking', surface });
+      expect(band(m, surfaceMaterial(surface)!).n, surface).toBeGreaterThan(0);
+    }
+    expect(band(meshOfArea({ aeroway: 'apron', surface: 'asphalt' }), surfaceMaterial('asphalt')!).n).toBeGreaterThan(0);
   });
 
   it('one under the ground, in a building or on a roof is not drawn', () => {
-    for (const parking of ['underground', 'multi-storey', 'rooftop']) expect(band(meshOfArea({ amenity: 'parking', parking }), RAMP.ASPHALT).n, parking).toBe(0);
-    expect(band(meshOfArea({ amenity: 'parking', layer: '-1' }), RAMP.ASPHALT).n).toBe(0);
+    for (const parking of ['underground', 'multi-storey', 'rooftop']) expect(meshOfArea({ amenity: 'parking', parking }).vertexCount, parking).toBe(0);
+    expect(meshOfArea({ amenity: 'parking', layer: '-1' }).vertexCount).toBe(0);
   });
 
   it('is fetched and parsed as an area, a closed way or a multipolygon', () => {

@@ -34,7 +34,7 @@ import { CLOUD_RGB, deckHorizon, cloudLayers, sunBlockingDeck, underDecks, type 
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
 import { hazeDensity } from './world/haze';
-import { CameraMotion, FOG_CLEAR, GLOOM_LIGHT, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, STORM_DAY_LIT } from './world/precipitation';
+import { CameraMotion, FOG_CLEAR, GLOOM_LIGHT, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness, STORM_DAY_LIT } from './world/precipitation';
 import { boltPath, Lightning } from './world/lightning';
 import { AIRCRAFT, aircraftMesh, fitAircraft, type AircraftId } from './flight/aircraft';
 import { FlightModel, type FlightControls } from './flight/model';
@@ -1066,6 +1066,7 @@ function frame(now: number): void {
   }
   const falling = wx?.precipKind ?? 'none';
   const fallRate = wx?.precipMmH ?? 0;
+  renderer.wetness = rainWetness(falling, fallRate);
   let cloudBase: number | undefined;
   for (const l of clouds.current) if (cloudBase === undefined || l.base < cloudBase) cloudBase = l.base;
   wetHere = wx ? precipAltitudeFactor(camPos[1], cloudBase, baseY) : 0;
@@ -1172,6 +1173,7 @@ function frame(now: number): void {
   osm.localHour = localHour;
   renderer.time = now / 1000;
   renderer.originLat = chunks.origin.lat;
+  renderer.puddles.update(chunks.origin);
   renderer.season = seasonOf(simTime);
   {
     // autumn under cloud: the ground's own colours (palette.ts AUTUMN_OVERCAST); the sun through a deck overhead

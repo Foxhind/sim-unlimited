@@ -4,7 +4,7 @@
  * biases and glows the ground cover is drawn with
  */
 import { surfaceMaterial } from './surface-materials';
-import { colour, colourOf, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
 import type { LonLat } from './osm-types';
@@ -60,6 +60,13 @@ export function isOpenCarPark(tags: Record<string, string>): boolean {
   if (tags.location === 'underground' || tags.parking === 'underground' || tags.parking === 'multi-storey' || tags.parking === 'rooftop') return false;
   const layer = Number(tags.layer);
   return !(Number.isFinite(layer) && layer < 0);
+}
+
+/** Open parking defaults to asphalt. An explicit loose surface never gets the road film. */
+export function carParkRamp(surface: string | undefined): number {
+  const ramp = surfaceMaterial(surface) ?? RAMP.ASPHALT;
+  const paved = surface === undefined || PAVED_SURFACES.has(surface);
+  return withGlow(paved ? ramp | PAVED_PARKING_FLAG : ramp, UNLIT_ROAD_GLOW);
 }
 
 /**
@@ -157,7 +164,7 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
     return { ramp: material ?? RAMP.ASPHALT, bias: AEROWAY_AREA_BIAS, water: false };
   }
   // open car parks: the roads' asphalt, a little lit at night like an unlit road
-  if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: withGlow(material ?? RAMP.ASPHALT, UNLIT_ROAD_GLOW), bias: CAR_PARK_BIAS, water: false };
+  if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: carParkRamp(tags.surface), bias: CAR_PARK_BIAS, water: false };
   // an open-air pool: a turquoise patch of its own, not the sea's colour (none under a roof or on one)
   if (leisure === 'swimming_pool') return isOpenPool(tags) ? { ramp: colourOf(POOL_RGB), bias: POOL_BIAS, water: false } : undefined;
   if (isPisteType(tags['piste:type'])) return { ramp: material ?? pisteRamp(tags), bias: PISTE_BIAS, water: false };

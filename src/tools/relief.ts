@@ -24,7 +24,7 @@ import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeM
 import { Lightning } from '../world/lightning';
 import { ALL_OSM_LAYERS, HOUSE_RADIUS_M, OsmManager, type OsmLayers } from '../world/osm-manager';
 import { ALL_STRUCTURES, STRUCTURE_KINDS, STRUCTURE_LABELS, type StructureKind } from '../world/structure-kinds';
-import { CameraMotion, FOG_CLEAR, fogRange, gloom, GLOOM_LIGHT, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM } from '../world/precipitation';
+import { CameraMotion, FOG_CLEAR, fogRange, gloom, GLOOM_LIGHT, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness } from '../world/precipitation';
 import { moonPosition, sunPosition } from '../world/sun';
 import { DEM_MAX_Z } from '../world/terrain-source';
 import { cachedMeshTileKey, deleteCachedMeshes } from '../world/tile-cache';
@@ -519,9 +519,11 @@ function frame(now: number): void {
   const windowsFade = mode === 'on' ? 1 : mode === 'off' ? 0 : windowsOn(state.sunEl, sunRateDegH);
   renderer.litShare = hourShare * windowsFade;
   renderer.litFade = windowsFade;
+  renderer.wetness = rainWetness(activeWeather?.precipKind ?? 'none', activeWeather?.precipMmH ?? 0);
   const duskWindows = !night && windowsFade > 0;
   renderer.orthoFar = fly.on ? 0 : 2 * EYE_DISTANCE_M;
   renderer.originLat = chunks.origin.lat;
+  renderer.puddles.update(chunks.origin);
   // Use the same local street lights as the simulator (main.ts).
   renderer.nightGlow = false;
   renderer.streetGain = night && osmOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];

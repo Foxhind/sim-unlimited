@@ -5,9 +5,10 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP } from './palette';
+import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG } from './palette';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
+import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
@@ -612,9 +613,7 @@ const TWINKLE_BASE_M = 0.25;
 /** the same for the twinkling cells: their brighter and dimmer step */
 const TWINKLE_BRIGHT = 0.25;
 const TWINKLE_DIM = 0.12;
-const WATER_GLSL = `
-// one dot pixel in device pixels: the device pixel ratio (rounded), × 2 with supersampling (worldDot)
-uniform float uDotPx;
+const WATER_HASH_GLSL = `
 uint waterHash(uvec3 v) {
   v = v * 1664525u + 1013904223u;
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -622,6 +621,11 @@ uint waterHash(uvec3 v) {
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
   return v.x ^ v.y ^ v.z;
 }
+`;
+const WATER_GLSL = `
+// one dot pixel in device pixels: the device pixel ratio (rounded), × 2 with supersampling (worldDot)
+uniform float uDotPx;
+${WATER_HASH_GLSL}
 float waterRand(vec2 cell, float salt) {
   return float(waterHash(uvec3(ivec3(ivec2(cell), int(salt)))) & 0xffffu) / 65535.0;
 }
@@ -1838,6 +1842,10 @@ out vec2 vForkSize;
 flat out vec3 vWinEdge;
 out vec2 vSurfaceUV;
 flat out highp int vSurfaceTexture;
+// Receiver wetness and frame-wide screen reflection strength.
+uniform vec2 uWetness;
+uniform highp int uSpeckle;
+flat out float vWet;
 flat out highp uint vGroundMaterial;
 out float vEaveShade;
 // 1: a face of wooden boards (WOOD_FLAG), drawn by WORLD_FS boardsAt
@@ -1863,6 +1871,9 @@ void main() {
 #ifdef LIVE_AREA_COLOURS
   ramp = liveAreaRamp(ramp);
 #endif
+  // Strip the parking marker before any palette lookup. RGB ramps use all 24 bits.
+  bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
+  if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
@@ -1905,6 +1916,18 @@ void main() {
   uint id = ramp & ${PAYLOAD_MASK}u;
   vGroundMaterial = !snowCover && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id : 0u;
+  // A crossing is a separate paint mesh. The ground pass only wets marked parking.
+  bool paved = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
+    || id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('asphalt')}u
+    || id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('concrete')}u);
+  bool paint = id == ${ZEBRA_WHITE}u || id == ${ZEBRA_YELLOW}u;
+  // Untextured roofs carry the height above the building foot just as tiled roofs do.
+  bool roof = aWinEdge == vec3(0.0) && aWinUV.y > 0.0 && n.y > 0.0;
+  vWet = 0.0;
+  if (!snowCover) {
+    if (uWindows > 0) vWet = roof ? uWetness.x : 0.0;
+    else if (uSpeckle == 1 ? parking : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
+  }
   bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
@@ -1971,6 +1994,52 @@ void main() {
 }
 `;
 
+/** The sky, lamps and reflected geometry see the same moving water surface. */
+const WET_FILM_GLSL = `
+uniform vec4 uPuddleFrame;
+mat2 puddleAxes() {
+  return mat2(uPuddleFrame.zw, -uPuddleFrame.w, uPuddleFrame.z);
+}
+// Each half-metre cell has its own clock. A wave dies before it travels half a
+// cell, so only the four cells around the nearest corner can contribute.
+vec2 rainSlope(vec2 p, float rain, float footprint, float distanceSq) {
+  // Skip the drop search beyond 30 m even at high pixel densities or narrow FOVs.
+  float fade = 1.0 - smoothstep(20.0 * 20.0, 30.0 * 30.0, distanceSq);
+  if (fade <= 0.0 || footprint >= 0.055) return vec2(0.0);
+  vec2 grid = p * 2.0;
+  vec2 corner = floor(grid + 0.5);
+  vec2 slope = vec2(0.0);
+  for (int i = 0; i < 4; ++i) {
+    vec2 cell = corner - vec2(i & 1, i >> 1);
+    uvec2 id = uvec2(mod(cell, ${PUDDLE_PERIOD_M * 2}.0));
+    uint seed = waterHash(uvec3(id, 101u));
+    float phase = float(seed & 65535u) / 65536.0;
+    float cycle = uTime * mix(1.25, 1.65, float(seed >> 16u) / 65535.0) + phase;
+    uint drop = waterHash(uvec3(id, uint(floor(cycle))));
+    // Thin the arrivals in lighter rain without moving the surviving drops.
+    if (float(drop >> 24u) >= rain * 256.0) continue;
+    vec2 centre = vec2(drop & 4095u, (drop >> 12u) & 4095u) / 4096.0;
+    vec2 offset = 0.5 * (grid - cell - centre);
+    float radius = length(offset);
+    float age = fract(cycle);
+    float strength = float((drop ^ (drop >> 12u)) & 255u) / 255.0;
+    float behind = age * mix(0.185, 0.245, strength) - radius;
+    if (behind <= 0.0 || behind >= 0.12) continue;
+    float envelope = smoothstep(0.0, 0.014, behind) * (1.0 - smoothstep(0.018, 0.12, behind));
+    envelope *= 1.0 - smoothstep(0.16, 1.0, age);
+    slope += offset / max(radius, 0.012) * (envelope * mix(0.55, 1.1, strength) * sin(behind * 105.0));
+  }
+  return (slope * puddleAxes()) * (0.0768 * fade * (1.0 - smoothstep(0.012, 0.055, footprint)));
+}
+float wetFresnel(float facing, float wet) {
+  // Treat the first three degrees above the surface as grazing. Ordinary rain
+  // covers the whole surface at that angle, drizzle leaves partial coverage.
+  float grazing = 1.0 - clamp((facing - 0.05234) / (1.0 - 0.05234), 0.0, 1.0);
+  float coverage = min(1.0, wet * 1.25);
+  return mix(0.08 * wet, coverage, pow(grazing, 5.0));
+}
+`;
+
 /**
  * The world's faces. One source, compiled in variants (renderer WorldVariant) that leave out what a
  * kind of face never has (NO_WATER, NO_SPECKLE, NO_ROADS, NO_WINDOWS): a lighter shader runs
@@ -1978,6 +2047,7 @@ void main() {
  */
 export const WORLD_FS = `#version 300 es
 precision highp float;
+precision highp int;
 flat in vec3 vColor;
 flat in float vWater;
 in float vIceThaw;
@@ -1989,6 +2059,10 @@ in vec2 vWinUV;
 in vec2 vForkSize;
 flat in vec3 vWinEdge;
 flat in highp uint vGroundMaterial;
+#ifndef NO_WET
+uniform vec2 uWetness;
+flat in float vWet;
+#endif
 #ifndef NO_WINDOWS
 in vec2 vSurfaceUV;
 flat in highp int vSurfaceTexture;
@@ -2051,7 +2125,39 @@ vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u
 uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
-vec3 streetLight(vec2 local) {
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
+#ifndef NO_WET
+${WET_FILM_GLSL}
+// The base rotation has length 5, giving a 3.2 m noise cell.
+const float puddleGrid = 16.0;
+float puddleCell(vec2 cell) {
+  const float period = ${PUDDLE_PERIOD_M}.0 / puddleGrid;
+  return waterRand(mod(cell + 0.5 * period, period) - 0.5 * period, 67.0);
+}
+float puddleNoise(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+  float a = mix(puddleCell(cell), puddleCell(cell + vec2(1, 0)), f.x);
+  float b = mix(puddleCell(cell + vec2(0, 1)), puddleCell(cell + vec2(1, 1)), f.x);
+  return mix(a, b, f.y);
+}
+// Fill the same shallow depressions as rain intensifies. Only the contour is
+// procedural: all reflections use a single binary mask, including across paint.
+bool inPuddle(vec2 p, float rain, float footprint) {
+  // Integer octave transforms preserve the period of the base lattice.
+  mat2 turn = mat2(2, 2, -2, 2);
+  p = mat2(4, 3, -3, 4) * p / puddleGrid;
+  float level = puddleNoise(p) - 0.5;
+  p = turn * p;
+  level += 0.52 * (puddleNoise(p) - 0.5);
+  p = turn * p;
+  if (footprint < 0.90) level += 0.22 * (puddleNoise(p) - 0.5) * (1.0 - smoothstep(0.20, 0.90, footprint));
+  if (footprint < 0.24) level += 0.09 * (puddleNoise(turn * p) - 0.5) * (1.0 - smoothstep(0.06, 0.24, footprint));
+  return level < mix(-0.45, 0.06, rain);
+}
+#endif
+vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
+  reflection = vec3(0.0);
   vec2 uv = local * uStreet.z;
   vec2 edge = min(uv, 1.0 - uv);
   float fade = clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0);
@@ -2081,11 +2187,25 @@ vec3 streetLight(vec2 local) {
     vec3 tint = mix(vec3(1.0, 0.93, 0.70), vec3(0.94, 1.20, 1.95), temperature);
     // A little diffuse spill softens grazing angles. Never multiply overlapping pools.
     light = max(light, tint * (r * r * h * (0.18 + 0.82 * incidence)));
+#ifndef NO_WET
+    if (wet > 0.0 && incidence > 0.0 && h > 0.0) {
+      // A rough film stretches a point light along the viewing direction at grazing angles.
+      vec3 halfRay = toLamp - gWinD;
+      float nh = dot(filmNormal, halfRay);
+      vec3 slope = (halfRay - nh * filmNormal) / max(nh, 0.001);
+      vec3 across = cross(filmNormal, gWinD);
+      float lateral = dot(slope, across);
+      float lobe = 1.0 / (1.0 + 23.0 * dot(slope, slope) + 135.0 * lateral * lateral);
+      float shine = lobe * (0.95 + 0.80 * lobe) + 0.10 * sqrt(lobe);
+      vec3 lampRgb = kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, temperature));
+      reflection += lampRgb * (shine * h * smoothstep(0.0, 0.50, r));
+    }
+#endif
   }
+  reflection *= fade;
   return light * fade;
 }
 out vec4 oColor;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 void main() {
   if (vIceThaw > 0.0) discard;
   writeLogDepth();
@@ -2107,17 +2227,37 @@ void main() {
   gWinRef = vRef;
   if (visibility < 1.0) gWinRef *= c / max(vColor, vec3(0.001));
 #endif
+  vec3 eye = toEye(uCamPos + vRay);
+  gWinD = -eye / max(length(eye), 1e-4);
+  // Derivatives must be taken outside non-uniform control flow.
+  vec2 fw = fwidth(wxz);
+  float wet = 0.0;
+  vec3 filmNormal = vStreetNormal;
+#ifndef NO_WET
+  vec2 puddlePos = puddleAxes() * wxz + uPuddleFrame.xy;
+  vec2 ripple = vec2(0.0);
+  if (vWet > 0.0 && dot(vStreetNormal, gWinD) < 0.0) {
+    // Rain coats pitched roofs continuously. Only flat roofs and roads collect puddles.
+    bool pitchedRoof = uWindows > 0 && vStreetNormal.y < 0.99999;
+    float footprint = max(fw.x, fw.y);
+    if (pitchedRoof) wet = uWetness.x;
+    else if (inPuddle(puddlePos, vWet, footprint)) {
+      wet = uWetness.x;
+      ripple = rainSlope(puddlePos, wet, footprint, dot(vRay, vRay));
+      if (ripple != vec2(0.0)) filmNormal = normalize(vStreetNormal - vec3(ripple.x, 0.0, ripple.y));
+    }
+  }
+#endif
+  vec3 reflection = vec3(0.0);
   vec3 illumination = vec3(0.0);
   if (uStreetGain.r > 0.0 && vSelfLit < 0.5 && vWater < 0.5) {
-    illumination = streetLight(wxz - uStreet.xy) * uStreetGain;
+    illumination = streetLight(wxz - uStreet.xy, wet, filmNormal, reflection) * uStreetGain;
     // A small diffuse floor keeps dark materials such as asphalt readable under a lamp.
     c += max(c, vec3(0.035, 0.042, 0.084)) * illumination;
   }
 #ifndef NO_WINDOWS
   gWinRef *= 1.0 + illumination;
 #endif
-  // Derivatives must be taken outside non-uniform control flow.
-  vec2 fw = fwidth(wxz);
   if (vGroundMaterial != 0u) {
     vec2 size = vec2(0.24);
     bool laid = false;
@@ -2151,8 +2291,6 @@ void main() {
   vec3 baryFw = fwidth(vBary);
   // the face's normal from the ray's derivatives (faces are flat), toward the eye; for the windows
   vec3 faceN = cross(dFdx(vRay), dFdy(vRay));
-  vec3 eye = toEye(uCamPos + vRay);
-  gWinD = -eye / max(length(eye), 1e-4);
   gWinN = dot(faceN, faceN) > 1e-12 ? normalize(faceN) : -gWinD;
   if (dot(gWinN, gWinD) > 0.0) gWinN = -gWinN;
   // Gaps leave the colour and the depth buffer open to the scene behind the fence.
@@ -2221,6 +2359,29 @@ void main() {
     float fog = fogAt(vRay, uCamPos.y);
     // a lit window is a light source: alpha 0 keeps the silhouette rim pass off it
     if (windowAt(c, wallBase, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;
+  }
+#endif
+#ifndef NO_WET
+  // Damp pavement stays matte between puddles.
+  if (vWet > 0.0) c *= 1.0 - 0.20 * vWet * (1.0 - fogAt(vRay, uCamPos.y));
+  if (wet > 0.0) {
+    // Sample individual flecks of pavement without smoothing neighbouring cells.
+    // Suppress subpixel contrast toward the horizon to limit shimmer in flight.
+    float grain = waterRand(mod(floor(puddlePos * 48.0), ${PUDDLE_PERIOD_M * 48}.0), 37.0);
+    float detail = 1.0 - smoothstep(0.025, 0.24, max(fw.x, fw.y));
+    float film = 0.85 + (grain - 0.5) * (0.20 + 0.85 * detail);
+    float clear = 1.0 - fogAt(vRay, uCamPos.y);
+    // Ripples steer the reflection without changing the weight of a uniform sky.
+    float fresnel = wetFresnel(dot(vStreetNormal, -gWinD), wet) * clear;
+    c *= 1.0 - wet * clear * (0.18 + 0.10 * (film - 0.85));
+    // Sky is the fallback. The post pass substitutes visible geometry at the same weight.
+    c = mix(c, uHaze, fresnel);
+    c += reflection * (2.0 * film * fresnel);
+  }
+  // Wet pixels reserve bit 6 for a moving normal. Leave 254 for drops and 255 for sky.
+  if (uWetness.y > 0.0) {
+    float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
+    alpha = (wet > 0.0 ? flag + 60.0 * alpha : 120.0 * alpha) / 255.0;
   }
 #endif
   if (selfLit > 0.5) c = emitLight(c, uEmit);
@@ -2778,14 +2939,17 @@ void main() {
 }
 `;
 
+// WORLD_FS uses at most 252. Both RGBA8 and RGBA16F round this tag back to 254.
+const PRECIP_ALPHA = 254;
 export const PRECIP_FS = `#version 300 es
 precision highp float;
 uniform vec3 uColor;
+uniform bool uMaskOnly;
 out vec4 oColor;
 ${LOG_DEPTH_FS}
 void main() {
   writeLogDepth();
-  oColor = vec4(uColor, 1.0);
+  oColor = vec4(uColor, uMaskOnly ? ${PRECIP_ALPHA}.0 / 255.0 : 1.0);
 }
 `;
 
@@ -2998,7 +3162,7 @@ void main() {
 
 /**
  * World → screen-sized colour (colorTex), run when the world needs a pass of its own: 2x
- * supersampling (uScale 2: the mean of each 2×2 block) and/or the silhouette rim light.
+ * supersampling (uScale 2: the mean of each 2×2 block), wet reflections or the silhouette rim light.
  *
  * Silhouette rim (rim.ts, контровой свет по силуэту): a pixel lights up when, walking from it on
  * the screen toward the sun, the depth jumps away within uOutline.y pixels (an edge with sky or far
@@ -3008,6 +3172,7 @@ void main() {
  */
 export const WORLD_POST_FS = `#version 300 es
 precision highp float;
+precision highp int;
 uniform sampler2D uWorldTex;
 uniform highp sampler2D uDepthTex;
 uniform int uScale;
@@ -3063,8 +3228,96 @@ vec3 outline(ivec2 p) {
   float fog = clamp((d0 - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
   return uRimColor * r * (1.0 - fog);
 }
+// Perspective scale in XY, rain film in Z (zero skips the trace).
+uniform vec3 uWetReflection;
+uniform vec3 uPrecipColor;
+uniform vec3 uHaze;
+uniform float uTime;
+${WATER_HASH_GLSL}
+${WET_FILM_GLSL}
+// Undo the perspective scale and recover the view-space world axes and origin.
+vec3 viewColumn(vec4 column) {
+  return vec3(column.xy / uWetReflection.xy, -column.w);
+}
+vec3 viewPoint(ivec2 pixel, float depth) {
+  vec2 ndc = (vec2(pixel) + 0.5) * (2.0 / vec2(worldSize)) - 1.0;
+  return vec3(ndc / uWetReflection.xy, -1.0) * depth;
+}
+// Pick the neighbour on this face at silhouettes, curbs and roof edges.
+vec3 tangentAt(ivec2 q, ivec2 axis, vec3 p) {
+  float a = dist(q - axis), b = dist(q + axis);
+  return abs(a + p.z) < abs(b + p.z) ? p - viewPoint(q - axis, a) : viewPoint(q + axis, b) - p;
+}
+// Trace the reflected view against the opaque scene. The result is a correction
+// to the sky sheen already present on the surface, fading to zero at the frame edge.
+vec3 wetReflectionDelta(ivec2 q, bool rippling) {
+  float depth = dist(q);
+  if (depth >= 450.0) return vec3(0.0);
+  vec3 p = viewPoint(q, depth);
+  vec3 dx = tangentAt(q, ivec2(1, 0), p), dy = tangentAt(q, ivec2(0, 1), p);
+  vec3 n = cross(dx, dy);
+  n /= max(length(n), 1e-9);
+  vec3 eyeRay = normalize(p);
+  float facing = -dot(eyeRay, n);
+  if (facing <= 0.0) return vec3(0.0);
+  vec3 filmNormal = n;
+  if (rippling) {
+    mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
+    vec2 world = (p - viewColumn(uViewProj[3])) * xz;
+    vec2 fw = abs(dx * xz) + abs(dy * xz);
+    vec2 pos = puddleAxes() * world + uPuddleFrame.xy;
+    filmNormal = normalize(n - xz * rainSlope(pos, uWetReflection.z, max(fw.x, fw.y), dot(p, p)));
+  }
+  vec3 ray = reflect(eyeRay, filmNormal);
+  if (dot(ray, n) <= 0.0) return vec3(0.0);
+  vec2 size = vec2(worldSize);
+  float lo = 0.0, hi = max(0.6, depth * 0.015);
+  for (int i = 0; i < 16; ++i) {
+    vec3 v = p + ray * hi;
+    if (v.z > -0.5) break;
+    vec2 uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
+    vec2 edge = min(uv, 1.0 - uv);
+    if (min(edge.x, edge.y) <= 0.0) break;
+    if (-v.z > dist(ivec2(uv * size))) {
+      // Refine the crossing, rejecting foreground occluders and depth discontinuities.
+      for (int j = 0; j < 5; ++j) {
+        float t = 0.5 * (lo + hi);
+        v = p + ray * t;
+        uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
+        if (-v.z > dist(ivec2(uv * size))) hi = t;
+        else lo = t;
+      }
+      v = p + ray * hi;
+      uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
+      ivec2 hit = ivec2(uv * size);
+      if (abs(dist(hit) + v.z) > 0.5 + hi * 0.035) break;
+      edge = min(uv, 1.0 - uv);
+      float fade = smoothstep(0.0, 0.06, min(edge.x, edge.y)) * (1.0 - smoothstep(200.0, 450.0, depth));
+      fade *= 1.0 - smoothstep(160.0, 260.0, hi);
+      // Keep the source silhouette sharp, even for a single-pixel light.
+      vec3 source = min(texelFetch(uWorldTex, hit, 0).rgb, vec3(1.6));
+      return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
+    }
+    if (hi >= 260.0) break;
+    lo = hi;
+    hi = min(260.0, hi * 1.5);
+  }
+  return vec3(0.0);
+}
 vec3 px(ivec2 q) {
   vec4 t = texelFetch(uWorldTex, q, 0);
+  // Undo WORLD_FS packing for both the 8-bit and half-float world targets.
+  if (uWetReflection.z > 0.0 && t.a < 1.0) {
+    float mask = round(t.a * 255.0);
+    // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
+    if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
+    if (mask >= 128.0) {
+      bool rippling = mask >= 192.0;
+      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, rippling));
+      mask = (mask - (rippling ? 192.0 : 128.0)) * 2.0;
+    }
+    t.a = mask / 120.0;
+  }
   // Alpha 0 leaves unoutlined geometry and self-lit faces out of the silhouette pass.
   // (the clamp to white keeps what an XDR light source already has above it)
   if (uOutline.x > 0.0 && t.a > 0.0) return max(t.rgb, min(t.rgb + t.a * outline(q), 1.0));

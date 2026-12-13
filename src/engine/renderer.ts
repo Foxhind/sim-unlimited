@@ -10,6 +10,7 @@ import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_E
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
+import { PuddleFrame } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
@@ -81,6 +82,7 @@ export class Renderer {
   private veilProg: WebGLProgram;
   private precipProg: WebGLProgram;
   private precipU: Uniforms;
+  private readonly precipColor = vec3.create();
   private precipVao: WebGLVertexArrayObject;
   private veilU: Uniforms;
   private starsProg: WebGLProgram;
@@ -147,6 +149,10 @@ export class Renderer {
   /** the season on the roads' ramps (palette.ts WINTER_ROAD × winterOf), and whether drawWorld draws roads next */
   roadShift: ArrayLike<number> = [0, 0, 0];
   roads = false;
+  /** Strength of the rain film on paved roads, car parks and roofs, 0..1. */
+  wetness = 0;
+  readonly puddles = new PuddleFrame();
+  private readonly wetReflection = vec3.create();
   /** Per-channel gain under a lamp. Zero during daylight. */
   streetGain: ArrayLike<number> = [0, 0, 0];
   /** The close building LOD has the eaves that the facade detail follows. */
@@ -309,7 +315,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
@@ -370,12 +376,12 @@ export class Renderer {
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
-      'uWorldTex', 'uDepthTex', 'uScale', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uWorldTex', 'uDepthTex', 'uScale', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     this.veilProg = createProgram(gl, FULLSCREEN_VS, VEIL_FS);
     this.veilU = uniformMap(gl, this.veilProg, ['uDensity', 'uColor', 'uScale']);
     this.precipProg = createProgram(gl, depthed(PRECIP_VS), depthed(PRECIP_FS));
-    this.precipU = uniformMap(gl, this.precipProg, ['uView', 'uProj', 'uCamPos', 'uOffset', 'uStreak', 'uBox', 'uScreen', 'uColor', 'uOrthoFar']);
+    this.precipU = uniformMap(gl, this.precipProg, ['uView', 'uProj', 'uCamPos', 'uOffset', 'uStreak', 'uBox', 'uScreen', 'uColor', 'uMaskOnly', 'uOrthoFar']);
     // a quad a particle (strip), and every particle's fixed random place in its cube
     this.precipVao = must(gl.createVertexArray(), 'precipitation VAO');
     gl.bindVertexArray(this.precipVao);
@@ -907,6 +913,7 @@ export class Renderer {
     const gl = this.gl;
     this.light = light;
     this.cloudGlowUploaded = false;
+    this.wetReflection[2] = 0;
     this.trianglesDrawn = 0;
     this.updateLut(lut);
     const s = this.msaa ? 2 : 1;
@@ -937,6 +944,7 @@ export class Renderer {
     mat4.multiply(this.viewProj, proj, view);
     mat4.invert(this.invViewProj, this.viewProj);
     vec3.copy(this.sunDir, sunDir);
+    vec3.set(this.wetReflection, proj[0], proj[5], this.wire ? 0 : this.wetness);
     this.fog[0] = ground.fogStart;
     this.fog[1] = ground.fogEnd;
 
@@ -1115,6 +1123,9 @@ export class Renderer {
     gl.uniform1f(u.uLitShare, this.litShare);
     gl.uniform1f(u.uLitFade, this.litFade);
     gl.uniform1i(u.uSpeckle, this.speckle ? 1 : 0);
+    const wet = this.roads || this.windows !== 'off' || this.speckle ? this.wetness : 0;
+    gl.uniform2f(u.uWetness, wet, this.wetReflection[2]);
+    if (wet > 0) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
     gl.uniform1i(u.uEaveShading, this.eaveShading ? 1 : 0);
     // light sources and glints are not shaded
     this.setShadow(u, !this.selfLit && !this.additive);
@@ -1345,10 +1356,17 @@ export class Renderer {
     gl.uniform3f(this.precipU.uStreak, p.streak[0], p.streak[1], p.streak[2]);
     gl.uniform1f(this.precipU.uBox, p.box);
     gl.uniform3f(this.precipU.uScreen, this.width * s, this.height * s, p.widthPx * s);
-    gl.uniform3f(this.precipU.uColor, p.rgb[0], p.rgb[1], p.rgb[2]);
+    // Keep the reflection source intact. Tag depth-tested samples and colour them at resolve.
+    const maskOnly = this.wetReflection[2] > 0;
+    gl.uniform1i(this.precipU.uMaskOnly, maskOnly ? 1 : 0);
+    if (maskOnly) {
+      vec3.set(this.precipColor, p.rgb[0], p.rgb[1], p.rgb[2]);
+      gl.colorMask(false, false, false, true);
+    } else gl.uniform3f(this.precipU.uColor, p.rgb[0], p.rgb[1], p.rgb[2]);
     gl.uniform1f(this.precipU.uOrthoFar, this.orthoFar);
     gl.bindVertexArray(this.precipVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    if (maskOnly) gl.colorMask(true, true, true, true);
     gl.depthMask(true);
   }
 
@@ -1360,7 +1378,7 @@ export class Renderer {
     gl.viewport(0, 0, this.width, this.height);
     // the silhouette rim reads perspective log depth: none in orthographic views
     const outline = this.orthoFar === 0 && this.rim.outline[0] > 0;
-    this.posted = this.msaa || outline;
+    this.posted = this.msaa || outline || this.wetReflection[2] > 0;
     if (this.posted) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.colorFbo);
       gl.useProgram(this.dsProg);
@@ -1372,6 +1390,13 @@ export class Renderer {
       gl.uniform1i(this.dsU.uWorldTex, 0);
       gl.uniform1i(this.dsU.uDepthTex, 1);
       gl.uniform1i(this.dsU.uScale, this.msaa ? 2 : 1);
+      gl.uniform3fv(this.dsU.uWetReflection, this.wetReflection);
+      if (this.wetReflection[2] > 0) {
+        gl.uniform3fv(this.dsU.uPrecipColor, this.precipColor);
+        gl.uniform4fv(this.dsU.uPuddleFrame, this.puddles.transform);
+        gl.uniform1f(this.dsU.uTime, this.time);
+      }
+      gl.uniform3fv(this.dsU.uHaze, this.light?.haze ?? NO_SHIFT);
       // the band's width: CSS pixels (rim.ts outlineCss) → device pixels of this screen (the shader adds the supersampling)
       this.outlineFrame.set(outline ? this.rim.outline : NO_RIM.outline);
       this.outlineFrame[1] = Math.max(1, Math.min(32, Math.round(this.outlineFrame[1] * this.dpr)));
@@ -1527,7 +1552,7 @@ const WORLD_VARIANTS: Record<WorldVariant, readonly string[]> = {
   full: [],
   ground: ['NO_ROADS', 'NO_WINDOWS'],
   houses: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS'],
-  bare: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS', 'NO_WINDOWS'],
+  bare: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS', 'NO_WINDOWS', 'NO_WET'],
 };
 
 /** EXT_clip_control (not in TypeScript's DOM lib) */

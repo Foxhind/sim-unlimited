@@ -177,7 +177,7 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
 
 /**
  * Face colour of a mesh vertex, a packed uint32 (Uint32Array per vertex, `aRamp` in the shaders):
- *   bits 0..23   payload: an RGB colour 0xRRGGBB, or with MATERIAL_FLAG the id of a material ramp (MAT);
+ *   bits 0..23   RGB colour 0xRRGGBB, or with MATERIAL_FLAG a material id and PAVED_PARKING_FLAG;
  *   bits 24..26  night glow level (GLOW_SHIFT);
  *   bit 27       SNOW_FLAG;
  *   bit 28       MATERIAL_FLAG;
@@ -189,6 +189,8 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
  * same stepped law as the material ramps (shadeColour), not snapped to a palette.
  */
 export const PAYLOAD_MASK = 0xffffff;
+/** Bit 23 of a material payload distinguishes paved parking from other ground of the same colour. */
+export const PAVED_PARKING_FLAG = 1 << 23;
 export const GLOW_SHIFT = 24;
 export const GLOW_LEVEL_MASK = 7;
 export const SNOW_FLAG = 1 << 27;
@@ -300,6 +302,10 @@ export const RAMP = {
   PISTE: material(MAT.PISTE),
   TRAIL: material(MAT.TRAIL),
 } as const;
+
+/** a pedestrian crossing's stripes, white and yellow in turn (Russian GOST 52289 marking 1.14.1) */
+export const ZEBRA_WHITE = colour(236, 236, 230);
+export const ZEBRA_YELLOW = colour(236, 196, 44);
 
 /** Tagged ground surfaces use their own ramps so the shader can identify the material. */
 export const GROUND_SURFACE_RGB = {
@@ -1499,7 +1505,7 @@ export function frameLighting(p: PaletteParams, sunElevationDeg: number, sunny: 
 
 /** LUT index of a material ramp (MAT id, or its face colour RAMP.*) at a step */
 export function rampIndex(ramp: number, step: number): number {
-  return (ramp & PAYLOAD_MASK) * RAMP_STEPS + Math.max(0, Math.min(RAMP_STEPS - 1, step));
+  return (ramp & PAYLOAD_MASK & ~PAVED_PARKING_FLAG) * RAMP_STEPS + Math.max(0, Math.min(RAMP_STEPS - 1, step));
 }
 
 /** RGB point colours (pointValue) are shaded at this lighting step, like a lit face */

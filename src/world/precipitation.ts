@@ -4,7 +4,8 @@
  * stops (the cloud base), how rough the air of a storm is. The particles are drawn by
  * Renderer.drawPrecip, the lightning comes from lightning.ts.
  */
-import { vec3 } from 'gl-matrix';
+import { vec3, vec4 } from 'gl-matrix';
+import { frameYaw, latLonToEnu, type LatLon } from './geodesy';
 import type { PrecipKind } from './weather';
 
 /** the distance fog of clear weather, m: where it starts and where the haze is complete */
@@ -56,6 +57,32 @@ export function precipParticles(kind: PrecipKind, mmH: number): { count: number;
   return kind === 'snow'
     ? { count: n(1400, 500), box: 24, fall: 1.5, exposure: 1 / 120 }
     : { count: n(1400, 600), box: 36, fall: 9, exposure: 1 / 40 };
+}
+
+/** Surface film follows rain at ground level, even when the camera is above the clouds. */
+export function rainWetness(kind: PrecipKind, mmH: number): number {
+  return kind === 'rain' && mmH > 0 ? Math.min(1, 0.4 * Math.sqrt(mmH)) : 0;
+}
+
+/** Period of the rain texture in metres. Keep offsets small enough for centimetre detail. */
+export const PUDDLE_PERIOD_M = 8192;
+
+/** Keep the puddle pattern fixed when the world's east/south axes move and turn. */
+export class PuddleFrame {
+  readonly transform = vec4.fromValues(0, 0, 1, 0);
+  private origin?: LatLon;
+
+  update(origin: LatLon): void {
+    if (origin === this.origin) return;
+    if (this.origin) {
+      const [east, north] = latLonToEnu(this.origin, origin.lat, origin.lon, 0);
+      const [x, z, c, s] = this.transform;
+      const yaw = Math.atan2(s, c) + frameYaw(this.origin, origin);
+      vec4.set(this.transform, (x + c * east + s * north) % PUDDLE_PERIOD_M,
+        (z + s * east - c * north) % PUDDLE_PERIOD_M, Math.cos(yaw), Math.sin(yaw));
+    }
+    this.origin = origin;
+  }
 }
 
 /** extra roughness of the air, m/s (Air sigma): a thunderstorm shakes hard, heavy rain a little */

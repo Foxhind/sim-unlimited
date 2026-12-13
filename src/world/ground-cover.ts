@@ -11,7 +11,7 @@
  */
 import { surfaceMaterial } from './surface-materials';
 import earcut from 'earcut';
-import { colour, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
+import { ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
@@ -24,7 +24,7 @@ import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, e
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
 import {
-  BALLAST_RAMP, beltFilter, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
+  BALLAST_RAMP, beltFilter, carParkRamp, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
   LINK_RANK, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
   roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle,
 } from './way-styles';
@@ -142,7 +142,7 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     case 'railZone': return RAIL_ZONE_RAMP;
     case 'runway':
     case 'aeroArea': return surfaceMaterial(tags.surface) ?? RAMP.ASPHALT;
-    case 'carPark': return withGlow(surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, UNLIT_ROAD_GLOW);
+    case 'carPark': return carParkRamp(tags.surface);
     case 'pitchPaint': return isLitPitch(shape.source) ? withGlow(RAMP.SNOW, PITCH_GLOW) : RAMP.SNOW;
     case 'water': return RAMP.WATER;
     case 'pitch':
@@ -169,9 +169,7 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
  */
 export const BELT_M = 20;
 
-/** a pedestrian crossing's stripes, white and yellow in turn (Russian GOST 52289 marking 1.14.1) */
-export const ZEBRA_WHITE = colour(236, 236, 230);
-export const ZEBRA_YELLOW = colour(236, 196, 44);
+export { ZEBRA_WHITE, ZEBRA_YELLOW };
 /**
  * a zebra's stripes: this wide across the road with this much asphalt between, this long along it,
  * metres; parallel to the road (tactile guides along the way across), its direction the chord this

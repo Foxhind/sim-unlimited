@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { latLonToEnu, type LatLon } from '../src/world/geodesy';
 import { Air, newAirSample } from '../src/flight/air';
 import {
-  CameraMotion, FOG_CLEAR, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, stormTurbulence,
+  CameraMotion, PuddleFrame, PUDDLE_PERIOD_M, FOG_CLEAR, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness, stormTurbulence,
 } from '../src/world/precipitation';
 import { airConditions, type Weather } from '../src/world/weather';
 
@@ -33,6 +34,36 @@ describe('where precipitation falls', () => {
     expect(precipAltitudeFactor(3400, undefined, 500)).toBe(1);
     expect(precipAltitudeFactor(3900, undefined, 500)).toBe(0);
   });
+});
+
+it('wets surfaces with rain, saturating in a storm and staying dry in snow', () => {
+  expect(rainWetness('none', 4)).toBe(0);
+  expect(rainWetness('snow', 4)).toBe(0);
+  expect(rainWetness('rain', 0)).toBe(0);
+  const drizzle = rainWetness('rain', 0.2);
+  expect(drizzle).toBeGreaterThan(0);
+  expect(rainWetness('rain', 4)).toBeGreaterThan(drizzle);
+  expect(rainWetness('rain', 4)).toBeLessThan(rainWetness('rain', 12));
+  expect(rainWetness('rain', 12)).toBe(1);
+});
+
+it('keeps puddles on the same ground through changes of origin and texture wrapping', () => {
+  const frame = new PuddleFrame();
+  const origin = { lat: 55.83, lon: 37.97 };
+  const next = { lat: 55.85, lon: 38.05 };
+  const last = { lat: 55.86, lon: 38.14 };
+  const position = (at: LatLon) => {
+    frame.update(at);
+    const [e, n] = latLonToEnu(at, last.lat + 0.002, last.lon - 0.003, 0);
+    const [x, z, c, s] = frame.transform;
+    return [x + c * e + s * n, z + s * e - c * n];
+  };
+  const before = position(origin);
+  position(next);
+  const after = position(last);
+  expect(before[0]).toBeGreaterThan(PUDDLE_PERIOD_M);
+  expect(after[0] + PUDDLE_PERIOD_M).toBeCloseTo(before[0], 1);
+  expect(after[1]).toBeCloseTo(before[1], 1);
 });
 
 describe('particles', () => {

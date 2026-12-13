@@ -46,7 +46,8 @@
 // 203: retain the track bed of a separately layered tramway on a shared slab.
 // 204: correct roof level tags that include facade storeys.
 // 207: drape ice roads over the existing surface for climate-dependent drawing.
-export const SCHEMA_VERSION = 207;
+// 208: mark paved parking in both terrain and draped area meshes for rain reflections.
+export const SCHEMA_VERSION = 208;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
