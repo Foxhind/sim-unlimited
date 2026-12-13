@@ -1,4 +1,5 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
+import { WaterTarget, WaterView } from './water-view';
 import { installUniformCache } from './uniform-cache';
 import { isIndexed } from './indexed';
 import { createProgram, must, uniformMap, type Uniforms } from './gl';
@@ -16,6 +17,8 @@ import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
+  /** Dedicated water draw, separate from the terrain's own sea faces. */
+  water?: boolean;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
@@ -54,6 +57,9 @@ export class Renderer {
   private worldTex: WebGLTexture;
   /** the world's depth (log depth, LOG_DEPTH_FS), a texture so the silhouette rim can read it */
   private depthTex: WebGLTexture;
+  private readonly skyline = new WaterView();
+  private skylineTarget?: WaterTarget;
+  private skylineDrawn = false;
   private overlayFbo: WebGLFramebuffer;
   private overlayTex: WebGLTexture;
   private colorFbo: WebGLFramebuffer;
@@ -152,7 +158,11 @@ export class Renderer {
   /** Strength of the rain film on paved roads, car parks and roofs, 0..1. */
   wetness = 0;
   readonly puddles = new PuddleFrame();
+  waterInView = false;
   private readonly wetReflection = vec3.create();
+  private get reflecting(): boolean {
+    return this.wetReflection[0] > 0 && (this.waterInView || this.wetReflection[2] > 0);
+  }
   /** Per-channel gain under a lamp. Zero during daylight. */
   streetGain: ArrayLike<number> = [0, 0, 0];
   /** The close building LOD has the eaves that the facade detail follows. */
@@ -376,6 +386,7 @@ export class Renderer {
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
+      'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline',
       'uWorldTex', 'uDepthTex', 'uScale', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     this.veilProg = createProgram(gl, FULLSCREEN_VS, VEIL_FS);
@@ -913,7 +924,9 @@ export class Renderer {
     const gl = this.gl;
     this.light = light;
     this.cloudGlowUploaded = false;
-    this.wetReflection[2] = 0;
+    this.waterInView = false;
+    this.skylineDrawn = false;
+    vec3.zero(this.wetReflection);
     this.trianglesDrawn = 0;
     this.updateLut(lut);
     const s = this.msaa ? 2 : 1;
@@ -944,7 +957,7 @@ export class Renderer {
     mat4.multiply(this.viewProj, proj, view);
     mat4.invert(this.invViewProj, this.viewProj);
     vec3.copy(this.sunDir, sunDir);
-    vec3.set(this.wetReflection, proj[0], proj[5], this.wire ? 0 : this.wetness);
+    if (!this.wire) vec3.set(this.wetReflection, proj[0], proj[5], this.wetness);
     this.fog[0] = ground.fogStart;
     this.fog[1] = ground.fogEnd;
 
@@ -1095,7 +1108,7 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
-    this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0);
+    this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0 || !!mesh.water);
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
     this.setRim(u, this.selfLit ? 0 : this.rimWeight);
@@ -1124,7 +1137,7 @@ export class Renderer {
     gl.uniform1f(u.uLitFade, this.litFade);
     gl.uniform1i(u.uSpeckle, this.speckle ? 1 : 0);
     const wet = this.roads || this.windows !== 'off' || this.speckle ? this.wetness : 0;
-    gl.uniform2f(u.uWetness, wet, this.wetReflection[2]);
+    gl.uniform2f(u.uWetness, wet, this.reflecting ? 1 : 0);
     if (wet > 0) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
     gl.uniform1i(u.uEaveShading, this.eaveShading ? 1 : 0);
     // light sources and glints are not shaded
@@ -1357,7 +1370,7 @@ export class Renderer {
     gl.uniform1f(this.precipU.uBox, p.box);
     gl.uniform3f(this.precipU.uScreen, this.width * s, this.height * s, p.widthPx * s);
     // Keep the reflection source intact. Tag depth-tested samples and colour them at resolve.
-    const maskOnly = this.wetReflection[2] > 0;
+    const maskOnly = this.reflecting;
     gl.uniform1i(this.precipU.uMaskOnly, maskOnly ? 1 : 0);
     if (maskOnly) {
       vec3.set(this.precipColor, p.rgb[0], p.rgb[1], p.rgb[2]);
@@ -1370,6 +1383,30 @@ export class Renderer {
     gl.depthMask(true);
   }
 
+  /** Extend water rays past the screen. Only allocate and clear if a building is submitted. */
+  drawSkyline(
+    view: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
+    draw: (viewProj: mat4, tile: (mesh: Mesh, offset: vec4) => void) => void,
+  ): void {
+    if (!this.waterInView || !this.reflecting || this.orthoFar > 0) return;
+    const gl = this.gl, camera = this.skyline;
+    camera.update(view, eye);
+    const triangles = this.trianglesDrawn;
+    draw(camera.viewProj, (mesh, offset) => {
+      if (!this.skylineDrawn) {
+        this.skylineTarget ??= new WaterTarget(gl);
+        this.skylineTarget.begin(gl, camera, this.hdr, this.reversedZ);
+        this.skylineDrawn = true;
+      }
+      this.drawWorld(mesh, offset, camera.view, camera.proj, eye, sunDir, fogStart, fogEnd);
+    });
+    if (!this.skylineDrawn) return;
+    this.trianglesDrawn = triangles;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    const s = this.msaa ? 2 : 1;
+    gl.viewport(0, 0, this.width * s, this.height * s);
+  }
+
   /** Overlay passes (font, vectors: 8-bit palette indices) run between drawWorld and resolve with depth disabled. */
   beginOverlay(): void {
     const gl = this.gl;
@@ -1378,7 +1415,7 @@ export class Renderer {
     gl.viewport(0, 0, this.width, this.height);
     // the silhouette rim reads perspective log depth: none in orthographic views
     const outline = this.orthoFar === 0 && this.rim.outline[0] > 0;
-    this.posted = this.msaa || outline || this.wetReflection[2] > 0;
+    this.posted = this.msaa || outline || this.reflecting;
     if (this.posted) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.colorFbo);
       gl.useProgram(this.dsProg);
@@ -1389,9 +1426,20 @@ export class Renderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(this.dsU.uWorldTex, 0);
       gl.uniform1i(this.dsU.uDepthTex, 1);
+      const skyline = this.skylineDrawn && this.skylineTarget;
+      gl.uniform1i(this.dsU.uHasSkyline, skyline ? 1 : 0);
+      if (skyline) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, skyline.color);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, skyline.depth);
+        gl.uniformMatrix4fv(this.dsU.uSkylineProj, false, this.skyline.fromEye);
+      }
+      gl.uniform1i(this.dsU.uSkylineColor, skyline ? 2 : 0);
+      gl.uniform1i(this.dsU.uSkylineDepth, skyline ? 3 : 1);
       gl.uniform1i(this.dsU.uScale, this.msaa ? 2 : 1);
-      gl.uniform3fv(this.dsU.uWetReflection, this.wetReflection);
-      if (this.wetReflection[2] > 0) {
+      gl.uniform3fv(this.dsU.uWetReflection, this.reflecting ? this.wetReflection : NO_SHIFT);
+      if (this.reflecting) {
         gl.uniform3fv(this.dsU.uPrecipColor, this.precipColor);
         gl.uniform4fv(this.dsU.uPuddleFrame, this.puddles.transform);
         gl.uniform1f(this.dsU.uTime, this.time);
@@ -1411,6 +1459,12 @@ export class Renderer {
       gl.uniform1f(this.dsU.uHazeK, this.hazeK());
       gl.bindVertexArray(this.triVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (skyline) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
       // the depth texture is the world's attachment again next frame: no sampler may keep it bound
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, null);

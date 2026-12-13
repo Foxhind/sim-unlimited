@@ -16,7 +16,8 @@ import {
   sphereInFrustum,
 } from '../src/world/chunks';
 import { tileCenter, tileForLatLon, type Tile } from '../src/world/geodesy';
-import { GeometryBounds } from '../src/world/geometry-bounds';
+import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from '../src/world/geometry-bounds';
+import { RAMP, withGlow } from '../src/engine/palette';
 
 const INNSBRUCK = { lat: 47.26, lon: 11.35 };
 
@@ -32,6 +33,27 @@ describe('geometry bounds at the edge of the view', () => {
   const planes = frustumPlanes(proj);
   const eye = vec3.create();
   const offset = vec4.create();
+
+  it('bounds sea and inland water independently of nearby land and night lighting', () => {
+    const vertices = new Float32Array([
+      0, 0, -10, 0, 1, 0,
+      0, 0, -900, 0, 1, 0,
+      0, 0, -950, 0, 1, 0,
+    ]).buffer;
+    const ramps = new Uint32Array([RAMP.GRASS, withGlow(RAMP.WATER, 2), RAMP.SEA]);
+    const water = waterBounds(vertices, ramps.buffer)!;
+    expect([water.minZ, water.maxZ]).toEqual([-950, -900]);
+    expect(water.intersects(planes, offset, eye, undefined, WATER_REFLECTION_M)).toBe(false);
+    expect(water.intersects(planes, vec4.fromValues(0, 0, 150, 0), eye, undefined, WATER_REFLECTION_M)).toBe(true);
+    expect(waterBounds(vertices, ramps.fill(RAMP.GRASS).buffer)).toBeUndefined();
+  });
+
+  it('keeps dedicated water meshes in range only inside the view and close to the camera', () => {
+    const water = waterBounds(new Float32Array([0, 0, -20, 0, 1, 0]).buffer)!;
+    expect(water.intersects(planes, offset, eye, undefined, WATER_REFLECTION_M)).toBe(true);
+    expect(water.intersects(planes, vec4.fromValues(100, 0, 0, 0), eye, undefined, WATER_REFLECTION_M)).toBe(false);
+    expect(water.intersects(planes, offset, vec3.fromValues(0, 900, 0), undefined, WATER_REFLECTION_M)).toBe(false);
+  });
 
   it('keeps overhanging geometry when the tile centre is outside the view and its frame is rotated', () => {
     const bounds = new GeometryBounds();

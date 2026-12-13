@@ -1,6 +1,24 @@
 import type { vec3, vec4 } from 'gl-matrix';
+import { MATERIAL_FLAG, PAYLOAD_MASK, RAMP } from '../engine/palette';
 
 const EARTH_DIAMETER_M = 2 * 6371000;
+
+/** Limit the animated reflection pass to tiles with nearby water in the view. */
+export const WATER_REFLECTION_M = 800;
+
+/** Terrain interleaves land and water. The separate OSM water mesh needs no ramp filter. */
+export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer): GeometryBounds | undefined {
+  const v = new Float32Array(vertices), r = ramps && new Uint32Array(ramps);
+  let bounds: GeometryBounds | undefined;
+  for (let i = 0; i < v.length; i += 6) {
+    if (r) {
+      const material = r[i / 6] & (MATERIAL_FLAG | PAYLOAD_MASK);
+      if (material !== RAMP.WATER && material !== RAMP.SEA) continue;
+    }
+    (bounds ??= new GeometryBounds()).include(v[i], v[i + 1], v[i + 2]);
+  }
+  return bounds;
+}
 
 /** Bounds of vertices in the tile's own frame, before the shader's placement and curvature drop. */
 export class GeometryBounds {
@@ -30,7 +48,7 @@ export class GeometryBounds {
   }
 
   /** Test the rotated box against the side planes. Depth is set by the shaders and their bias. */
-  intersects(planes: readonly Float32Array[], offset: vec4, eye: vec3, orthoPull?: readonly [number, number]): boolean {
+  intersects(planes: readonly Float32Array[], offset: vec4, eye: vec3, orthoPull?: readonly [number, number], range?: number): boolean {
     if (this.minX > this.maxX) return false;
     const cos = Math.cos(offset[3]), sin = Math.sin(offset[3]);
     const dx = eye[0] - offset[0], dz = eye[2] - offset[2];
@@ -40,6 +58,11 @@ export class GeometryBounds {
     const farZ = Math.max(Math.abs(this.minZ - z), Math.abs(this.maxZ - z));
     const loY = this.minY - (farX * farX + farZ * farZ) / EARTH_DIAMETER_M;
     const hiY = this.maxY - (nearX * nearX + nearZ * nearZ) / EARTH_DIAMETER_M;
+    if (range !== undefined) {
+      const y = eye[1] - offset[1];
+      const nearY = Math.max(0, loY - y, y - hiY);
+      if (nearX * nearX + nearY * nearY + nearZ * nearZ > range * range) return false;
+    }
     // Orthographic pitch markings can move in world space. Perspective depth pulls stay on the eye ray.
     const pull = orthoPull ? orthoPull[0] + orthoPull[1] * Math.hypot(farX, farZ,
       Math.max(Math.abs(loY + offset[1] - eye[1]), Math.abs(hiY + offset[1] - eye[1]))) : 0;

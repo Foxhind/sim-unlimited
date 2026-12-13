@@ -8,7 +8,7 @@ import type { TerrainTileBuffers } from './terrain-mesher';
 import type { TileRequest } from '../workers/terrain.worker';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
-import { GeometryBounds } from './geometry-bounds';
+import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import {
   enuToLatLon,
   frameYaw,
@@ -189,6 +189,7 @@ export interface Chunk {
   lodCount?: number;
   shadowMesh?: Mesh;
   bounds?: GeometryBounds;
+  water?: GeometryBounds;
   buffers: WebGLBuffer[];
   vao?: WebGLVertexArrayObject;
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -473,6 +474,7 @@ export class ChunkManager {
     const bounds = new GeometryBounds();
     bounds.includeVertices(data.vertices, 6, data.morph);
     chunk.bounds = bounds;
+    chunk.water = waterBounds(data.vertices, data.ramps);
     // The full mesh comes first, then the optional far and shadow runs of the same index.
     const shadowCount = data.shadowCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
@@ -493,6 +495,7 @@ export class ChunkManager {
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;
     chunk.bounds = undefined;
+    chunk.water = undefined;
     chunk.vao = undefined;
   }
 
@@ -506,6 +509,7 @@ export class ChunkManager {
     for (const c of this.renderList) {
       if (!c.mesh) continue;
       const mesh = osmRadius === undefined ? c.mesh : drawnRun(c, camPos, osmRadius);
+      if (!renderer.waterInView && c.water?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) renderer.waterInView = true;
       renderer.drawWorld(mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, this.stitch ? c.coarse : 0);
     }
     renderer.speckle = false;

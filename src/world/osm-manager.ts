@@ -10,7 +10,7 @@ import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { curvatureDrop, frustumPlanes, heightRange, slantTo, type CameraWorld } from './chunks';
-import { GeometryBounds } from './geometry-bounds';
+import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
@@ -102,6 +102,7 @@ interface OsmChunk {
   mediumSurfaces?: boolean;
   /** water areas and river ribbons: drawn after every drape */
   wmesh?: Mesh;
+  waterBounds?: GeometryBounds;
   roadLines?: PropSet;
   /** pitch markings (near) */
   pitchLines?: PropSet;
@@ -793,6 +794,8 @@ export class OsmManager {
     this.uploadRoadSurfaces(chunk, data);
     chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
+    chunk.waterBounds = waterBounds(data.wVertices);
+    if (chunk.wmesh) chunk.wmesh.water = true;
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
     // Only the points with physical fixtures get drawn. The full list lights the streets.
@@ -973,8 +976,23 @@ export class OsmManager {
     }
     // water over every tile's drape; nothing overlaps it any more (the ground leaves it out), so it writes depth
     for (const c of this.renderList) {
-      if (c.wmesh && L.water) renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      if (!c.wmesh || !L.water) continue;
+      if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) renderer.waterInView = true;
+      renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
+    // The main frustum may miss entire buildings whose reflections are still in view.
+    if (renderer.waterInView) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (vp, draw) => {
+      const planes = frustumPlanes(vp);
+      renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
+      renderer.rimWeight = houseRim;
+      for (const c of this.shownList) {
+        if (!c.bcore && !c.bmesh) continue;
+        if (!c.bounds?.intersects(planes, c.offset, camPos, undefined, 2 * WATER_REFLECTION_M)) continue;
+        for (const h of this.houseParts(c, !c.bcore)) draw(h, c.offset);
+      }
+      renderer.windows = 'off';
+      renderer.rimWeight = 0;
+    });
     for (const c of this.renderList) {
       const dx = camPos[0] - c.centerEnu[0];
       const dz = camPos[2] - c.centerEnu[2];

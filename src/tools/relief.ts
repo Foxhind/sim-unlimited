@@ -464,7 +464,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     pacer.wake();
     return false;
   }
-  if (fly.on && (cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
+  if (fly.on && (renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
     `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,

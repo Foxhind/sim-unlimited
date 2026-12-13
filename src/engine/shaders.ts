@@ -9,6 +9,7 @@ import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, 
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
+import { WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
@@ -622,7 +623,8 @@ uint waterHash(uvec3 v) {
   return v.x ^ v.y ^ v.z;
 }
 `;
-const WATER_GLSL = `
+
+const WATER_DOTS_GLSL = `
 // one dot pixel in device pixels: the device pixel ratio (rounded), × 2 with supersampling (worldDot)
 uniform float uDotPx;
 ${WATER_HASH_GLSL}
@@ -726,6 +728,8 @@ bool worldDot(vec2 p, vec4 jac, float perPx, float base, out vec2 id) {
   }
   return false;
 }
+`;
+const WATER_SLOPE_GLSL = `
 // slope (d height / d xz) of the waves at p, the swells' wavelengths over fp (m per pixel)
 vec2 waterSlope(vec2 p, float fp) {
   const vec4 L = vec4(71.0, 29.0, 11.0, 4.3);
@@ -741,6 +745,16 @@ vec2 waterSlope(vec2 p, float fp) {
   }
   return g;
 }
+// Buildings follow the same swells as solar glints, with a narrower range of
+// slopes so the opposite bank stays legible. Short ripples break up lamp paths.
+vec2 mirrorSlope(vec2 p, float fp) {
+  vec2 swell = waterSlope(p, fp);
+  vec2 ripple = sin(vec2(dot(p, vec2(5.1, 13.0)), dot(p, vec2(9.0, -4.1))) + uTime * vec2(4.2, 3.7));
+  return 0.055 * swell + 0.003 * ripple * (1.0 - smoothstep(0.05, 0.35, fp));
+}
+`;
+const WATER_GLSL = `
+${WATER_DOTS_GLSL}${WATER_SLOPE_GLSL}
 // sky: the sky's colour at the horizon along the look (hazeAt: the aureole toward the sun), which the water mirrors
 vec3 waterSurface(vec3 d, vec2 p, vec4 jac, float dist, vec3 c, vec3 sky) {
   vec2 fw = abs(jac.xy) + abs(jac.zw);
@@ -1994,6 +2008,9 @@ void main() {
 }
 `;
 
+// WORLD_FS packs wet surfaces up to 252. Keep open water distinct from precipitation and sky.
+const WATER_ALPHA = 253;
+
 /** The sky, lamps and reflected geometry see the same moving water surface. */
 const WET_FILM_GLSL = `
 uniform vec4 uPuddleFrame;
@@ -2300,6 +2317,12 @@ void main() {
   if (vWater > 0.5) {
     float dist = length(vRay);
     c = waterSurface(gWinD, wxz, jac, dist, c, vHaze);
+    if (uStreetGain.r > 0.0 && uWetness.y > 0.0 && gWinD.y < 0.0 && dist < ${WATER_REFLECTION_M}.0) {
+      vec2 slope = mirrorSlope(wxz, max(length(fw), 1e-3));
+      vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
+      streetLight(wxz - uStreet.xy, 1.0, normal, reflection);
+      c += reflection * uStreetGain * (2.0 * wetFresnel(-gWinD.y, 1.0));
+    }
     // the haze over it, per pixel (WORLD_VS leaves it out of open water's face colour)
     c = hazeMix(c, vHaze, fogAt(vRay, uCamPos.y));
   }
@@ -2378,10 +2401,11 @@ void main() {
     c = mix(c, uHaze, fresnel);
     c += reflection * (2.0 * film * fresnel);
   }
-  // Wet pixels reserve bit 6 for a moving normal. Leave 254 for drops and 255 for sky.
+  // Wet pixels reserve bit 6 for a moving normal. Higher tags are water, drops and sky.
   if (uWetness.y > 0.0) {
     float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
     alpha = (wet > 0.0 ? flag + 60.0 * alpha : 120.0 * alpha) / 255.0;
+    if (vWater > 0.5 && gWinD.y < 0.0) alpha = ${WATER_ALPHA}.0 / 255.0;
   }
 #endif
   if (selfLit > 0.5) c = emitLight(c, uEmit);
@@ -3188,13 +3212,15 @@ ${FOG_GLSL}out vec4 oColor;
 const float LOG_FAR = ${Math.log2(DEPTH_FAR + 1).toFixed(8)};
 ivec2 worldSize;
 // distance to the eye from the log depth (LOG_DEPTH_FS); nothing drawn (sky) is far away
-float dist(ivec2 q) {
-  float d = texelFetch(uDepthTex, clamp(q, ivec2(0), worldSize - 1), 0).r;
+float eyeDepth(float d) {
 #ifdef REVERSED_Z
   return d <= 0.0 ? 1e9 : ${REVERSED_NEAR.toFixed(2)} / d;
 #else
   return d >= 1.0 ? 1e9 : exp2(d * LOG_FAR) - 1.0;
 #endif
+}
+float dist(ivec2 q) {
+  return eyeDepth(texelFetch(uDepthTex, clamp(q, ivec2(0), worldSize - 1), 0).r);
 }
 vec3 outline(ivec2 p) {
   float d0 = dist(p);
@@ -3228,12 +3254,13 @@ vec3 outline(ivec2 p) {
   float fog = clamp((d0 - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
   return uRimColor * r * (1.0 - fog);
 }
-// Perspective scale in XY, rain film in Z (zero skips the trace).
+// Perspective scale in XY (zero disables reflections), rain film in Z.
 uniform vec3 uWetReflection;
 uniform vec3 uPrecipColor;
 uniform vec3 uHaze;
 uniform float uTime;
 ${WATER_HASH_GLSL}
+${WATER_SLOPE_GLSL}
 ${WET_FILM_GLSL}
 // Undo the perspective scale and recover the view-space world axes and origin.
 vec3 viewColumn(vec4 column) {
@@ -3248,72 +3275,108 @@ vec3 tangentAt(ivec2 q, ivec2 axis, vec3 p) {
   float a = dist(q - axis), b = dist(q + axis);
   return abs(a + p.z) < abs(b + p.z) ? p - viewPoint(q - axis, a) : viewPoint(q + axis, b) - p;
 }
-// Trace the reflected view against the opaque scene. The result is a correction
-// to the sky sheen already present on the surface, fading to zero at the frame edge.
-vec3 wetReflectionDelta(ivec2 q, bool rippling) {
+uniform bool uHasSkyline;
+uniform highp sampler2D uSkylineDepth;
+uniform sampler2D uSkylineColor;
+uniform mat4 uSkylineProj;
+// Signed distance behind the sampled surface, measured along the selected camera's axis.
+// March and refine in the same ray parameter even when a step crosses the frame edge.
+float rayDepth(vec3 v, bool water, out ivec2 pixel, out float edge, out bool skyline) {
+  vec3 clip = vec3(v.xy * uWetReflection.xy, -v.z);
+  skyline = water && uHasSkyline && (clip.z < 0.5 || any(greaterThanEqual(abs(clip.xy), vec2(clip.z))));
+  if (skyline) clip = (uSkylineProj * vec4(v, 0.0)).xyw;
+  vec2 uv = 0.5 + 0.5 * clip.xy / max(clip.z, 0.5);
+  vec2 margin = min(uv, 1.0 - uv);
+  edge = clip.z < 0.5 ? -1.0 : min(margin.x, margin.y);
+  if (edge <= 0.0) return -1e9;
+  pixel = ivec2(uv * vec2(skyline ? textureSize(uSkylineDepth, 0) : worldSize));
+  float d = skyline ? eyeDepth(texelFetch(uSkylineDepth, pixel, 0).r) : dist(pixel);
+  // A sloping river mesh can cross the horizontal mirror ray. Keep looking past the water.
+  if (water && !skyline && clip.z > d && round(texelFetch(uWorldTex, pixel, 0).a * 255.0) == ${WATER_ALPHA}.0) return -1e9;
+  return clip.z - d;
+}
+vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float depth = dist(q);
-  if (depth >= 450.0) return vec3(0.0);
+  float reach = water ? ${WATER_REFLECTION_M}.0 : 450.0;
+  if (depth >= reach) return vec3(0.0);
   vec3 p = viewPoint(q, depth);
-  vec3 dx = tangentAt(q, ivec2(1, 0), p), dy = tangentAt(q, ivec2(0, 1), p);
-  vec3 n = cross(dx, dy);
-  n /= max(length(n), 1e-9);
+  float range = water ? length(p) : depth;
+  if (range >= reach) return vec3(0.0);
+  vec3 dx, dy, n;
+  if (water) {
+    // The mesh follows terrain. Reflect about world up at the fragment's height,
+    // and measure the wave footprint on that same horizontal tangent plane.
+    n = viewColumn(uViewProj[1]);
+    vec2 stepXY = (2.0 * depth) / (vec2(worldSize) * uWetReflection.xy);
+    vec3 along = p / min(dot(p, n), -1e-4);
+    dx = (vec3(1, 0, 0) - n.x * along) * stepXY.x;
+    dy = (vec3(0, 1, 0) - n.y * along) * stepXY.y;
+  } else {
+    dx = tangentAt(q, ivec2(1, 0), p);
+    dy = tangentAt(q, ivec2(0, 1), p);
+    n = cross(dx, dy);
+    n /= max(length(n), 1e-9);
+  }
   vec3 eyeRay = normalize(p);
   float facing = -dot(eyeRay, n);
   if (facing <= 0.0) return vec3(0.0);
   vec3 filmNormal = n;
-  if (rippling) {
+  if (water || rippling) {
     mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
     vec2 world = (p - viewColumn(uViewProj[3])) * xz;
     vec2 fw = abs(dx * xz) + abs(dy * xz);
-    vec2 pos = puddleAxes() * world + uPuddleFrame.xy;
-    filmNormal = normalize(n - xz * rainSlope(pos, uWetReflection.z, max(fw.x, fw.y), dot(p, p)));
+    vec2 slope = water ? mirrorSlope(world, max(length(fw), 1e-3))
+                       : rainSlope(puddleAxes() * world + uPuddleFrame.xy, uWetReflection.z, max(fw.x, fw.y), dot(p, p));
+    filmNormal = normalize(n - xz * slope);
   }
   vec3 ray = reflect(eyeRay, filmNormal);
   if (dot(ray, n) <= 0.0) return vec3(0.0);
-  vec2 size = vec2(worldSize);
-  float lo = 0.0, hi = max(0.6, depth * 0.015);
-  for (int i = 0; i < 16; ++i) {
-    vec3 v = p + ray * hi;
-    if (v.z > -0.5) break;
-    vec2 uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
-    vec2 edge = min(uv, 1.0 - uv);
-    if (min(edge.x, edge.y) <= 0.0) break;
-    if (-v.z > dist(ivec2(uv * size))) {
+  float lo = 0.0, hi = max(0.6, range * 0.015);
+  float limit = water ? reach : 260.0;
+  ivec2 hit;
+  float edge;
+  bool skyline;
+  for (int i = 0; i < 20; ++i) {
+    float delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
+    if (edge <= 0.0) break;
+    if (delta > 0.0) {
       // Refine the crossing, rejecting foreground occluders and depth discontinuities.
       for (int j = 0; j < 5; ++j) {
         float t = 0.5 * (lo + hi);
-        v = p + ray * t;
-        uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
-        if (-v.z > dist(ivec2(uv * size))) hi = t;
+        if (rayDepth(p + ray * t, water, hit, edge, skyline) > 0.0) hi = t;
         else lo = t;
       }
-      v = p + ray * hi;
-      uv = 0.5 - 0.5 * uWetReflection.xy * v.xy / v.z;
-      ivec2 hit = ivec2(uv * size);
-      if (abs(dist(hit) + v.z) > 0.5 + hi * 0.035) break;
-      edge = min(uv, 1.0 - uv);
-      float fade = smoothstep(0.0, 0.06, min(edge.x, edge.y)) * (1.0 - smoothstep(200.0, 450.0, depth));
-      fade *= 1.0 - smoothstep(160.0, 260.0, hi);
+      delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
+      if (abs(delta) > 0.5 + hi * 0.035) break;
+      float fade = water && uHasSkyline && !skyline ? 1.0 : smoothstep(0.0, 0.06, edge);
+      fade *= 1.0 - smoothstep(water ? 0.6 * reach : 200.0, reach, range);
+      fade *= 1.0 - smoothstep(water ? 0.65 * limit : 160.0, limit, hi);
       // Keep the source silhouette sharp, even for a single-pixel light.
-      vec3 source = min(texelFetch(uWorldTex, hit, 0).rgb, vec3(1.6));
+      vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
+      vec3 source = min(sampleHit.rgb, vec3(1.6));
+      if (water) {
+        float weight = 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0);
+        return (source - base) * (fade * weight);
+      }
       return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
     }
-    if (hi >= 260.0) break;
+    if (hi >= limit) break;
     lo = hi;
-    hi = min(260.0, hi * 1.5);
+    hi = min(limit, hi * 1.5);
   }
   return vec3(0.0);
 }
 vec3 px(ivec2 q) {
   vec4 t = texelFetch(uWorldTex, q, 0);
   // Undo WORLD_FS packing for both the 8-bit and half-float world targets.
-  if (uWetReflection.z > 0.0 && t.a < 1.0) {
+  if (uWetReflection.x > 0.0 && t.a < 1.0) {
     float mask = round(t.a * 255.0);
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
+    if (mask == ${WATER_ALPHA}.0) return t.rgb + wetReflectionDelta(q, false, true, t.rgb);
     if (mask >= 128.0) {
       bool rippling = mask >= 192.0;
-      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, rippling));
+      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, rippling, false, t.rgb));
       mask = (mask - (rippling ? 192.0 : 128.0)) * 2.0;
     }
     t.a = mask / 120.0;
