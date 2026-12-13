@@ -8,7 +8,7 @@ import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
 import { roadLayer } from './way-styles';
 import { isEnclosurePoint, isSurfaceBarrier, isWallBarrier, type WallBarrier } from './barrier-tags';
-import { indexFenceBarriers, isEnclosureLine, roadsNear } from './barrier-fences';
+import { indexFenceBarriers, isEnclosureLine, positive, roadsNear } from './barrier-fences';
 import { cutBarrierEntrances } from './barrier-entrances';
 
 /**
@@ -273,8 +273,13 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const isChainLink = kind === 'fence' && (CHAIN_LINK_TYPES.has(type) || CHAIN_LINK_TYPES.has(material));
     const isSolidFence = kind === 'fence' && !isChainLink && (SOLID_FENCE_TYPES.has(type) || SOLID_FENCE_MATERIALS.has(material));
     const dry = material === 'dry_stone' || (kind === 'fence' && material === 'stone');
-    const height = parseLength(l.tags.height);
-    const taggedHeight = height && Number.isFinite(height) ? height : undefined;
+    // With min_height, height is the top elevation relative to the same base.
+    const minHeight = positive(l.tags.min_height) ?? 0;
+    const height = positive(l.tags.height);
+    const taggedHeight = height === undefined ? undefined : height - minHeight;
+    if (taggedHeight !== undefined && taggedHeight <= 0) continue;
+    const sink = minHeight > 0 ? 0 : WALL.SINK_M;
+    const bottomOffset = minHeight - sink;
     // A gate's width is across the entrance. Its thickness is independent of that width.
     const defaultThick = hedge?.bank ? HEDGE_BANK.width : dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
     const width = kind === 'gate' ? undefined : parseLength(l.tags.width);
@@ -300,6 +305,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const crenellated = kind === 'city_wall' && rawLengths.some((len) => len > (M.EVERY_M + M.LONG_M) / 2);
     const H = taggedHeight === undefined ? hedge?.bank ? HEDGE_BANK.height : dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]
       : taggedHeight - (crenellated ? merlonHeight : 0);
+    const topOffset = minHeight + H;
     const closed = rawN > 3 && rawPts[0][0] === rawPts[rawN - 1][0] && rawPts[0][1] === rawPts[rawN - 1][1];
     // per original vertex: the unit left of the line (x east, z south: the left of (dx, dz) is (dz, −dx)) mitred at a joint
     const rawDir = (e: number): XZ => {
@@ -404,16 +410,17 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           const [lon, lat] = ll;
           const ground = Math.max(0, sampleHeight(lon, lat));
           const deck = sampleDeck?.(xz[0], xz[1], layer, ground);
-          if (deck !== undefined) return { u, xz, left: lv, y0: deck - WALL.SINK_M, top: deck + H };
-          if (kind !== 'retaining_wall') return { u, xz, left: lv, y0: ground - WALL.SINK_M, top: ground + H };
+          if (deck !== undefined) return { u, xz, left: lv, y0: deck + bottomOffset, top: deck + topOffset };
+          if (kind !== 'retaining_wall') return { u, xz, left: lv, y0: ground + bottomOffset, top: ground + topOffset };
           const P = WALL.RETAIN_PROBE_M, kx = 1 / (111320 * Math.cos((lat * Math.PI) / 180)), ky = 1 / 111320;
           // world (x east, z south) to lon/lat offsets: z south is −lat
           const side = (s: number) => Math.max(0, sampleHeight(lon + lv[0] * P * s * kx, lat - lv[1] * P * s * ky));
           const high = side(1), low = side(-1);
           const cut = rampGrade?.(lon, lat, -lv[1], -lv[0]);
           const base = Math.min(low, ground, cut?.floor ?? Infinity);
-          if (taggedHeight !== undefined) return { u, xz, left: lv, y0: base - WALL.SINK_M, top: base + H };
-          return { u, xz, left: lv, y0: base - WALL.SINK_M, top: cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H) };
+          if (taggedHeight !== undefined) return { u, xz, left: lv, y0: base + bottomOffset, top: base + topOffset };
+          const top = cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H);
+          return { u, xz, left: lv, y0: base + bottomOffset, top: top + minHeight };
         };
 
         const steps = Math.max(1, Math.ceil(clipLen / (hedge && !gate ? HEDGE_STEP_M : GRADE_SAMPLE_M)));
@@ -427,12 +434,12 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
             const half = T / 2 * (1 - (wide ? 0.22 : 0.10) * wave);
             const top = s.top - H * (wide ? 0.22 : 0.11) * wave;
             const shoulder = top - H * (wide ? 0.26 : 0.18);
-            const ground = s.y0 + WALL.SINK_M;
+            const base = s.y0 + sink;
             const point = (w: number, y: number): V3 => [s.xz[0] + half * w * s.left[0], y, s.xz[1] + half * w * s.left[1]];
             const crown = wide ? 0.45 : 0.64;
-            return [point(wide ? 0.86 : 0.62, s.y0), point(1, hedge.bank ? ground + H * 0.27 : shoulder),
+            return [point(wide ? 0.86 : 0.62, s.y0), point(1, hedge.bank ? base + H * 0.27 : shoulder),
               point(crown, top - H * 0.05), point(0, top), point(-crown, top - H * 0.06),
-              point(-1, hedge.bank ? ground + H * 0.27 : shoulder), point(wide ? -0.86 : -0.62, s.y0)];
+              point(-1, hedge.bank ? base + H * 0.27 : shoulder), point(wide ? -0.86 : -0.62, s.y0)];
           };
           let a = profile(samples[0]);
           for (let k = 1; k < samples.length; k++) {
@@ -497,11 +504,11 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           if (fence && fence.style !== 'wood') {
             tPanel(s0.xz, s1.xz, s0.left, s1.left, segDir, segLeft, ya0, yb0, ya1, yb1,
               ya1 - railOffset, yb1 - railOffset, thick, ramp, texture, uFrom, uTo,
-              ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.u > 0, s1.u < 1);
+              ya0 + sink, yb0 + sink, fence, s0.u > 0, s1.u < 1);
           } else {
             block([corner(s0, 1, ya0), corner(s1, 1, yb0), corner(s1, -1, yb0), corner(s0, -1, ya0),
               corner(s0, 1, ya1), corner(s1, 1, yb1), corner(s1, -1, yb1), corner(s0, -1, ya1)],
-            ramp, texture, uFrom, uTo, ya0 + WALL.SINK_M, yb0 + WALL.SINK_M, fence, s0.u > 0, s1.u < 1);
+            ramp, texture, uFrom, uTo, ya0 + sink, yb0 + sink, fence, s0.u > 0, s1.u < 1);
           }
           tops.push(s0.xz[0], ya1 - railOffset, s0.xz[1], lineValue, s1.xz[0], yb1 - railOffset, s1.xz[1], lineValue);
           if (!crenellated) continue;

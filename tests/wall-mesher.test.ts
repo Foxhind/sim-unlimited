@@ -331,6 +331,17 @@ describe('fetching the walls', () => {
     expect(mesh.attrs.filter((_, i) => i % WINDOW_ATTR_FLOATS === 4).every((surface) => surface === WOOD_FENCE.SURFACE)).toBe(true);
   });
 
+  it('draws the Ostankino railing only between its mapped elevations', () => {
+    const tags = { barrier: 'fence', material: 'metal', min_height: '340.8', height: '344.5' };
+    const tileData = mvt(layer('lines', [{ type: 2, props: tags, parts: [[[2000, 2000], [2100, 2000]]] }]));
+    const osm = parseOverpass(pmtilesToOverpass(tileData, TILE, { aerodromes: [], runways: [] }));
+    const mesh = buildWalls(TILE, osm.lines, flat);
+    expect(Math.min(...col(mesh.vertices, 1))).toBeCloseTo(360.8, 4);
+    expect(Math.max(...col(mesh.vertices, 1))).toBeCloseTo(364.5, 4);
+    expect(mesh.attrs[3]).toBeCloseTo(-3.7, 4);
+    expect(mesh.lines[1]).toBeCloseTo(360.8 + 3.7 * FENCE_GRID.RAIL_HEIGHTS[2], 4);
+  });
+
   it('reads a linear gate and a separate gate node from PMTiles', () => {
     const tags = { barrier: 'gate', height: '2.5', width: '6' };
     const tileData = mvt(

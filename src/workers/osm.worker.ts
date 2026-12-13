@@ -111,7 +111,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 188: hedge volumes along OSM barriers.
 // 189: toll booths and pedestrian wicket gates.
 // 190: cut mapped entrances through all linear barriers.
-export const OSM_MESH_SCHEMA = 190;
+// 191: honor min_height on elevated fences and walls.
+export const OSM_MESH_SCHEMA = 191;
 
 export interface OsmRequest {
   type: 'osm';
