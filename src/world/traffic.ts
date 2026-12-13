@@ -1,30 +1,18 @@
-/**
- * Road traffic: cars as instances placed by the vertex shader (shaders.ts CAR_VS), no work per frame.
- *
- * Every way that carries traffic is cut into straight pieces lying on the terrain (osm-mesher) and
- * stored in a float texture of the tile: two texels a piece, (x, y, z, d0) and (x, y, z, d1), d the
- * metres from the way's first node. A lane has cars on a lattice `spacing` apart that slides along
- * the way at the lane's speed; one instance is one slot of that lattice. The shader finds the piece
- * under the slot and hides the car when this tile has none there: the neighbour tile, cutting the
- * same whole way, has the same lattice and draws it, so a car drives across the border.
- */
+import type { TrafficStop } from './ground-cover';
 
-/** floats per way piece in the texture: x, y, z, d0, x, y, z, d1 */
+/** Two endpoints per piece, each x, y, z and distance along the original way in metres. */
 export const WAY_PIECE_FLOATS = 8;
-/** texels per row of the way texture (two texels a piece) */
-export const WAY_TEX_WIDTH = 1024;
 /**
- * floats per car slot: first piece, piece count, way length (m), lane offset to the right of travel
- * (m); spacing (m), speed (m/s), seed (0..65535), slot index; direction along the way (1 / -1),
- * night glow level of the road under it
+ * One row per lane: first piece, piece count, way length, offset, spacing, speed, seed,
+ * stop count, direction, glow. Each stop follows its lane as distance, mask, shift, duty.
  */
-export const CAR_STRIDE = 10;
-/** the shader's clock wraps at this, s: v·t stays exact to centimetres in a float */
-export const TRAFFIC_TIME_WRAP_S = 4096;
-/** a slot's car sits up to this share of the spacing ahead of its lattice point (CAR_VS) */
-export const CAR_JITTER = 0.4;
-/** cars are drawn this far from the eye, m */
+export const LANE_STRIDE = 10;
+export const STOP_STRIDE = 4;
+/** Two positions with their times within the tick, then forward xyz and packed appearance. */
+export const CAR_STRIDE = 12;
+/** Slant distance to a mesh. Distant traffic is rendered as points. */
 export const TRAFFIC_DETAIL_M = 1500;
+export const TRAFFIC_FAR_M = 3500;
 /** every lane left of the rightmost is this much faster than the one to its right */
 const LANE_SPEED_STEP = 0.12;
 
@@ -104,7 +92,7 @@ export function waySeed(lon: number, lat: number): number {
   return (h ^ (h >>> 12)) & 0xffff;
 }
 
-/** collects the ways and car slots of one tile */
+/** collects the ways and lanes of one tile */
 export class TrafficBuilder {
   private ways: number[] = [];
   private cars: number[] = [];
@@ -114,20 +102,19 @@ export class TrafficBuilder {
    * (gaps where the way is outside the tile); `length`: of the whole way, metres; `seed`: waySeed
    * of its first node; `glow`: the night glow level of its surface.
    */
-  addWay(pieces: number[], length: number, flow: TrafficFlow, lanes: TrafficLane[], seed: number, glow: number): void {
+  addWay(pieces: number[], length: number, flow: TrafficFlow, lanes: TrafficLane[], seed: number, glow: number, stops: readonly TrafficStop[] = []): void {
     const count = Math.floor(pieces.length / WAY_PIECE_FLOATS);
     if (!count || !(length > 0) || !(flow.spacing > 0) || !pieces.every(Number.isFinite)) return;
     const first = this.ways.length / WAY_PIECE_FLOATS;
     for (let i = 0; i < count * WAY_PIECE_FLOATS; i++) this.ways.push(pieces[i]);
-    const dMin = pieces[3], dMax = pieces[(count - 1) * WAY_PIECE_FLOATS + 7];
     lanes.forEach((lane, li) => {
-      // the lane's own run of the way: s is the distance travelled from where the lane enters it
-      const s0 = lane.dir > 0 ? dMin : length - dMax, s1 = lane.dir > 0 ? dMax : length - dMin;
-      // slot j holds the car at s in (j·S, (j + 1 + CAR_JITTER)·S]
-      const j0 = Math.max(0, Math.floor(s0 / flow.spacing) - 1), j1 = Math.floor(s1 / flow.spacing);
-      const laneSeed = (seed + li * 7919) & 0xffff;
-      for (let j = j0; j <= j1; j++) {
-        this.cars.push(first, count, length, lane.offset, flow.spacing, flow.speed * lane.speed, laneSeed, j, lane.dir, glow);
+      const seedForLane = (seed + li * 7919) & 0xffff;
+      const header = this.cars.length;
+      this.cars.push(first, count, length, lane.offset, flow.spacing, flow.speed * lane.speed, seedForLane, 0, lane.dir, glow);
+      for (const stop of stops) {
+        if (stop.dir !== lane.dir) continue;
+        this.cars[header + 7]++;
+        this.cars.push(stop.d, stop.phases, stop.shift, Number(stop.duty));
       }
     });
   }
@@ -135,18 +122,6 @@ export class TrafficBuilder {
   result(): { ways: Float32Array; cars: Float32Array } {
     return { ways: new Float32Array(this.ways), cars: new Float32Array(this.cars) };
   }
-}
-
-/**
- * The way pieces as the texels of an RGBA32F texture WAY_TEX_WIDTH wide: the data padded to whole
- * rows, and the row count
- */
-export function wayTexture(ways: Float32Array): { data: Float32Array; width: number; height: number } {
-  const texels = ways.length / 4;
-  const height = Math.max(1, Math.ceil(texels / WAY_TEX_WIDTH));
-  const data = new Float32Array(WAY_TEX_WIDTH * height * 4);
-  data.set(ways);
-  return { data, width: WAY_TEX_WIDTH, height };
 }
 
 /**

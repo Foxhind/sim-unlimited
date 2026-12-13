@@ -96,6 +96,8 @@ export interface GroundCover {
   junctionNodes: ReadonlySet<string>;
   /** the traffic lights of the junctions mapped with them (placeSignals) */
   signals: ReadonlyArray<JunctionSignal>;
+  /** Stop lines measured along the original ways, including approaches whose posts are outside the tile. */
+  stops: ReadonlyMap<OsmLine, readonly TrafficStop[]>;
   /** the road signs at the junctions' approaches and the pedestrian crossings (placeSigns, buildZebras) */
   signs: ReadonlyArray<RoadSign>;
   /** how far from a junction's node (`at`) its junction takes a road ending there, metres, or undefined (painted holdAt) */
@@ -110,6 +112,8 @@ export interface GroundCover {
  * flashes yellow at night (traffic-signals.ts)
  */
 export interface JunctionSignal { at: P2; facing: P2; phases: number; shift: number; duty: boolean }
+/** Position along the way in metres and direction of the approaching traffic. */
+export interface TrafficStop { d: number; dir: 1 | -1; phases: number; shift: number; duty: boolean }
 
 /** a road sign (road-signs.ts): its post (lattice), the way its plate faces (lattice, unit: against the traffic it is for) */
 export interface RoadSign { at: P2; facing: P2; kind: SignKind }
@@ -632,6 +636,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   /** the nodes mapped as traffic lights (highway=traffic_signals), and the lights the junctions there get */
   const signalNodes = new Set(data.points.filter((p) => p.tags.highway === 'traffic_signals').map((p) => nodeKey(p.at)));
   const signals: JunctionSignal[] = [];
+  const stops = new Map<OsmLine, TrafficStop[]>();
   const pendingSignals: { tries: P2[]; facing: P2; phases: number; shift: number; duty: boolean }[] = [];
   /** the nodes mapped as a stop or give-way sign (highway=stop, give_way): their approach's sign */
   const signNodes = new Map<string, SignKind>();
@@ -1085,6 +1090,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const tries: P2[] = [1, 2, 4].map((f): P2 => [kerb[0] + side[0] * off * f, kerb[1] + side[1] * off * f])
         .concat([1, 2].map((f): P2 => [left[0] - side[0] * off * f, left[1] - side[1] * off * f]));
       pendingSignals.push({ tries, facing: u, phases: plan[n], shift, duty });
+      const list = stops.get(a.line) ?? [];
+      list.push({ d: a.dTrim, dir: a.out === 1 ? -1 : 1, phases: plan[n], shift, duty });
+      stops.set(a.line, list);
     });
   };
 
@@ -1648,6 +1656,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     outside,
     junctionNodes,
     signals,
+    stops,
     signs,
     junctionHold: holdAt,
     junctionGradeAt: (x, y) => {

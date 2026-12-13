@@ -5,8 +5,8 @@ import type { OsmTileData } from '../src/world/osm-types';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import {
-  CAR_GEOMETRY, CAR_LIGHT_POINTS, CAR_MESH, CAR_SHAPES, CAR_STRIDE, CAR_VERTEX_FLOATS, TrafficBuilder, WAY_PIECE_FLOATS, WAY_TEX_WIDTH,
-  trafficFlow, trafficLanes, waySeed, wayTexture,
+  CAR_GEOMETRY, CAR_LIGHT_POINTS, CAR_MESH, CAR_SHAPES, LANE_STRIDE, CAR_VERTEX_FLOATS, TrafficBuilder, WAY_PIECE_FLOATS,
+  trafficFlow, trafficLanes, waySeed,
 } from '../src/world/traffic';
 
 describe('traffic by road class', () => {
@@ -65,26 +65,15 @@ describe('TrafficBuilder', () => {
   const flow = { spacing: 50, speed: 20 };
   const piece = (d0: number, d1: number) => [d0, 0, 0, d0, d1, 0, 0, d1];
 
-  it('slots cover the whole run of a way inside the tile, and nothing else', () => {
+  it('stores a lane once, including only lights facing the incoming traffic', () => {
     const b = new TrafficBuilder();
-    // a 1000 m way of which 400..600 m is in the tile
-    b.addWay([...piece(400, 500), ...piece(500, 600)], 1000, flow, trafficLanes(1, true, false, 4), 7, 2);
+    b.addWay([...piece(400, 500), ...piece(500, 600)], 1000, flow, trafficLanes(1, true, false, 4), 7, 2, [
+      { d: 430, dir: -1, phases: 12, shift: 1, duty: true },
+      { d: 560, dir: 1, phases: 3, shift: 1, duty: true },
+    ]);
     const { ways, cars } = b.result();
     expect(ways.length).toBe(2 * WAY_PIECE_FLOATS);
-    const slots = [...Array(cars.length / CAR_STRIDE)].map((_, i) => cars[i * CAR_STRIDE + 7]);
-    // a car at s in 400..600 is in slot floor(s / 50) or, jittered ahead, the one before
-    expect(slots).toEqual([7, 8, 9, 10, 11, 12]);
-    expect(cars.slice(0, 7)).toEqual(new Float32Array([0, 2, 1000, 0, 50, 20, 7]));
-    expect(cars[8]).toBe(1);
-    expect(cars[9]).toBe(2);
-  });
-
-  it('a lane against the drawing direction counts its slots from the far end', () => {
-    const b = new TrafficBuilder();
-    b.addWay(piece(0, 100), 1000, flow, [{ offset: 2, dir: -1, speed: 1 }], 1, 0);
-    const { cars } = b.result();
-    const slots = [...Array(cars.length / CAR_STRIDE)].map((_, i) => cars[i * CAR_STRIDE + 7]);
-    expect(slots).toEqual([17, 18, 19, 20]);
+    expect([...cars]).toEqual([0, 2, 1000, 0, 50, 20, 7, 1, 1, 2, 560, 3, 1, 1]);
   });
 
   it('ways index their pieces one after another; lanes of a way differ in seed', () => {
@@ -92,7 +81,7 @@ describe('TrafficBuilder', () => {
     b.addWay(piece(0, 40), 40, flow, trafficLanes(2, false, false, 7), 100, 0);
     b.addWay(piece(0, 40), 40, flow, trafficLanes(2, false, false, 7), 200, 0);
     const { cars } = b.result();
-    const rows = [...Array(cars.length / CAR_STRIDE)].map((_, i) => [...cars.slice(i * CAR_STRIDE, (i + 1) * CAR_STRIDE)]);
+    const rows = [...Array(cars.length / LANE_STRIDE)].map((_, i) => [...cars.slice(i * LANE_STRIDE, (i + 1) * LANE_STRIDE)]);
     expect(new Set(rows.map((r) => r[0]))).toEqual(new Set([0, 1]));
     expect(new Set(rows.filter((r) => r[0] === 0).map((r) => r[6])).size).toBe(2);
   });
@@ -105,15 +94,6 @@ describe('TrafficBuilder', () => {
     const { ways, cars } = b.result();
     expect(ways.length).toBe(0);
     expect(cars.length).toBe(0);
-  });
-
-  it('the way texture is padded to whole rows', () => {
-    const t = wayTexture(new Float32Array((WAY_TEX_WIDTH / 2 + 1) * WAY_PIECE_FLOATS).fill(3));
-    expect([t.width, t.height]).toEqual([WAY_TEX_WIDTH, 2]);
-    expect(t.data.length).toBe(WAY_TEX_WIDTH * 2 * 4);
-    expect(t.data[WAY_TEX_WIDTH * 4 + 7]).toBe(3);
-    expect(t.data[WAY_TEX_WIDTH * 4 + 8]).toBe(0);
-    expect(wayTexture(new Float32Array(0)).height).toBe(1);
   });
 
   it('a way has the same seed in every tile', () => {
@@ -135,9 +115,9 @@ describe('vehicle mesh', () => {
     expect(CAR_SHAPES.reduce((s, c) => s + c.share, 0)).toBeCloseTo(1, 6);
   });
 
-  it('the shader carries the shapes and hides a slot off its piece', () => {
+  it('the shader interpolates only within the time spent on this piece', () => {
     expect(CAR_VS).toContain('const vec4 BODY_BOX[3] = vec4[3](vec4(0.00, 0.55, 4.40, 0.70)');
-    expect(CAR_VS).toContain('bool gone = hPresent >= 0.80 || d < a.w || d > b.w;');
+    expect(CAR_VS).toContain('uCarTime < aStart.w || uCarTime >= aEnd.w');
     expect(CAR_VS).toContain('vLogW = logW(gl_Position);');
   });
 });
@@ -173,14 +153,15 @@ describe('traffic of a tile', () => {
       expect(by).toBeCloseTo(ay, 6);
       if (i) expect(d0).toBeCloseTo(pieces[i - 1][7], 3);
     }
-    const slots = rows(cars, CAR_STRIDE);
+    const lanes = rows(cars, LANE_STRIDE);
     // four lanes, two each way
-    expect(new Set(slots.map((s) => `${s[3]}/${s[8]}`)).size).toBe(4);
-    expect(slots.every((s) => s.every(Number.isFinite))).toBe(true);
+    expect(new Set(lanes.map((s) => `${s[3]}/${s[8]}`)).size).toBe(4);
+    expect(lanes.every((s) => s.every(Number.isFinite))).toBe(true);
   });
 
-  it('more cars on a motorway than on a residential street of the same length', () => {
-    expect(build({ highway: 'motorway' }).cars.length).toBeGreaterThan(build({ highway: 'residential' }).cars.length * 3);
+  it('higher density on a motorway than on a residential street', () => {
+    const density = (highway: string) => rows(build({ highway }).cars, LANE_STRIDE).reduce((sum, lane) => sum + 1 / lane[4], 0);
+    expect(density('motorway')).toBeGreaterThan(density('residential') * 3);
   });
 
   it('no cars in a tunnel, on a footway, or on a way that does not reach the tile', () => {

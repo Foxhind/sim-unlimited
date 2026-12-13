@@ -117,7 +117,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 194: use parallel pump rows across wide canopies and taller dispensers.
 // 195: bake window light onto neighbouring building surfaces.
 // 196: cars on the roads (trafficWays, trafficCars).
-export const OSM_MESH_SCHEMA = 196;
+// 197: directed lanes with stop distances and signal plans.
+export const OSM_MESH_SCHEMA = 197;
 
 export interface OsmRequest {
   type: 'osm';
@@ -206,7 +207,7 @@ export interface OsmMeshResponse {
   signals: ArrayBuffer;
   /** road signs, the near ones drawn from their rows (road-signs SIGN_STRIDE) */
   signs: ArrayBuffer;
-  /** cars on the roads (traffic.ts): way pieces and car slots */
+  /** cars on the roads (traffic.ts): way pieces and lanes */
   trafficWays: ArrayBuffer;
   trafficCars: ArrayBuffer;
   runways: number;

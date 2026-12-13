@@ -209,7 +209,7 @@ export interface OsmMeshData extends TerrainMeshData {
   depthLevels: Float32Array;
   roadDepthLevels: Float32Array;
   waterDepthLevels: Float32Array;
-  /** cars on the roads (traffic.ts): the ways' pieces on the terrain (WAY_PIECE_FLOATS) and the car slots (CAR_STRIDE) */
+  /** cars on the roads (traffic.ts): the ways' pieces on the terrain and directed lanes with their stop lines */
   traffic: { ways: Float32Array; cars: Float32Array };
 }
 
@@ -2467,7 +2467,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     const oneway = isOnewayRoad(line.tags);
     const lanes = trafficLanes((look.marks & ROAD_MARK.LANES) || (oneway ? 1 : 2), oneway, line.tags.oneway === '-1', look.half * 2);
-    traffic.addWay(pieces, d, flow, lanes, waySeed(line.points[0][0], line.points[0][1]), look.lit ? LIT_ROAD_GLOW : UNLIT_ROAD_GLOW);
+    traffic.addWay(pieces, d, flow, lanes, waySeed(line.points[0][0], line.points[0][1]), look.lit ? LIT_ROAD_GLOW : UNLIT_ROAD_GLOW, cover?.stops.get(line));
   };
 
   for (const area of data.areas) buildArea(area);
