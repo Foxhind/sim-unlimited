@@ -112,7 +112,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 189: toll booths and pedestrian wicket gates.
 // 190: cut mapped entrances through all linear barriers.
 // 191: honor min_height on elevated fences and walls.
-export const OSM_MESH_SCHEMA = 191;
+// 192: join pier and breakwater bends and orient polygon pier walls by ring winding.
+export const OSM_MESH_SCHEMA = 192;
 
 export interface OsmRequest {
   type: 'osm';

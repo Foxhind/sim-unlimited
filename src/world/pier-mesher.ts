@@ -59,6 +59,7 @@ export interface PierMeshData {
   ramps: Uint32Array;
 }
 
+type XZ = [number, number];
 type V3 = [number, number, number];
 
 /** the piers and mounds among a tile's lines and areas (clipped to the tile), in its ENU frame (x east, z south) */
@@ -66,7 +67,7 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
   const center = tileCenter(tile);
   const verts: number[] = [];
   const ramps: number[] = [];
-  const toXZ = ([lon, lat]: LonLat): [number, number] => {
+  const toXZ = ([lon, lat]: LonLat): XZ => {
     const [e, n] = latLonToEnu(center, lat, lon, 0);
     return [e, -n];
   };
@@ -80,7 +81,7 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
     ramps.push(ramp, ramp, ramp);
   };
   /** a quad, its normal turned to face `out` (a direction in x, z; y up when omitted) */
-  const quad = (a: V3, b: V3, c: V3, d: V3, ramp: number, out?: [number, number]): void => {
+  const quad = (a: V3, b: V3, c: V3, d: V3, ramp: number, out?: XZ): void => {
     const nx = (b[1] - a[1]) * (d[2] - a[2]) - (b[2] - a[2]) * (d[1] - a[1]);
     const ny = (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]);
     const nz = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
@@ -100,30 +101,46 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
     const ramp = pierColour(l.tags);
     const w = pierWidth(l.tags);
     const crest = kind === 'pier' ? w / 2 : (w * MOUND.CREST_SHARE) / 2;
-    for (let i = 0; i + 1 < l.points.length; i++) {
-      const pa = l.points[i], pb = l.points[i + 1];
-      const [ax, az] = toXZ(pa), [bx, bz] = toXZ(pb);
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 1e-3) continue;
-      // across: the segment's left (x, z frame) and right, crest and foot
-      const sx = -(bz - az) / len, sz = (bx - ax) / len;
-      const ha = ground(pa[0], pa[1]), hb = ground(pb[0], pb[1]);
-      const ta = topAt(kind, ha), tb = topAt(kind, hb);
-      const fa = Math.min(ha, 0) - PIER.SINK_M, fb = Math.min(hb, 0) - PIER.SINK_M;
-      const foot = kind === 'pier' ? crest : w / 2;
-      const P = (x: number, z: number, s: number, y: number): V3 => [x + sx * s, y, z + sz * s];
+    const foot = w / 2;
+    const points: { x: number; z: number; top: number; base: number }[] = [];
+    for (const point of l.points) {
+      const [x, z] = toXZ(point);
+      const prev = points.at(-1);
+      if (prev && Math.hypot(x - prev.x, z - prev.z) < 1e-3) continue;
+      const h = ground(point[0], point[1]);
+      points.push({ x, z, top: topAt(kind, h), base: Math.min(h, 0) - PIER.SINK_M });
+    }
+    const segments = points.slice(1).map((b, i) => {
+      const a = points[i];
+      const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
+      return { sx: -dz / length, sz: dx / length, length };
+    });
+    const joins = points.map((_, i): XZ | undefined => {
+      const prev = segments[i - 1], next = segments[i];
+      if (!prev || !next) return; // square ends
+      const x = prev.sx + next.sx, z = prev.sz + next.sz;
+      const length = Math.hypot(x, z);
+      if (length < 1e-6) return; // a reversal uses the segment ends
+      const mx = x / length, mz = z / length;
+      const along = Math.abs(mx * prev.sz - mz * prev.sx);
+      // Share the same mitre across the bend. Keep it short at sharp turns, and
+      // reserve room for the other join when both ends of a segment are mitred.
+      const scale = Math.min(2 / length, 2, Math.min(prev.length, next.length) * 0.45 / (foot * along));
+      return [mx * scale, mz * scale];
+    });
+    for (const [i, { sx, sz }] of segments.entries()) {
+      const a = points[i], b = points[i + 1];
+      const [ax, az] = joins[i] ?? [sx, sz], [bx, bz] = joins[i + 1] ?? [sx, sz];
+      const A = (s: number, y: number): V3 => [a.x + ax * s, y, a.z + az * s];
+      const B = (s: number, y: number): V3 => [b.x + bx * s, y, b.z + bz * s];
       // the deck or the crest
-      quad(P(ax, az, crest, ta), P(bx, bz, crest, tb), P(bx, bz, -crest, tb), P(ax, az, -crest, ta), ramp);
+      quad(A(crest, a.top), B(crest, b.top), B(-crest, b.top), A(-crest, a.top), ramp);
       // the sides (a pier's straight down, a mound's flanks out to its foot)
       for (const side of [1, -1]) {
-        quad(P(ax, az, side * crest, ta), P(bx, bz, side * crest, tb), P(bx, bz, side * foot, fb), P(ax, az, side * foot, fa), ramp, [sx * side, sz * side]);
+        quad(A(side * crest, a.top), B(side * crest, b.top), B(side * foot, b.base), A(side * foot, a.base), ramp, [sx * side, sz * side]);
       }
-      // the ends of the line: closed
-      for (const [x, z, t, f, dir] of [[ax, az, ta, fa, -1], [bx, bz, tb, fb, 1]] as const) {
-        if ((dir === -1 && i !== 0) || (dir === 1 && i !== l.points.length - 2)) continue;
-        const ox = ((bx - ax) / len) * dir, oz = ((bz - az) / len) * dir;
-        quad(P(x, z, crest, t), P(x, z, -crest, t), P(x, z, -foot, f), P(x, z, foot, f), ramp, [ox, oz]);
-      }
+      if (!joins[i]) quad(A(crest, a.top), A(-crest, a.top), A(-foot, a.base), A(foot, a.base), ramp, [-sz, sx]);
+      if (!joins[i + 1]) quad(B(crest, b.top), B(-crest, b.top), B(-foot, b.base), B(foot, b.base), ramp, [sz, -sx]);
     }
   }
 
@@ -143,7 +160,7 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
     const top = topAt(kind, h), foot = Math.min(h, 0) - PIER.SINK_M;
     const xz = rings.map((r) => r.map(toXZ));
     const flat: number[] = [], holes: number[] = [];
-    const all: [number, number][] = [];
+    const all: XZ[] = [];
     xz.forEach((r, ri) => {
       if (ri > 0) holes.push(all.length);
       for (const p of r) { flat.push(p[0], p[1]); all.push(p); }
@@ -153,17 +170,16 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
       const p = all[idx[i]], q = all[idx[i + 1]], r = all[idx[i + 2]];
       quadOrTri([p[0], top, p[1]], [q[0], top, q[1]], [r[0], top, r[1]], ramp);
     }
-    // walls round every ring, facing away from the area's inside (the centroid for the outer ring)
-    let cx = 0, cz = 0;
-    for (const p of xz[0]) { cx += p[0]; cz += p[1]; }
-    cx /= xz[0].length; cz /= xz[0].length;
+    // Each ring's winding gives the outside of its walls, including along concave edges.
     xz.forEach((r, ri) => {
+      const signedArea = r.reduce((area, p, i) => {
+        const q = r[(i + 1) % r.length];
+        return area + p[0] * q[1] - q[0] * p[1];
+      }, 0);
+      const out = (signedArea > 0) === (ri === 0) ? 1 : -1;
       for (let i = 0; i < r.length; i++) {
         const p = r[i], q = r[(i + 1) % r.length];
-        let ox = q[1] - p[1], oz = -(q[0] - p[0]);
-        const away = ox * ((p[0] + q[0]) / 2 - cx) + oz * ((p[1] + q[1]) / 2 - cz);
-        if ((away < 0) !== (ri > 0)) { ox = -ox; oz = -oz; }
-        quad([p[0], top, p[1]], [q[0], top, q[1]], [q[0], foot, q[1]], [p[0], foot, p[1]], ramp, [ox, oz]);
+        quad([p[0], top, p[1]], [q[0], top, q[1]], [q[0], foot, q[1]], [p[0], foot, p[1]], ramp, [out * (q[1] - p[1]), out * (p[0] - q[0])]);
       }
     });
   }

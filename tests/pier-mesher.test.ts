@@ -28,6 +28,24 @@ function zs(v: Float32Array): number[] {
   return out;
 }
 
+function expectJoinedFaces(vertices: Float32Array): void {
+  const bottom = -3 - PIER.SINK_M;
+  const edges = new Map<string, number>();
+  for (let i = 0; i < vertices.length; i += 18) {
+    for (let j = 0; j < 3; j++) {
+      const from = i + j * 6, to = i + ((j + 1) % 3) * 6;
+      if (vertices[from + 1] === bottom && vertices[to + 1] === bottom) continue;
+      const a = vertices.subarray(from, from + 3).join(',');
+      const b = vertices.subarray(to, to + 3).join(',');
+      const forward = a < b;
+      const key = forward ? `${a}/${b}` : `${b}/${a}`;
+      edges.set(key, (edges.get(key) ?? 0) + (forward ? 1 : -1));
+    }
+  }
+  expect(edges.size).toBeGreaterThan(0);
+  expect([...edges].filter(([, balance]) => balance !== 0)).toEqual([]);
+}
+
 describe('pierWidth', () => {
   it('the width tag, else a pontoon, a breakwater or a groyne', () => {
     expect(pierWidth({ man_made: 'pier', width: '4' })).toBe(4);
@@ -64,6 +82,13 @@ describe('buildPiers', () => {
     expect(up).toBeGreaterThan(0);
   });
 
+  it.each(['pier', 'breakwater', 'groyne'])('joins the crest and sides at short bends in a %s', (man_made) => {
+    const start = at(-20, 0), end = at(20, 1);
+    const points = [start, start, at(0, 0), at(0, 1), end, end];
+    const m = buildPiers(TILE, [{ points, tags: { man_made } }], [], sea);
+    expectJoinedFaces(m.vertices);
+  });
+
   it('ashore the deck lies a hair over the ground', () => {
     const m = buildPiers(TILE, [{ points: [at(-40, 0), at(40, 0)], tags: { man_made: 'pier' } }], [], () => 5);
     expect(Math.max(...ys(m.vertices))).toBeCloseTo(5 + PIER.ASHORE_M, 5);
@@ -83,6 +108,14 @@ describe('buildPiers', () => {
     for (const r of m.ramps) expect(r).toBe(surfaceMaterial('wood'));
     // 2 deck triangles and 4 walls of 2
     expect(m.ramps.length).toBe((2 + 8) * 3);
+  });
+
+  it.each([false, true])('faces the walls out along a concave pier and into its hole (reversed: %s)', (reverse) => {
+    const outer = [at(0, 0), at(12, 0), at(12, 10), at(8, 10), at(8, 4), at(4, 4), at(4, 10), at(0, 10)];
+    const hole = [at(1, 1), at(3, 1), at(3, 3), at(1, 3)];
+    const rings = reverse ? [outer.reverse(), hole.reverse()] : [outer, hole];
+    const m = buildPiers(TILE, [], [{ rings, tags: { man_made: 'pier' } }], sea);
+    expectJoinedFaces(m.vertices);
   });
 
   it('from OSM: an open pier is a line, a closed one an area, a marina node a point', () => {
