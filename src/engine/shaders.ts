@@ -1833,6 +1833,13 @@ layout(location=6) in float aDepthLevel;
 layout(location=7) in float aSurfaceTexture;
 // Position in the fade below a roof eave (zero for other surfaces).
 layout(location=8) in float aEaveShade;
+#ifdef BUILDING_SPILL
+// Baked diffuse bounce from ordinary windows and windows that stay on all night.
+layout(location=9) in vec2 aBuildingLight;
+out vec3 vBuildingLight;
+uniform float uLitShare;
+uniform float uLitFade;
+#endif
 uniform int uCoarse;
 uniform mat4 uView;
 uniform mat4 uProj;
@@ -1952,6 +1959,19 @@ void main() {
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
   shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
+#ifdef BUILDING_SPILL
+  vBuildingLight = vec3(0.0);
+  if (uWindows == 2 && any(greaterThan(aBuildingLight, vec2(0.0)))) {
+    vec3 albedo = snowCover ? lutColor(${MAT.SNOW}u * 16u + 11u)
+      : (ramp & ${MATERIAL_FLAG}u) != 0u ? lutColor(id * 16u + 11u) : rgbOf(ramp);
+    vec3 ordinary = vec3(1.0, 0.76, 0.54) * (aBuildingLight.x * uLitShare);
+    vec3 allNight = vec3(1.0, 0.89, 0.75) * (aBuildingLight.y * uLitFade * ${WINDOWS.ALL_NIGHT_SHARE.toFixed(2)});
+    vec3 bounce = 0.60 * (1.0 - fog) * srgbToLinear(albedo) * (ordinary + allNight);
+    // Interpolate the display-space increment so fragments only add it before texturing.
+    vec3 base = shaded ? dim : lit;
+    vBuildingLight = max(vec3(0.0), linearToSrgb(srgbToLinear(base) + bounce) - base);
+  }
+#endif
   vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
   // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
@@ -2086,6 +2106,9 @@ in vec2 vSurfaceUV;
 flat in highp int vSurfaceTexture;
 in float vEaveShade;
 uniform bool uEaveShading;
+#endif
+#ifdef BUILDING_SPILL
+in vec3 vBuildingLight;
 #endif
 flat in float vWood;
 flat in float vSelfLit;
@@ -2276,6 +2299,10 @@ void main() {
   }
 #ifndef NO_WINDOWS
   gWinRef *= 1.0 + illumination;
+#endif
+#ifdef BUILDING_SPILL
+  c += vBuildingLight;
+  gWinRef += vBuildingLight;
 #endif
   if (vGroundMaterial != 0u) {
     vec2 size = vec2(0.24);

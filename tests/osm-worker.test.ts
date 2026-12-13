@@ -133,16 +133,18 @@ describe('the OSM worker with the covers', () => {
     expect(res.bCore).toBeGreaterThan(0);
   });
 
-  it('preserves building textures and facade eave shading through welding and the mesh cache', async () => {
+  it('preserves building textures, eave shading and window spill through welding and the mesh cache', async () => {
     const tags = {
       building: 'house', 'building:material': 'cement_block', 'roof:material': 'tar_paper', 'roof:colour': '#547a8b',
       'roof:shape': 'gabled', 'roof:height': '2',
     };
     const { points } = road(tags, [[29, 20], [34, 20], [34, 24], [29, 24]]);
-    const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
-    const wall = { type: 'way', id: 5, nodes: [1, 2], tags: { barrier: 'wall' } };
-    const house = { type: 'way', id: 6, nodes: [1, 2, 3, 4, 1], tags };
-    osmJson = JSON.stringify({ elements: [...nodes, wall, house] });
+    const neighbour = road(tags, [[29, 24.6], [34, 24.6], [34, 28.6], [29, 28.6]]);
+    const nodes = [...points, ...neighbour.points].map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
+    const wall = { type: 'way', id: 9, nodes: [1, 2], tags: { barrier: 'wall' } };
+    const house = { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags };
+    const facing = { type: 'way', id: 11, nodes: [5, 6, 7, 8, 5], tags };
+    osmJson = JSON.stringify({ elements: [...nodes, wall, house, facing] });
     const { res } = await osmReply();
     const ramps = new Uint32Array(res.bRamps), textures = new Float32Array(res.bTextures);
     expect(textures.length).toBe(ramps.length);
@@ -152,9 +154,20 @@ describe('the OSM worker with the covers', () => {
     expect(eaveShade.length).toBe(ramps.length);
     expect(eaveShade.some((v) => v > 0)).toBe(true);
     for (let i = 0; i < eaveShade.length; i++) if (eaveShade[i] !== 0) expect(textures[i]).toBe(BUILDING_TEXTURE.CEMENT_BLOCK);
+    const spill = new Uint32Array(res.bWindowLight);
+    expect(spill).toHaveLength(ramps.length);
+    expect(spill.some((v) => v > 0)).toBe(true);
+    const kinds = new Uint32Array(res.bKinds);
+    const orderedSpill = unweld(spill, 1, new Uint32Array(res.bIndex));
+    for (let i = 0; i < kinds.length; i += 2) {
+      if (kinds[i + 1] === STRUCTURE.WALL) {
+        expect(orderedSpill.subarray(kinds[i], kinds[i + 2] ?? orderedSpill.length).every((v) => v === 0)).toBe(true);
+      }
+    }
     const cached = (await osmReply()).res;
     expect(new Float32Array(cached.bTextures)).toEqual(textures);
     expect(new Float32Array(cached.bEaveShade)).toEqual(eaveShade);
+    expect(new Uint32Array(cached.bWindowLight)).toEqual(spill);
   });
 
   it('keeps barrier surface attributes with the coloured vertices through welding and caching', async () => {

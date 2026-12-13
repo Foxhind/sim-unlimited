@@ -327,7 +327,7 @@ export class Renderer {
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
-      const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
+      const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : [];
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
       const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };

@@ -18,6 +18,7 @@ import { parseLength } from './osm-length';
 import { isTollBooth } from './barrier-tags';
 import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
 import { classifyLine, isTunnel } from './way-styles';
+import { BUILDING_LIGHT_STEP_M, indexBuildingLights, type BuildingLightVolume } from './building-light';
 
 export { parseLength } from './osm-length';
 export { lineInside } from './building-passages';
@@ -39,6 +40,8 @@ export interface BuildingMeshData extends TerrainMeshData {
   textures: Float32Array;
   /** Per-vertex position in the shading band under an eave. Zero or negative leaves the colour alone. */
   eaveShade: Float32Array;
+  /** Packed ordinary and all-night window spill per vertex, empty on unlit tiles. */
+  windowLight: Uint32Array;
   /**
    * the vertices from 0 to here are the buildings without their small parts (parapets, roof plant,
    * doors), which come after: what a far LOD draws (osm-manager BUILDING_DETAIL_M)
@@ -99,6 +102,7 @@ export interface BuildingMeshOptions {
   buildings: OsmBuilding[];
   /** The whole fetch, including existing supports owned by an adjacent tile. */
   nearbyBuildings?: readonly OsmBuilding[];
+  bakeWindowLight?: boolean;
   sampleHeight: HeightSampler;
   /** The surface colour sampled at each plinth wall, with earth as the fallback. */
   groundColour?: (lon: number, lat: number) => number | undefined;
@@ -1270,12 +1274,43 @@ export function buildingFooting(ring: ReadonlyArray<LonLat>, sampleHeight: Heigh
   return { base: Math.max(Math.min(hi, lo + PLINTH_MAX_M), 0), low };
 }
 
+function buildingLightVolumes(opts: BuildingMeshOptions, toXZ: (ll: LonLat) => XZ): BuildingLightVolume[] {
+  // Owned buildings may have updated pad tags. Their original rings still identify the same footprint.
+  const footprints = new Map((opts.nearbyBuildings ?? []).map((b) => [b.rings, b]));
+  for (const b of opts.buildings) footprints.set(b.rings, b);
+  const volumes: BuildingLightVolume[] = [];
+  for (const b of footprints.values()) {
+    const tags = buildingTags(b);
+    const ring = b.rings[0];
+    if ((ring?.length ?? 0) < 3 || isRuin(tags) || isCanopy(tags) || isGlasshouse(tags)) continue;
+    const rings = b.rings.map((r, i) => normalizeRing(dedupe(r.map(toXZ)), i === 0));
+    if (rings[0].length < 3) continue;
+    const { h, band } = heightsOf(b);
+    const { base, low } = standingOf(tags, ring, opts.sampleHeight);
+    const bottom = base + h.min, top = bottom + h.wall;
+    const glass = GLAZING_MATERIALS.has(materialValue(tags['building:material']));
+    const carPark = isCarPark(tags);
+    const windowBase = bottom + (h.min < 0.5 && !glass && !carPark ? FACADE_ZONES.PLINTH_M : 0);
+    const windowTop = top - band;
+    volumes.push({
+      owner: b.rings, rings: rings.filter((r) => r.length >= 3),
+      base: h.min < 0.5 ? Math.min(bottom, low) : bottom, top,
+      windowBase, windowTop, allNight: isAllNight(tags),
+      aperture: hasFacadeZones(tags) && windowTop - windowBase >= WINDOWS.MIN_WALL_M ? (glass ? 1.6 : carPark ? 0.65 : 1) : 0,
+    });
+  }
+  return volumes;
+}
+
 export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const { tile, buildings, sampleHeight } = opts;
   const center = tileCenter(tile);
   const silhouettes: number[] = [];
   // the small parts go to their own arrays, appended after the rest (coreVertexCount)
-  const batch = () => ({ verts: [] as number[], ramps: [] as number[], win: [] as number[], packed: [] as PackedMesh[], count: 0 });
+  const batch = () => ({
+    verts: [] as number[], ramps: [] as number[], win: [] as number[], packed: [] as PackedMesh[], count: 0,
+    spill: [] as number[], packedSpill: [] as Uint32Array[],
+  });
   const core = batch(), small = batch(), glass = batch();
   // Keep doubles while a roof or footing still reads its own geometry. Pack completed
   // buildings in batches so the worker heap only holds a small part of the tile at once.
@@ -1283,8 +1318,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const pack = (buf: typeof core): void => {
     if (!buf.ramps.length) return;
     buf.packed.push(packMesh({ verts: buf.verts, ramps: buf.ramps, attrs: buf === glass ? undefined : buf.win }));
+    if (buf.spill.length) buf.packedSpill.push(new Uint32Array(buf.spill));
     buf.count += buf.ramps.length;
-    buf.verts.length = buf.ramps.length = buf.win.length = 0;
+    buf.verts.length = buf.ramps.length = buf.win.length = buf.spill.length = 0;
   };
   let verts = core.verts;
   let ramps = core.ramps;
@@ -1296,7 +1332,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const smallFeet: number[] = [];
   type TextureRun = { first: number; end: number; id: number };
   const coreTextures: TextureRun[] = [], smallTextures: TextureRun[] = [];
-  const eaveShades: { first: number; bottomA: number; bottomC: number }[] = [];
+  const eaveShades: { first: number; bottomA: number; bottomC: number; topA: number; topC: number }[] = [];
   const eaveShadeTop = 1 + EAVES.FASCIA_M / EAVE_SHADE_M;
   const markTexture = (runs: TextureRun[], first: number, end: number, id: number): void => {
     if (id && first < end) runs.push({ first, end, id });
@@ -1318,6 +1354,32 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   const toXZ = (ll: LonLat): XZ => {
     const [e, n] = latLonToEnu(center, ll[1], ll[0], 0);
     return [e, -n];
+  };
+  const lighting = opts.bakeWindowLight && buildings.length ? indexBuildingLights(buildingLightVolumes(opts, toXZ)) : undefined;
+  let hasSpill = false;
+  const spillSamples = new Map<number, number>();
+  // Each cache is local to one building. The position wraps every 8 km.
+  const spillCellCount = 16384;
+  const spillCell = (m: number): number => Math.round(m * 2) & (spillCellCount - 1);
+  const bakeSpill = (buf: typeof core, start: number, owner: object): void => {
+    if (!lighting) return;
+    const v = buf.verts;
+    for (let i = start; i < buf.ramps.length; i++) {
+      const j = i * 6;
+      const x = v[j], y = v[j + 1], z = v[j + 2];
+      const nx = v[j + 3], ny = v[j + 4], nz = v[j + 5];
+      // Reuse samples at shared corners and on nearby trim with the same orientation.
+      const normal = (Math.round(nx * 4) + 4) * 81 + (Math.round(ny * 4) + 4) * 9 + Math.round(nz * 4) + 4;
+      const column = spillCell(x) * spillCellCount + spillCell(z);
+      const key = (column * spillCellCount + spillCell(y)) * 1024 + normal;
+      let light = spillSamples.get(key);
+      if (light === undefined) {
+        light = lighting.at(owner, x, y, z, nx, ny, nz);
+        spillSamples.set(key, light);
+      }
+      buf.spill.push(light);
+      hasSpill ||= light !== 0;
+    }
   };
   const roofNeighbors = (opts.nearbyBuildings ?? buildings).filter(({ tags, rings }) =>
     tags.building !== 'roof' && tags['building:part'] !== 'roof' && !isCanopy(tags) && !isRuin(tags) && (rings[0]?.length ?? 0) >= 3);
@@ -1495,7 +1557,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       for (const ring of [outer, ...holes]) {
         const underEaves = eaves?.rings.some(({ wall }) => wall === ring) ?? false;
         for (let i = 0; i < ring.length; i++) {
-          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, underEaves, passages);
+          wallUnderRoof(ring[i], ring[(i + 1) % ring.length], wallBase, wallTop, roof, creases, wRamp, centroid, windowed ? winH : 0, winBase, balconies, flags, uniformSeed, profile, underEaves, passages, glassy ? undefined : b.rings);
         }
       }
       if (!glassy) markTexture(coreTextures, core.count + firstWall, core.count + core.ramps.length, wallTexture);
@@ -1662,6 +1724,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     // the ground the walls stand on: snow on the roof as on that ground (WORLD_VS climate at the foot)
     markFoot(core, coreStart, base);
     markFoot(small, smallStart, base);
+    bakeSpill(core, coreStart, b.rings);
+    bakeSpill(small, smallStart, b.rings);
+    spillSamples.clear();
     if (core.ramps.length >= batchVertices) pack(core);
     if (small.ramps.length >= batchVertices) pack(small);
     if (glass.ramps.length >= batchVertices) pack(glass);
@@ -1830,7 +1895,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
    * profile: the architectural style or the seed for glazed offices, carried above the wall height
    */
   function wallUnderRoof(
-    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean, passages: BuildingPassage[],
+    p: XZ, q: XZ, yBase: number, yTop: number, roof: RoofModel, creases: Plane[], ramp: number, centroid: XZ, windowH: number, winBase: number, balconies: boolean, flags: number, uniformSeed: number, profile: number, underEaves: boolean, passages: BuildingPassage[], owner?: object,
   ): void {
     const field = roofField(roof);
     const breaks = roofBreaks(roof, creases, p, q);
@@ -1838,24 +1903,41 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     const wallH = len >= WINDOWS.MIN_EDGE_M ? windowH : 0;
     // Keep the edge seed and window grid across the opening.
     const seed = wallH > 0 ? edgeCode(p, yBase, len, balconies, uniformSeed) + flags : 0;
+    const subdivide = owner && (len > BUILDING_LIGHT_STEP_M || yTop - yBase > BUILDING_LIGHT_STEP_M)
+      && lighting?.facesLight(owner, p, q, yBase, yTop);
     for (const [from, to, clearance] of facadeSpans(p, q, passages)) {
       const ts = [from, ...breaks.filter((t) => t > from && t < to), to];
       const bottom = Math.max(yBase, clearance);
       for (let k = 0; k + 1 < ts.length; k++) {
-        const a = lerpXZ(p, q, ts[k]), c = lerpXZ(p, q, ts[k + 1]);
+        const t0 = ts[k], t1 = ts[k + 1];
+        const a = lerpXZ(p, q, t0), c = lerpXZ(p, q, t1);
         const ya = yTop + field(a), yc = yTop + field(c);
         if (ya - bottom < 0.01 && yc - bottom < 0.01) continue;
-        if (underEaves) eaveShades.push({
-          first: core.count + core.ramps.length,
-          bottomA: eaveShadeTop - (ya - bottom) / EAVE_SHADE_M,
-          bottomC: eaveShadeTop - (yc - bottom) / EAVE_SHADE_M,
-        });
-        emitWallQuad([a[0], bottom, a[1]], [a[0], ya, a[1]], [c[0], yc, c[1]], [c[0], bottom, c[1]], ramp, centroid);
-        // emitWallQuad order: a0, c0, c1, a0, c1, a1
-        const ua = ts[k] * len, uc = ts[k + 1] * len;
-        const v0 = bottom - winBase;
-        for (const [u, v] of [[ua, v0], [uc, v0], [uc, yc - winBase], [ua, v0], [uc, yc - winBase], [ua, ya - winBase]]) {
-          win.push(u, v, len, wallH > 0 ? wallH + profile * FACADE_PROFILE_M : 0, seed);
+        const cols = subdivide ? Math.min(16, Math.ceil((t1 - t0) * len / BUILDING_LIGHT_STEP_M)) : 1;
+        const rows = subdivide ? Math.min(12, Math.ceil((Math.max(ya, yc) - bottom) / BUILDING_LIGHT_STEP_M)) : 1;
+        for (let i = 0; i < cols; i++) {
+          const l = i / cols, r = (i + 1) / cols;
+          const left = i === 0 ? a : lerpXZ(a, c, l), right = i + 1 === cols ? c : lerpXZ(a, c, r);
+          const yl = i === 0 ? ya : ya + (yc - ya) * l, yr = i + 1 === cols ? yc : ya + (yc - ya) * r;
+          const ul = (i === 0 ? t0 : t0 + (t1 - t0) * l) * len;
+          const ur = (i + 1 === cols ? t1 : t0 + (t1 - t0) * r) * len;
+          for (let j = 0; j < rows; j++) {
+            const b = j / rows, t = (j + 1) / rows;
+            const lb = bottom + (yl - bottom) * b, rb = bottom + (yr - bottom) * b;
+            const lt = j + 1 === rows ? yl : bottom + (yl - bottom) * t;
+            const rt = j + 1 === rows ? yr : bottom + (yr - bottom) * t;
+            if (underEaves) eaveShades.push({
+              first: core.count + core.ramps.length,
+              bottomA: eaveShadeTop - (yl - lb) / EAVE_SHADE_M, bottomC: eaveShadeTop - (yr - rb) / EAVE_SHADE_M,
+              topA: eaveShadeTop - (yl - lt) / EAVE_SHADE_M, topC: eaveShadeTop - (yr - rt) / EAVE_SHADE_M,
+            });
+            emitWallQuad([left[0], lb, left[1]], [left[0], lt, left[1]], [right[0], rt, right[1]], [right[0], rb, right[1]], ramp, centroid);
+            // emitWallQuad order: a0, c0, c1, a0, c1, a1
+            const h = wallH > 0 ? wallH + profile * FACADE_PROFILE_M : 0;
+            for (const [u, y] of [[ul, lb], [ur, rb], [ur, rt], [ul, lb], [ur, rt], [ul, lt]]) {
+              win.push(u, y - winBase, len, h, seed);
+            }
+          }
         }
       }
     }
@@ -2326,9 +2408,17 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   for (const { first, end, id } of coreTextures) textures.fill(id, first, end);
   for (const { first, end, id } of smallTextures) textures.fill(id, coreVertexCount + first, coreVertexCount + end);
   const eaveShade = new Float32Array(eaveShades.length ? vertexCount : 0);
-  for (const { first, bottomA, bottomC } of eaveShades) {
+  for (const { first, bottomA, bottomC, topA, topC } of eaveShades) {
     // Same corner order as emitWallQuad. Interpolation keeps the fade parallel to a sloped roof edge.
-    eaveShade.set([bottomA, bottomC, eaveShadeTop, bottomA, eaveShadeTop, eaveShadeTop], first);
+    eaveShade.set([bottomA, bottomC, topC, bottomA, topC, topA], first);
+  }
+  const windowLight = new Uint32Array(hasSpill ? vertexCount : 0);
+  if (hasSpill) {
+    let at = 0;
+    for (const batch of [...core.packedSpill, ...small.packedSpill]) {
+      windowLight.set(batch, at);
+      at += batch.length;
+    }
   }
   return {
     vertices: mesh.vertices,
@@ -2340,6 +2430,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     windows: mesh.attrs!,
     textures,
     eaveShade,
+    windowLight,
     acs: new Float32Array(acs),
     silhouettes: new Float32Array(silhouettes),
     glass: { vertices: glazing.vertices, ramps: glazing.ramps, vertexCount: glass.count },

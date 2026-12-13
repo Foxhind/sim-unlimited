@@ -191,6 +191,7 @@ interface MeshPayload {
   bWindows: ArrayBuffer;
   bTextures: ArrayBuffer;
   bEaveShade: ArrayBuffer;
+  bWindowLight: ArrayBuffer;
   bCore: number;
   gVertices: ArrayBuffer;
   gRamps: ArrayBuffer;
@@ -457,6 +458,7 @@ export class OsmManager {
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
       bVertices: buf(msg.bVertices), bRamps: buf(msg.bRamps), bWindows: buf(msg.bWindows), bTextures: buf(msg.bTextures), bEaveShade: buf(msg.bEaveShade),
+      bWindowLight: buf(msg.bWindowLight),
       bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
       gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
       trees: buf(msg.trees), lights: buf(msg.lights),
@@ -475,7 +477,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -509,13 +511,14 @@ export class OsmManager {
       gl.vertexAttribPointer(4, 3, gl.FLOAT, false, stride, 8);
       chunk.buffers.push(wb);
     }
-    for (const [location, data, label] of [[6, levels, 'depth levels'], [7, textures, 'surface textures'], [8, eaveShade, 'eave shade']] as const) {
+    for (const [location, data, label] of [[6, levels, 'depth levels'], [7, textures, 'surface textures'], [8, eaveShade, 'eave shade'], [9, windowLight, 'window spill']] as const) {
       if (data?.byteLength !== vertexCount * 4) continue;
       const buffer = must(gl.createBuffer(), `osm ${label}`);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 4, 0);
+      if (location === 9) gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 4, 0);
+      else gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 4, 0);
       chunk.buffers.push(buffer);
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
@@ -738,7 +741,7 @@ export class OsmManager {
       chunk.yMin = lo <= hi ? lo : undefined;
       chunk.yMax = lo <= hi ? hi : undefined;
     }
-    chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex, undefined, data.bTextures, data.bEaveShade);
+    chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex, undefined, data.bTextures, data.bEaveShade, data.bWindowLight);
     chunk.gmesh = this.worldMesh(chunk, data.gVertices, data.gRamps, undefined, undefined, data.gIndex);
     chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
     chunk.bKinds = new Uint32Array(data.bKinds);

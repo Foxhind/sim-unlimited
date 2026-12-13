@@ -79,6 +79,47 @@ function ys(m: { vertices: Float32Array; vertexCount: number }): number[] {
   return out;
 }
 
+describe('baked window spill', () => {
+  const strip = (z: number, building: string, halfWidth = 40): OsmBuilding => {
+    const center = tileCenter(TILE);
+    const ring = [[-halfWidth, z - 4], [halfWidth, z - 4], [halfWidth, z + 4], [-halfWidth, z + 4], [-halfWidth, z - 4]];
+    return {
+      rings: [ring.map(([x, zz]) => {
+        const { lon, lat } = enuToLatLon(center, x, -zz, 0);
+        return [lon, lat];
+      })],
+      tags: { building, height: '12', 'roof:shape': 'flat' },
+    };
+  };
+  const receiver = strip(0, 'warehouse');
+  const bake = (...nearbyBuildings: OsmBuilding[]) => buildBuildingMesh({
+    tile: TILE, buildings: [receiver], nearbyBuildings, sampleHeight: () => 100, bakeWindowLight: true,
+  });
+
+  it('illuminates the middle of the facing wall using sources owned by other tiles', () => {
+    const mesh = bake(strip(24, 'apartments', 10));
+    expect(mesh.windowLight.length).toBe(mesh.vertexCount);
+    let litMiddle = false;
+    for (let i = 0; i < mesh.coreVertexCount; i++) {
+      const [x, , , , , nz] = mesh.vertices.subarray(i * 6, i * 6 + 6);
+      if (nz < -0.99) expect(mesh.windowLight[i]).toBe(0);
+      if (nz > 0.99 && Math.abs(x) < 8 && (mesh.windowLight[i] & 0xffff) > 0) litMiddle = true;
+    }
+    expect(litMiddle).toBe(true);
+    expect(mesh.windowLight.every((packed) => packed >>> 16 === 0)).toBe(true);
+  });
+
+  it('keeps the all-night channel separate and respects intervening unlit buildings', () => {
+    const hospital = strip(28, 'hospital');
+    const open = bake(hospital);
+    expect(open.windowLight.some((packed) => packed >>> 16 > 0)).toBe(true);
+    expect(open.windowLight.every((packed) => (packed & 0xffff) === 0)).toBe(true);
+    expect(bake(hospital, strip(14, 'warehouse', 45)).windowLight.length).toBe(0);
+    expect(bake(strip(80, 'hospital')).windowLight.length).toBe(0);
+    expect(bake().windowLight.length).toBe(0);
+  });
+});
+
 describe('covered roads through buildings', () => {
   const at = (x: number, z: number): [number, number] => {
     const { lon, lat } = enuToLatLon(tileCenter(TILE), x, -z, 0);
