@@ -80,6 +80,10 @@ Station buildings follow mapped footprints. A station or halt mapped without a b
 a small station house or shelter. Platforms follow their mapped outlines and take their boarding
 height from nearby tracks and platform tags. Level crossings show decking, warning signs, signal
 heads and open barriers according to the mapped equipment.
+
+Living hedges (`barrier=hedge`) are included in newly built archives. They follow the mapped line,
+use its tagged height and width, and leave gaps at mapped openings and gates.
+
 Wind turbines also require archives built with the current profile. To try the Aliağa wind farm
 with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open
 [the low-altitude flight over Aliağa](http://localhost:5173/?wind=290,9#38.815,27.007778,175,325,c150,2026-06-21T09:00:00Z,,,clear).

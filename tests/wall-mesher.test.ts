@@ -34,13 +34,14 @@ function windingAgrees(v: Float32Array): void {
 }
 
 describe('wallKind', () => {
-  it('recognizes walls, fences and gates and skips hedges and kerbs', () => {
+  it('recognizes walls, fences, gates and hedges and skips kerbs', () => {
     expect(wallKind({ barrier: 'wall' })).toBe('wall');
     expect(wallKind({ barrier: 'retaining_wall' })).toBe('retaining_wall');
     expect(wallKind({ barrier: 'city_wall' })).toBe('city_wall');
     expect(wallKind({ barrier: 'fence' })).toBe('fence');
     expect(wallKind({ barrier: 'gate' })).toBe('gate');
-    for (const b of ['hedge', 'kerb']) expect(wallKind({ barrier: b })).toBeUndefined();
+    expect(wallKind({ barrier: 'hedge' })).toBe('hedge');
+    expect(wallKind({ barrier: 'kerb' })).toBeUndefined();
   });
 });
 
@@ -133,7 +134,37 @@ describe('buildWalls', () => {
     const borderHere = buildWalls(TILE, [onBorder], flat).ramps.length;
     const borderEast = buildWalls(eastTile, [onBorder], flat).ramps.length;
     expect(borderHere === 0).not.toBe(borderEast === 0);
-    expect(buildWalls(TILE, [{ tags: { barrier: 'hedge' }, points: [at(0, 0), at(20, 0)] }], flat).ramps.length).toBe(0);
+  });
+
+  it('drapes a faceted hedge, preserves its tagged scale and cuts an opening or a gate', () => {
+    const ground = (lon: number) => 20 + (lon - c.lon) * KX / 10;
+    const hedge = { tags: { barrier: 'hedge', width: '2', height: '1.9' }, points: [at(-12, 0), at(0, 0), at(12, 0)] };
+    const opening = { at: at(0, 0), tags: { barrier: 'entrance', width: '2' } };
+    const build = (node: typeof opening) => buildWalls(TILE, [hedge], ground, undefined, undefined, [node]);
+    const mesh = build(opening);
+    const x = col(mesh.vertices, 0), z = col(mesh.vertices, 2);
+    expect(x.every((v) => Math.abs(v) >= 0.99)).toBe(true);
+    expect(Math.max(...z)).toBeGreaterThan(0.9);
+    expect(Math.max(...z)).toBeLessThan(1.02);
+    for (let i = 0; i < mesh.lines.length; i += 4) {
+      const [x, y] = mesh.lines.subarray(i, i + 2);
+      expect(y - (20 + 0.1 * x)).toBeGreaterThan(1.45);
+      expect(y - (20 + 0.1 * x)).toBeLessThanOrEqual(1.901);
+    }
+    expect(new Set(mesh.ramps).size).toBeGreaterThanOrEqual(4);
+    windingAgrees(mesh.vertices);
+
+    const gate = build({ ...opening, tags: { ...opening.tags, barrier: 'gate' } });
+    expect(col(gate.vertices, 0).some((v, i) => Math.abs(v) < 1.01 && gate.attrs[i * WINDOW_ATTR_FLOATS + 2] < 0)).toBe(true);
+  });
+
+  it('keeps the hedge crown continuous where neighbouring tiles cut the same way', () => {
+    const b = tileBounds(TILE);
+    const hedge: OsmLine = { tags: { barrier: 'hedge', hedge: 'hedge_bank' }, points: [[b.east - 0.001, c.lat], [b.east + 0.002, c.lat + 0.0003]] };
+    const west = buildWalls(TILE, [hedge], flat), east = buildWalls({ ...TILE, x: TILE.x + 1 }, [hedge], flat);
+    expect(west.lines.length).toBeGreaterThan(0);
+    expect(east.lines.length).toBeGreaterThan(0);
+    expect(west.lines.at(-3)).toBeCloseTo(east.lines[1], 4);
   });
 
   it('subdivides a long ground fence over undulating terrain so it does not float over a dip', () => {
@@ -274,10 +305,11 @@ describe('buildWalls', () => {
 });
 
 describe('fetching the walls', () => {
-  it('walls, retaining and town walls and fences, near; no hedges', () => {
+  it('fetches walls, fences and hedges in near tiles', () => {
     const q = overpassQuery(TILE, 'full');
     expect(q).toContain('way["barrier"~"^(wall|retaining_wall|city_wall|fence)$"];');
-    expect(q).not.toContain('hedge');
+    expect(q).toContain('way["barrier"="hedge"];');
+    expect(q).toContain('node["barrier"~"^(gate|entrance)$"]');
     expect(overpassQuery(TILE, 'large')).not.toContain('barrier');
   });
 

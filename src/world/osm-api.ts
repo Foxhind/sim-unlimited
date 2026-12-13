@@ -14,6 +14,7 @@
  * tiles, cached raw in IndexedDB), not a bulk source.
  */
 import { RetryableError } from '../engine/queue';
+import { isEnclosurePoint } from './barrier-tags';
 import type { TileBounds } from './geodesy';
 import type { OsmDetail } from './osm-types';
 import { osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
@@ -229,14 +230,14 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
   const roads = parseFilter(REACH_SELECTORS.map((s) => `${s};`).join('\n'));
   const seen = new Set(tile.elements.map((el) => `${el.type}/${el.id}`));
   const elements = [...tile.elements];
-  const railNodes = new Map<number, RawNode>();
+  const taggedNodes = new Map<number, RawNode>();
   for (const strip of reachStrips(b)) {
     const raw = (await fetchOsmApiMap(strip, fetchImpl)).elements;
     const nodes = new Map<number, Element>();
     for (const el of raw) if (el.type === 'node') nodes.set(el.id, el);
     for (const el of raw) {
-      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags))) {
-        railNodes.set(el.id, el);
+      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags))) {
+        taggedNodes.set(el.id, el);
       }
       // a summit pulls up the ground over the border too (peaks.ts)
       if (el.type === 'node' && el.tags?.natural === 'peak' && !seen.has(`node/${el.id}`)) {
@@ -256,14 +257,14 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
       }
     }
   }
-  // Restore tags on railway points that were already present as way geometry nodes.
+  // Restore fixture tags on points that were already present as way geometry nodes.
   for (const [i, el] of elements.entries()) {
     if (el.type !== 'node') continue;
-    const railway = railNodes.get(el.id);
-    if (railway) elements[i] = railway;
-    railNodes.delete(el.id);
+    const tagged = taggedNodes.get(el.id);
+    if (tagged) elements[i] = tagged;
+    taggedNodes.delete(el.id);
   }
-  for (const el of railNodes.values()) elements.push(el);
+  for (const el of taggedNodes.values()) elements.push(el);
   return { ...tile, elements };
 }
 

@@ -50,10 +50,10 @@ describe('filterOsmApi', () => {
     expect(ids(out)).not.toContain('w103'); // proposed, only in a bus route
   });
 
-  it('keeps tags only on matched elements; members and geometry nodes are bare', () => {
+  it('keeps tags on a selected hedge that also forms a multipolygon boundary', () => {
     const get = (k: string) => out.elements.find((e) => `${e.type[0]}${e.id}` === k)!;
     expect(get('w100').tags).toEqual({ building: 'yes' });
-    expect(get('w104').tags).toBeUndefined(); // hedge, only an outer member of the grass multipolygon
+    expect(get('w104').tags).toEqual({ barrier: 'hedge' });
     expect(get('n8').tags).toEqual({ aeroway: 'helipad' });
     expect(get('n1').tags).toBeUndefined();
   });
@@ -62,7 +62,7 @@ describe('filterOsmApi', () => {
     const data = parseOverpass(out);
     expect(data.buildings).toHaveLength(1);
     expect(data.areas.map((a) => a.tags.landuse)).toEqual(['farmland']);
-    expect(data.lines.map((l) => l.tags.highway)).toEqual(['primary_link']);
+    expect(data.lines.map((l) => l.tags)).toEqual([{ highway: 'primary_link', name: 'Link' }, { barrier: 'hedge' }]);
     expect(data.points.map((p) => p.tags.aeroway)).toEqual(['helipad']);
   });
 

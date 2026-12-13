@@ -7,7 +7,7 @@ import type { HeightSampler } from './terrain-source';
 import type { RoadSurface } from './road-pull';
 import { tunnelWallGrade } from './road-tunnels';
 import { roadLayer } from './way-styles';
-import { isPointBarrier, isSurfaceBarrier } from './barrier-tags';
+import { isEnclosurePoint, isSurfaceBarrier } from './barrier-tags';
 import { indexFenceBarriers, isEnclosureLine, roadsNear } from './barrier-fences';
 
 /**
@@ -18,12 +18,13 @@ import { indexFenceBarriers, isEnclosureLine, roadsNear } from './barrier-fences
  * mitred joints, clipped to the tile so heights are always sampled on its own terrain, and subdivided
  * along undulating ground or raised decks. A 1 px line along a wall's top or a fence's upper rail
  * keeps thin barriers visible from above and far away.
- * Barriers on a raised layer follow the deck where one supports them. Hedges and kerbs are left out.
+ * Hedges use the same joins, grade and openings, with a faceted canopy instead of a wall face.
+ * Barriers on a raised layer follow the deck where one supports them.
  */
 export const WALL = {
   /** height, thickness by kind (`height` and `width` tags over them) */
-  HEIGHT_M: { wall: 1.8, retaining_wall: 1.5, city_wall: 6, fence: 1.5, gate: 1.5 } as Record<WallKind, number>,
-  THICK_M: { wall: 0.3, retaining_wall: 0.5, city_wall: 2.5, fence: 0.06, gate: 0.1 } as Record<WallKind, number>,
+  HEIGHT_M: { wall: 1.8, retaining_wall: 1.5, city_wall: 6, fence: 1.5, gate: 1.5, hedge: 1.55 } as Record<WallKind, number>,
+  THICK_M: { wall: 0.3, retaining_wall: 0.5, city_wall: 2.5, fence: 0.06, gate: 0.1, hedge: 1.2 } as Record<WallKind, number>,
   /** a dry-stone wall: lower and thicker */
   DRY: { HEIGHT_M: 1.2, THICK_M: 0.6 },
   /** into the ground under it */
@@ -47,11 +48,11 @@ export const WALL = {
   CONCRETE: [180, 178, 172] as RGB,
 } as const;
 
-export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence' | 'gate';
+export type WallKind = 'wall' | 'retaining_wall' | 'city_wall' | 'fence' | 'gate' | 'hedge';
 
 export function wallKind(tags: Record<string, string>): WallKind | undefined {
   const b = tags.barrier;
-  return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' || b === 'gate' ? b : undefined;
+  return b === 'wall' || b === 'retaining_wall' || b === 'city_wall' || b === 'fence' || b === 'gate' || b === 'hedge' ? b : undefined;
 }
 
 const COLOUR_KEYS = ['colour', 'color'];
@@ -106,6 +107,25 @@ export type DeckHeightSampler = (x: number, z: number, layer: number, ground: nu
 const GRADE_SAMPLE_M = 5;
 /** Maximum vertical chord error before inserting a ground-following vertex on a straight barrier. */
 const GROUND_TOL_M = 0.05;
+const HEDGE_STEP_M = 3;
+const HEDGE_BANK = { height: 2.6, width: 2.5, ramp: colourOf([112, 94, 66]) };
+const HEDGE_FOLIAGE = {
+  broadleaved: [80, 106, 59] as RGB, needleleaved: [56, 84, 61] as RGB, deciduous: [87, 110, 59] as RGB,
+};
+
+function hedgeFinish(tags: Record<string, string>) {
+  const bank = tags.hedge === 'hedge_bank' || tags.hedge === 'cornish';
+  const [r, g, b] = tags.leaf_type === 'needleleaved' ? HEDGE_FOLIAGE.needleleaved
+    : tags.leaf_cycle === 'deciduous' ? HEDGE_FOLIAGE.deciduous : HEDGE_FOLIAGE.broadleaved;
+  const ramps = [0.78, 0.94, 1.04, 1.16].map((s) => colourOf([Math.round(r * s), Math.round(g * s), Math.round(b * s)]));
+  return { bank, ramps, ramp: ramps[0], texture: 0, lineValue: pointValue(ramps[0]) };
+}
+
+/** Foliage undulates in geographic coordinates so adjacent tiles agree at their border. */
+function hedgeWave(lon: number, lat: number): number {
+  const x = lon * Math.cos(lat * Math.PI / 180);
+  return 0.5 + 0.3 * Math.sin(x * 119391 + lat * 71387) + 0.2 * Math.sin(x * 179471 - lat * 143333);
+}
 
 type Gate = { at: LonLat; width: number; height?: number; finish: ReturnType<typeof finish> };
 
@@ -130,8 +150,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const p = enuToLatLon(center, x, -z, 0);
     return [p.lon, p.lat];
   };
-  const hasNodes = nodes.some(({ tags }) =>
-    isSurfaceBarrier(tags) && (isPointBarrier(tags.barrier) || tags.barrier === 'gate'));
+  const hasNodes = nodes.some(({ tags }) => isEnclosurePoint(tags));
   const roadAt = hasNodes ? roadsNear(lines, toXZ, b) : undefined;
   const fenceBarriers = hasNodes ? indexFenceBarriers(lines, nodes, toXZ, roadAt) : undefined;
   /** a flat face of its own plane's normal, turned to the side of `hint` */
@@ -154,6 +173,28 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
         attrs.push(...uv[at], ...surface);
       }
       ramps.push(ramp, ramp, ramp);
+    }
+  };
+
+  const hedgePrism = (a: V3[], c: V3[], dir: XZ, left: XZ, finish: ReturnType<typeof hedgeFinish>,
+    shade: number, capStart: boolean, capEnd: boolean): void => {
+    const { bank, ramps } = finish;
+    // Profile runs from the left foot over the crown to the right foot.
+    const uvs: XZ[] = [[0, 0], [0, 0], [0, 0], [0, 0]];
+    const plain: V3 = [0, 0, 0];
+    for (let i = 0; i + 1 < a.length; i++) {
+      const ground = i === 0 || i === a.length - 2;
+      const crown = i >= 2 && i <= 3;
+      const side = i < 3 ? 1 : -1;
+      const ramp = ground && bank ? HEDGE_BANK.ramp : ground ? ramps[0] : ramps[shade + Number(crown)];
+      face([a[i], a[i + 1], c[i + 1], c[i]], uvs, [side * left[0], Number(crown), side * left[1]], crown ? snowy(ramp) : ramp, plain);
+    }
+    for (const [cap, profile, side] of [[capStart, a, -1], [capEnd, c, 1]] as const) {
+      if (!cap) continue;
+      const centre: V3 = [(profile[0][0] + profile[6][0]) / 2, (profile[0][1] + profile[3][1]) / 2, (profile[0][2] + profile[6][2]) / 2];
+      for (let j = 0; j < profile.length; j++) {
+        face([centre, profile[j], profile[(j + 1) % profile.length]], uvs, [side * dir[0], 0, side * dir[1]], ramps[0], plain);
+      }
     }
   };
   /** a T-shaped open fence panel: one two-sided centerline web, a top-rail flange, and end-post faces */
@@ -223,6 +264,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   for (const l of lines) {
     const kind = wallKind(l.tags);
     if (!kind || l.points.length < 2 || !isSurfaceBarrier(l.tags)) continue;
+    const hedge = kind === 'hedge' ? hedgeFinish(l.tags) : undefined;
     const type = tagValue(kind === 'fence' ? l.tags.fence_type : l.tags.wall);
     const inferred = kind === 'fence' && Object.hasOwn(MATERIAL_BY_TYPE, type) ? MATERIAL_BY_TYPE[type] : type;
     const material = tagValue(l.tags.material) || inferred || '';
@@ -232,12 +274,13 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const height = parseLength(l.tags.height);
     const taggedHeight = height && Number.isFinite(height) ? height : undefined;
     // A gate's width is across the entrance. Its thickness is independent of that width.
-    const defaultThick = dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
-    const T = (kind === 'gate' ? undefined : parseLength(l.tags.width)) ?? defaultThick;
+    const defaultThick = hedge?.bank ? HEDGE_BANK.width : dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
+    const width = kind === 'gate' ? undefined : parseLength(l.tags.width);
+    const T = hedge ? (width || defaultThick) : (width ?? defaultThick);
     const fallback = Object.hasOwn(WALL.COLOURS, material) ? WALL.COLOURS[material]! :
       isChainLink ? WALL.COLOURS.chain_link! :
       kind === 'gate' ? WALL.GATE : kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
-    const surface = finish(l.tags, material, fallback);
+    const surface = hedge ?? finish(l.tags, material, fallback);
     const layer = roadLayer(l.tags);
     const sampleDeck = layer > 0 ? deckHeight : undefined;
     const lineCutouts = isEnclosureLine(l.tags) ? fenceBarriers?.cutouts.get(l) : undefined;
@@ -253,7 +296,8 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const M = WALL.MERLON;
     const merlonHeight = taggedHeight === undefined ? M.HIGH_M : Math.min(M.HIGH_M, taggedHeight / 3);
     const crenellated = kind === 'city_wall' && rawLengths.some((len) => len > (M.EVERY_M + M.LONG_M) / 2);
-    const H = taggedHeight === undefined ? dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind] : taggedHeight - (crenellated ? merlonHeight : 0);
+    const H = taggedHeight === undefined ? hedge?.bank ? HEDGE_BANK.height : dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]
+      : taggedHeight - (crenellated ? merlonHeight : 0);
     const closed = rawN > 3 && rawPts[0][0] === rawPts[rawN - 1][0] && rawPts[0][1] === rawPts[rawN - 1][1];
     // per original vertex: the unit left of the line (x east, z south: the left of (dx, dz) is (dz, −dx)) mitred at a joint
     const rawDir = (e: number): XZ => {
@@ -370,9 +414,37 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           return { u, xz, left: lv, y0: base - WALL.SINK_M, top: cut ? Math.max(cut.rim, high) + WALL.RETAIN_OVER_M : Math.max(high + WALL.RETAIN_OVER_M, low + H) };
         };
 
-        const steps = Math.max(1, Math.ceil(clipLen / GRADE_SAMPLE_M));
+        const steps = Math.max(1, Math.ceil(clipLen / (hedge && !gate ? HEDGE_STEP_M : GRADE_SAMPLE_M)));
         const samples = Array.from({ length: steps + 1 }, (_, k) =>
           segSpanAt(k === 0 ? clipU0 : k === steps ? clipU1 : clipU0 + (clipU1 - clipU0) * k / steps));
+        if (hedge && !gate) {
+          const wide = hedge.bank || T >= 2;
+          const profile = (s: typeof samples[number]): V3[] => {
+            const [lon, lat] = segLLAt(s.u);
+            const wave = hedgeWave(lon, lat);
+            const half = T / 2 * (1 - (wide ? 0.22 : 0.10) * wave);
+            const top = s.top - H * (wide ? 0.22 : 0.11) * wave;
+            const shoulder = top - H * (wide ? 0.26 : 0.18);
+            const ground = s.y0 + WALL.SINK_M;
+            const point = (w: number, y: number): V3 => [s.xz[0] + half * w * s.left[0], y, s.xz[1] + half * w * s.left[1]];
+            const crown = wide ? 0.45 : 0.64;
+            return [point(wide ? 0.86 : 0.62, s.y0), point(1, hedge.bank ? ground + H * 0.27 : shoulder),
+              point(crown, top - H * 0.05), point(0, top), point(-crown, top - H * 0.06),
+              point(-1, hedge.bank ? ground + H * 0.27 : shoulder), point(wide ? -0.86 : -0.62, s.y0)];
+          };
+          let a = profile(samples[0]);
+          for (let k = 1; k < samples.length; k++) {
+            const s0 = samples[k - 1], s1 = samples[k], c = profile(s1);
+            const [lon, lat] = segLLAt((s0.u + s1.u) / 2);
+            const shade = hedgeWave(lon, lat) > 0.55 ? 2 : 1;
+            const capStart = s0.u === 0 && (cutStart || segFrom > 0 || e === 0 && !closed);
+            const capEnd = s1.u === 1 && (cutEnd || segTo < 1 || i === rawN - 1 && !closed);
+            hedgePrism(a, c, segDir, segLeft, hedge, shade, capStart, capEnd);
+            tops.push(...a[3], hedge.lineValue, ...c[3], hedge.lineValue);
+            a = c;
+          }
+          continue;
+        }
         let kept = samples;
         if (!sampleDeck && steps > 1) {
           const indices = [0];
@@ -399,7 +471,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
         }
 
         const { ramp, texture, lineValue } = gate?.finish ?? surface;
-        const pieceHeight = gate?.height ?? H;
+        const pieceHeight = gate?.height ?? (gate && hedge ? WALL.HEIGHT_M.gate : H);
         const thick = gate ? WALL.THICK_M.gate : T;
         const isGate = kind === 'gate' || gate !== undefined;
         const style: 'picket' | 'wood' | 'chain_link' = (ramp & WOOD_FLAG) !== 0 ? 'wood' : isChainLink ? 'chain_link' : 'picket';

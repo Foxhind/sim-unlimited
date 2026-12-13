@@ -103,7 +103,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 185: store the non-residential window colour on facade vertices and distant window cells.
 // 186: share a seed across glazed facades for floor and room lighting.
 // 187: railway stations, platform slabs and level-crossing equipment.
-export const OSM_MESH_SCHEMA = 187;
+// 188: hedge volumes along OSM barriers.
+export const OSM_MESH_SCHEMA = 188;
 
 export interface OsmRequest {
   type: 'osm';

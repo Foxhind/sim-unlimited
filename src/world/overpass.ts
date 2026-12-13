@@ -21,7 +21,8 @@ import { isRailPlatform, isRailSite, isRailTrackPoint, RAIL_SITE_SELECTORS, RAIL
 /** the drawn roads and paths (osm-mesher classifyLine), as an Overpass statement without its bbox */
 export const ROAD_SELECTOR = 'way["highway"~"^((motorway|trunk|primary|secondary|tertiary)(_link)?|residential|unclassified|road|living_street|service|track|pedestrian|busway|raceway|footway|path|cycleway|bridleway|steps)$"]';
 const RAIL_SELECTOR = `way["railway"~"^(${[...RAIL_KINDS].join('|')})$"]`;
-const GATE_NODE_SELECTOR = 'node["barrier"="gate"]';
+const OPENING_NODE_SELECTOR = 'node["barrier"~"^(gate|entrance)$"]';
+const HEDGE_SELECTOR = 'way["barrier"="hedge"]';
 const BARRIER_NODE_SELECTOR = `node["barrier"~"^(${POINT_BARRIERS.join('|')})$"]`;
 const BARRIER_WAY_SELECTOR = `way["barrier"~"^(${WAY_BARRIERS.join('|')})$"]`;
 const LOADING_DOCK_SELECTOR = 'node["amenity"="loading_dock"]';
@@ -71,7 +72,9 @@ export const REACH_SELECTORS = [
   'node["highway"="crossing"]',
   // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
   'node["highway"~"^(stop|give_way)$"]',
-  GATE_NODE_SELECTOR,
+  OPENING_NODE_SELECTOR,
+  BARRIER_NODE_SELECTOR,
+  HEDGE_SELECTOR,
   BARRIER_WAY_SELECTOR,
   LOADING_DOCK_SELECTOR,
   CUTLINE_SELECTOR,
@@ -146,7 +149,8 @@ const FULL_FILTER = `
   way["waterway"="dock"]; relation["waterway"="dock"];
   node["tomb"]; way["tomb"];
   way["barrier"~"^(wall|retaining_wall|city_wall|fence)$"];
-  way["barrier"="gate"]; ${GATE_NODE_SELECTOR};
+  way["barrier"="gate"]; ${OPENING_NODE_SELECTOR};
+  ${HEDGE_SELECTOR}; relation["barrier"="hedge"]["type"="multipolygon"];
   ${BARRIER_NODE_SELECTOR}; ${BARRIER_WAY_SELECTOR};
   relation["barrier"="block"]["type"="multipolygon"];
   way["waterway"~"^(dam|weir)$"];
@@ -243,7 +247,8 @@ function isLineTags(tags: Record<string, string>): boolean {
   return tags.highway !== undefined || tags.railway !== undefined || tags.waterway !== undefined || tags.aeroway !== undefined ||
     tags.man_made === 'cutline' || isSurfacePipeline(tags) || isPisteType(tags['piste:type']) ||
     tags.natural === 'coastline' || tags.natural === 'cliff' || isPierTags(tags) || tags.power === 'line' || tags.power === 'minor_line' || tags.aerialway !== undefined ||
-    tags.barrier === 'wall' || tags.barrier === 'retaining_wall' || tags.barrier === 'city_wall' || tags.barrier === 'fence' || tags.barrier === 'gate' || WAY_BARRIER_VALUES.has(tags.barrier) || tags.natural === 'tree_row' || isRailPlatform(tags);
+    tags.barrier === 'wall' || tags.barrier === 'retaining_wall' || tags.barrier === 'city_wall' || tags.barrier === 'fence' ||
+    tags.barrier === 'gate' || tags.barrier === 'hedge' || WAY_BARRIER_VALUES.has(tags.barrier) || tags.natural === 'tree_row' || isRailPlatform(tags);
 }
 
 function hasBuildingTags(tags: Record<string, string>): boolean {
@@ -289,7 +294,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.amenity === 'refugee_site' || isStreetFixture(el.tags) || isBusShelter(el.tags) || el.tags.barrier === 'gate' || isPointBarrier(el.tags.barrier) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || isRailTrackPoint(el.tags) || isRailSite(el.tags) || isWindTurbine(el.tags))) {
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.amenity === 'refugee_site' || isStreetFixture(el.tags) || isBusShelter(el.tags) || el.tags.barrier === 'gate' || el.tags.barrier === 'entrance' || isPointBarrier(el.tags.barrier) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || isRailTrackPoint(el.tags) || isRailSite(el.tags) || isWindTurbine(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);
@@ -383,7 +388,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       for (const [outer] of memberRings(rel).rings) points.push(streetFixtureOnWay(outer, tags, isTransitShelter(tags)));
       continue;
     }
-    if (!isAreaTags(tags, true) && tags['building:part'] === undefined) continue;
+    const hedge = tags.barrier === 'hedge';
+    if (!hedge && !isAreaTags(tags, true) && tags['building:part'] === undefined) continue;
     const { rings } = memberRings(rel);
     if (hasBuildingTags(tags)) {
       const group = groupOfPartRel.get(rel.id);
@@ -395,7 +401,10 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       }
       continue;
     }
-    for (const r of rings) areas.push({ rings: r, tags });
+    if (hedge) {
+      for (const r of rings) for (const points of r) lines.push({ points, tags });
+    }
+    if (!hedge || isAreaTags(tags, true)) for (const r of rings) areas.push({ rings: r, tags });
   }
 
   for (const w of ways.values()) {
@@ -436,6 +445,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       }
       if (isAreaTags(tags)) {
         areas.push({ rings: [geom], tags });
+        if (tags.barrier === 'hedge') lines.push({ points: geom, tags });
         continue;
       }
     }

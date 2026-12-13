@@ -76,7 +76,7 @@ export const STRUCTURE_LABELS: Record<StructureKind, string> = {
   [STRUCTURE.LIFT]: 'канатные дороги и подъёмники',
   [STRUCTURE.LIGHTHOUSE]: 'маяки, огни и бакены',
   [STRUCTURE.TOMB]: 'гробницы (tomb=*)',
-  [STRUCTURE.WALL]: 'стены, заборы и дорожные барьеры',
+  [STRUCTURE.WALL]: 'стены, заборы, изгороди и дорожные барьеры',
   [STRUCTURE.STADIUM]: 'трибуны стадионов',
   [STRUCTURE.DAM]: 'плотины и водосливы',
   [STRUCTURE.CRANE]: 'краны (crane)',

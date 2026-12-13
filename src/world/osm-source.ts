@@ -26,7 +26,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 55: glaciers and ski pistes.
 // 56: whole clipped aerialway lines and their pylons restored across PMTiles.
 // 57: railway stations, platforms and level crossings.
-export const OSM_SCHEMA_VERSION = 57;
+// 58: hedges and their mapped openings.
+export const OSM_SCHEMA_VERSION = 58;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

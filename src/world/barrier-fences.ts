@@ -1,4 +1,4 @@
-import { isPointBarrier, isSurfaceBarrier, type PointBarrier } from './barrier-tags';
+import { isEnclosurePoint, isSurfaceBarrier, type PointBarrier } from './barrier-tags';
 import { clipSegment } from './clip';
 import type { TileBounds } from './geodesy';
 import { parseLength } from './osm-length';
@@ -62,7 +62,7 @@ export function pointBarrierSpan(kind: PointBarrier, tags: Record<string, string
 }
 
 export function isEnclosureLine(tags: Record<string, string>): boolean {
-  return (tags.barrier === 'fence' || tags.barrier === 'wall') && isSurfaceBarrier(tags);
+  return (tags.barrier === 'fence' || tags.barrier === 'wall' || tags.barrier === 'hedge') && isSurfaceBarrier(tags);
 }
 
 const mix = ([ax, az]: XZ, [bx, bz]: XZ, t: number): XZ => [ax + (bx - ax) * t, az + (bz - az) * t];
@@ -169,8 +169,7 @@ export function indexFenceBarriers(
 ): { byPoint: Map<OsmPoint, FenceAttachment>; cutouts: Map<OsmLine, Map<number, EdgeCutout[]>> } {
   const byPoint = new Map<OsmPoint, FenceAttachment>();
   const cutouts = new Map<OsmLine, Map<number, EdgeCutout[]>>();
-  const candidates = points.filter(({ tags }) =>
-    isSurfaceBarrier(tags) && (isPointBarrier(tags.barrier) || tags.barrier === 'gate'));
+  const candidates = points.filter(({ tags }) => isEnclosurePoint(tags));
   if (!candidates.length) return { byPoint, cutouts };
 
   const vertices = new Map<string, FenceVertex>();
@@ -223,11 +222,13 @@ export function indexFenceBarriers(
 
   for (const pt of candidates) {
     const isGate = pt.tags.barrier === 'gate';
+    const isGap = pt.tags.barrier === 'entrance';
     const isBollard = pt.tags.barrier === 'bollard';
     const explicitLayer = pt.tags.layer !== undefined || pt.tags.bridge !== undefined ? roadLayer(pt.tags) : undefined;
     const pXZ = toXZ(pt.at);
     const road = roadAt?.(pXZ, explicitLayer);
-    const coordList = byCoord.get(pt.at.join(','));
+    const verticesAt = byCoord.get(pt.at.join(','));
+    const coordList = isGap ? verticesAt?.filter((v) => v.edges.some(({ line }) => line.tags.barrier === 'hedge')) : verticesAt;
     let matchedVertex = explicitLayer !== undefined
       ? coordList?.find((v) => v.layer === explicitLayer)
       : coordList?.find((v) => v.layer === (road?.layer ?? 0)) ?? coordList?.[0];
@@ -238,6 +239,7 @@ export function indexFenceBarriers(
       let bestDist = FENCE_SNAP_M;
       for (const edge of edges) {
         if (edge.layer !== targetLayer) continue;
+        if (isGap && edge.line.tags.barrier !== 'hedge') continue;
         if (!isGate && road && Math.abs(road.dx * edge.dir[0] + road.dz * edge.dir[1]) >= PARALLEL_ROAD_COS) continue;
         const [ax, az] = edge.aXZ, [bx, bz] = edge.bXZ;
         if (pXZ[0] < Math.min(ax, bx) - bestDist || pXZ[0] > Math.max(ax, bx) + bestDist ||
@@ -257,7 +259,7 @@ export function indexFenceBarriers(
     }
 
     if (!matchedVertex && !matchedEdge) continue;
-    const width = isGate
+    const width = isGap ? (positive(pt.tags.width) ?? 1.25) : isGate
       ? (positive(pt.tags.width) ?? DEFAULT_GATE_WIDTH_M)
       : pointBarrierSpan(pt.tags.barrier as PointBarrier, pt.tags, road?.width);
     const gate = isGate ? pt : undefined;
@@ -268,6 +270,7 @@ export function indexFenceBarriers(
       byPoint.set(pt, { center, dir, layer: matchedVertex.layer, atVertex: true, width });
       const halfM = width / 2;
       for (const inc of matchedVertex.edges) {
+        if (isGap && inc.line.tags.barrier !== 'hedge') continue;
         const dot = inc.outwardRay[0] * dir[0] + inc.outwardRay[1] * dir[1];
         const attached = !isGate && Math.abs(dot) >= ATTACH_ALIGN_MIN;
         const sign = dot >= 0 ? 1 : -1;
