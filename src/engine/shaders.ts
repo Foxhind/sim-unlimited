@@ -2008,10 +2008,11 @@ void main() {
 }
 `;
 
-// WORLD_FS packs wet surfaces up to 252. Keep open water distinct from precipitation and sky.
+// Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
+const LAMP_LENS_ALPHA = 121;
 const WATER_ALPHA = 253;
 
-/** The sky, lamps and reflected geometry see the same moving water surface. */
+/** Shared rain-film normals and reflection weights for the world and post passes. */
 const WET_FILM_GLSL = `
 uniform vec4 uPuddleFrame;
 mat2 puddleAxes() {
@@ -2142,6 +2143,7 @@ vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u
 uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
+uniform bool uLampLens;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 #ifndef NO_WET
 ${WET_FILM_GLSL}
@@ -2317,12 +2319,7 @@ void main() {
   if (vWater > 0.5) {
     float dist = length(vRay);
     c = waterSurface(gWinD, wxz, jac, dist, c, vHaze);
-    if (uStreetGain.r > 0.0 && uWetness.y > 0.0 && gWinD.y < 0.0 && dist < ${WATER_REFLECTION_M}.0) {
-      vec2 slope = mirrorSlope(wxz, max(length(fw), 1e-3));
-      vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
-      streetLight(wxz - uStreet.xy, 1.0, normal, reflection);
-      c += reflection * uStreetGain * (2.0 * wetFresnel(-gWinD.y, 1.0));
-    }
+    // The post pass reflects the lamp lens from scene geometry.
     // the haze over it, per pixel (WORLD_VS leaves it out of open water's face colour)
     c = hazeMix(c, vHaze, fogAt(vRay, uCamPos.y));
   }
@@ -2406,6 +2403,7 @@ void main() {
     float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
     alpha = (wet > 0.0 ? flag + 60.0 * alpha : 120.0 * alpha) / 255.0;
     if (vWater > 0.5 && gWinD.y < 0.0) alpha = ${WATER_ALPHA}.0 / 255.0;
+    if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
 #endif
   if (selfLit > 0.5) c = emitLight(c, uEmit);
@@ -3279,6 +3277,9 @@ uniform bool uHasSkyline;
 uniform highp sampler2D uSkylineDepth;
 uniform sampler2D uSkylineColor;
 uniform mat4 uSkylineProj;
+uniform highp usampler2DArray uStreetMap;
+uniform vec3 uStreet;
+uniform vec3 uStreetGain;
 // Signed distance behind the sampled surface, measured along the selected camera's axis.
 // March and refine in the same ray parameter even when a step crosses the frame edge.
 float rayDepth(vec3 v, bool water, out ivec2 pixel, out float edge, out bool skyline) {
@@ -3294,6 +3295,42 @@ float rayDepth(vec3 v, bool water, out ivec2 pixel, out float edge, out bool sky
   // A sloping river mesh can cross the horizontal mirror ray. Keep looking past the water.
   if (water && !skyline && clip.z > d && round(texelFetch(uWorldTex, pixel, 0).a * 255.0) == ${WATER_ALPHA}.0) return -1e9;
   return clip.z - d;
+}
+// A thin lens can fall entirely between the main march's depth samples. The street grid
+// locates each candidate, while the rendered lens still supplies its coverage and colour.
+vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, inout float limit) {
+  vec2 uv = (world - uStreet.xy) * uStreet.z;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return vec3(0.0);
+  ivec2 cell = ivec2(uv * ${STREET_LIGHT.SIZE}.0);
+  vec3 colour = vec3(0.0);
+  for (int i = 0; i < ${STREET_LIGHT.SLOTS}; ++i) {
+    uvec4 lamp = texelFetch(uStreetMap, ivec3(cell, i), 0);
+    if (lamp.w == 0u) break;
+    vec2 lampXZ = vec2(lamp.xz) / ${STREET_LIGHT.XZ_SCALE}.0 - ${STREET_LIGHT.RADIUS_M}.0 + uStreet.xy;
+    float y = float(lamp.y) / ${STREET_LIGHT.Y_SCALE}.0 - ${STREET_LIGHT.Y_BIAS}.0;
+    vec2 eyeXZ = lampXZ + origin * xz;
+    y -= dot(eyeXZ, eyeXZ) / (2.0 * 6371000.0);
+    vec3 toLamp = xz * (lampXZ - world) + up * (y - dot(p - origin, up));
+    float at = dot(toLamp, ray);
+    vec3 miss = toLamp - ray * at;
+    // Allow for the grid's position quantization around the half-metre lens.
+    if (at <= 0.0 || at >= limit || dot(miss, miss) > 0.25) continue;
+    for (int j = -2; j <= 2; ++j) {
+      float t = at + float(j) * 0.16;
+      if (t <= 0.0 || t >= limit) continue;
+      ivec2 pixel;
+      float edge;
+      bool skyline;
+      float delta = rayDepth(p + ray * t, true, pixel, edge, skyline);
+      if (abs(delta) > 0.16) continue;
+      vec4 hit = skyline ? texelFetch(uSkylineColor, pixel, 0) : texelFetch(uWorldTex, pixel, 0);
+      if (round(hit.a * 255.0) != ${LAMP_LENS_ALPHA}.0) continue;
+      colour = min(hit.rgb, vec3(1.6));
+      limit = t;
+      break;
+    }
+  }
+  return colour;
 }
 vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float depth = dist(q);
@@ -3321,9 +3358,10 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float facing = -dot(eyeRay, n);
   if (facing <= 0.0) return vec3(0.0);
   vec3 filmNormal = n;
+  mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
+  vec3 origin = viewColumn(uViewProj[3]);
+  vec2 world = (p - origin) * xz;
   if (water || rippling) {
-    mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
-    vec2 world = (p - viewColumn(uViewProj[3])) * xz;
     vec2 fw = abs(dx * xz) + abs(dy * xz);
     vec2 slope = water ? mirrorSlope(world, max(length(fw), 1e-3))
                        : rainSlope(puddleAxes() * world + uPuddleFrame.xy, uWetReflection.z, max(fw.x, fw.y), dot(p, p));
@@ -3333,6 +3371,11 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   if (dot(ray, n) <= 0.0) return vec3(0.0);
   float lo = 0.0, hi = max(0.6, range * 0.015);
   float limit = water ? reach : 260.0;
+  float traceLimit = limit;
+  vec3 lampColour = vec3(0.0);
+  if (water && uStreetGain.r > 0.0) lampColour = waterLamp(p, ray, xz, n, origin, world, traceLimit);
+  float waterWeight = water ? 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0) : 0.0;
+  hi = min(hi, traceLimit);
   ivec2 hit;
   float edge;
   bool skyline;
@@ -3354,15 +3397,16 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
       // Keep the source silhouette sharp, even for a single-pixel light.
       vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
       vec3 source = min(sampleHit.rgb, vec3(1.6));
-      if (water) {
-        float weight = 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0);
-        return (source - base) * (fade * weight);
-      }
+      if (water) return (source - base) * (fade * waterWeight);
       return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
     }
-    if (hi >= limit) break;
+    if (hi >= traceLimit) break;
     lo = hi;
-    hi = min(limit, hi * 1.5);
+    hi = min(traceLimit, hi * 1.5);
+  }
+  if (traceLimit < limit) {
+    float fade = 1.0 - smoothstep(0.6 * reach, reach, range);
+    return (lampColour - base) * (fade * waterWeight);
   }
   return vec3(0.0);
 }
@@ -3373,6 +3417,7 @@ vec3 px(ivec2 q) {
     float mask = round(t.a * 255.0);
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
+    if (mask == ${LAMP_LENS_ALPHA}.0) return t.rgb;
     if (mask == ${WATER_ALPHA}.0) return t.rgb + wetReflectionDelta(q, false, true, t.rgb);
     if (mask >= 128.0) {
       bool rippling = mask >= 192.0;

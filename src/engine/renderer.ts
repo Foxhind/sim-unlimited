@@ -11,14 +11,13 @@ import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_E
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
-import { PuddleFrame } from '../world/precipitation';
+import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
-  /** Dedicated water draw, separate from the terrain's own sea faces. */
-  water?: boolean;
+  lampLens?: true;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
@@ -228,9 +227,9 @@ export class Renderer {
   wire?: Wireframe;
   /** the device pixel ratio the canvas was last sized for (resize) */
   private dpr = 1;
-  /** the share of windows lit at night now (palette.ts litShare by the local hour) */
+  /** the share of ordinary windows lit now */
   litShare: number = WINDOWS.LIT_SHARE;
-  /** how far the windows are on round dusk and dawn (palette.ts windowsOn), 0..1: the all-night ones with it */
+  /** how far the windows are on, 0..1: the all-night ones follow this fade */
   litFade = 1;
   /** the air's haze density at sea level, per metre (shaders.ts AIR_HAZE; 0: none) */
   hazeDensity: number = AIR_HAZE.DEFAULT_DENSITY;
@@ -325,7 +324,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : [];
@@ -386,7 +385,7 @@ export class Renderer {
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
-      'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline',
+      'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', 'uStreetMap', 'uStreet', 'uStreetGain',
       'uWorldTex', 'uDepthTex', 'uScale', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     this.veilProg = createProgram(gl, FULLSCREEN_VS, VEIL_FS);
@@ -938,6 +937,12 @@ export class Renderer {
     gl.clearBufferfi(gl.DEPTH_STENCIL, 0, this.reversedZ ? 0 : 1, 0);
   }
 
+  /** A daytime storm can light a share of the windows before the dusk ramp. */
+  setWindowLighting(hourShare: number, solarFade: number, stormDay: boolean): void {
+    this.litShare = Math.max(stormDay ? STORM_DAY_LIT : 0, hourShare * solarFade);
+    this.litFade = stormDay ? 1 : solarFade;
+  }
+
   /**
    * Sky, sun and moon, and below the horizon the base ground (SKY_FS): a plain surface of one face
    * colour at height `ground.y`, shaded and fogged like terrain, so there is a horizon and a ground
@@ -1108,12 +1113,13 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
-    this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0 || !!mesh.water);
+    this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0);
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
     this.setRim(u, this.selfLit ? 0 : this.rimWeight);
     gl.uniform1i(u.uTwoSided, this.selfLit ? 0 : 1);
     gl.uniform1f(u.uSelfLit, this.selfLit ? 1 : 0);
+    gl.uniform1i(u.uLampLens, mesh.lampLens ? 1 : 0);
     gl.uniform1f(u.uOutlined, this.outlined ? 1 : 0);
     // Mixed world meshes carry their signal lenses as self-lit faces.
     gl.uniform1f(u.uEmit, this.selfLit ? this.selfLitGain : this.emission('trafficLights'));
@@ -1383,7 +1389,7 @@ export class Renderer {
     gl.depthMask(true);
   }
 
-  /** Extend water rays past the screen. Only allocate and clear if a building is submitted. */
+  /** Extend water rays past the screen. Only allocate and clear if geometry is submitted. */
   drawSkyline(
     view: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
     draw: (viewProj: mat4, tile: (mesh: Mesh, offset: vec4) => void) => void,
@@ -1437,6 +1443,8 @@ export class Renderer {
       }
       gl.uniform1i(this.dsU.uSkylineColor, skyline ? 2 : 0);
       gl.uniform1i(this.dsU.uSkylineDepth, skyline ? 3 : 1);
+      gl.uniform1i(this.dsU.uStreetMap, STREET_UNIT);
+      this.setStreet(this.dsU, this.waterInView);
       gl.uniform1i(this.dsU.uScale, this.msaa ? 2 : 1);
       gl.uniform3fv(this.dsU.uWetReflection, this.reflecting ? this.wetReflection : NO_SHIFT);
       if (this.reflecting) {

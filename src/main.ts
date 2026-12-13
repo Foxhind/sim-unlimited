@@ -34,7 +34,7 @@ import { CLOUD_RGB, deckHorizon, cloudLayers, sunBlockingDeck, underDecks, type 
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
 import { hazeDensity } from './world/haze';
-import { CameraMotion, FOG_CLEAR, GLOOM_LIGHT, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness, STORM_DAY_LIT } from './world/precipitation';
+import { CameraMotion, FOG_CLEAR, GLOOM_LIGHT, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness } from './world/precipitation';
 import { boltPath, Lightning } from './world/lightning';
 import { AIRCRAFT, aircraftMesh, fitAircraft, type AircraftId } from './flight/aircraft';
 import { FlightModel, type FlightControls } from './flight/model';
@@ -1164,8 +1164,7 @@ function frame(now: number): void {
   // by day under a thunderstorm people turn the lights on: a few windows, nothing else
   const stormDay = !lightsOn && weatherInForce()?.thunder === true;
   const localHour = solarHour(simTime, sunLoc.lon);
-  renderer.litShare = Math.max(stormDay ? STORM_DAY_LIT : 0, litShare(localHour) * windowsOnNow);
-  renderer.litFade = stormDay ? 1 : windowsOnNow;
+  renderer.setWindowLighting(litShare(localHour), windowsOnNow, stormDay);
   // before the dusk, after the dawn: the windows of the day's facades, near and far
   const duskWindows = !lightsOn && windowsOnNow > 0;
   // the traffic lights' cycle: the sim clock, and their night duty by the local solar hour

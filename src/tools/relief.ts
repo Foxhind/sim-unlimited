@@ -512,13 +512,12 @@ function frame(now: number): void {
     farOsm.update(cam, view, proj, now, chunks.origin, farOsmTiles(cam.latLon, cam.alt, detailKeys), chunks.shownDetail);
   }
 
-  // the simulator's rule: the lights come on as the sun goes below LIGHTS_ON_SUN_DEG, the windows
-  // over about an hour either side of it (palette.ts windowsOn; main.ts the same)
+  // Match the simulator's dusk ramp and daytime storm lighting in automatic mode.
   const mode = $<HTMLSelectElement>('night').value;
   const night = mode === 'on' || (mode === 'auto' && state.sunEl < LIGHTS_ON_SUN_DEG);
+  const stormDay = mode === 'auto' && !night && activeWeather?.thunder === true;
   const windowsFade = mode === 'on' ? 1 : mode === 'off' ? 0 : windowsOn(state.sunEl, sunRateDegH);
-  renderer.litShare = hourShare * windowsFade;
-  renderer.litFade = windowsFade;
+  renderer.setWindowLighting(hourShare, windowsFade, stormDay);
   renderer.wetness = rainWetness(activeWeather?.precipKind ?? 'none', activeWeather?.precipMmH ?? 0);
   const duskWindows = !night && windowsFade > 0;
   renderer.orthoFar = fly.on ? 0 : 2 * EYE_DISTANCE_M;
@@ -568,7 +567,7 @@ function frame(now: number): void {
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   if (osmOn) {
-    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, duskWindows, duskWindows);
+    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
   if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);

@@ -795,7 +795,6 @@ export class OsmManager {
     chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     chunk.waterBounds = waterBounds(data.wVertices);
-    if (chunk.wmesh) chunk.wmesh.water = true;
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
     // Only the points with physical fixtures get drawn. The full list lights the streets.
@@ -805,6 +804,7 @@ export class OsmManager {
     if (chunk.lamps && chunk.lampData) {
       const lenses = lampLenses(inst, chunk.lampData);
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
+      if (chunk.lampLenses) chunk.lampLenses.lampLens = true;
     }
     if (data.trees.byteLength > 0) {
       // instances come sorted by type: one VAO per type, its instance attributes starting at the type's run
@@ -980,17 +980,25 @@ export class OsmManager {
       if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) renderer.waterInView = true;
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
-    // The main frustum may miss entire buildings whose reflections are still in view.
+    // The main frustum may miss buildings and lamp lenses whose reflections are still in view.
     if (renderer.waterInView) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (vp, draw) => {
       const planes = frustumPlanes(vp);
-      renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
       renderer.rimWeight = houseRim;
       for (const c of this.shownList) {
-        if (!c.bcore && !c.bmesh) continue;
+        const lens = lights ? c.lampLenses : undefined;
+        if (!c.bcore && !c.bmesh && !lens) continue;
         if (!c.bounds?.intersects(planes, c.offset, camPos, undefined, 2 * WATER_REFLECTION_M)) continue;
+        renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
         for (const h of this.houseParts(c, !c.bcore)) draw(h, c.offset);
+        renderer.windows = 'off';
+        if (lens) {
+          renderer.selfLit = true;
+          renderer.selfLitGain = renderer.emission('cityLights');
+          draw(lens, c.offset);
+          renderer.selfLit = false;
+          renderer.selfLitGain = 1;
+        }
       }
-      renderer.windows = 'off';
       renderer.rimWeight = 0;
     });
     for (const c of this.renderList) {
