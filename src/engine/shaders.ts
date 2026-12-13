@@ -2268,10 +2268,11 @@ flat out vec3 vColor;
 out float vLogW;
 flat out float vWater;
 out vec3 vRay;
-// no windows or boards on trees (WORLD_FS reads them)
+// Trees share WORLD_FS and use its neutral values for surface effects.
 out vec2 vWinUV;
 out vec2 vForkSize;
 flat out vec3 vWinEdge;
+flat out highp uint vGroundMaterial;
 flat out float vWood;
 flat out float vSelfLit;
 flat out float vElevated;
@@ -2293,6 +2294,7 @@ void main() {
   vWinUV = vec2(0.0);
   vForkSize = vec2(0.0);
   vWinEdge = vec3(0.0);
+  vGroundMaterial = 0u;
   vWood = 0.0;
   vSelfLit = 0.0;
   vElevated = 0.0;

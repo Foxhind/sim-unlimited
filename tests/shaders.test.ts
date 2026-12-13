@@ -3,6 +3,12 @@ import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SNOW_FLAG } from '../
 import { seaLevelTemperature } from '../src/world/climate-colour';
 import { DEPTH_FAR, DEPTH_PULL, depthPull, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 
+it('links the ground-material varying shared by the world and tree programs', () => {
+  expect(WORLD_FS).toContain('flat in highp uint vGroundMaterial;');
+  for (const vertex of [WORLD_VS, TREE_VS]) expect(vertex).toContain('flat out highp uint vGroundMaterial;');
+  expect(TREE_VS).toContain('vGroundMaterial = 0u;');
+});
+
 describe('logarithmic depth', () => {
   it('every world pass writes the same log depth, so drapes do not z-fight the terrain', () => {
     for (const vs of [WORLD_VS, TREE_VS, POINTS_VS, RAIL_GROUND_VS]) expect(vs).toContain('vLogW = logW(gl_Position);');
