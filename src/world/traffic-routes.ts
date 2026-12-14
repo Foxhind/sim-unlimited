@@ -73,6 +73,9 @@ export class Route {
   source = true;
   space = Infinity;
   private weight = 0;
+  private x = 0;
+  private y = 0;
+  private z = 0;
 
   constructor(readonly lane: Lane) {}
 
@@ -94,8 +97,8 @@ export class Route {
     return this.exits[0];
   }
 
-  clearLinks(): void {
-    this.exits.length = this.incoming.length = this.weight = 0;
+  clearExits(): void {
+    this.exits.length = this.weight = 0;
   }
 
   /** Rebind retained vehicles only after both sides of every link are available. */
@@ -107,10 +110,17 @@ export class Route {
     }
   }
 
-  prepare(eye: vec3, radius: number, reset: boolean, scratch: Float32Array, pool: Vehicle[]): void {
+  /** The visibility bound only moves when the chain or its world transform changes. */
+  updateCentre(scratch: Float32Array): void {
+    this.lane.sample(this.lane.length / 2, scratch, 0);
+    this.x = scratch[0];
+    this.y = scratch[1];
+    this.z = scratch[2];
+  }
+
+  prepare(eye: vec3, radius: number, reset: boolean, pool: Vehicle[]): void {
     const lane = this.lane;
-    lane.sample(lane.length / 2, scratch, 0);
-    const x = scratch[0] - eye[0], y = scratch[1] - eye[1], z = scratch[2] - eye[2];
+    const x = this.x - eye[0], y = this.y - eye[1], z = this.z - eye[2];
     const distance = Math.sqrt(x * x + y * y + z * z);
     const close = radius > 0 && distance <= radius + ROUTE_MARGIN_M + lane.length / 2;
     // Leave a margin for camera motion until the next visibility refresh.

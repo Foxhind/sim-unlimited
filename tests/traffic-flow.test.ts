@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { vec3, vec4 } from 'gl-matrix';
 import { LaneFlow, TRAFFIC_HZ } from '../src/world/traffic-flow';
 import { TrafficScene, TrafficTile, type CarBatch } from '../src/world/traffic-scene';
@@ -324,6 +324,34 @@ describe('junction traffic', () => {
     throw new Error('Expected a vehicle on the arc');
   });
 
+  it('removes vanished exits and reattaches a new branch without resetting the surviving turn', () => {
+    const scene = new TrafficScene();
+    const approach = arm(-240, 0, true), north = arm(0, -240), south = arm(0, 240);
+    const tiles = [approach, north];
+    let tick = 0, turns = 0;
+    for (; tick < 120; tick++) {
+      const seconds = tick / TRAFFIC_HZ;
+      scene.update(tiles, seconds, 8, eye, 600, 1500);
+      const turning = rows(scene.near).find(r => r[8] > 0.3 && r[10] < -0.3);
+      if (!turning) continue;
+      tiles.push(south);
+      scene.update(tiles, seconds, 8, eye, 600, 1500);
+      expect(rows(scene.near)).toContainEqual(turning);
+      break;
+    }
+    expect(tick).toBeLessThan(120);
+    for (const remaining of [south, north, south]) {
+      for (let i = 0; i < 120; i++) {
+        scene.update([approach, remaining], ++tick / TRAFFIC_HZ, 8, eye, 600, 1500);
+        for (const r of rows(scene.near)) {
+          expect(remaining === south ? r[2] : -r[2]).toBeGreaterThanOrEqual(0);
+          if (r[7] < 1 && r[0] < 0) turns++;
+        }
+      }
+    }
+    expect(turns).toBeGreaterThan(8);
+  });
+
   it('rounds bends inside a way and supplies continuous headings for every frame', () => {
     const b = new TrafficBuilder();
     b.addWay([-80, 0, 0, 0, 0, 0, 0, 80, 0, 0, 0, 80, 0, 0, 80, 160], 160,
@@ -389,5 +417,58 @@ describe('junction traffic', () => {
       }
     }
     expect(sides).toEqual(new Set([-1, 1]));
+  });
+});
+
+describe('streaming traffic tiles', () => {
+  const eye = vec3.create();
+
+  it('admits one new tile per frame, reprioritises on camera motion and drops stale requests', () => {
+    const scene = new TrafficScene();
+    const west = tile(-700, -550, false), centre = tile(0, 200, false), east = tile(400, 600, false);
+    const frame = (tiles: TrafficTile[], camera = eye) => {
+      scene.streamTiles(tiles, camera);
+      scene.update(tiles, 0, 8, camera, 900, 2000);
+      return tiles;
+    };
+    expect(frame([east, west, centre])).toEqual([centre]);
+    expect(scene.pendingTiles).toBe(true);
+    expect(frame([east, centre, west], vec3.fromValues(-400, 0, 0))).toEqual([centre, west]);
+    expect(scene.pendingTiles).toBe(true);
+    expect(frame([centre])).toEqual([centre]);
+    expect(scene.pendingTiles).toBe(false);
+    expect(rows(scene.near).every(r => r[0] >= 0 && r[0] <= 200)).toBe(true);
+    expect(frame([])).toEqual([]);
+    expect(scene.near.count + scene.far.count).toBe(0);
+  });
+
+  it('keeps an unrelated queue intact and only decodes the arriving tile', () => {
+    const scene = new TrafficScene(), main = tile(-400, 0, false), light = tile(0, 300, true);
+    scene.update([main, light], 59, 12, eye, 800, 2000);
+    const before = rows(scene.near);
+    expect(before.some(r => r[0] < 0 && r[4] === r[0])).toBe(true);
+    const prepare = vi.spyOn(main, 'prepare');
+    const neighbour = tile(1000, 1600, false);
+    scene.update([main, light, neighbour], 59, 12, eye, 800, 2000);
+    expect(scene.far.count).toBeGreaterThan(0);
+    expect(rows(scene.near)).toEqual(before);
+    scene.update([main, light], 59, 12, eye, 800, 2000);
+    expect(scene.far.count).toBe(0);
+    expect(rows(scene.near)).toEqual(before);
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('splits and rejoins a chain across a missing tile, including its lane tapers', () => {
+    const scene = new TrafficScene();
+    const a = section(-500, -100, 3), b = section(-100, 100, 1), c = section(100, 500, 2);
+    const snapshot = (tiles: TrafficTile[]) => {
+      scene.update(tiles, 42, 8, eye, 800, 2000);
+      return rows(scene.near).sort((x, y) => x[0] - y[0]);
+    };
+    const separated = snapshot([a, c]);
+    const linked = snapshot([a, b, c]);
+    expect(linked.some(r => Math.abs(r[0]) < 100)).toBe(true);
+    expect(snapshot([a, c])).toEqual(separated);
+    expect(snapshot([a, c, b])).toEqual(linked);
   });
 });

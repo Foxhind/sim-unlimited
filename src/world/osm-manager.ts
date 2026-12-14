@@ -916,7 +916,7 @@ export class OsmManager {
   }
 
   get movingTraffic(): boolean {
-    return this.layers.roads && (this.traffic.near.count > 0 || this.traffic.far.count > 0);
+    return this.layers.roads && (this.traffic.pendingTiles || this.traffic.near.count > 0 || this.traffic.far.count > 0);
   }
 
   private drawTraffic(renderer: Renderer, view: mat4, proj: mat4, eye: vec3, sun: vec3, fogStart: number, fogEnd: number, lights: boolean, pointSize: number): void {
@@ -932,6 +932,7 @@ export class OsmManager {
       if (dy <= far && dx * dx + dz * dz <= (far + c.radius * 0.72) ** 2) tiles.push(c.cars);
     }
     const scene = this.traffic;
+    scene.streamTiles(tiles, eye);
     if (scene.update(tiles, this.simSeconds, this.localHour, eye, near, far, this.trafficRebased, this.planes)) {
       this.trafficRebased = false;
       this.uploadCars(this.nearCars.buffer, scene.near);

@@ -1,3 +1,4 @@
+import { TrafficGraph, type Road } from './traffic-graph';
 import { ROUTE_MARGIN_M, Route, sampleVehicle, type Vehicle } from './traffic-routes';
 import type { vec3, vec4 } from 'gl-matrix';
 import { CAR_PRESENT, CAR_STRIDE, LANE_STRIDE, STOP_STRIDE, trafficDensity, WAY_PIECE_FLOATS } from './traffic';
@@ -64,12 +65,8 @@ export class Lane {
   readonly base: number;
   readonly stops: Gate[] = [];
   private readonly bends?: Corner[];
-  // Temporary links between roads, used only while rebuilding the visible network.
-  next?: Lane;
-  prev?: Lane;
-  atStart?: Lane;
-  match = 0;
-  visited = false;
+  // Temporary marker for compacting the flat per-tick arrays after a chain changes.
+  rebuilding = false;
   // Longitudinal flow and lateral choices shared across the connected sections.
   streamSpeed: number;
   streamSeed: number;
@@ -188,7 +185,6 @@ export class Lane {
 }
 
 const TAPER_M = 32;
-const GRAPH_MARGIN_M = 500;
 
 export class TrafficTile {
   sin = 0;
@@ -232,72 +228,6 @@ export class TrafficTile {
     }
     return this.runs = runs;
   }
-}
-
-interface Branch {
-  from: Lane;
-  to: Lane;
-  right: boolean;
-  cosine: number;
-}
-
-/** Keep the best through pairing for the lattice and record the remaining directed exits. */
-function linkRoads(lanes: Lane[], eye: vec3, radius: number): Branch[] {
-  let horizontal2 = 0;
-  const links: Branch[] = [];
-  const starts = new Map<number, Lane>();
-  // Endpoints are already on the centreline. Read the outermost piece directly.
-  const endpoint = (lane: Lane, start: boolean) => {
-    const { ways, offset, cos, sin } = lane.tile;
-    const i = start === (lane.dir > 0) ? lane.first : lane.last + 4;
-    const x = offset[0] + cos * ways[i] - sin * ways[i + 2];
-    const z = offset[2] + sin * ways[i] + cos * ways[i + 2];
-    if (!start) horizontal2 = (x - eye[0]) ** 2 + (z - eye[2]) ** 2;
-    return Math.round(x) * 1048576 + Math.round(z);
-  };
-  let x = 0, z = 0, y = 0;
-  const heading = (lane: Lane, start: boolean) => {
-    const { ways, offset, cos, sin } = lane.tile;
-    const front = start === (lane.dir > 0);
-    const i = front ? lane.first : lane.last;
-    const dx = ways[i + 4] - ways[i], dz = ways[i + 6] - ways[i + 2];
-    const scale = lane.dir / Math.sqrt(dx * dx + dz * dz + 1e-12);
-    x = scale * (cos * dx - sin * dz);
-    z = scale * (sin * dx + cos * dz);
-    y = offset[1] + ways[i + (front ? 1 : 5)];
-  };
-  for (const lane of lanes) {
-    const key = endpoint(lane, true);
-    lane.atStart = starts.get(key);
-    starts.set(key, lane);
-  }
-  for (const lane of lanes) {
-    const list = starts.get(endpoint(lane, false));
-    if (!list) continue;
-    heading(lane, false);
-    const dx = x, dz = z, height = y;
-    const close = horizontal2 + (height - eye[1]) ** 2 <= radius * radius;
-    let best = 0.97;
-    for (let candidate: Lane | undefined = list; candidate; candidate = candidate.atStart) {
-      if (candidate === lane) continue;
-      heading(candidate, true);
-      if (Math.abs(y - height) > 2) continue;
-      const score = dx * x + dz * z;
-      // Exclude U-turns, including the reverse direction of the same piece.
-      if (close && score > -0.8) links.push({ from: lane, to: candidate, right: dx * z > dz * x, cosine: score });
-      // A side road encountered first must not claim the main road's continuation.
-      if (score > best && (!candidate.prev || score > candidate.match)) {
-        best = score;
-        lane.next = candidate;
-      }
-    }
-    if (lane.next) {
-      if (lane.next.prev) lane.next.prev.next = undefined;
-      lane.next.prev = lane;
-      lane.next.match = best;
-    }
-  }
-  return links.filter(link => link.from.next !== link.to);
 }
 
 /** Match the ends in world space, so bends and tile transforms cannot introduce a lateral jump.
@@ -396,14 +326,13 @@ export class TrafficScene {
   readonly far = new CarBatch();
   private readonly scratch = new Float32Array(CAR_STRIDE);
   private readonly lanes: Lane[] = [];
-  private readonly tiles = new Set<TrafficTile>();
+  private readonly graph = new TrafficGraph();
   private readonly corridors: Corridor[] = [];
-  private routes = new Map<Lane, Route>();
+  private readonly routes = new Map<Lane, Route>();
   private readonly active: Route[] = [];
   private readonly pool: Vehicle[] = [];
   private readonly curve = new Float32Array(CAR_STRIDE);
   private readonly routeEye = new Float32Array(3);
-  private readonly graphEye = new Float32Array(3);
   private admission = 1;
   private tick = NaN;
   private hour = NaN;
@@ -413,19 +342,70 @@ export class TrafficScene {
   private near2 = 0;
   private far2 = 0;
 
-  private rebuild(tiles: TrafficTile[], eye: vec3, near: number): void {
-    this.graphEye.set(eye);
+  pendingTiles = false;
+
+  /** Connect one new tile per frame, nearest first. Compact the render list in place
+   * so a burst of worker replies spreads over frames without queuing stale tiles. */
+  streamTiles(tiles: TrafficTile[], eye: vec3): void {
+    const requested = tiles.length;
+    let keep = 0, nearest: TrafficTile | undefined, best = Infinity;
+    for (let i = 0; i < requested; i++) {
+      const tile = tiles[i];
+      if (this.graph.tiles.has(tile)) {
+        tiles[keep++] = tile;
+        continue;
+      }
+      const dx = tile.offset[0] - eye[0], dz = tile.offset[2] - eye[2];
+      const distance = dx * dx + dz * dz;
+      if (distance < best) {
+        best = distance;
+        nearest = tile;
+      }
+    }
+    if (nearest) tiles[keep++] = nearest;
+    tiles.length = keep;
+    this.pendingTiles = keep < requested;
+  }
+
+  private rebuild(tiles: TrafficTile[], eye: vec3, near: number, rebased: boolean): void {
+    const { removed, chains, relink } = this.graph.update(tiles, eye, near + ROUTE_MARGIN_M, rebased);
+    if (!removed.length && !chains.length) return;
+
+    // Keep untouched streams, signal queues and routing objects in place. A width change
+    // can change which physical lanes represent a stream anywhere along a touched chain.
     const previous = new Map<Lane, Corridor>();
-    for (const corridor of this.corridors) previous.set(corridor.lanes[0], corridor);
-    this.tiles.clear();
-    this.lanes.length = this.corridors.length = 0;
-    const roads: Lane[] = [];
-    for (const tile of tiles) {
-      this.tiles.add(tile);
-      for (const road of tile.prepare()) {
-        roads.push(road);
-        road.visited = false;
-        for (const lane of road.parallel) {
+    const oldRoutes = new Map<Lane, Route>();
+    const invalidate = (road: Road, retain: boolean) => {
+      road.lane.rebuilding = true;
+      for (const route of road.routes) {
+        this.routes.delete(route.lane);
+        if (retain) oldRoutes.set(route.lane, route);
+      }
+      road.routes.length = 0;
+    };
+    for (const road of removed) invalidate(road, rebased);
+    for (const chain of chains) for (const road of chain) invalidate(road, true);
+    let n = 0;
+    for (const lane of this.lanes) if (!lane.parallel[0].rebuilding) this.lanes[n++] = lane;
+    this.lanes.length = n;
+    n = 0;
+    for (const corridor of this.corridors) {
+      const lane = corridor.lanes[0];
+      if (lane.parallel[0].rebuilding) previous.set(lane, corridor);
+      else this.corridors[n++] = corridor;
+    }
+    this.corridors.length = n;
+    for (const road of removed) road.lane.rebuilding = false;
+
+    for (const chain of chains) {
+      let count = chain[0].lane.parallel.length, signals = false, routed = false;
+      for (const road of chain) {
+        road.lane.rebuilding = false;
+        const group = road.lane.parallel;
+        count = Math.min(count, group.length);
+        signals ||= road.lane.stops.length > 0;
+        routed ||= road.turnIn || road.branches.length > 0;
+        for (const lane of group) {
           lane.controlled = lane.nearby = lane.local = lane.feed = false;
           lane.centre = lane.offset;
           lane.entry = lane.exit = undefined;
@@ -433,85 +413,38 @@ export class TrafficScene {
           lane.streamSpeed = lane.speed;
           lane.origin = lane.base;
           lane.interval = lane.spacing;
-          lane.minimum = tile.lanes[lane.row + 10];
-          lane.peak = tile.lanes[lane.row + 11];
+          lane.minimum = lane.tile.lanes[lane.row + 10];
+          lane.peak = lane.tile.lanes[lane.row + 11];
           lane.streamDistance = 0;
           lane.span = lane.variants = 1;
         }
       }
-    }
-    // Keep the far lattice connected, but only build route choices within reach
-    // of the detailed simulation before the next graph refresh.
-    const branches = linkRoads(roads, eye, near + ROUTE_MARGIN_M + GRAPH_MARGIN_M);
-    const junctions = new Map<Lane, Route[]>();
-    for (const { from, to } of branches) {
-      if (!junctions.has(from)) junctions.set(from, []);
-      if (!junctions.has(to)) junctions.set(to, []);
-    }
-    const old = this.routes;
-    this.routes = new Map();
-    const register = (lane: Lane) => {
-      const route = old.get(lane) ?? new Route(lane);
-      route.clearLinks();
-      this.routes.set(lane, route);
-      junctions.get(lane.parallel[0])?.push(route);
-      return route;
-    };
-    for (const road of roads) {
-      if (road.visited) continue;
-      if (!road.next && !road.prev) {
-        for (const lane of road.parallel) {
-          this.lanes.push(lane);
-          if (junctions.has(road)) register(lane);
-          if (lane.stops.length) this.corridors.push(new Corridor([lane], this, this.scratch, previous.get(lane)));
-        }
-        continue;
-      }
-      let first = road;
-      while (first.prev && first.prev !== road) first = first.prev;
-      const chain: Lane[] = [];
-      let count = first.parallel.length;
-      let signals = false;
-      for (let p: Lane | undefined = first; p && !p.visited; p = p.next) {
-        p.visited = true;
-        count = Math.min(count, p.parallel.length);
-        signals ||= p.stops.length > 0;
-        chain.push(p);
-      }
-      const routed = chain.some(section => junctions.has(section));
       for (let i = 0; i < count; i++) {
         const path = this.connect(chain, i, count);
-        if (routed) {
-          const routes = path.map(register);
-          for (let k = 1; k < routes.length; k++) routes[k - 1].link(routes[k], false, 5);
-          if (chain[chain.length - 1].next === first) routes[routes.length - 1].link(routes[0], true, 5);
+        if (routed) for (let k = 0; k < path.length; k++) {
+          const lane = path[k];
+          const route = oldRoutes.get(lane) ?? new Route(lane);
+          route.updateCentre(this.scratch);
+          this.routes.set(lane, route);
+          chain[k].routes.push(route);
         }
         if (signals) this.corridors.push(new Corridor(path, this, this.scratch, previous.get(path[0])));
       }
     }
-    for (const { from, to, right, cosine } of branches) {
-      const sources = junctions.get(from)!, targets = junctions.get(to)!;
-      for (let i = 0; i < sources.length; i++) {
-        const source = sources[i];
-        // Prefer the outer lane for an optional turn. At a T every lane needs an exit.
-        if (from.next && i !== (right ? sources.length - 1 : 0)) continue;
-        const index = from.next ? (right ? targets.length - 1 : 0)
-          : Math.floor((i + 0.5) * targets.length / sources.length);
-        source.link(targets[index], true, cosine > 0.7 ? 3 : 1, right && cosine < 0.7);
-      }
+    for (const node of relink) node.linkRoutes();
+    for (const node of relink) {
+      for (const road of node.incoming) road.restore(this.routes);
+      for (const road of node.outgoing) if (!relink.has(road.end)) road.restore(this.routes);
     }
-    for (const route of this.routes.values()) if (route.cars.length) route.restore(this.routes);
-    // A retained tile must not keep an unloaded neighbour alive.
-    for (const road of roads) road.atStart = road.prev = road.next = undefined;
   }
 
   /** Each through stream owns a contiguous group of lanes on every stretch. Its cars share one
    * longitudinal order through the bottleneck and alternate between lanes on the wider side. */
-  private connect(chain: Lane[], index: number, count: number): Lane[] {
+  private connect(chain: Road[], index: number, count: number): Lane[] {
     const path: Lane[] = [];
     let variants = 1, length = 0, demand = 0, minimum = 0, peak = 0;
     for (const section of chain) {
-      const group = section.parallel;
+      const group = section.lane.parallel;
       const start = Math.round(index * group.length / count);
       const lane = group[start];
       lane.span = Math.round((index + 1) * group.length / count) - start;
@@ -580,15 +513,14 @@ export class TrafficScene {
   /** Return true only when the instance buffers need uploading. */
   update(tiles: TrafficTile[], seconds: number, hour: number, eye: vec3, near: number, far: number, rebased = false, planes?: Float32Array[]): boolean {
     const tick = Math.floor(seconds * TRAFFIC_HZ);
-    let changed = rebased || tiles.length !== this.tiles.size;
-    for (let i = 0; !changed && i < tiles.length; i++) changed = !this.tiles.has(tiles[i]);
+    let changed = rebased || tiles.length !== this.graph.tiles.size;
+    for (let i = 0; !changed && i < tiles.length; i++) changed = !this.graph.tiles.has(tiles[i]);
     // The inspector can change solar time independently of the motion clock.
     const delta = Math.abs(hour - this.hour);
     const seek = Math.min(delta, 24 - delta) > 0.5 / 60;
     if (!changed && !seek && tick === this.tick && this.near2 === near * near && Math.abs(Math.sqrt(this.far2) - far) < 25 && !this.viewChanged(eye, planes)) return false;
-    changed ||= this.near2 !== near * near ||
-      Math.hypot(eye[0] - this.graphEye[0], eye[1] - this.graphEye[1], eye[2] - this.graphEye[2]) > GRAPH_MARGIN_M;
-    if (changed) this.rebuild(tiles, eye, near);
+    changed ||= this.near2 !== near * near || this.graph.moved(eye);
+    if (changed) this.rebuild(tiles, eye, near, rebased);
     const reset = seek || !(tick >= this.tick && tick - this.tick <= 8);
     const advance = reset || tick !== this.tick;
     const start = reset ? tick : this.tick + 1;
@@ -606,7 +538,7 @@ export class TrafficScene {
       this.routeEye.set(eye);
       this.active.length = 0;
       for (const route of this.routes.values()) {
-        route.prepare(eye, near, reset, this.scratch, this.pool);
+        route.prepare(eye, near, reset, this.pool);
         if (route.active) this.active.push(route);
       }
       for (const route of this.active) route.setSource();
