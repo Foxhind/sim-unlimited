@@ -464,7 +464,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     pacer.wake();
     return false;
   }
-  if (checked('osm') && osm.movingTraffic) return false;
+  if (checked('osm') && osm.trafficNeedsFrame(now / 1000)) return false;
   if (fly.on && (renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
@@ -903,12 +903,18 @@ interface Display {
   hiddenStructures: number;
   /** scattered trees in woods, forests and parks × the game's density */
   treeDensity: number;
+  /** Road traffic relative to the usual demand for the road and local hour. */
+  trafficDensity: number;
 }
 
 const TREE_DENSITY_MAX = 8;
-const DEFAULT_DISPLAY: Display = { wire: 'off', wireColor: '#4fc3d9', wireFill: '#101318', layers: { ...ALL_OSM_LAYERS }, hiddenStructures: 0, treeDensity: 1 };
-const treeDensityOf = (v: unknown): number =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(TREE_DENSITY_MAX, v)) : 1;
+const TRAFFIC_DENSITY_MAX = 4;
+const DEFAULT_DISPLAY: Display = {
+  wire: 'off', wireColor: '#4fc3d9', wireFill: '#101318', layers: { ...ALL_OSM_LAYERS }, hiddenStructures: 0,
+  treeDensity: 1, trafficDensity: 1,
+};
+const densityOf = (v: unknown, max: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 1;
 
 function loadDisplay(): Display {
   try {
@@ -922,7 +928,8 @@ function loadDisplay(): Display {
       wireFill: hex(d?.wireFill, DEFAULT_DISPLAY.wireFill),
       layers,
       hiddenStructures: Number.isInteger(d?.hiddenStructures) ? d!.hiddenStructures! & ALL_STRUCTURES : 0,
-      treeDensity: treeDensityOf(d?.treeDensity),
+      treeDensity: densityOf(d?.treeDensity, TREE_DENSITY_MAX),
+      trafficDensity: densityOf(d?.trafficDensity, TRAFFIC_DENSITY_MAX),
     };
   } catch {
     return { ...DEFAULT_DISPLAY, layers: { ...ALL_OSM_LAYERS } };
@@ -938,6 +945,7 @@ function initDisplay(): void {
   const wireColor = $<HTMLInputElement>('wireColor');
   const wireFill = $<HTMLInputElement>('wireFill');
   const treeDensity = $<HTMLInputElement>('treeDensity');
+  const trafficDensity = $<HTMLInputElement>('trafficDensity');
   const layerBoxes = [...document.querySelectorAll<HTMLInputElement>('input[data-layer]')];
   const all = $<HTMLInputElement>('structAll');
   const list = $('structures');
@@ -950,6 +958,8 @@ function initDisplay(): void {
   wireFill.value = d.wireFill;
   treeDensity.value = String(d.treeDensity);
   osm.treeDensity = d.treeDensity;
+  trafficDensity.value = String(d.trafficDensity);
+  osm.trafficDensity = d.trafficDensity;
   for (const b of layerBoxes) b.checked = d.layers[b.dataset.layer as keyof OsmLayers];
   for (const b of kindBoxes) b.checked = (d.hiddenStructures & (1 << +b.dataset.kind!)) === 0;
 
@@ -967,7 +977,10 @@ function initDisplay(): void {
     all.checked = mask !== 0;
     all.indeterminate = mask !== 0 && mask !== ALL_STRUCTURES;
     try {
-      const out: Display = { wire: mode, wireColor: wireColor.value, wireFill: wireFill.value, layers, hiddenStructures: ALL_STRUCTURES & ~mask, treeDensity: osm.treeDensity };
+      const out: Display = {
+        wire: mode, wireColor: wireColor.value, wireFill: wireFill.value, layers, hiddenStructures: ALL_STRUCTURES & ~mask,
+        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity,
+      };
       localStorage.setItem(DISPLAY_STORAGE, JSON.stringify(out));
     } catch {
       // storage unavailable: the choice lasts for this page only
@@ -979,11 +992,16 @@ function initDisplay(): void {
   });
   // Scattered trees are planted with the OSM meshes: a new density rebuilds them.
   treeDensity.addEventListener('change', () => {
-    const v = treeDensityOf(parseFloat(treeDensity.value));
+    const v = densityOf(treeDensity.valueAsNumber, TREE_DENSITY_MAX);
     treeDensity.value = String(v);
     if (v === osm.treeDensity) return;
     osm.treeDensity = v;
     osm.invalidate();
+    apply();
+  });
+  trafficDensity.addEventListener('change', () => {
+    osm.trafficDensity = densityOf(trafficDensity.valueAsNumber, TRAFFIC_DENSITY_MAX);
+    trafficDensity.value = String(osm.trafficDensity);
     apply();
   });
   for (const el of [wire, wireColor, wireFill, ...layerBoxes, ...kindBoxes]) {

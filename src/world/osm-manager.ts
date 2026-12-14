@@ -326,6 +326,8 @@ export class OsmManager {
   liveAreaColours = false;
   /** scattered trees in woods, forests and parks × the game's density (invalidate() to rebuild) */
   treeDensity = 1;
+  /** Multiplier for the simulated demand on each road. */
+  trafficDensity = 1;
   /** the layers drawn (relief inspector); the game draws them all */
   layers: OsmLayers = { ...ALL_OSM_LAYERS };
   /** the structure kinds drawn, a bit per kind (structure-kinds STRUCTURE); the game draws them all */
@@ -915,8 +917,8 @@ export class OsmManager {
     gl.bufferData(gl.ARRAY_BUFFER, batch.rows, gl.STREAM_DRAW, 0, batch.count * CAR_STRIDE);
   }
 
-  get movingTraffic(): boolean {
-    return this.layers.roads && (this.traffic.pendingTiles || this.traffic.near.count > 0 || this.traffic.far.count > 0);
+  trafficNeedsFrame(seconds: number): boolean {
+    return this.layers.roads && this.trafficDensity > 0 && this.trafficTiles.length > 0 && this.traffic.needsFrame(seconds);
   }
 
   private drawTraffic(renderer: Renderer, view: mat4, proj: mat4, eye: vec3, sun: vec3, fogStart: number, fogEnd: number, lights: boolean, pointSize: number): void {
@@ -925,15 +927,18 @@ export class OsmManager {
     const tiles = this.trafficTiles;
     tiles.length = 0;
     // Include adjacent approaches behind the camera so turning around preserves queues.
-    for (const c of this.shownList) {
-      if (!c.cars || !c.bounds) continue;
-      const dx = eye[0] - c.offset[0], dz = eye[2] - c.offset[2];
-      const dy = Math.max(0, eye[1] - c.bounds.maxY, c.bounds.minY - eye[1]);
-      if (dy <= far && dx * dx + dz * dz <= (far + c.radius * 0.72) ** 2) tiles.push(c.cars);
+    const density = this.trafficDensity;
+    if (density > 0) {
+      for (const c of this.shownList) {
+        if (!c.cars || !c.bounds) continue;
+        const dx = eye[0] - c.offset[0], dz = eye[2] - c.offset[2];
+        const dy = Math.max(0, eye[1] - c.bounds.maxY, c.bounds.minY - eye[1]);
+        if (dy <= far && dx * dx + dz * dz <= (far + c.radius * 0.72) ** 2) tiles.push(c.cars);
+      }
     }
     const scene = this.traffic;
     scene.streamTiles(tiles, eye);
-    if (scene.update(tiles, this.simSeconds, this.localHour, eye, near, far, this.trafficRebased, this.planes)) {
+    if (scene.update(tiles, this.simSeconds, this.localHour, eye, near, far, this.trafficRebased, this.planes, density)) {
       this.trafficRebased = false;
       this.uploadCars(this.nearCars.buffer, scene.near);
       this.uploadCars(this.farCars.buffer, scene.far);

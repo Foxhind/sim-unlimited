@@ -238,6 +238,36 @@ describe('daily density in the scene', () => {
     expect(count(local, -60)).toBeLessThan(busy / 3);
   });
 
+  it.each([
+    { signal: false, far: false },
+    { signal: true, far: false },
+    { signal: true, far: true },
+  ])('rescales or disables demand in the same tick with %o', ({ signal, far }) => {
+    const scene = new TrafficScene(), tiles = roads('secondary', signal);
+    const eye = vec3.fromValues(0, far ? 1700 : 0, 0);
+    const batch = far ? scene.far : scene.near;
+    const count = (density: number) => {
+      scene.update(tiles, 59, 8, eye, 1500, 3500, false, undefined, density);
+      return batch.count;
+    };
+    expect(scene.update(tiles, 59, 8, eye, 1500, 3500)).toBe(true);
+    const usual = batch.count;
+    expect(usual).toBeGreaterThan(50);
+    expect(count(0.5)).toBeLessThan(usual * 0.65);
+    expect(count(2)).toBeGreaterThan(usual * 1.65);
+    expect(count(0)).toBe(0);
+    expect(count(1)).toBe(usual);
+    expect(scene.update(tiles, 59, 8, eye, 1500, 3500)).toBe(false);
+  });
+
+  it('wakes an empty view on the next simulation tick at low density', () => {
+    const scene = new TrafficScene(), tiles = roads('residential', false);
+    scene.update(tiles, 180, 8, vec3.create(), 1500, 3500, false, undefined, 0.0001);
+    expect(scene.near.count + scene.far.count).toBe(0);
+    expect(scene.needsFrame(180.1)).toBe(false);
+    expect(scene.needsFrame(180.25)).toBe(true);
+  });
+
   it('preserves existing cars during a morning increase and across midnight', () => {
     for (const signal of [true, false]) {
       const tiles = roads('secondary', signal), scene = new TrafficScene();

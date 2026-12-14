@@ -185,6 +185,8 @@ export class Lane {
 }
 
 const TAPER_M = 32;
+/** Jitter can shorten headways by 40%, so leave enough room between lattice positions. */
+const MIN_TRAFFIC_INTERVAL_M = 24;
 
 export class TrafficTile {
   sin = 0;
@@ -289,7 +291,7 @@ class Corridor {
     }
   }
 
-  update(tick: number, hour: number, eye: vec3, range: number, seek: boolean): void {
+  update(tick: number, hour: number, eye: vec3, range: number, seek: boolean, density: number): void {
     if (seek) this.flow = undefined;
     // Once routed, only boundary arrivals and newly visible queues need the field.
     if (this.lanes[0].nearby) {
@@ -306,7 +308,7 @@ class Corridor {
     if (!close) return;
     const first = this.lanes[0];
     this.flow ??= new LaneFlow(this.length, first.speed, first.interval / CAR_PRESENT, this.seed, this.gates);
-    this.flow.advance(tick, hour, trafficDensity(first, hour));
+    this.flow.advance(tick, hour, trafficDensity(first, hour) * density);
     this.cursor = 0;
     this.flow.cars(this.emit);
   }
@@ -336,6 +338,7 @@ export class TrafficScene {
   private admission = 1;
   private tick = NaN;
   private hour = NaN;
+  private density = 1;
   private readonly eye = new Float32Array(3);
   private readonly planes = new Float32Array(16);
   private clip = false;
@@ -343,6 +346,11 @@ export class TrafficScene {
   private far2 = 0;
 
   pendingTiles = false;
+
+  /** Quiet roads still need a simulation tick so new cars can enter. */
+  needsFrame(seconds: number): boolean {
+    return this.pendingTiles || this.near.count > 0 || this.far.count > 0 || Math.floor(seconds * TRAFFIC_HZ) !== this.tick;
+  }
 
   /** Connect one new tile per frame, nearest first. Compact the render list in place
    * so a burst of worker replies spreads over frames without queuing stale tiles. */
@@ -482,9 +490,8 @@ export class TrafficScene {
       }
       i = j - 1;
     }
-    // One shared lattice also covers unsignalled roads and the distant dots. Jitter can
-    // shorten a headway by 40%, so keep at least 24 m between the unperturbed positions.
-    const interval = Math.max(24, length / demand);
+    // One shared lattice also covers unsignalled roads and the distant dots.
+    const interval = Math.max(MIN_TRAFFIC_INTERVAL_M, length / demand);
     for (let i = 0; i < path.length; i++) {
       const lane = path[i];
       lane.interval = interval;
@@ -511,13 +518,18 @@ export class TrafficScene {
   }
 
   /** Return true only when the instance buffers need uploading. */
-  update(tiles: TrafficTile[], seconds: number, hour: number, eye: vec3, near: number, far: number, rebased = false, planes?: Float32Array[]): boolean {
+  update(tiles: TrafficTile[], seconds: number, hour: number, eye: vec3, near: number, far: number, rebased = false, planes?: Float32Array[], density = 1): boolean {
+    if (density === 0) {
+      this.density = 0;
+      this.near.count = this.far.count = 0;
+      return false;
+    }
     const tick = Math.floor(seconds * TRAFFIC_HZ);
     let changed = rebased || tiles.length !== this.graph.tiles.size;
     for (let i = 0; !changed && i < tiles.length; i++) changed = !this.graph.tiles.has(tiles[i]);
-    // The inspector can change solar time independently of the motion clock.
+    // The inspector can change solar time or demand without advancing the motion clock.
     const delta = Math.abs(hour - this.hour);
-    const seek = Math.min(delta, 24 - delta) > 0.5 / 60;
+    const seek = density !== this.density || Math.min(delta, 24 - delta) > 0.5 / 60;
     if (!changed && !seek && tick === this.tick && this.near2 === near * near && Math.abs(Math.sqrt(this.far2) - far) < 25 && !this.viewChanged(eye, planes)) return false;
     changed ||= this.near2 !== near * near || this.graph.moved(eye);
     if (changed) this.rebuild(tiles, eye, near, rebased);
@@ -526,6 +538,7 @@ export class TrafficScene {
     const start = reset ? tick : this.tick + 1;
     this.tick = tick;
     this.hour = hour;
+    this.density = density;
     this.eye.set(eye);
     this.clip = !!planes && planes.length >= 4;
     if (planes && this.clip) for (let i = 0; i < 4; i++) this.planes.set(planes[i], i * 4);
@@ -548,25 +561,29 @@ export class TrafficScene {
       for (const route of this.active) route.commit(this.pool);
       if (t < tick) this.stepRoutes(t, hour);
     }
-    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + ROUTE_MARGIN_M, seek);
+    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + ROUTE_MARGIN_M, seek, density);
+    const compression = Math.max(1, density);
     for (let i = 0; i < this.lanes.length; i++) {
       const lane = this.lanes[i];
       if (lane.local && (!lane.feed || lane.controlled)) continue;
       const step = lane.streamSpeed / TRAFFIC_HZ;
-      // Stable gaps and jitter keep the original free-flow lattice from looking like a convoy.
-      const spacing = lane.interval;
+      // Increase the number of slots when demand rises, preserving safe headways. Use
+      // the remaining multiplier for admission when the space between slots is limited.
+      const spacing = Math.max(MIN_TRAFFIC_INTERVAL_M, lane.interval / compression);
+      const presence = density * spacing / lane.interval;
       const phase = (tick * step - lane.origin) / spacing + hash(lane.streamSeed) / 4294967296;
+      const peak = lane.peak * presence;
       for (let id = Math.floor(phase + step / spacing + 0.4); ; id--) {
         const base = (phase - id) * spacing;
         if (base >= lane.length) break;
         const h = hash(id ^ Math.imul(lane.streamSeed, 0x9e3779b1));
         const rank = (h >>> 16) / (CAR_PRESENT * 65536);
-        if (rank >= lane.peak) continue;
+        if (rank >= peak) continue;
         const from = base + ((h >>> 16) & 255) * (0.4 / 256) * spacing;
         // Decide at entry to the whole stream. Cars already on the road keep their
-        // appearance and trajectory as density changes, including across lane merges.
+        // appearance and trajectory as daily demand changes, including across lane merges.
         const entryHour = hour - (lane.streamDistance + from) / (lane.streamSpeed * 3600);
-        if (rank < trafficDensity(lane, entryHour)) this.place(lane, from, from + step, h, false, id);
+        if (rank < trafficDensity(lane, entryHour) * presence) this.place(lane, from, from + step, h, false, id);
       }
     }
     if (advance) this.stepRoutes(tick, hour);
@@ -581,7 +598,7 @@ export class TrafficScene {
     }
     // A clipped network can have many more entrances than exits. Meter arrivals
     // above nominal demand instead of allowing spillback to lock entire blocks.
-    this.admission = Math.min(1, Math.max(0, 5 - 4 * count / Math.max(4, demand * CAR_PRESENT)));
+    this.admission = Math.min(1, Math.max(0, 5 - 4 * count / Math.max(4, demand * density * CAR_PRESENT)));
     return true;
   }
 
