@@ -118,3 +118,82 @@ describe('traffic detail', () => {
     expect(stopped.every(r => Math.abs(r[10]) < Math.abs(r[8]))).toBe(true);
   });
 });
+
+function section(a: number, b: number, count: number, reverse = false, stop = false) {
+  const builder = new TrafficBuilder();
+  const length = b - a;
+  builder.addWay([0, 0, 0, 0, length, 0, 0, length], length, { spacing: 60, speed: 15 },
+    trafficLanes(count, true, reverse, count * 3.5), a + 900, 2,
+    stop ? [{ ...gate, dir: reverse ? -1 : 1, d: reverse ? 12 : length - 12 }] : []);
+  const { ways, cars } = builder.result();
+  return new TrafficTile(ways, cars, vec4.fromValues(a, 0, 0, 0));
+}
+
+describe('changes in lane count', () => {
+  it.each([
+    { reverse: false, stop: false, far: false },
+    { reverse: true, stop: true, far: false },
+    { reverse: false, stop: true, far: true },
+  ])('keeps each car through 3/2/1/3 lanes with %o', ({ reverse, stop, far }) => {
+    const scene = new TrafficScene();
+    const tiles = [section(-400, -100, 3, reverse), section(-100, 0, 2, reverse),
+      section(0, 100, 1, reverse), section(100, 400, 3, reverse, stop)];
+    const eye = vec3.fromValues(0, far ? 1600 : 0, 0);
+    const crossings = [0, 0, 0];
+    const slots = new Set<number>();
+    let maxShift = 0, stopped = 0;
+    for (let tick = 0; tick < 100 * TRAFFIC_HZ; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 12, eye, 1500, 3500);
+      const cars = rows(far ? scene.far : scene.near);
+      for (const r of cars) {
+        if (r[0] < -150) slots.add(r[2]);
+        maxShift = Math.max(maxShift, Math.abs(r[6] - r[2]));
+        if (r[0] === r[4] && r[0] > 100) stopped++;
+        const join = [-100, 0, 100].indexOf(r[4]);
+        if (join < 0 || r[7] === 1) continue;
+        const next = cars.filter(other => other[11] === r[11] && other[0] === r[4]);
+        expect(next).toHaveLength(1);
+        expect(next[0][2]).toBeCloseTo(r[6], 5);
+        expect(next[0][3]).toBeCloseTo(r[7], 5);
+        crossings[join]++;
+      }
+    }
+    expect(slots.size).toBe(3);
+    expect(Math.min(...crossings)).toBeGreaterThan(8);
+    expect(maxShift).toBeGreaterThan(0);
+    expect(maxShift).toBeLessThan(1.2);
+    expect(stopped > 0).toBe(stop && !far);
+  });
+
+  it('keeps the through lanes straight across a short, widened junction', () => {
+    const scene = new TrafficScene();
+    const tiles = [section(-200, 0, 2), section(0, 7, 5), section(7, 13, 5), section(13, 200, 2)];
+    const offsets = new Set<number>();
+    for (let tick = 0; tick < 160; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 12, vec3.create(), 1500, 3500);
+      for (const row of rows(scene.near)) if (row[0] >= 0 && row[0] < 13) offsets.add(row[2]);
+    }
+    expect(offsets).toEqual(new Set([-1.75, 1.75]));
+  });
+
+  it('gives the straight 3-to-2 continuation priority over a side road loaded first', () => {
+    const spur = new TrafficBuilder();
+    const length = Math.hypot(150, 80);
+    spur.addWay([-150, 0, -80, 0, 0, 0, 0, length], length, { spacing: 65, speed: 13 },
+      trafficLanes(1, true, false, 3.5), 24, 2);
+    const { ways, cars } = spur.result();
+    const tiles = [new TrafficTile(ways, cars, vec4.create()), section(-300, 0, 3), section(0, 300, 2)];
+    const scene = new TrafficScene();
+    const seen = new Set<number>();
+    for (let tick = 0; tick < 180; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 12, vec3.create(), 1500, 3500);
+      const batch = rows(scene.near);
+      for (const r of batch) {
+        if (r[4] !== 0 || r[7] === 1 || r[10] > 0.4) continue;
+        expect(batch.some(n => n[0] === 0 && n[2] === r[6] && n[11] === r[11])).toBe(true);
+        seen.add(r[6]);
+      }
+    }
+    expect(seen).toEqual(new Set([-1.75, 1.75]));
+  });
+});
