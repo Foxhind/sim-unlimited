@@ -1,14 +1,9 @@
+import { approachSpeed, steerVehicle, timeVehicle } from './traffic-dynamics';
 import { TrafficGraph, type Road } from './traffic-graph';
-import { ROUTE_MARGIN_M, Route, sampleVehicle, type Vehicle } from './traffic-routes';
+import { ROUTE_MARGIN_M, TAPER_M, Route, sampleVehicle, type Vehicle } from './traffic-routes';
 import type { vec3, vec4 } from 'gl-matrix';
 import { CAR_PRESENT, CAR_STRIDE, LANE_STRIDE, STOP_STRIDE, trafficDensity, WAY_PIECE_FLOATS } from './traffic';
-import { type Gate, GAP_M, LaneFlow, TRAFFIC_HZ } from './traffic-flow';
-
-function hash(n: number): number {
-  n = Math.imul(n ^ (n >>> 16), 0x7feb352d);
-  n = Math.imul(n ^ (n >>> 15), 0x846ca68b);
-  return (n ^ (n >>> 16)) >>> 0;
-}
+import { type Gate, hash, LaneFlow, TRAFFIC_HZ } from './traffic-flow';
 
 /** Compact, reusable instance stream. The GPU interpolates the two ends until the next tick. */
 export class CarBatch {
@@ -31,6 +26,7 @@ interface Corner {
   radius: number;
   dx: number;
   dz: number;
+  turnRadius: number;
 }
 
 /** Identify bends in the original polyline, ignoring collinear terrain cuts. */
@@ -45,11 +41,16 @@ function corners(ways: Float32Array, first: number, last: number): Corner[] | un
       const d = ways[i + 3];
       const radius = Math.min(10, (d - start) / 2, (ways[last + 7] - d) / 2);
       if (result) result[result.length - 1].radius = Math.min(result[result.length - 1].radius, (d - start) / 2);
-      (result ??= []).push({ d, radius, dx: nx - x, dz: nz - z });
+      (result ??= []).push({ d, radius, dx: nx - x, dz: nz - z, turnRadius: 0 });
       start = d;
     }
     x = nx;
     z = nz;
+  }
+  // Radius of curvature at the midpoint of the quadratic fillet.
+  if (result) for (const bend of result) {
+    const change = Math.hypot(bend.dx, bend.dz);
+    bend.turnRadius = Math.max(4, 2 * bend.radius * (1 - change * change / 4) / change);
   }
   return result;
 }
@@ -75,6 +76,9 @@ export class Lane {
   minimum: number;
   peak: number;
   streamDistance = 0;
+  // A lattice may cover several lanes. Each has its own queue in the near simulation.
+  stream: Lane = this;
+  readonly band: number;
   span = 1;
   variants = 1;
   pitch = 0;
@@ -88,6 +92,7 @@ export class Lane {
 
   constructor(readonly tile: TrafficTile, readonly row: number, readonly first: number, readonly last: number, readonly parallel: Lane[]) {
     const { ways, lanes } = tile;
+    this.band = parallel.length;
     this.bends = parallel.length ? parallel[0].bends : corners(ways, first, last);
     this.speed = lanes[row + 5];
     this.spacing = lanes[row + 4];
@@ -111,6 +116,44 @@ export class Lane {
       }
     }
     this.stops.sort((a, b) => a.distance - b.distance);
+  }
+
+  get curved(): boolean { return !!this.bends; }
+
+  /** Look ahead only as far as the stopping distance. Corners are in way order. */
+  bendSpeed(s: number, speed: number, limit: number, brake: number, lateral: number): number {
+    const bends = this.bends;
+    if (!bends) return limit;
+    const d = this.dir > 0 ? this.tile.ways[this.first + 3] + s : this.tile.ways[this.last + 7] - s;
+    let lo = 0, hi = bends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (bends[mid].d < d - this.dir * 10) lo = mid + 1;
+      else hi = mid;
+    }
+    const reach = limit * limit / (2 * brake) + speed / TRAFFIC_HZ;
+    for (let i = this.dir > 0 ? lo : lo - 1; i >= 0 && i < bends.length; i += this.dir) {
+      const bend = bends[i], delta = (bend.d - d) * this.dir;
+      if (delta < -bend.radius) continue;
+      if (delta > reach + 10) break;
+      const goal2 = lateral * bend.turnRadius;
+      if (goal2 >= limit * limit) continue;
+      limit = Math.min(limit, delta <= bend.radius ? Math.sqrt(goal2)
+        : Math.max(Math.sqrt(goal2), approachSpeed(speed, delta - bend.radius, goal2, brake)));
+    }
+    return limit;
+  }
+
+  physical(slot: number): Lane {
+    return this.span === 1 ? this : this.parallel[this.band + Math.floor(slot * this.span / this.variants)];
+  }
+
+  /** Preserve the slot through tapers, or pick a valid one on a turn from another stream. */
+  slot(id: number): number {
+    const stream = this.stream;
+    if (stream.variants === 1) return 0;
+    const slot = (id % stream.variants + stream.variants) % stream.variants;
+    return stream.physical(slot) === this ? slot : Math.ceil((this.band - stream.band) * stream.variants / stream.span);
   }
 
   /** Sample the centreline with the lane offset and the slope of this piece. */
@@ -184,7 +227,6 @@ export class Lane {
   }
 }
 
-const TAPER_M = 32;
 /** Jitter can shorten headways by 40%, so leave enough room between lattice positions. */
 const MIN_TRAFFIC_INTERVAL_M = 24;
 
@@ -269,12 +311,10 @@ class Corridor {
   private readonly length: number;
   private readonly positions: number[] = [];
   private readonly starts: number[] = [];
-  private readonly seed: number;
   private cursor = 0;
 
   constructor(readonly lanes: Lane[], private scene: TrafficScene, scratch: Float32Array, previous?: Corridor) {
     let length = 0;
-    this.seed = lanes[0].seed;
     for (const lane of lanes) {
       this.starts.push(length);
       for (const gate of lane.stops) {
@@ -299,25 +339,28 @@ class Corridor {
       for (const lane of this.lanes) if (lane.feed) { needed = true; break; }
       if (!needed) return;
     }
-    let close = false;
-    for (let i = 0; i < this.positions.length; i += 3) {
+    // A long route can enter the simulation before its signal reaches the detail radius.
+    // Seed its queue now so moving the camera closer doesn't expose free flow on red.
+    let close = this.lanes[0].nearby;
+    for (let i = 0; !close && i < this.positions.length; i += 3) {
       const dx = this.positions[i] - eye[0], dy = this.positions[i + 1] - eye[1], dz = this.positions[i + 2] - eye[2];
       if (dx * dx + dy * dy + dz * dz <= range * range) { close = true; break; }
     }
     for (let i = 0; i < this.lanes.length; i++) this.lanes[i].controlled = close;
     if (!close) return;
     const first = this.lanes[0];
-    this.flow ??= new LaneFlow(this.length, first.speed, first.interval / CAR_PRESENT, this.seed, this.gates);
+    this.flow ??= new LaneFlow(this.length, first.speed, first.interval / CAR_PRESENT, first.seed, this.gates);
     this.flow.advance(tick, hour, trafficDensity(first, hour) * density);
     this.cursor = 0;
     this.flow.cars(this.emit);
   }
 
   private emit = (id: number, from: number, to: number) => {
+    const appearance = this.flow!.appearance(id);
     while (this.cursor + 1 < this.lanes.length && from >= this.starts[this.cursor + 1]) this.cursor++;
     for (let k = this.cursor; k < this.lanes.length && this.starts[k] <= to; k++) {
       const lane = this.lanes[k];
-      this.scene.place(lane, from - this.starts[k], to - this.starts[k], hash(id ^ Math.imul(this.seed, 0x9e3779b1)), true, id);
+      this.scene.place(lane, from - this.starts[k], to - this.starts[k], appearance, true, id);
     }
   };
 }
@@ -410,9 +453,11 @@ export class TrafficScene {
       for (const road of chain) {
         road.lane.rebuilding = false;
         const group = road.lane.parallel;
+        road.laneCount = group.length;
         count = Math.min(count, group.length);
         signals ||= road.lane.stops.length > 0;
-        routed ||= road.turnIn || road.branches.length > 0;
+        routed ||= road.turnIn || road.branches.length > 0 ||
+          ((road.start.close || road.end.close) && (road.lane.curved || road.lane.stops.length > 0));
         for (const lane of group) {
           lane.controlled = lane.nearby = lane.local = lane.feed = false;
           lane.centre = lane.offset;
@@ -424,17 +469,42 @@ export class TrafficScene {
           lane.minimum = lane.tile.lanes[lane.row + 10];
           lane.peak = lane.tile.lanes[lane.row + 11];
           lane.streamDistance = 0;
+          lane.stream = lane;
           lane.span = lane.variants = 1;
+        }
+      }
+      // Keep the through lanes straight across a short widened intersection,
+      // even if it spans several OSM ways. Decide once for all parallel streams.
+      for (let i = 1; i < chain.length - 1; i++) {
+        const width = chain[i - 1].laneCount;
+        if (chain[i].laneCount <= width) continue;
+        let j = i, distance = 0;
+        while (j < chain.length && chain[j].laneCount > width && distance < TAPER_M) {
+          distance += chain[j++].lane.length;
+        }
+        if (distance >= TAPER_M || chain[j]?.laneCount !== width) continue;
+        for (let k = i; k < j; k++) chain[k].laneCount = width;
+        i = j - 1;
+      }
+      // A distant bottleneck can group lanes on the visible part of a long chain.
+      if (!routed && chain.length > 1) for (const road of chain) {
+        if (road.laneCount > count && (road.start.close || road.end.close)) {
+          routed = true;
+          break;
         }
       }
       for (let i = 0; i < count; i++) {
         const path = this.connect(chain, i, count);
         if (routed) for (let k = 0; k < path.length; k++) {
-          const lane = path[k];
-          const route = oldRoutes.get(lane) ?? new Route(lane);
-          route.updateCentre(this.scratch);
-          this.routes.set(lane, route);
-          chain[k].routes.push(route);
+          const stream = path[k];
+          for (let j = 0; j < stream.span; j++) {
+            const lane = stream.parallel[stream.band + j];
+            lane.stream = stream;
+            const route = oldRoutes.get(lane) ?? new Route(lane);
+            route.updateCentre(this.scratch);
+            this.routes.set(lane, route);
+            chain[k].routes.push(route);
+          }
         }
         if (signals) this.corridors.push(new Corridor(path, this, this.scratch, previous.get(path[0])));
       }
@@ -446,17 +516,23 @@ export class TrafficScene {
     }
   }
 
-  /** Each through stream owns a contiguous group of lanes on every stretch. Its cars share one
-   * longitudinal order through the bottleneck and alternate between lanes on the wider side. */
+  /** Use a common lattice for distant traffic and initial placement. Nearby cars
+   * follow separate routes until their physical lanes converge. */
   private connect(chain: Road[], index: number, count: number): Lane[] {
     const path: Lane[] = [];
     let variants = 1, length = 0, demand = 0, minimum = 0, peak = 0;
     for (const section of chain) {
       const group = section.lane.parallel;
-      const start = Math.round(index * group.length / count);
+      const start = Math.round(index * section.laneCount / count);
       const lane = group[start];
-      lane.span = Math.round((index + 1) * group.length / count) - start;
-      lane.pitch = lane.span > 1 ? group[start + 1].offset - lane.offset : 0;
+      lane.span = Math.round((index + 1) * section.laneCount / count) - start;
+      if (section.laneCount < group.length) {
+        const before = path[path.length - 1];
+        lane.centre = before.centre;
+        lane.pitch = before.pitch;
+      } else {
+        lane.pitch = lane.span > 1 ? group[start + 1].offset - lane.offset : 0;
+      }
       variants = Math.max(variants, lane.span);
       if (path.length) {
         lane.streamSeed = path[0].seed;
@@ -472,23 +548,6 @@ export class TrafficScene {
       demand += weight;
       length += lane.length;
       path.push(lane);
-    }
-    // A widened junction often consists of several very short OSM ways. Do not send
-    // a car out into a new lane and back again within less than one taper length.
-    for (let i = 1; i < path.length - 1; i++) {
-      const before = path[i - 1];
-      if (before.parallel.length >= path[i].parallel.length) continue;
-      let j = i, distance = 0;
-      while (j < path.length && path[j].parallel.length > before.parallel.length && distance < TAPER_M) {
-        distance += path[j++].length;
-      }
-      if (distance >= TAPER_M || j === path.length || path[j].parallel.length !== before.parallel.length) continue;
-      for (let k = i; k < j; k++) {
-        path[k].span = before.span;
-        path[k].centre = before.centre;
-        path[k].pitch = before.pitch;
-      }
-      i = j - 1;
     }
     // One shared lattice also covers unsignalled roads and the distant dots.
     const interval = Math.max(MIN_TRAFFIC_INTERVAL_M, length / demand);
@@ -559,7 +618,11 @@ export class TrafficScene {
     // Catch up short frame gaps before admitting this tick's new boundary traffic.
     if (advance) for (let t = start; t <= tick; t++) {
       for (const route of this.active) route.commit(this.pool);
-      if (t < tick) this.stepRoutes(t, hour);
+      if (t < tick) {
+        this.stepRoutes(t, hour);
+        // Carry axle orientations over missed ticks without uploading intermediate poses.
+        for (const route of this.active) route.draw(this, true);
+      }
     }
     for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + ROUTE_MARGIN_M, seek, density);
     const compression = Math.max(1, density);
@@ -591,10 +654,11 @@ export class TrafficScene {
     for (const route of this.active) {
       const lane = route.lane;
       count += route.cars.length;
-      demand += lane.length * trafficDensity(lane, hour) / lane.interval;
+      demand += lane.length * trafficDensity(lane.stream, hour) / (lane.stream.interval * lane.stream.span);
       route.draw(this);
       route.cold = false;
-      route.lane.feed = route.source;
+      if (lane === lane.stream) lane.feed = route.source;
+      else lane.stream.feed ||= route.source;
     }
     // A clipped network can have many more entrances than exits. Meter arrivals
     // above nominal demand instead of allowing spillback to lock entire blocks.
@@ -603,27 +667,31 @@ export class TrafficScene {
   }
 
   private stepRoutes(tick: number, hour: number): void {
-    for (const route of this.active) {
-      const cars = route.cars;
-      route.space = Math.min(route.lane.length - 1e-6, cars.length ? cars[0].to - GAP_M : Infinity);
-    }
+    for (const route of this.active) route.prepareSpace(tick, hour);
     for (const route of this.active) route.advance(tick, hour);
   }
 
-  place(lane: Lane, from: number, to: number, appearance: number, simulated: boolean, id: number, car?: Vehicle): void {
+  place(lane: Lane, from: number, to: number, appearance: number, simulated: boolean, id: number, car?: Vehicle, poseOnly = false): void {
     if (to < 0 || from >= lane.length) return;
     const row = this.scratch;
     // Keep the same variant through successive changes such as 3 -> 2 -> 1 -> 3.
     const slot = lane.variants === 1 ? 0 : (id % lane.variants + lane.variants) % lane.variants;
     if (!car && lane.nearby) {
       if (lane.feed && simulated === lane.controlled) {
-        const route = this.routes.get(lane)!;
+        const route = this.routes.get(lane.physical(slot))!;
         if (route.cold || hash(appearance) < this.admission * 4294967296) route.admit(appearance, id, from, to, this.pool);
       }
       if (lane.local || simulated) return;
     }
-    if (car) sampleVehicle(car, lane, Math.max(0, from), row, 0, this.curve);
-    else lane.sample(Math.max(0, from), row, 0, slot);
+    if (car) {
+      sampleVehicle(car, lane, Math.max(0, from), row, 0, this.curve);
+      row[12] = row[8];
+      row[13] = row[9];
+      row[14] = row[10];
+      sampleVehicle(car, lane, Math.min(to, lane.length), row, 4, this.curve);
+      steerVehicle(car, car.model, row, from !== car.from);
+      if (poseOnly) return;
+    } else lane.sample(Math.max(0, from), row, 0, slot);
     const dx = row[0] - this.eye[0], dy = row[1] - this.eye[1], dz = row[2] - this.eye[2];
     const distance2 = dx * dx + dy * dy + dz * dz;
     if (distance2 > this.far2) return;
@@ -638,13 +706,17 @@ export class TrafficScene {
       }
     }
     const batch = distance2 <= this.near2 ? this.near : this.far;
-    row[12] = row[8];
-    row[13] = row[9];
-    row[14] = row[10];
-    if (car) sampleVehicle(car, lane, Math.min(to, lane.length), row, 4, this.curve);
-    else lane.sample(Math.min(to, lane.length), row, 4, slot);
+    if (!car) {
+      row[12] = row[8];
+      row[13] = row[9];
+      row[14] = row[10];
+      lane.sample(Math.min(to, lane.length), row, 4, slot);
+      row[15] = row[16] = row[17] = row[18] = 0;
+    }
     row[3] = from < 0 ? -from / (to - from) : 0;
     row[7] = to > lane.length ? (lane.length - from) / (to - from) : 1;
+    if (car) timeVehicle(row, car.startSpeed, car.speed);
+    else row[19] = 0;
     row[11] = (appearance & 65535) + 65536 * lane.glow;
     const at = batch.reserve();
     batch.rows.set(row, at);

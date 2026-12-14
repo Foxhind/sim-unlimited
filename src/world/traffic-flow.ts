@@ -1,3 +1,4 @@
+import { CAR_SHAPES } from './traffic';
 import { LENS, SIGNAL, signalAspect } from './traffic-signals';
 
 /** One pair of consecutive states drives all intervening frames. */
@@ -6,9 +7,34 @@ const DT = 1 / TRAFFIC_HZ;
 const CELL_M = 18;
 const WAVE_MPS = 9;
 const SATURATION = 0.5;
-/** Enough room even for two 12.4 m lorries. */
-export const GAP_M = 13.5;
-const JAM = 1 / GAP_M;
+// The field bounds capacity by the shortest vehicle. The visible queue also
+// accounts for each vehicle's actual front and rear overhang about its origin.
+export const CLEARANCE_M = 1.5;
+const JAM = 1 / (CAR_SHAPES[0].body[2] + CLEARANCE_M);
+// Leave room for the longest front overhang and about a metre at the line.
+export const STOP_M = 2;
+const sizes = CAR_SHAPES.map(({ body, top, axle, base }, type) => ({
+  base,
+  articulated: type === 2,
+  acceleration: [2.4, 1.8, 1.1][type],
+  brake: [3.2, 2.9, 2.3][type],
+  lateral: [2.6, 2.2, 1.6][type],
+  front: Math.max(body[0] + body[2] / 2, top[0] + top[2] / 2) - axle,
+  rear: Math.max(body[2] / 2 - body[0], top[2] / 2 - top[0]) + axle,
+}));
+
+/** Match the low byte used by CAR_VS, including the asymmetric lorry. */
+export function vehicleSize(appearance: number) {
+  const type = (appearance & 255) / 256;
+  return sizes[type < CAR_SHAPES[2].share ? 2 : type < CAR_SHAPES[2].share + CAR_SHAPES[1].share ? 1 : 0];
+}
+
+export function hash(n: number): number {
+  n = Math.imul(n ^ (n >>> 16), 0x7feb352d);
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b);
+  return (n ^ (n >>> 16)) >>> 0;
+}
+
 const CYCLE = SIGNAL.PHASE_S * SIGNAL.PHASES;
 
 export interface Gate {
@@ -47,8 +73,12 @@ export class LaneFlow {
       for (let i = 1; i <= n; i++) edges.push(start + (end - start) * i / n);
     };
     for (const signal of signals) {
-      // Stop the centre early enough to keep the front of the largest cab behind the line.
-      const end = Math.max(0, Math.min(length, signal.distance - 6));
+      const end = Math.max(0, Math.min(length, signal.distance - STOP_M));
+      // Resolve the head of the queue without refining the entire corridor.
+      if (end - edges[edges.length - 1] > 2 * CELL_M) {
+        append(end - 4 / JAM);
+        append(end - 2 / JAM);
+      }
       if (end > edges[edges.length - 1]) append(end);
       this.gates.push({ index: edges.length - 1, signal, closed: false });
     }
@@ -121,6 +151,10 @@ export class LaneFlow {
     }
   }
 
+  appearance(id: number): number {
+    return hash(id ^ Math.imul(this.seed, 0x9e3779b1));
+  }
+
   /** Invert the two monotone profiles in one sweep, including entries and exits during this tick. */
   private sample(): void {
     const a = this.previous, b = this.current, x = this.x;
@@ -153,16 +187,20 @@ export class LaneFlow {
     }
     // Speed limiting can leave a visible car behind its contour when the phase changes.
     // Sweep back from the leader, enforcing each red line and the jam spacing behind it.
-    let limit = Infinity, gate = this.gates.length - 1;
+    let limit = Infinity, startLimit = Infinity, gate = this.gates.length - 1;
     for (let n = id + 1; n <= first; n++) {
       const slot = ((n % size) + size) % size;
-      const start = this.starts[slot];
+      const { front, rear } = vehicleSize(this.appearance(n));
+      // A cold contour or a new arrival can be too close to a longer leader.
+      const start = this.starts[slot] = Math.min(this.starts[slot], startLimit - front);
+      startLimit = start - rear - CLEARANCE_M;
+      limit -= front;
       while (gate >= 0 && x[this.gates[gate].index] >= start) {
         const g = this.gates[gate--];
         if (g.closed) limit = Math.min(limit, x[g.index]);
       }
-      this.positions[slot] = Math.max(start, Math.min(this.positions[slot], limit));
-      limit = this.positions[slot] - GAP_M;
+      this.positions[slot] = Math.max(start, Math.min(this.positions[slot], limit, start + this.speed * DT));
+      limit = this.positions[slot] - rear - CLEARANCE_M;
     }
     this.first = first;
     this.last = id + 1;

@@ -14,6 +14,7 @@ interface Branch {
 export class Road {
   next?: Road;
   prev?: Road;
+  laneCount = 0;
   match = 0;
   turnIn = false;
   readonly branches: Branch[] = [];
@@ -91,17 +92,35 @@ export class Junction {
     for (const road of this.outgoing) for (const route of road.routes) route.incoming.length = 0;
     for (const road of this.incoming) {
       const sources = road.routes;
+      let targetStart = 0;
       for (let i = 0; i < sources.length; i++) {
         const source = sources[i];
         source.clearExits();
-        if (road.next) source.link(road.next.routes[i], road.closing, 5);
+        if (road.next) {
+          const targets = road.next.routes;
+          if (sources.length === targets.length || road.closing) {
+            source.link(targets[Math.floor((i + 0.5) * targets.length / sources.length)], road.closing, 5);
+          } else {
+            // Only lanes sharing a taper slot connect. Adjacent slots may share both ends.
+            const stream = source.lane.stream;
+            const target = targets[targetStart].lane;
+            let previous: Lane | undefined;
+            for (let slot = 0; slot < stream.variants; slot++) {
+              if (stream.physical(slot) !== source.lane) continue;
+              const lane = target.physical(slot);
+              if (lane !== previous) source.link(targets[lane.band], false, 5);
+              previous = lane;
+            }
+            if (i + 1 === stream.band + stream.span) targetStart += target.span;
+          }
+        }
         for (const { to, right, cosine } of road.branches) {
           const targets = to.routes;
           // Prefer the outer lane for an optional turn. At a T every lane needs an exit.
           if (road.next && i !== (right ? sources.length - 1 : 0)) continue;
           const index = road.next ? (right ? targets.length - 1 : 0)
             : Math.floor((i + 0.5) * targets.length / sources.length);
-          source.link(targets[index], true, cosine > 0.7 ? 3 : 1, right && cosine < 0.7);
+          source.link(targets[index], true, cosine > 0.7 ? 3 : 1, right && cosine < 0.7, cosine);
         }
       }
     }

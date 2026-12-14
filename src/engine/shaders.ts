@@ -2577,6 +2577,8 @@ layout(location=3) in vec4 aStart;
 layout(location=4) in vec4 aEnd;
 layout(location=5) in vec4 aHeading;
 layout(location=6) in vec3 aStartHeading;
+layout(location=7) in vec4 aSteering;
+layout(location=8) in float aAcceleration;
 uniform mat4 uView;
 uniform mat4 uProj;
 ${ORTHO_VS}
@@ -2602,6 +2604,12 @@ out float vDirectSun;
 out float vIceThaw;
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}
+// Clockwise from the path tangent to the body in the horizontal plane.
+vec3 followingAxis(vec3 axis, float angle) {
+  float c = cos(angle), s = sin(angle);
+  return vec3(axis.x * c + axis.z * s, axis.y, axis.z * c - axis.x * s);
+}
+const float FRONT_AXLE[3] = float[3](${CAR_SHAPES.map(s => s.axle.toFixed(2)).join(', ')});
 const vec4 BODY_BOX[${CAR_SHAPES.length}] = ${carBoxes('body')};
 const vec4 TOP_BOX[${CAR_SHAPES.length}] = ${carBoxes('top')};
 const float BODY_W[${CAR_SHAPES.length}] = ${carWidths('body')};
@@ -2615,8 +2623,9 @@ void main() {
     return;
   }
   float t = (uCarTime - aStart.w) / max(1e-6, aEnd.w - aStart.w);
+  t += aAcceleration * t * (t - 1.0);
   vec3 at = mix(aStart.xyz, aEnd.xyz, t);
-  // Hermite correction to the chord, using the same tangents as the vehicle body.
+  // Hermite correction to the path of the front axle.
   vec3 chord = aEnd.xyz - aStart.xyz;
   vec3 turn = aHeading.xyz - aStartHeading;
   if (dot(turn, turn) > 1e-6) {
@@ -2649,6 +2658,16 @@ void main() {
   // Interpolate tangents across the tick, including the two halves of a junction crossing.
   vec3 along = mix(aStartHeading, aHeading.xyz, t);
   vec3 fwd = normalize(dot(along.xz, along.xz) > 1e-12 ? along : vec3(1.0, 0.0, 0.0));
+  vec2 angles = mix(aSteering.xy, aSteering.zw, t);
+  if (angles.x != 0.0) fwd = followingAxis(fwd, angles.x);
+  lp.x -= FRONT_AXLE[type];
+  if (type == 2 && !top && uCarPoint >= 0.0) {
+    // The trailer and its rear lamps rotate together around the moving kingpin.
+    const float base = ${CAR_SHAPES[2].base.toFixed(2)};
+    at -= fwd * base;
+    lp.x += base;
+    if (angles.y != 0.0) fwd = followingAxis(fwd, angles.y);
+  }
   vec3 right = normalize(vec3(-fwd.z, 0.0, fwd.x));
   vec3 up = cross(right, fwd);
   vec3 wp = uCarPoint < 0.0 ? at + vec3(0.0, 1.0, 0.0) : at + fwd * lp.x + up * lp.y + right * lp.z;

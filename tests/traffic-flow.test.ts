@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { vec3, vec4 } from 'gl-matrix';
-import { LaneFlow, TRAFFIC_HZ } from '../src/world/traffic-flow';
+import { CLEARANCE_M, LaneFlow, STOP_M, TRAFFIC_HZ, vehicleSize } from '../src/world/traffic-flow';
 import { TrafficScene, TrafficTile, type CarBatch } from '../src/world/traffic-scene';
 import { CAR_STRIDE, TrafficBuilder, trafficFlow, trafficLanes } from '../src/world/traffic';
 import { solarHour } from '../src/engine/palette';
@@ -20,11 +20,19 @@ const cars = (flow: LaneFlow) => {
 };
 
 describe('cumulative traffic', () => {
+  it('measures clearance from the actual bumpers, including an offset trailer', () => {
+    const sedan = vehicleSize(0xffff), lorry = vehicleSize(0x1200);
+    expect(sedan.front + CLEARANCE_M + sedan.rear).toBeCloseTo(5.9);
+    expect(sedan.front + CLEARANCE_M + lorry.rear).toBeCloseTo(14);
+    expect(lorry.front + CLEARANCE_M + sedan.rear).toBeCloseTo(5.8);
+    expect(lorry.front + CLEARANCE_M + lorry.rear).toBeCloseTo(13.9);
+  });
+
   it('a red light builds a stationary queue, then releases the head first', () => {
     const flow = flowAt(59);
     const queued = cars(flow).filter(c => c.from < 500 && c.to - c.from < 0.01);
     expect(queued.length).toBeGreaterThanOrEqual(3);
-    expect(queued.at(-1)!.to).toBeLessThanOrEqual(494);
+    expect(queued.at(-1)!.to).toBeLessThanOrEqual(500 - STOP_M);
     flow.advance(61 * TRAFFIC_HZ, 12);
     const opening = cars(flow);
     expect(opening.find(c => c.id === queued.at(-1)!.id)!.to).toBeGreaterThan(queued.at(-1)!.to + 1);
@@ -42,8 +50,12 @@ describe('cumulative traffic', () => {
         if (last) expect(c.from).toBeCloseTo(last.to, 6);
         expect(c.to).toBeGreaterThanOrEqual(c.from - 1e-7);
         expect(c.to - c.from).toBeLessThanOrEqual(15 / TRAFFIC_HZ + 1e-7);
-        if (i) expect(c.to - next[i - 1].to).toBeGreaterThan(13.49);
-        if (tick >= 30 * TRAFFIC_HZ && tick < 60 * TRAFFIC_HZ && c.from <= 494) expect(c.to).toBeLessThanOrEqual(494);
+        if (i) {
+          const follower = next[i - 1];
+          const gap = vehicleSize(flow.appearance(c.id)).rear + CLEARANCE_M + vehicleSize(flow.appearance(follower.id)).front;
+          expect(c.to - follower.to).toBeGreaterThanOrEqual(gap - 1e-7);
+        }
+        if (tick >= 30 * TRAFFIC_HZ && tick < 60 * TRAFFIC_HZ && c.from <= 500 - STOP_M) expect(c.to).toBeLessThanOrEqual(500 - STOP_M);
       }
       previous = next;
     }
@@ -56,9 +68,9 @@ describe('cumulative traffic', () => {
     for (let tick = 0; tick < 90 * TRAFFIC_HZ; tick++) {
       flow.advance(tick, 12);
       flow.cars((_, from, to) => {
-        if (tick >= 60 * TRAFFIC_HZ && from <= 599) {
-          expect(to).toBeLessThanOrEqual(599);
-          held ||= to === 599;
+        if (tick >= 60 * TRAFFIC_HZ && from <= 605 - STOP_M) {
+          expect(to).toBeLessThanOrEqual(605 - STOP_M);
+          held ||= to === 605 - STOP_M;
         }
       });
     }
@@ -164,6 +176,43 @@ describe('changes in lane count', () => {
     expect(maxShift).toBeGreaterThan(0);
     expect(maxShift).toBeLessThan(1.2);
     expect(stopped > 0).toBe(stop && !far);
+  });
+
+  it('queues abreast before a narrowing and merges into a single spaced line', () => {
+    const builder = new TrafficBuilder();
+    const profile = { minimum: 1, peak: 1, spacing: 40, speed: 15 };
+    builder.addWay([-500, 0, 0, 0, 0, 0, 0, 500], 500, profile, trafficLanes(2, true, false, 7),
+      177, 2, [{ ...gate, dir: 1, d: 410 }]);
+    builder.addWay([0, 0, 0, 0, 300, 0, 0, 300], 300, profile, trafficLanes(1, true, false, 3.5), 122, 2);
+    const { ways, cars } = builder.result();
+    const tiles = [new TrafficTile(ways, cars, vec4.create())];
+    const scene = new TrafficScene(), eye = vec3.create();
+    const waiting = new Set<number>();
+    // Allow the tail released on green to drive the 90 m to the merge.
+    for (let tick = 0; tick < 100 * TRAFFIC_HZ; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 1000, 2500, false, undefined, 2);
+      const batch = rows(scene.near);
+      if (tick === 59 * TRAFFIC_HZ) {
+        for (const z of [-1.75, 1.75]) {
+          const queue = batch.filter(r => r[2] === z && r[0] <= -90 && r[0] === r[4]).sort((a, b) => b[0] - a[0]);
+          expect(queue.length).toBeGreaterThan(2);
+          expect(queue[0][0]).toBe(-90 - STOP_M);
+          expect(queue[0][0] - queue[1][0]).toBeCloseTo(5.9, 3);
+          for (const r of queue) waiting.add(r[11]);
+        }
+      }
+      if (tick < 60 * TRAFFIC_HZ) continue;
+      const merged = batch.filter(r => r[0] >= -16 && r[3] === 0).sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < merged.length; i++) {
+        const r = merged[i];
+        if (r[0] > 0) waiting.delete(r[11]);
+        if (!i) continue;
+        const behind = merged[i - 1];
+        const gap = r[0] - vehicleSize(r[11]).rear - behind[0] - vehicleSize(behind[11]).front;
+        expect(gap).toBeGreaterThanOrEqual(CLEARANCE_M - 1e-4);
+      }
+    }
+    expect(waiting.size).toBe(0);
   });
 
   it('keeps the through lanes straight across a short, widened junction', () => {
@@ -297,6 +346,26 @@ describe('junction traffic', () => {
     return new TrafficTile(ways, cars, vec4.create());
   }
 
+  it('eventually drains a ring with one exit and no incoming traffic', () => {
+    const builder = new TrafficBuilder();
+    const profile = { minimum: 1, peak: 1, spacing: 32, speed: 12 };
+    const lanes = trafficLanes(2, true, false, 7);
+    for (let i = 0; i < 8; i++) {
+      const angle = i * Math.PI / 4, next = angle + Math.PI / 4;
+      const length = 60 * Math.sin(Math.PI / 8);
+      builder.addWay([30 * Math.cos(angle), 0, 30 * Math.sin(angle), 0,
+        30 * Math.cos(next), 0, 30 * Math.sin(next), length], length, profile, lanes, 71 * i, 2);
+    }
+    builder.addWay([30, 0, 0, 0, 130, 0, 80, 128], 128, profile, lanes, 45, 2);
+    const { ways, cars } = builder.result();
+    const tiles = [new TrafficTile(ways, cars, vec4.create())];
+    const scene = new TrafficScene();
+    scene.update(tiles, 0, 8, eye, 600, 1500);
+    expect(rows(scene.near).filter(r => Math.hypot(r[0], r[2]) < 35).length).toBeGreaterThan(3);
+    for (let tick = 1; tick <= 240 * TRAFFIC_HZ; tick++) scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 600, 1500);
+    expect(scene.near.count).toBe(0);
+  });
+
   it('carries the same car around both arms of a T across tiles and a view refresh', () => {
     const scene = new TrafficScene();
     const tiles = [arm(-250, 0, true), arm(0, 250), arm(0, -250)];
@@ -426,7 +495,7 @@ describe('junction traffic', () => {
     for (let tick = 32 * TRAFFIC_HZ; tick < 80 * TRAFFIC_HZ; tick++) {
       scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 600, 1500);
       for (const r of rows(scene.near)) {
-        if (tick < 60 * TRAFFIC_HZ && r[0] <= -18) expect(r[4]).toBeLessThanOrEqual(-18);
+        if (tick < 60 * TRAFFIC_HZ && r[0] <= -12 - STOP_M) expect(r[4]).toBeLessThanOrEqual(-12 - STOP_M);
         if (tick >= 60 * TRAFFIC_HZ && r[7] < 1 && r[0] < 0) crossings++;
       }
     }
@@ -473,7 +542,7 @@ describe('streaming traffic tiles', () => {
   });
 
   it('keeps an unrelated queue intact and only decodes the arriving tile', () => {
-    const scene = new TrafficScene(), main = tile(-400, 0, false), light = tile(0, 300, true);
+    const scene = new TrafficScene(), main = tile(-500, 0, false), light = tile(0, 300, true);
     scene.update([main, light], 59, 12, eye, 800, 2000);
     const before = rows(scene.near);
     expect(before.some(r => r[0] < 0 && r[4] === r[0])).toBe(true);

@@ -901,7 +901,7 @@ export class OsmManager {
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, vStride, 24);
     gl.bindBuffer(gl.ARRAY_BUFFER, ib);
-    for (const [loc, size, at] of [[3, 4, 0], [4, 4, 4], [5, 4, 8], [6, 3, 12]]) {
+    for (const [loc, size, at] of [[3, 4, 0], [4, 4, 4], [5, 4, 8], [6, 3, 12], [7, 4, 15], [8, 1, 19]]) {
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, iStride, at * 4);
       gl.vertexAttribDivisor(loc, 1);

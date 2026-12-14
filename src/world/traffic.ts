@@ -8,8 +8,8 @@ export const WAY_PIECE_FLOATS = 8;
  */
 export const LANE_STRIDE = 12;
 export const STOP_STRIDE = 4;
-/** Two timed positions, end heading and packed appearance, then start heading for frame interpolation. */
-export const CAR_STRIDE = 15;
+/** Timed front axles, end tangent and appearance, start tangent, then steering and hinge at both ends, acceleration. */
+export const CAR_STRIDE = 20;
 /** Slant distance to a mesh. Distant traffic is rendered as points. */
 export const TRAFFIC_DETAIL_M = 1500;
 export const TRAFFIC_FAR_M = 3500;
@@ -195,16 +195,18 @@ export const CAR_LIGHT_POINTS = { first: CAR_MESH.count, count: CAR_POINTS.lengt
 /**
  * Vehicle types, metres, x forward: `body` and `top` boxes as [centre x, centre y, length, height,
  * width]; the head lights are on the front of `front` (0 body, 1 top), the tail lights on the body's
- * back. `share`: of the cars on the road.
+ * back. `axle`: front axle x. `base`: wheelbase. `share`: of the cars on the road.
  */
 export const CAR_SHAPES = [
   // car: the hull and the cabin's glass
-  { share: 0.78, body: [0, 0.55, 4.4, 0.7, 1.8], top: [-0.3, 1.15, 2.3, 0.5, 1.6], front: 0 },
+  { share: 0.78, axle: 1.35, base: 2.7, body: [0, 0.55, 4.4, 0.7, 1.8], top: [-0.3, 1.15, 2.3, 0.5, 1.6], front: 0 },
   // van: the cargo box and the lower cab in front of it
-  { share: 0.14, body: [-0.6, 1.25, 4.0, 2.1, 2.0], top: [2.0, 0.95, 1.3, 1.5, 2.0], front: 1 },
+  { share: 0.14, axle: 1.75, base: 3.2, body: [-0.6, 1.25, 4.0, 2.1, 2.0], top: [2.0, 0.95, 1.3, 1.5, 2.0], front: 1 },
   // lorry: the trailer and the tractor's cab
-  { share: 0.08, body: [-1.8, 2.3, 10.0, 2.8, 2.5], top: [4.5, 1.6, 2.2, 2.8, 2.4], front: 1 },
+  { share: 0.08, axle: 4.85, base: 3.1, body: [-2.0, 2.3, 9.6, 2.8, 2.5], top: [4.5, 1.6, 2.2, 2.8, 2.4], front: 1 },
 ] as const;
+/** Kingpin to trailer bogie. The kingpin sits over the tractor rear axle. */
+export const TRAILER_BASE_M = 6.3;
 /** of the lattice points of a lane, this share has a car */
 export const CAR_PRESENT = 0.8;
 /** body paints (cars; the cabs of lorries), and the light ones of vans and trailers */
