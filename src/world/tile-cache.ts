@@ -156,9 +156,12 @@ export interface CachedMesh {
   signals?: ArrayBuffer;
   /** OSM tiles: road signs (road-signs SIGN_STRIDE) */
   signs?: ArrayBuffer;
+  /** OSM tiles: cars on the roads (traffic.ts) */
+  trafficWays?: ArrayBuffer;
+  trafficCars?: ArrayBuffer;
 }
 
-type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bWindowLight' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'bridgeBeacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs';
+type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bWindowLight' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'bridgeBeacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs' | 'trafficWays' | 'trafficCars';
 export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
     (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) + (m.railGround?.byteLength ?? 0) +
@@ -170,7 +173,7 @@ export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pi
     (m.rVertices?.byteLength ?? 0) + (m.rRamps?.byteLength ?? 0) + (m.rAttrs?.byteLength ?? 0) + (m.roadLines?.byteLength ?? 0) + (m.pitchLines?.byteLength ?? 0) +
     (m.wVertices?.byteLength ?? 0) + (m.wRamps?.byteLength ?? 0) +
     (m.gVertices?.byteLength ?? 0) + (m.gRamps?.byteLength ?? 0) + (m.wires?.byteLength ?? 0) + (m.railWires?.byteLength ?? 0) + (m.flashes?.byteLength ?? 0) + (m.signals?.byteLength ?? 0) + (m.signs?.byteLength ?? 0) +
-    (m.lamps?.byteLength ?? 0);
+    (m.lamps?.byteLength ?? 0) + (m.trafficWays?.byteLength ?? 0) + (m.trafficCars?.byteLength ?? 0);
 }
 
 export interface CacheEntryMeta {

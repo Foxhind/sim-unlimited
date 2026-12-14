@@ -20,6 +20,9 @@ import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, li
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { CAR_GEOMETRY, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, TRAFFIC_FAR_M } from './traffic';
+import { TRAFFIC_HZ } from './traffic-flow';
+import { type CarBatch, TrafficScene, TrafficTile } from './traffic-scene';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
 import { TURBINE_TOWER } from './wind-turbine';
@@ -112,6 +115,7 @@ interface OsmChunk {
   lampData?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
+  cars?: TrafficTile;
   /** buildings, and their far silhouettes */
   bmesh?: Mesh;
   /** the same buildings without their small parts (the same VAO, its first vertices): the far LOD */
@@ -219,6 +223,8 @@ interface MeshPayload {
   roadLines: ArrayBuffer;
   pitchLines: ArrayBuffer;
   lamps: ArrayBuffer;
+  trafficWays: ArrayBuffer;
+  trafficCars: ArrayBuffer;
   runways: number;
   coast: boolean;
   roads: boolean;
@@ -335,11 +341,21 @@ export class OsmManager {
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
+  private traffic = new TrafficScene();
+  private trafficTiles: TrafficTile[] = [];
+  private trafficRebased = false;
+  private nearCars: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer };
+  private farCars: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer };
 
   /** by the cores with our own tiles; 2 against a public API (Overpass, the OSM API: their rate limits) */
   constructor(private gl: WebGL2RenderingContext, origin: LatLon, workerCount = osmSourceMode() === 'pmtiles' ? tileWorkerCount() : 2) {
     this.origin = origin;
     this.queue = new RequestQueue(workerCount);
+    const carGeometry = must(gl.createBuffer(), 'car geometry');
+    gl.bindBuffer(gl.ARRAY_BUFFER, carGeometry);
+    gl.bufferData(gl.ARRAY_BUFFER, CAR_GEOMETRY, gl.STATIC_DRAW);
+    this.nearCars = this.carInstances(carGeometry);
+    this.farCars = this.carInstances(carGeometry);
     this.treeGeometry = must(gl.createBuffer(), 'tree geometry');
     gl.bindBuffer(gl.ARRAY_BUFFER, this.treeGeometry);
     gl.bufferData(gl.ARRAY_BUFFER, TREE_GEOMETRY, gl.STATIC_DRAW);
@@ -380,6 +396,7 @@ export class OsmManager {
   update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shown: Set<string>, pointSize: number, eye = cam.pos): void {
     if (origin !== this.origin) {
       this.origin = origin;
+      this.trafficRebased = true;
       for (const c of this.chunks.values()) this.refreshOffset(c);
     }
     mat4.multiply(this.vp, proj, view);
@@ -468,7 +485,8 @@ export class OsmManager {
       rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
       railGround: buf(msg.railGround),
       wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
-      lamps: buf(msg.lamps), runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
+      lamps: buf(msg.lamps), trafficWays: buf(msg.trafficWays), trafficCars: buf(msg.trafficCars),
+      runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
     };
   }
 
@@ -809,6 +827,10 @@ export class OsmManager {
       chunk.lampLenses = this.worldMesh(chunk, lenses.vertices.buffer as ArrayBuffer, lenses.ramps.buffer as ArrayBuffer);
       if (chunk.lampLenses) chunk.lampLenses.lampLens = true;
     }
+    if (data.trafficWays.byteLength && data.trafficCars.byteLength) {
+      chunk.cars = new TrafficTile(new Float32Array(data.trafficWays), new Float32Array(data.trafficCars), chunk.offset);
+      bounds.includeVertices(data.trafficWays, 4);
+    }
     if (data.trees.byteLength > 0) {
       // instances come sorted by type: one VAO per type, its instance attributes starting at the type's run
       const total = inst.length / TREE_STRIDE;
@@ -863,6 +885,65 @@ export class OsmManager {
     }
   }
 
+  private carInstances(carGeometry: WebGLBuffer) {
+    const gl = this.gl;
+    const ib = must(gl.createBuffer(), 'car instances');
+    const vao = must(gl.createVertexArray(), 'car VAO');
+    gl.bindVertexArray(vao);
+    const vStride = CAR_VERTEX_FLOATS * 4, iStride = CAR_STRIDE * 4;
+    gl.bindBuffer(gl.ARRAY_BUFFER, carGeometry);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, vStride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, vStride, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, vStride, 24);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+    for (const [loc, size, at] of [[3, 4, 0], [4, 4, 4], [5, 4, 8], [6, 3, 12]]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, iStride, at * 4);
+      gl.vertexAttribDivisor(loc, 1);
+    }
+    gl.bindVertexArray(null);
+    return { vao, buffer: ib };
+  }
+
+  private uploadCars(buffer: WebGLBuffer, batch: CarBatch): void {
+    if (!batch.count) return;
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, batch.rows, gl.STREAM_DRAW, 0, batch.count * CAR_STRIDE);
+  }
+
+  get movingTraffic(): boolean {
+    return this.layers.roads && (this.traffic.pendingTiles || this.traffic.near.count > 0 || this.traffic.far.count > 0);
+  }
+
+  private drawTraffic(renderer: Renderer, view: mat4, proj: mat4, eye: vec3, sun: vec3, fogStart: number, fogEnd: number, lights: boolean, pointSize: number): void {
+    const near = TRAFFIC_DETAIL_M * detail.propScale;
+    const far = Math.min(TRAFFIC_FAR_M * detail.propScale, fogEnd);
+    const tiles = this.trafficTiles;
+    tiles.length = 0;
+    // Include adjacent approaches behind the camera so turning around preserves queues.
+    for (const c of this.shownList) {
+      if (!c.cars || !c.bounds) continue;
+      const dx = eye[0] - c.offset[0], dz = eye[2] - c.offset[2];
+      const dy = Math.max(0, eye[1] - c.bounds.maxY, c.bounds.minY - eye[1]);
+      if (dy <= far && dx * dx + dz * dz <= (far + c.radius * 0.72) ** 2) tiles.push(c.cars);
+    }
+    const scene = this.traffic;
+    scene.streamTiles(tiles, eye);
+    if (scene.update(tiles, this.simSeconds, this.localHour, eye, near, far, this.trafficRebased, this.planes)) {
+      this.trafficRebased = false;
+      this.uploadCars(this.nearCars.buffer, scene.near);
+      this.uploadCars(this.farCars.buffer, scene.far);
+    }
+    const t = this.simSeconds * TRAFFIC_HZ;
+    const size = lights ? lampSize(pointSize) : -farLightSize(pointSize);
+    if (scene.near.count) renderer.drawCars(this.nearCars.vao, scene.near.count, t - Math.floor(t), true, size, view, proj, eye, sun, fogStart, fogEnd);
+    if (scene.far.count) renderer.drawCars(this.farCars.vao, scene.far.count, t - Math.floor(t), false, size, view, proj, eye, sun, fogStart, fogEnd);
+  }
+
   private dispose(chunk: OsmChunk): void {
     this.turbineTiles.delete(chunk.key);
     const gl = this.gl;
@@ -883,6 +964,7 @@ export class OsmManager {
     chunk.lampData = undefined;
     chunk.bounds = undefined;
     chunk.mediumSurfaces = undefined;
+    chunk.cars = undefined;
   }
 
   /** a structure kind is drawn */
@@ -1122,6 +1204,7 @@ export class OsmManager {
       }
       renderer.roads = false;
     }
+    if (L.roads) this.drawTraffic(renderer, view, proj, camPos, sunDir, fogStart, fogEnd, lights, pointSize);
     // greenhouse glass, last: see-through over the ground, the frame and the plants behind it, the
     // sun glinting off it (WORLD_FS uGloss); near tiles only, like the buildings it belongs to
     renderer.opacity = GREENHOUSE.OPACITY;

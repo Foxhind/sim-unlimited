@@ -116,7 +116,11 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 193: align fuel pumps with drive-throughs under their canopies.
 // 194: use parallel pump rows across wide canopies and taller dispensers.
 // 195: bake window light onto neighbouring building surfaces.
-export const OSM_MESH_SCHEMA = 195;
+// 196: cars on the roads (trafficWays, trafficCars).
+// 197: directed lanes with stop distances and signal plans.
+// 198: daily density range per traffic lane, excluding generic roads and busways.
+// 199: traffic runs end at shared interior road nodes for junction routing.
+export const OSM_MESH_SCHEMA = 199;
 
 export interface OsmRequest {
   type: 'osm';
@@ -205,6 +209,9 @@ export interface OsmMeshResponse {
   signals: ArrayBuffer;
   /** road signs, the near ones drawn from their rows (road-signs SIGN_STRIDE) */
   signs: ArrayBuffer;
+  /** cars on the roads (traffic.ts): way pieces and lanes */
+  trafficWays: ArrayBuffer;
+  trafficCars: ArrayBuffer;
   runways: number;
   /**
    * The tile's OSM, just downloaded, decides its shore (a coastline, or DEM sea without one): its
@@ -293,6 +300,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bWindowLight, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
+      res.trafficWays, res.trafficCars,
     ]);
   };
   const empty = () => new ArrayBuffer(0);
@@ -333,6 +341,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         railGround: cached.railGround ?? empty(),
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
         lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), railWires: cached.railWires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
+        trafficWays: cached.trafficWays ?? empty(), trafficCars: cached.trafficCars ?? empty(),
         runways: cached.runways ?? cachedRunways(raw),
         coast: false,
         roads: false,
@@ -583,6 +592,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       flashes: lighthouses.flashes.slice().buffer,
       signals: mesh.signals.slice().buffer,
       signs: mesh.signs.slice().buffer,
+      trafficWays: mesh.traffic.ways.buffer as ArrayBuffer, trafficCars: mesh.traffic.cars.buffer as ArrayBuffer,
     };
     // under the raw it was built from (just fetched, or kept)
     // a cache that cannot take it (the quota) fails no tile: it is built again next time

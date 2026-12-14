@@ -7,7 +7,8 @@ import { BLEND_MODES, FAR_WINDOWS, LUT_ENTRIES, WINDOWS, type LightUniforms } fr
 import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
-import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
+import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
@@ -72,6 +73,8 @@ export class Renderer {
   private railGround: { prog: WebGLProgram; u: Uniforms };
   private treeProg: WebGLProgram;
   private treeU: Uniforms;
+  private carProg: WebGLProgram;
+  private carU: Uniforms;
   private pointsProg: WebGLProgram;
   private pointsU: Uniforms;
   private buildingSilhouette: { prog: WebGLProgram; u: Uniforms };
@@ -345,6 +348,15 @@ export class Renderer {
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
+    // cars on the roads: placed by their own vertex shader, shaded like the trees
+    this.carProg = createProgram(gl, depthed(CAR_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
+    this.carU = uniformMap(gl, this.carProg, [
+      'uView', 'uProj', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
+      'uCarTime', 'uEmit', 'uCarPoint', 'uStreetMap', 'uStreetGain', 'uStreet',
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+    ]);
+    gl.useProgram(this.carProg);
+    gl.uniform1i(this.carU.uStreetMap, STREET_UNIT);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
@@ -428,7 +440,7 @@ export class Renderer {
     this.resolveU = uniformMap(gl, this.resolveProg, ['uWorldTex', 'uOverlayTex', 'uColorTex', 'uLut', 'uMsaa']);
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
-      ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.pointsProg, this.pointsU],
+      ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.carProg, this.carU], [this.pointsProg, this.pointsU],
       [this.buildingSilhouette.prog, this.buildingSilhouette.u],
       [this.lighthouseBeam.prog, this.lighthouseBeam.u], [this.wiresProg, this.wiresU],
       [this.skyProg, this.skyU], [this.resolveProg, this.resolveU],
@@ -473,7 +485,7 @@ export class Renderer {
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
     this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_FS));
     this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine']);
-    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }]) {
+    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
     }
@@ -1154,6 +1166,59 @@ export class Renderer {
     this.trianglesDrawn += mesh.vertexCount / 3;
     if (blend) gl.disable(gl.BLEND);
     if (!depthWrite || blend) gl.depthMask(true);
+  }
+
+  /** Each batch covers all shown tiles. Far vehicles are one paint point by day, two lamps at night. */
+  drawCars(
+    vao: WebGLVertexArrayObject,
+    count: number,
+    fraction: number,
+    near: boolean,
+    pointSize: number,
+    view: mat4,
+    proj: mat4,
+    camPos: vec3,
+    sunDir: vec3,
+    fogStart: number,
+    fogEnd: number,
+  ): void {
+    const gl = this.gl;
+    const u = this.carU;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(near);
+    gl.useProgram(this.carProg);
+    gl.uniform1f(u.uOrthoFar, this.orthoFar);
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform3fv(u.uSunDir, sunDir);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
+    gl.uniform1f(u.uOriginLat, this.originLat);
+    gl.uniform1f(u.uSeason, this.season);
+    gl.uniform1f(u.uCarTime, fraction);
+    gl.uniform1f(u.uEmit, this.emission('cityLights'));
+    this.setStreet(u, near);
+    this.setLight(u);
+    this.setRim(u, this.rimTreeWeight);
+    gl.uniform1i(u.uTwoSided, 0);
+    gl.uniform1f(u.uOutlined, 0);
+    this.setShadow(u, near);
+    this.setWire(u);
+    gl.bindVertexArray(vao);
+    if (near) {
+      gl.uniform1f(u.uCarPoint, 0);
+      gl.drawArraysInstanced(gl.TRIANGLES, CAR_MESH.first, CAR_MESH.count, count);
+      this.trianglesDrawn += (CAR_MESH.count / 3) * count;
+    }
+    if (pointSize > 0 || !near) {
+      gl.depthMask(false);
+      gl.uniform1f(u.uCarPoint, pointSize);
+      gl.drawArraysInstanced(gl.POINTS, CAR_LIGHT_POINTS.first, pointSize > 0 ? CAR_LIGHT_POINTS.count : 1, count);
+      gl.depthMask(true);
+    }
   }
 
   /** Q36: instanced trees of one type: its `vertexCount` geometry vertices from `first`, `count` instances. */

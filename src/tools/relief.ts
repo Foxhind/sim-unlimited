@@ -464,6 +464,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     pacer.wake();
     return false;
   }
+  if (checked('osm') && osm.movingTraffic) return false;
   if (fly.on && (renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
@@ -536,6 +537,8 @@ function frame(now: number): void {
   renderer.deckSun = cloudSun(sunDir[1]);
   // the lit windows' flicker and the water's glitter run on it
   renderer.time = now / 1000;
+  osm.simSeconds = renderer.time;
+  osm.localHour = state.byTime ? state.minutes / 60 : night ? 2 : 12;
   // Fit the shadow map to the local ground under the flying camera.
   if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, true)) {
     chunks.drawShadows(renderer, cam.pos);
