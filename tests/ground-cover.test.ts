@@ -75,11 +75,11 @@ const shoelace = (r: [number, number][]): number => {
 describe('ground cover', () => {
   it('orders the shapes senior first', () => {
     const c = buildGroundCover(TILE, GRID, data([rail([[4, 32], [60, 32]]), road({ highway: 'primary' }, [[32, 4], [32, 60]])], [park(square(20, 20, 10))]));
-    expect(c.shapes.map((s) => s.kind)).toEqual(['ballast', 'carriageway', 'shoulder', 'railZone', 'area', 'belt']);
+    expect(c.shapes.map((s) => s.kind)).toEqual(['carriageway', 'shoulder', 'ballast', 'railZone', 'area', 'belt']);
   });
-  it('runs the rails over the road at a level crossing', () => {
+  it('keeps the road surface through a level crossing', () => {
     const c = buildGroundCover(TILE, GRID, data([rail([[4, 32], [60, 32]]), road({ highway: 'primary' }, [[32, 4], [32, 60]])]));
-    expect(c.shapes[c.locate(32, 32)].kind).toBe('ballast');
+    expect(c.shapes[c.locate(32, 32)].kind).toBe('carriageway');
   });
   it('lays the senior of two roads over the junior where they cross', () => {
     const c = buildGroundCover(TILE, GRID, data([road({ highway: 'residential' }, [[4, 32], [60, 32]]), road({ highway: 'primary' }, [[32, 4], [32, 60]])]));
@@ -353,7 +353,7 @@ describe('ground cover', () => {
   });
   it('ranks the covers as the plan does', () => {
     expect(Object.entries(COVER_RANK).sort((a, b) => a[1] - b[1]).map(([k]) => k)).toEqual([
-      'runway', 'ballast', 'zebra', 'carriageway', 'path', 'shoulder', 'water', 'railZone', 'aeroArea', 'carPark', 'pitchPaint', 'pitch', 'pool', 'piste', 'tulips', 'glacier', 'area', 'zone', 'belt',
+      'runway', 'zebra', 'carriageway', 'path', 'shoulder', 'ballast', 'water', 'railZone', 'aeroArea', 'carPark', 'pitchPaint', 'pitch', 'pool', 'piste', 'tulips', 'glacier', 'area', 'zone', 'belt',
     ]);
   });
   it('an open pool lies over the garden it is in, in its own turquoise; an indoor one is no cover', () => {

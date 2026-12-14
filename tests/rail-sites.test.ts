@@ -101,13 +101,13 @@ describe('level crossings', () => {
     expect(maxY(full)).toBeGreaterThan(maxY(half));
     expect(aboveGround(both)).toBeGreaterThan(aboveGround(half));
     expect(aboveGround(gate)).toBeGreaterThan(aboveGround(passive));
-    expect(aboveGround(draw({ 'crossing:saltire': 'no' }))).toBe(0);
+    expect(draw({ 'crossing:saltire': 'no' }).ramps).toHaveLength(0);
   });
 
   it('uses only two sets of approaches across parallel tracks and leaves bridges clear', () => {
     const single = build({ lines: [track(), road], points: [marker()] }).crossings;
     const multiple = build({ lines: [track(), track(5), road], points: [marker(), marker({}, 5)] }).crossings;
-    expect(multiple.ramps.length).toBeGreaterThan(single.ramps.length);
+    expect(multiple.ramps).toEqual(single.ramps);
     expect(aboveGround(multiple)).toBe(aboveGround(single));
     expect(build({ lines: [track(0, { bridge: 'yes' }), road], points: [marker()] }).crossings.ramps).toHaveLength(0);
   });

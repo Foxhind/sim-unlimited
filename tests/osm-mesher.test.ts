@@ -884,10 +884,11 @@ describe('roads and water as the terrain’s own faces', () => {
     const { tin } = osmMeshOf(looseTown(), rolling, 0, false);
     const locate = tinLocator(tin, COVER_TILE), c = tileCenter(COVER_TILE);
     /** per TIN face, the lowest and the highest level of a mesh's triangles of one colour on it (by their centres) */
-    const levelsOf = (mesh: { vertices: Float32Array; ramps: Uint32Array }, levels: Float32Array, ramp: number, but = false): Map<number, [number, number]> => {
+    const levelsOf = (mesh: { vertices: Float32Array; ramps: Uint32Array }, levels: Float32Array, ramp: number, trackMode?: number): Map<number, [number, number]> => {
       const found = new Map<number, [number, number]>();
       for (let i = 0; i < mesh.ramps.length; i += 3) {
-        if ((mesh.ramps[i] === ramp) === but) continue;
+        if (mesh.ramps[i] !== ramp) continue;
+        if (trackMode !== undefined && m.roadAttrs[i * WINDOW_ATTR_FLOATS + 3] !== trackMode) continue;
         const at = (k: number) => (mesh.vertices[i * 6 + k] + mesh.vertices[i * 6 + 6 + k] + mesh.vertices[i * 6 + 12 + k]) / 3;
         const ll = enuToLatLon(c, at(0), -at(2), 0), f = locate(ll.lon, ll.lat)!.tri, r = found.get(f);
         found.set(f, [Math.min(r?.[0] ?? Infinity, levels[i]), Math.max(r?.[1] ?? 0, levels[i])]);
@@ -905,18 +906,20 @@ describe('roads and water as the terrain’s own faces', () => {
     const shoulder = levelsOf(m.roads, m.roadDepthLevels, withGlow(SHOULDER_RAMP, LIT_ROAD_GLOW));
     const street = levelsOf(m.roads, m.roadDepthLevels, withGlow(classifyLine({ highway: 'residential' })!.ramp, LIT_ROAD_GLOW));
     const footway = levelsOf(m.roads, m.roadDepthLevels, withGlow(classifyLine({ highway: 'footway' })!.ramp, UNLIT_ROAD_GLOW));
-    const track = levelsOf(m.roads, m.roadDepthLevels, classifyLine({ railway: 'rail' })!.ramp);
+    const track = classifyLine({ railway: 'rail' })!.ramp;
+    const sleepers = levelsOf(m.roads, m.roadDepthLevels, track, 0);
+    const rails = levelsOf(m.roads, m.roadDepthLevels, track, 1);
     // every piece is over the ground (level 0)
     expect(Math.min(...m.roadDepthLevels, ...m.depthLevels)).toBeGreaterThanOrEqual(1);
     // The dropped park is the first layer over the ground.
     expect([...park.values()].every(([lo, hi]) => lo === 1 && hi === 1)).toBe(true);
-    // The park is below the shoulder, which is below the footway, the street and the track.
+    // At the crossing the street covers the sleepers but leaves the steel exposed.
     under(park, shoulder);
     under(shoulder, footway);
     under(footway, street);
-    under(street, track);
-    // Off the park the shoulder is the first ribbon.
-    expect(Math.min(...[...shoulder.values()].map((r) => r[0]))).toBe(1);
+    under(sleepers, shoulder);
+    under(street, rails);
+    expect(Math.min(...[...sleepers.values()].map((r) => r[0]))).toBe(1);
     // two ways that cross only beyond the tile: their pieces here do not overlap, one level
     const beyond = osmMeshOf({
       lines: [

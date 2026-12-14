@@ -207,6 +207,37 @@ describe('railways', () => {
     }
   });
 
+  it('cuts the sleepers and ground tint at the road edges but keeps the rails across a skew crossing', () => {
+    const street = road({ highway: 'tertiary' }, [[8, 32], [56, 32]]);
+    const track = rail([[12, 22], [52, 42]]);
+    const { opts, cover } = osmMeshOf({ lines: [street, track], areas: [], points: [] }, () => GROUND);
+    const { roads, roadAttrs, railGround } = buildOsmMesh({ ...opts, cover });
+    const steel: number[] = [], sleepers: number[] = [];
+    for (let i = 0; i < roads.vertexCount; i++) {
+      const attr = i * WINDOW_ATTR_FLOATS;
+      if (roadAttrs[attr + 2] !== TRACK_EDGE) continue;
+      (roadAttrs[attr + 3] ? steel : sleepers).push(Math.abs(roads.vertices[i * 6 + 2]));
+    }
+    // The 9 m carriageway has a 1.5 m shoulder on each side.
+    expect(Math.min(...sleepers)).toBeCloseTo(6, 1);
+    expect(Math.min(...railGround.filter((_, i) => i % 6 === 2).map(Math.abs))).toBeCloseTo(6, 1);
+    expect(Math.min(...steel)).toBeLessThan(4.5);
+  });
+
+  it('keeps mapped and generated catenary masts off the road and its shoulders without cutting the wires', () => {
+    const street = road({ highway: 'tertiary' }, [[8, 32], [56, 32]]);
+    const track = rail([[32, 32], [32, 44]], { electrified: 'contact_line' });
+    const at = road({}, [[32 + 3 * COVER_M, 32 + 5 * COVER_M]]).points[0];
+    for (const points of [[], [{ at, tags: { power: 'catenary_mast' } }]]) {
+      const { opts, cover } = osmMeshOf({ lines: [street, track], areas: [], points }, () => GROUND);
+      const { vertices, wires } = buildOsmMesh({ ...opts, cover }).railInfrastructure!;
+      const feet = vertices.filter((_, i) => i % 6 === 2 && vertices[i - 1] < GROUND + 1);
+      expect(feet.length).toBeGreaterThan(0);
+      expect(Math.min(...feet)).toBeGreaterThan(6);
+      expect(wires[2]).toBeCloseTo(0, 1);
+    }
+  });
+
   it('draws sleepers and rails with track coordinates over a separate ground mask', () => {
     const m = meshOf({ railway: 'rail' });
     const ballast = band(m.roads, BALLAST_RAMP);

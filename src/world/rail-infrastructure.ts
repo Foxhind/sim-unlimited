@@ -12,6 +12,7 @@ import { LENS_RGB } from './traffic-signals';
 import { isBridge, isTunnel, RAIL_KINDS, roadLayer } from './way-styles';
 
 const CONTACT_M = 5.5;
+const MAST_WIDTH_M = 0.29;
 const TRAM_CONTACT_M = 5.6;
 const MESSENGER_M = 1.25;
 const SAG_M = 0.68;
@@ -235,6 +236,7 @@ export function buildRailInfrastructure(
   tile: Tile, lines: readonly OsmLine[], points: readonly OsmPoint[],
   railHeight: (line: OsmLine, at: LonLat, d: number) => number, groundHeight: (at: LonLat) => number,
   blocks?: OverheadBlocker,
+  roadUnderMast?: (at: LonLat, radius: number) => boolean,
 ): RailInfrastructure {
   const center = tileCenter(tile), bounds = tileBounds(tile), reach = roadReachBounds(bounds);
   const owns = ([lon, lat]: LonLat) => lon >= bounds.west && lon < bounds.east && lat > bounds.south && lat <= bounds.north;
@@ -343,17 +345,20 @@ export function buildRailInfrastructure(
     for (const [px, pz] of feet) {
       if (!mappedAt && !clearOfTracks(px, pz, seg.track.layer)) continue;
       const deck = heightAt(seg, t), wire = deck + contact;
-      const base = seg.track.bridge ? deck - 0.05 : groundHeight(unproject(px, pz));
+      const footAt = unproject(px, pz);
+      const radius = MAST_WIDTH_M * Math.SQRT1_2;
+      if (!seg.track.bridge && roadUnderMast?.(footAt, radius)) continue;
+      const base = seg.track.bridge ? deck - 0.05 : groundHeight(footAt);
       if (base >= wire - 1) continue;
       const top = wire + (messenger ? MESSENGER_M + 0.32 : 0.75);
       const foot: Vec3 = [px, base, pz], crown: Vec3 = [px, top, pz];
       const heel: Vec3 = [px, wire - 0.85, pz], tip: Vec3 = [x, wire + 0.08, z];
       const brace: Vec3 = [px, top - 0.15, pz], wireMount: Vec3 = [x, messenger ? wire + MESSENGER_M : wire + 0.08, z];
       const tags = seg.track.line.tags;
-      if (blocks?.(foot, crown, 0.29 * Math.SQRT1_2, base, tags) ||
+      if (blocks?.(foot, crown, radius, base, tags) ||
           blocks?.(heel, tip, 0.095 * Math.SQRT1_2, base, tags) ||
           blocks?.(brace, wireMount, 0.07 * Math.SQRT1_2, base, tags)) continue;
-      member(foot, crown, CONCRETE, 0.29);
+      member(foot, crown, CONCRETE, MAST_WIDTH_M);
       member(heel, tip, STEEL, 0.095);
       member(brace, wireMount, STEEL, 0.07);
       return;

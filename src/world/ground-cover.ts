@@ -37,10 +37,11 @@ export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'should
 
 /**
  * seniority of the covers: the lower lies over the higher where they overlap. A path over a road's
- * shoulder (a footway reaches the kerb); a pedestrian crossing's paint (an overlay) over the carriageway.
+ * shoulder (a footway reaches the kerb). Road surfaces cover ballast, with steel drawn separately.
+ * Keep a pedestrian crossing's paint (an overlay) over the carriageway.
  */
 export const COVER_RANK: Record<CoverKind, number> = {
-  runway: 1, ballast: 2, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, piste: 10.6, tulips: 10.75, glacier: 10.85, area: 11, zone: 12, belt: 13,
+  runway: 1, zebra: 2.5, carriageway: 3, path: 3.5, shoulder: 4, ballast: 4.25, water: 6, railZone: 7, aeroArea: 8, carPark: 9, pitchPaint: 9.5, pitch: 10, pool: 10.5, piste: 10.6, tulips: 10.75, glacier: 10.85, area: 11, zone: 12, belt: 13,
 };
 
 export interface CoverShape {

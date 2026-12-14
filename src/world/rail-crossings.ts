@@ -8,7 +8,6 @@ import type { P2 } from './ribbon-shapes';
 import { fixtureFrame } from './street-fixtures';
 import { BALLAST_WIDTH_M, roadLayer } from './way-styles';
 
-const PANEL = colour(103, 102, 97);
 const FOOT_PANEL = colour(153, 144, 126);
 const STEEL = colour(115, 123, 125);
 const WHITE = colour(233, 227, 207);
@@ -61,8 +60,8 @@ function crossingAt(scene: RailSiteGeometry, point: OsmPoint): Crossing | undefi
   return { point, rail: rail.seg, road: road.seg, trackAt: rail.p, roadAt: road.p, foot };
 }
 
-function crossingDeck(mesh: SolidMesh, scene: RailSiteGeometry, site: Crossing): void {
-  const { rail, road, trackAt, roadAt, foot } = site;
+function pedestrianDeck(mesh: SolidMesh, scene: RailSiteGeometry, site: Crossing): void {
+  const { rail, road, trackAt, roadAt } = site;
   const railNormal = across(rail.dir), roadNormal = across(road.dir);
   const crossAngle = dot(rail.dir, roadNormal), skew = dot(railNormal, roadNormal);
   const roadOffset = dot(delta(roadAt, trackAt), roadNormal);
@@ -78,7 +77,7 @@ function crossingDeck(mesh: SolidMesh, scene: RailSiteGeometry, site: Crossing):
       const t = Math.max(0, Math.min(1, dot(delta(p, rail.a), rail.dir) / rail.length));
       const offset = Math.max(0, Math.min(1, (outer - Math.abs(dot(delta(p, trackAt), railNormal))) / 0.45));
       return (1 - offset) * scene.groundAt(p) + offset * (scene.trackAt(rail, t) + 0.055) + 0.012;
-    }, snowy(foot ? FOOT_PANEL : PANEL));
+    }, snowy(FOOT_PANEL));
   }
 }
 
@@ -144,7 +143,7 @@ export function buildRailCrossings(scene: RailSiteGeometry, points: readonly Osm
     if (!site) continue;
     if (sites.some((other) => other.foot === site.foot && other.rail.layer === site.rail.layer &&
       Math.hypot(...delta(other.trackAt, site.trackAt)) < 1.1)) continue;
-    crossingDeck(mesh, scene, site);
+    if (site.foot) pedestrianDeck(mesh, scene, site);
     sites.push(site);
   }
   for (const site of sites) {

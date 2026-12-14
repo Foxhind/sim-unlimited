@@ -703,11 +703,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   };
 
   const skipNonCarriageway = (i: number): boolean => cover!.shapes[i].kind !== 'carriageway';
-  const roadUnderLamp = (lon: number, lat: number): boolean => {
+  const roadSurface = (kind: CoverKind) => kind === 'carriageway' || kind === 'shoulder';
+  const skipNonRoad = (i: number): boolean => !roadSurface(cover!.shapes[i].kind);
+  const roadUnderPost = (at: LonLat, radius: number, skip = skipNonRoad): boolean => {
     if (!cover) return false;
-    const [x, y] = toLattice([lon, lat]);
-    const r = LAMP_SHAPE.POLE_HALF * Math.SQRT2 * latticePerMetre;
-    const onRoad = (x: number, y: number) => cover.locate(x, y, skipNonCarriageway) >= 0;
+    const [x, y] = toLattice(at);
+    const r = radius * latticePerMetre;
+    const onRoad = (x: number, y: number) => cover.locate(x, y, skip) >= 0;
     return onRoad(x, y) || onRoad(x - r, y - r) || onRoad(x - r, y + r) || onRoad(x + r, y - r) || onRoad(x + r, y + r);
   };
 
@@ -733,7 +735,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const fx = x + nx * (half + LAMP_SETBACK_M), fz = z + nz * (half + LAMP_SETBACK_M);
         const raised = lift?.({ x, z }) ?? 0, elevated = raised >= DECK_CLEAR_M;
         const ll = enuToLatLon(center, elevated && level ? x : fx, -(elevated && level ? z : fz), 0);
-        if (!elevated && roadUnderLamp(ll.lon, ll.lat)) continue;
+        if (!elevated && roadUnderPost([ll.lon, ll.lat], LAMP_SHAPE.POLE_HALF * Math.SQRT2, skipNonCarriageway)) continue;
         // on a lifted road the lamp stands on the deck's edge
         const y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0) + raised;
         const yaw = Math.atan2(-nz, -nx);
@@ -1086,6 +1088,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const LINE_BIAS = 1.4;
   /** under a road's carriageway its shoulders, over a railway's right-of-way strip its track */
   const SHOULDER_BIAS = 1.3;
+  // A road draped over the faces must also cover the sleepers at a crossing.
+  const SLEEPER_BIAS = 1.2;
   const RAIL_BIAS = 1.5;
   /**
    * A track's rails: a band RAIL_BAND_M each side of its line this far over every ballast (WORLD_FS
@@ -1267,7 +1271,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             const bed = runPart(c, cum, look.zone, trackEnds, d0, d1, len);
             const paint = partOf(roads);
             ribbon(bed.c, bed.half, look.ramp, 0, paint, sleepers.slice(bed.first), bed.ends, undefined, railGroundHidden);
-            onGround(bed.c, bed.half, RAIL_BIAS, roads, paint);
+            onGround(bed.c, bed.half, SLEEPER_BIAS, roads, paint);
           }
         }
       }
@@ -1306,7 +1310,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     // the track: each segment's vertices carry u along the line and v across it; its rails over it
     if (look.tram && (!look.bridge || tramOnRoadDeck(line))) return;
-    draw('ballast', c, look.zone ? look.zone : look.half, look.ramp, RAIL_BIAS, roads, trackSegs(pts, look.zone ? 'sleepers' : 'ballast'), ROUND_ENDS, lift);
+    draw('ballast', c, look.zone ? look.zone : look.half, look.ramp, cover && look.zone ? SLEEPER_BIAS : RAIL_BIAS, roads, trackSegs(pts, look.zone ? 'sleepers' : 'ballast'), ROUND_ENDS, lift);
     if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, 'rails'), ROUND_ENDS, lift);
   };
 
@@ -2342,7 +2346,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
   const railGroundHidden: LeftOut = (si, _lifts, f) => {
     const base = tin!.groundCover?.[f] ?? si;
-    return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || (base >= 0 && cover!.shapes[base].kind === 'water');
+    const kind = base >= 0 ? cover!.shapes[base].kind : undefined;
+    return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || kind === 'water' || (kind !== undefined && roadSurface(kind));
   };
   /**
    * With the cover: the TIN's own faces of the carriageways, ballast and runways (to `roads`, their
@@ -2530,7 +2535,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return groundY(lon, lat, bias) + lift;
   };
   const railInfrastructure = opts.detail === 'full'
-    ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, trackHeight, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks)
+    ? buildRailInfrastructure(tile, opts.data.lines, opts.data.points, trackHeight, ([lon, lat]) => groundY(lon, lat, 0), deckClearance.blocks, roadUnderPost)
     : undefined;
   const railSites = opts.detail === 'full' ? buildRailSites(tile, opts.data, sampleHeight, trackHeight) : undefined;
 
