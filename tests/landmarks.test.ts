@@ -90,11 +90,10 @@ describe('session landmarks', () => {
     expect(isWaterArea({ landuse: 'basin', water: 'pond', intermittent: 'yes' })).toBe(false);
   });
 
-  it('plants vines and allotments and confines quarry terraces to the footprint', () => {
+  it('keeps vine geometry and confines quarry terraces to the footprint', () => {
     const outline = ring(-110, -100, 220, 200);
-    for (const landuse of ['vineyard', 'allotments']) {
-      expect(buildLandUse(tile, [{ rings: [outline], tags: { landuse } }], ground).vertices.length).toBeGreaterThan(0);
-    }
+    expect(buildLandUse(tile, [{ rings: [outline], tags: { landuse: 'vineyard' } }], ground).vertices.length).toBeGreaterThan(0);
+    expect(buildLandUse(tile, [{ rings: [outline], tags: { landuse: 'allotments' } }], ground).vertices.length).toBe(0);
     const grid = 32, side = grid + 1;
     const heights = Float32Array.from({ length: side ** 2 }, (_, i) => 30 + i % side * 23);
     const original = heights.slice();

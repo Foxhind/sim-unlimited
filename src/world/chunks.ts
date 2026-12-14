@@ -5,6 +5,8 @@ import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import type { TerrainTileBuffers } from './terrain-mesher';
+import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
+import { uploadCropEdges } from './crop-edges';
 import type { TileRequest } from '../workers/terrain.worker';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
@@ -250,9 +252,9 @@ export function drawnCount(c: Pick<Chunk, 'centerEnu' | 'mesh' | 'nearCount' | '
  */
 export function drawnRun(c: Pick<Chunk, 'centerEnu' | 'nearCount' | 'farCount' | 'lodFirst' | 'lodCount'> & { mesh?: Mesh }, camPos: vec3, osmRadius: number): Mesh {
   const mesh = c.mesh!;
-  if (slantTo(c, camPos) < osmRadius) return { vao: mesh.vao, vertexCount: c.nearCount ?? mesh.vertexCount };
-  if (c.lodFirst !== undefined && c.lodCount) return { vao: mesh.vao, first: c.lodFirst, vertexCount: c.lodCount };
-  return { vao: mesh.vao, vertexCount: c.farCount ?? mesh.vertexCount };
+  if (slantTo(c, camPos) < osmRadius) return { ...mesh, vertexCount: c.nearCount ?? mesh.vertexCount };
+  if (c.lodFirst !== undefined && c.lodCount) return { ...mesh, first: c.lodFirst, vertexCount: c.lodCount };
+  return { ...mesh, vertexCount: c.farCount ?? mesh.vertexCount };
 }
 
 export interface CameraWorld {
@@ -458,13 +460,16 @@ export class ChunkManager {
     gl.enableVertexAttribArray(2);
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 4, 0); // Uint32 face colours (palette.ts)
     chunk.buffers = [vb, rb];
-    if (data.morph) {
-      const mb = must(gl.createBuffer(), 'chunk morph');
-      gl.bindBuffer(gl.ARRAY_BUFFER, mb);
-      gl.bufferData(gl.ARRAY_BUFFER, data.morph, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(5);
-      gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 8, 0);
-      chunk.buffers.push(mb);
+    for (const [location, size, stream, label] of [
+      [5, 2, data.morph, 'morph'], [CROP_ROWS_ATTR, CROP_ROWS_SIZE, data.cropRows, 'crop rows'],
+    ] as const) {
+      if (!stream) continue;
+      const buffer = must(gl.createBuffer(), `chunk ${label}`);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, stream, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, size * 4, 0);
+      chunk.buffers.push(buffer);
     }
     const ib = bindIndex(gl, vao, data.index);
     if (ib) chunk.buffers.push(ib);
@@ -479,6 +484,7 @@ export class ChunkManager {
     const shadowCount = data.shadowCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
     chunk.mesh = { vao, vertexCount: data.lodFirst ?? shadowFirst };
+    if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
     chunk.shadowMesh = shadowCount > 0 ? { vao, first: shadowFirst, vertexCount: shadowCount } : undefined;
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
@@ -491,6 +497,7 @@ export class ChunkManager {
     const gl = this.gl;
     for (const b of chunk.buffers) gl.deleteBuffer(b);
     if (chunk.vao) gl.deleteVertexArray(chunk.vao);
+    if (chunk.mesh?.cropEdges) gl.deleteTexture(chunk.mesh.cropEdges);
     chunk.buffers = [];
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;

@@ -14,7 +14,7 @@ import earcut from 'earcut';
 import { ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
-import type { LonLat, OsmArea, OsmLine, OsmPoint } from './osm-types';
+import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
 import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
@@ -23,6 +23,10 @@ import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, ROUNDABOUT_SIGN_GAP_M, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
+import { cropRows, type CropRows } from './crop-rows';
+import { CROP_EDGE_REACH_M } from './crop-edges';
+import { computeHeights, isCanopy } from './building-mesher';
+import { clipToBox } from './depth-levels';
 import {
   BALLAST_RAMP, beltFilter, carParkRamp, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
   LINK_RANK, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
@@ -68,6 +72,7 @@ export interface CoverShape {
   overlay?: boolean;
   /** The material of a road marking or a tulip band. */
   paint?: number;
+  cropRows?: CropRows;
 }
 
 /** At-grade ballast takes its background from the surface below it. */
@@ -80,6 +85,8 @@ export interface GroundCover {
   mappedLand: boolean;
   /** the shapes, the senior first */
   shapes: CoverShape[];
+  /** Ground-level road, water and building outlines in lattice units, including just beyond the tile. */
+  cropObstacles?: P2[][];
   /**
    * the index of the senior shape with a triangle holding lattice point (x, y), or −1 (the bare
    * ground); the shapes `skip` returns true for are passed over (the surface's dropped ribbons)
@@ -511,7 +518,7 @@ function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
   return zone && TOWN_ZONES.has(zone) ? 'zone' : 'area';
 }
 
-type CoverData = { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] };
+type CoverData = Pick<OsmTileData, 'lines' | 'areas' | 'points'> & Partial<Pick<OsmTileData, 'buildings'>>;
 
 /** Build the same covers for the terrain, the OSM drape and ground collision. */
 export async function loadGroundCover(tile: Tile, grid: number, data?: CoverData, roads?: RoadSurface, coarseAreas: OsmArea[] = []): Promise<GroundCover | undefined> {
@@ -541,6 +548,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   };
   /** lattice units per metre: Mercator is conformal, so the same both ways inside the tile */
   const latticePerMetre = grid / tileSizeMeters(tile);
+  const cropReach = data.areas.some(({ tags }) => tags.landuse === 'farmland' || tags.landuse === 'allotments')
+    ? (CROP_EDGE_REACH_M + 0.1) * latticePerMetre : 0;
+  const cropObstacles: P2[][] = [];
   const net = lineNetwork(data.lines, enu, toLattice, latticePerMetre);
   const lifted = coverLifted(roads, buildRoadLevels(data.lines, data.areas, ([lon, lat]) => enu(lon, lat)), roads && bridgeDecks(tile, grid, roads, ([lon, lat]) => enu(lon, lat)));
   /**
@@ -966,15 +976,19 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   const junctionGrades: Array<{ tris: Float64Array; outline: P2[][]; lines: ReadonlySet<OsmLine>; bounds: [number, number, number, number] }> = [];
   const gradeReach = JUNCTION_GRADE_BLEND_M * latticePerMetre;
   /** a cover's shape; its edge thinned to THIN_M, the points in `keep` kept */
-  const add = (kind: CoverKind, source: CoverShape['source'], prio: number, tris: Float64Array, edge: P2[][], tie = 0, segs?: VertexAttr[], triSeg?: Int32Array, keep?: ReadonlySet<P2>): Draft | undefined => {
+  const add = (kind: CoverKind, source: CoverShape['source'], prio: number, tris: Float64Array, edge: P2[][], tie = 0, segs?: VertexAttr[], triSeg?: Int32Array, keep?: ReadonlySet<P2>, cuts: P2[][] = []): Draft | undefined => {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let k = 0; k < tris.length; k += 2) {
       x0 = Math.min(x0, tris[k]); x1 = Math.max(x1, tris[k]);
       y0 = Math.min(y0, tris[k + 1]); y1 = Math.max(y1, tris[k + 1]);
     }
+    if (cropReach && (kind === 'carriageway' || kind === 'shoulder' || kind === 'path' || kind === 'water')
+      && x1 >= -cropReach && x0 <= grid + cropReach && y1 >= -cropReach && y0 <= grid + cropReach) {
+      cropObstacles.push(...edge);
+    }
     // nothing of it in the tile (none at all: no triangles)
     if (!(x1 >= 0 && x0 <= grid && y1 >= 0 && y0 <= grid)) return undefined;
-    const outline = edge.map((l) => thinLine(l, THIN_M * latticePerMetre, keep));
+    const outline = [...edge, ...cuts].map((l) => thinLine(l, THIN_M * latticePerMetre, keep));
     // equal roads (and tracks) by their first point; anything else keeps its place
     const road = kind === 'carriageway' || kind === 'shoulder' || kind === 'ballast';
     const draft: Draft = { shape: { kind, source, prio, tris, outline }, rank: COVER_RANK[kind], tie: road ? tie : 0, triSeg, index: -1 };
@@ -1006,7 +1020,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         for (const p of cut) keep.add(p);
       });
     }
-    const draft = add(kind, line, prio, flat(g.tris), [...g.outline, ...cuts], tie, segs, segs ? Int32Array.from(g.triSeg, (s) => s + first) : undefined, keep);
+    const draft = add(kind, line, prio, flat(g.tris), g.outline, tie, segs, segs ? Int32Array.from(g.triSeg, (s) => s + first) : undefined, keep, cuts);
     if (draft && kind === 'railZone') draft.shape.overlay = true;
     return g;
   };
@@ -1024,7 +1038,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     // no right-of-way strip on a bridge (as the mesh: it would paint what the bridge crosses)
     const half = style.width / 2, shoulder = style.shoulder ?? 0, zone = style.rail && !isBridge(line.tags) ? RAIL_ZONE_WIDTH_M / 2 : 0;
     // nothing of it reaches the tile: skip the work
-    const r = Math.max(half + shoulder, zone) * latticePerMetre;
+    const r = Math.max(half + shoulder, zone) * latticePerMetre + cropReach;
     if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > grid + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > grid + r)) return;
     const ground = groundRuns(line, e, lifted), len = ground.len;
     // the junctions take their share of a road (they cover it)
@@ -1462,6 +1476,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         const kind = style ? areaKind(area.tags, style) : 'tulips';
         const draft = add(kind, area, 0, tris, kept.map((r) => [...r, r[0]]));
         if (draft && tulipRamp !== undefined) draft.shape.paint = tulipRamp;
+        if (draft && style?.kind === 'farmland') draft.shape.cropRows = cropRows(area.tags.landuse, kept[0], tile, grid);
         if (style && belts && beltFilter(area.tags, DEFAULT_AREA_STYLES)) buildBelt(area, kept);
       }
     }
@@ -1532,8 +1547,24 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
 
   // the senior first; roads among themselves by priority, equals (and tracks) by their first point; the rest as given
   drafts.sort((a, b) => a.rank - b.rank || b.shape.prio - a.shape.prio || a.tie - b.tie);
-  drafts.forEach((d, i) => { d.index = i; });
+  drafts.forEach((d, i) => {
+    d.index = i;
+    if (d.shape.cropRows) d.shape.cropRows.area = i;
+  });
   const shapes = drafts.map((d) => d.shape);
+
+  if (shapes.some((shape) => shape.cropRows)) {
+    for (const { rings, tags } of data.buildings ?? []) {
+      if (isCanopy(tags) || tags['building:part'] === 'roof' || computeHeights(tags).min > 0.01) continue;
+      for (const ring of rings) {
+        if (ring.length < 3) continue;
+        const outline = ring.map(toLattice);
+        const [first] = outline, last = outline[outline.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) outline.push(first);
+        cropObstacles.push(...clipToBox(outline, -cropReach, -cropReach, grid + cropReach, grid + cropReach));
+      }
+    }
+  }
 
   // --- every triangle in the cells of the tile it overlaps, in the shapes' order ---
   let count = 0;
@@ -1690,6 +1721,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   return {
     mappedLand: shapes.some((shape) => shape.kind === 'tulips'),
     shapes,
+    cropObstacles,
     locate: (x, y, skip) => {
       const gi = find(x, y, -1, skip);
       return gi < 0 ? -1 : triShape[gi];

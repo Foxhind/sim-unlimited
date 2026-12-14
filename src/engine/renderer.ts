@@ -15,10 +15,12 @@ import { STREET_LIGHT } from '../world/street-light';
 import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
+import { CROP_EDGE_TEXTURE_WIDTH, uploadCropEdges } from '../world/crop-edges';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
   lampLens?: true;
+  cropEdges?: WebGLTexture;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
@@ -65,6 +67,8 @@ export class Renderer {
   private colorFbo: WebGLFramebuffer;
   private colorTex: WebGLTexture;
   private lutTex: WebGLTexture;
+  private readonly emptyCropEdges: WebGLTexture;
+  private boundCropEdges?: WebGLTexture;
   private uploadedLut?: Uint8Array;
   private triVao: WebGLVertexArrayObject;
 
@@ -327,16 +331,21 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
-      const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : [];
+      const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
       const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
     if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
     this.world = { full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
+    this.emptyCropEdges = uploadCropEdges(gl, new Float32Array(CROP_EDGE_TEXTURE_WIDTH * 4));
+    for (const { prog, u } of [this.world.full, this.world.ground]) {
+      gl.useProgram(prog);
+      gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
+    }
     const railGroundProg = createProgram(gl, depthed(RAIL_GROUND_VS), depthed(RAIL_GROUND_FS));
     this.railGround = {
       prog: railGroundProg,
@@ -1108,6 +1117,13 @@ export class Renderer {
     // the lightest variant that has what these faces need
     const { prog, u } = this.world[this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
     gl.useProgram(prog);
+    const cropEdges = mesh.cropEdges ?? this.emptyCropEdges;
+    if (u.uCropEdges && cropEdges !== this.boundCropEdges) {
+      gl.activeTexture(gl.TEXTURE0 + CROP_EDGES_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, cropEdges);
+      gl.activeTexture(gl.TEXTURE0);
+      this.boundCropEdges = cropEdges;
+    }
     if (this.bare && !this.cloudGlowUploaded) {
       this.setCloudGlow(u);
       this.cloudGlowUploaded = true;
@@ -1703,6 +1719,7 @@ const LUT_UNIT = 5;
 const SHADOW_UNIT = 6;
 /** texture unit the street lamps' light map stays bound to */
 const STREET_UNIT = 7;
+const CROP_EDGES_UNIT = 8;
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
 const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
 /** shadow map texels a side */

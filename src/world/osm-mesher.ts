@@ -1,4 +1,6 @@
 import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-buffers';
+import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
+import { cropEdges } from './crop-edges';
 import earcut from 'earcut';
 import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -340,7 +342,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const biasScale = opts.detail === 'large' ? 0.4 : 1;
   // attrs: per vertex WINDOW_ATTR_FLOATS (WORLD_VS aWinUV, aWinEdge) where the mesh carries them;
   // faceOf: per vertex the TIN face it lies on (onFaces), where the mesh keeps them (what lies on the ground's faces: flushLoose)
-  interface Out extends MeshScratch { faceOf?: number[] }
+  interface Out extends MeshScratch { faceOf?: number[]; crop?: { frame: CropRows; coords: number[] } }
   /** whether a piece on a face of cover `cover` (−1: none), TIN face `face`, its vertices lifted `lifts`, is left out (onFaces) */
   type LeftOut = (cover: number, lifts: number[] | undefined, face: number) => boolean;
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
@@ -559,7 +561,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const col = out === roads && lifts?.some((l) => l >= DECK_CLEAR_M) ? (base | ELEVATED_SURFACE_FLAG) >>> 0 : base;
       // on the face (not lifted off it): the face's normal
       const flat = !lifts || lifts.every((l) => l === 0) ? normalOf(f) : undefined;
-      for (let k = 1; k + 1 < pts.length; k++) emitTri(pts[0], pts[k], pts[k + 1], col, out, attr, flat);
+      for (let k = 1; k + 1 < pts.length; k++) {
+        const first = out.ramps.length;
+        emitTri(pts[0], pts[k], pts[k + 1], col, out, attr, flat);
+        if (out.crop && out.ramps.length > first) {
+          const { frame, coords } = out.crop;
+          for (const p of [pts[0], pts[k], pts[k + 1]]) {
+            const [x, y] = toLattice([p.lon, p.lat]);
+            writeCropRows(coords, coords.length, frame, x, y);
+          }
+        }
+      }
       if (out.faceOf) while (out.faceOf.length < out.ramps.length) out.faceOf.push(f.id);
     }
   };
@@ -1304,9 +1316,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * its cover's: a dropped area's or water's pieces; a
    * dropped shape's its cover's rank and a share of its index, shapeRank)
    */
-  const loose: { item?: LevelItem; rank?: number; out: Out; part: PackedMesh; faceOf: Int32Array }[] = [];
+  const loose: { item?: LevelItem; rank?: number; out: Out; part: PackedMesh; faceOf: Int32Array; cropRows?: Float32Array }[] = [];
   const keepLoose = (out: Out, part: Out, order: { item: LevelItem } | { rank: number }): void => {
-    loose.push({ out, part: packMesh(part), faceOf: new Int32Array(part.faceOf!), ...order });
+    loose.push({ out, part: packMesh(part), faceOf: new Int32Array(part.faceOf!), cropRows: part.crop && new Float32Array(part.crop.coords), ...order });
   };
   /**
    * A dropped shape's place among the ground's pieces on a face: its cover's rank, and among the
@@ -1409,6 +1421,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       // a junction's surface, its shoulders and a crossing's stripes (overlays) go with the roads, unpainted
       const out = wet ? water : shape.junction || shape.kind === 'zebra' ? roads : main, part = partOf(out);
+      if (shape.cropRows) part.crop = { frame: shape.cropRows, coords: [] };
       // an area with a filter: the imagery of the face under each piece through it, as the terrain colours its faces (coverRamp)
       const belt = shape.kind === 'belt';
       const style = belt || shape.kind === 'pitch' || shape.kind === 'area' || shape.kind === 'zone'
@@ -1426,7 +1439,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         ? (fc, _lifts, f) => (fc >= 0 && (fc < si || OVERLAY_OFF.has(cover.shapes[fc].kind))) || onBank(f) || isSeaFace(tin, f)
         : (fc, _lifts, f) => {
           const base = tin.groundCover?.[f] ?? fc;
-          return base === si || (base >= 0 && base < si) || (wet ? onBank(f) : isSeaFace(tin, f));
+          return base === si || (base >= 0 && base < si)
+            || (wet ? onBank(f) : isSeaFace(tin, f) || (!!shape.cropRows && !!tin.standingWater?.[f]));
         };
       const t = shape.tris;
       for (let k = 0; k < t.length; k += 6) {
@@ -1439,7 +1453,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
   };
   // Preserve the draw order: regular faces already emitted, loose pieces, then portals and lines.
-  const prefixes = new Map<Out, { parts: PackedMesh[]; levels: Float32Array; length: number }>();
+  const prefixes = new Map<Out, { parts: PackedMesh[]; levels: Float32Array; length: number; cropRows?: Float32Array }>();
   /**
    * What lies on the faces into its mesh, each vertex with its depth level. On a face, the ground's
    * pieces first, the junior cover lowest (level 1 and up, by the ranks of those on that face: pieces
@@ -1471,10 +1485,14 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (out.attrs) out.attrs.length = 0;
     }
     let ri = 0;
-    for (const { item, rank, out, part, faceOf } of loose) {
+    for (const { item, rank, out, part, faceOf, cropRows } of loose) {
       const own = item ? levels[ri++] : 0;
       const prefix = prefixes.get(out)!;
       prefix.parts.push(part);
+      if (cropRows) {
+        prefix.cropRows ??= new Float32Array(prefix.levels.length * CROP_ROWS_SIZE);
+        prefix.cropRows.set(cropRows, prefix.length * CROP_ROWS_SIZE);
+      }
       let face = -1, level = 0;
       for (let v = 0; v < part.ramps.length; v++) {
         if (faceOf[v] !== face) {
@@ -2537,12 +2555,20 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       levels = new Float32Array(mesh.ramps.length);
       levels.set(prefix.levels);
     }
-    return { ...mesh, levels, vertexCount: mesh.ramps.length };
+    let cropRows = prefix?.cropRows;
+    if (cropRows && cropRows.length < mesh.ramps.length * CROP_ROWS_SIZE) {
+      const padded = new Float32Array(mesh.ramps.length * CROP_ROWS_SIZE);
+      padded.set(cropRows);
+      cropRows = padded;
+    }
+    return { ...mesh, levels, cropRows, vertexCount: mesh.ramps.length };
   };
   const ground = finish(main, buildings), ribbons = finish(roads), lakes = finish(water);
   return {
     vertices: ground.vertices,
     ramps: ground.ramps,
+    cropRows: ground.cropRows,
+    cropEdges: ground.cropRows && cover && tin && cropEdges(tile, tin.grid, cover),
     vertexCount: ground.vertexCount,
     railGround: new Float32Array(railGround.verts),
     roads: { vertices: ribbons.vertices, ramps: ribbons.ramps, vertexCount: ribbons.vertexCount },

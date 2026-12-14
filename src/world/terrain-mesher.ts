@@ -1,6 +1,8 @@
 import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { SHADOW_TERRAIN_TOL_M, thinFaces } from './far-lod';
 import { weld } from './weld';
+import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
+import { cropEdges } from './crop-edges';
 import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
 import { coverRamp, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
@@ -20,6 +22,8 @@ export interface TerrainMeshData {
   vertexCount: number;
   /** per vertex: metres to the coarser neighbour's border line, and the edge bits it applies to (TerrainTin.coarse) */
   morph?: Float32Array;
+  cropRows?: Float32Array;
+  cropEdges?: Float32Array<ArrayBuffer>;
   /**
    * With `cover`, the vertices in the order: the ground and the covers other than the below, the
    * skirts, the roads, rails and runways, the water. The first `nearCount` are the ground and the
@@ -46,6 +50,8 @@ export interface TerrainTileBuffers {
   /** The triangle list into the welded vertices; absent for an older, unwelded mesh. */
   index?: ArrayBuffer;
   morph?: ArrayBuffer;
+  cropRows?: ArrayBuffer;
+  cropEdges?: ArrayBuffer;
   nearCount?: number;
   farCount?: number;
   lodFirst?: number;
@@ -193,6 +199,7 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     { data: mesh.vertices, size: 6, normal: true },
     { data: mesh.ramps, size: 1 },
     ...(mesh.morph ? [{ data: mesh.morph, size: 2 }] : []),
+    ...(mesh.cropRows ? [{ data: mesh.cropRows, size: CROP_ROWS_SIZE }] : []),
   ]);
   let index = w.index;
   if (mesh.shadowCorners) {
@@ -207,6 +214,8 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     ramps: w.streams[1].buffer as ArrayBuffer,
     index: index.buffer as ArrayBuffer,
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
+    cropRows: mesh.cropRows ? (w.streams[mesh.morph ? 3 : 2].buffer as ArrayBuffer) : undefined,
+    cropEdges: mesh.cropEdges?.buffer,
     nearCount: covered ? mesh.nearCount : undefined,
     farCount: covered ? mesh.farCount : undefined,
     lodFirst: covered ? mesh.lodFirst : undefined,
@@ -246,10 +255,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const vertices = new Float32Array(vertexCount * 6);
   const ramps = new Uint32Array(vertexCount);
   const morph = coarse ? new Float32Array(vertexCount * 2) : undefined;
+  let cropRows: Float32Array | undefined;
   let fi = 0;
   let ri = 0;
   /** `k`: the TIN vertex this one stands on (a skirt's bottom moves with its top) */
-  const pushV = (x: number, y: number, z: number, n: [number, number, number], ramp: number, k: number) => {
+  const pushV = (x: number, y: number, z: number, n: [number, number, number], ramp: number, k: number, rows?: CropRows) => {
     if (morph && coarse) {
       morph[ri * 2] = coarse.dh[k];
       morph[ri * 2 + 1] = coarse.edges[k];
@@ -260,6 +270,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     vertices[fi++] = n[0];
     vertices[fi++] = n[1];
     vertices[fi++] = n[2];
+    if (rows) {
+      cropRows ??= new Float32Array(vertexCount * CROP_ROWS_SIZE);
+      writeCropRows(cropRows, ri * CROP_ROWS_SIZE, rows, vx[k], vy[k]);
+    }
     ramps[ri++] = ramp;
   };
 
@@ -277,12 +291,13 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   /** the order of the faces: 0 ground and the covers drawn with it, 1 roads, rails and runways, 2 water */
   const GROUND = 0, ROAD = 1, WATER = 2;
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
-  const faces: { n: [number, number, number]; ramp: number; group: number }[] = [];
+  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number }[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
     let ramp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
     let group = GROUND;
+    let crop: CropRows | undefined;
     const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
     if (opts.cover && shape >= 0) {
       const s = opts.cover.shapes[shape];
@@ -296,11 +311,12 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
         && opts.cover.locate((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3, (i) => opts.cover!.shapes[i].kind !== 'glacier') >= 0;
       if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
         ramp = coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
+        if (!surface.standingWater?.[ti]) crop = s.cropRows;
       }
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
-    const info = { n: [ax, ay, az] as [number, number, number], ramp, group };
+    const info = { n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape };
     faces.push(info);
     edgeInfo.set(ekey(t.a, t.b), info);
     edgeInfo.set(ekey(t.b, t.c), info);
@@ -314,7 +330,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const t = tris[ti];
       for (const k of [t.a, t.b, t.c]) {
         if (group !== WATER) shadowCorner[k] = ri;
-        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k);
+        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k, f.crop);
       }
     }
   };
@@ -385,7 +401,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const t = tris[ti], f = faces[ti];
       if (f.group === WATER) { locked[t.a] = locked[t.b] = locked[t.c] = 1; continue; }
       const patchRamp = isLiveAreaRamp(f.ramp) ? f.ramp : (f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0;
-      const key = patchRamp + f.group * 4294967296;
+      const key = patchRamp + (f.crop ? 3 + f.shape : f.group) * 4294967296;
       let patch = patches.get(key);
       if (patch === undefined) patches.set(key, patch = patches.size);
       land.push(ti);
@@ -395,11 +411,15 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     const thin = thinFaces({ x: wx, y: vyH, z: wz, locked: (v) => locked[v] === 1, faces: lodFaces, colour });
     for (let q = 0; q < thin.from.length; q++) {
       const t: Tri = { a: thin.faces[3 * q], b: thin.faces[3 * q + 1], c: thin.faces[3 * q + 2] };
-      const n = faceNormal(wx, vyH, wz, t), ramp = faces[land[thin.from[q]]].ramp;
-      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, ramp, k);
+      const n = faceNormal(wx, vyH, wz, t), f = faces[land[thin.from[q]]];
+      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, f.ramp, k, f.crop);
     }
     pushSkirts();
   }
 
-  return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners };
+  return {
+    vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
+    cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
+    nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners,
+  };
 }

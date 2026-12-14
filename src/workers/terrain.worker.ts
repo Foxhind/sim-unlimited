@@ -57,9 +57,9 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     const key = terrainMeshKey(tile, osmRaw) + (coarsePads?.cacheSuffix ?? '') + (liveAreaColours && osmRaw ? LIVE_AREA_COLOUR_CACHE_SUFFIX : '');
     const cached = useCache ? await getCachedMesh(key) : undefined;
     if (cached) {
-      const { vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
-      const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, nearCount, farCount, lodFirst, lodCount, shadowCount };
-      ctx.postMessage(res, [res.vertices, res.ramps, ...(res.index ? [res.index] : []), ...(res.morph ? [res.morph] : [])]);
+      const { vertices, ramps, index, morph, cropRows, cropEdges, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
+      const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, nearCount, farCount, lodFirst, lodCount, shadowCount };
+      ctx.postMessage(res, [vertices, ramps, ...(index ? [index] : []), ...(morph ? [morph] : []), ...(cropRows ? [cropRows] : []), ...(cropEdges ? [cropEdges] : [])]);
       return;
     }
     const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
@@ -68,8 +68,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
     if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
     const res: MeshResponse = { type: 'mesh', id, ...buffers };
-    const { vertices, ramps, index, morph } = buffers;
-    ctx.postMessage(res, [vertices, ramps, index, ...(morph ? [morph] : [])]);
+    const { vertices, ramps, index, morph, cropRows, cropEdges } = buffers;
+    ctx.postMessage(res, [vertices, ramps, index, ...(morph ? [morph] : []), ...(cropRows ? [cropRows] : []), ...(cropEdges ? [cropEdges] : [])]);
   } catch (err) {
     const res: ErrorResponse = {
       type: 'error',

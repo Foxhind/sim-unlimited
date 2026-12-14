@@ -347,7 +347,7 @@ public class SimProfile implements Profile {
       }
       boolean area = f.canBePolygon() && (isBuilding(f) || isAreaTags(f, relation));
       if (area && !isBuilding(f) && (find(NATURAL_POINT, s(f, "natural")) && f.hasTag("height") ||
-        "vineyard".equals(s(f, "landuse")) || "allotments".equals(s(f, "landuse")))) {
+        "vineyard".equals(s(f, "landuse")) || "allotments".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")))) {
         keepLandmarkOutline(f.latLonGeometry(), tags);
       }
       if ("runway".equals(aeroway) && !area) {

@@ -1,6 +1,7 @@
 import { applyQuarryBenches } from '../world/quarry-benches';
 import { buildRocks } from '../world/rock-mesher';
 import { buildLandUse } from '../world/landuse-mesher';
+import { CROP_ROWS_SIZE } from '../world/crop-rows';
 import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
 import { SCHEMA_VERSION, getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
@@ -124,7 +125,12 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 202: omit street lamps whose posts would stand on a carriageway.
 // 203: retain raised building bodies over their supports.
 // 204: align shared storey boundaries on raised buildings.
-export const OSM_MESH_SCHEMA = 204;
+// 205: allotments use shader rows on terrain and loose area covers.
+// 206: fade crop rows towards the original polygon edges.
+// 207: keep crop rows clear of the road and water outlines.
+// 208: index crop edges through the full width of the border.
+// 209: keep crop rows clear of ground-level building footprints.
+export const OSM_MESH_SCHEMA = 209;
 
 export interface OsmRequest {
   type: 'osm';
@@ -146,6 +152,8 @@ export interface OsmMeshResponse {
   /** drape: areas, roads, points */
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
+  cropRows?: ArrayBuffer;
+  cropEdges?: ArrayBuffer;
   /**
    * per vertex of the drape, the roads and the water: its depth level (osm-mesher depthLevels, WORLD_VS
    * aDepthLevel), or empty when none has one
@@ -304,7 +312,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bWindowLight, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
-      res.trafficWays, res.trafficCars,
+      res.trafficWays, res.trafficCars, ...(res.cropRows ? [res.cropRows] : []), ...(res.cropEdges ? [res.cropEdges] : []),
     ]);
   };
   const empty = () => new ArrayBuffer(0);
@@ -325,7 +333,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
           .catch((err) => console.warn(`[osm] ${cached.key} surface LOD not cached: ${err}`));
       }
       send({
-        vertices: cached.vertices, ramps: cached.ramps,
+        vertices: cached.vertices, ramps: cached.ramps, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
         index: cached.index ?? empty(), bIndex: cached.bIndex ?? empty(), gIndex: cached.gIndex ?? empty(), rIndex: cached.rIndex ?? empty(), wIndex: cached.wIndex ?? empty(),
         midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
@@ -558,7 +566,9 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       const w = weld(ramps.length, [{ data: vertices, size: 6, normal: true }, { data: ramps, size: 1 }, ...more.map(([data, size]) => ({ data, size }))]);
       return { index: w.index.buffer as ArrayBuffer, streams: w.streams.map((a) => (a.buffer === vertices.buffer || more.some(([m]) => m === a) ? a.slice().buffer : a.buffer) as ArrayBuffer) };
     };
-    const ground = welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1]);
+    const ground = mesh.cropRows
+      ? welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1], [mesh.cropRows, CROP_ROWS_SIZE])
+      : welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1]);
     const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1], [bmesh.windowLight, 1]);
@@ -567,7 +577,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const rMidIndex = detail === 'full'
       ? surfaceLod(tile, ribbons.streams[0], ribbons.index, ribbons.streams[1], ribbons.streams[3], ribbons.streams[2]) : empty();
     const out = {
-      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index,
+      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index, cropRows: ground.streams[3], cropEdges: mesh.cropEdges?.buffer,
       midIndex, rMidIndex,
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],
       bVertices: solids.streams[0], bRamps: solids.streams[1], bWindows: solids.streams[2], bIndex: solids.index,

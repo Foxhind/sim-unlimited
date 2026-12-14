@@ -98,6 +98,9 @@ export interface CachedMesh {
   wLevels?: ArrayBuffer;
   /** terrain tiles: stitching to a coarser neighbour (TerrainMeshData.morph) */
   morph?: ArrayBuffer;
+  /** Terrain and OSM drape: field-local metres, crop type and area index. */
+  cropRows?: ArrayBuffer;
+  cropEdges?: ArrayBuffer;
   /** terrain tiles with a cover: vertices drawn near and far (TerrainMeshData.nearCount, farCount); absent: all */
   nearCount?: number;
   farCount?: number;
@@ -163,11 +166,11 @@ export interface CachedMesh {
 }
 
 type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bWindowLight' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'bridgeBeacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs' | 'trafficWays' | 'trafficCars';
-export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers>>): number {
+export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers | 'cropRows' | 'cropEdges'>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
     (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) + (m.railGround?.byteLength ?? 0) +
     (m.index?.byteLength ?? 0) + (m.bIndex?.byteLength ?? 0) + (m.gIndex?.byteLength ?? 0) + (m.rIndex?.byteLength ?? 0) + (m.wIndex?.byteLength ?? 0) + (m.levels?.byteLength ?? 0) + (m.rLevels?.byteLength ?? 0) + (m.wLevels?.byteLength ?? 0) +
-    (m.morph?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
+    (m.morph?.byteLength ?? 0) + (m.cropRows?.byteLength ?? 0) + (m.cropEdges?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
     (m.bVertices?.byteLength ?? 0) + (m.bRamps?.byteLength ?? 0) + (m.bWindows?.byteLength ?? 0) + (m.bTextures?.byteLength ?? 0) + (m.bEaveShade?.byteLength ?? 0) + (m.bKinds?.byteLength ?? 0) + (m.silhouettes?.byteLength ?? 0) +
     (m.bWindowLight?.byteLength ?? 0) +
     (m.roofLights?.byteLength ?? 0) + (m.nightDots?.byteLength ?? 0) + (m.mastLines?.byteLength ?? 0) + (m.poleLines?.byteLength ?? 0) + (m.beacons?.byteLength ?? 0) + (m.bridgeBeacons?.byteLength ?? 0) +

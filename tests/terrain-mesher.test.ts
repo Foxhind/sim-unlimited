@@ -4,12 +4,15 @@ import { DEFAULT_AREA_STYLES, filterColour, halfFilter } from '../src/world/area
 import { buildGroundCover, coverRamp } from '../src/world/ground-cover';
 import { buildOsmMesh, LIT_PITCH_LINE_INDEX, PITCH_LINE_INDEX } from '../src/world/osm-mesher';
 import { buildTerrainTin } from '../src/world/terrain-tin';
-import { classifyArea, PITCH_GLOW } from '../src/world/way-styles';
+import { classifyArea, classifyLine, PITCH_GLOW } from '../src/world/way-styles';
 import { LIT_ROAD_GLOW, SHOULDER_RAMP } from '../src/world/way-styles';
-import { areaOf, data as osmData, GRID as GRID_TOWN, kindsInRange, lattice, M, rail, road, TILE as TOWN_TILE, townFixture, townMesh, vertexOfFace } from './roads-helpers';
+import { areaOf, data as osmData, GRID as GRID_TOWN, kindsInRange, lattice, M, park, pond, rail, road, square, TILE as TOWN_TILE, townFixture, townMesh, vertexOfFace } from './roads-helpers';
 import { isSeaFace } from '../src/world/terrain-tin';
 import { tileSizeMeters, type Tile } from '../src/world/geodesy';
-import { buildTerrainMesh } from '../src/world/terrain-mesher';
+import { buildTerrainMesh, latticeToWorld, terrainMeshBuffers } from '../src/world/terrain-mesher';
+import { CROP_ROWS_KIND, CROP_ROWS_SIZE, writeCropRows } from '../src/world/crop-rows';
+import { CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../src/world/crop-edges';
+import { buildSurfaceTin } from '../src/world/surface-tin';
 
 const TILE: Tile = { z: 12, x: 2140, y: 1420 };
 const GRID = 16;
@@ -60,6 +63,91 @@ function split(ts: ReturnType<typeof tris>) {
 }
 
 describe('buildTerrainMesh (isoline belts)', () => {
+  it('keeps crop rows aligned across tiles and leaves setbacks at parcels, ways, water and houses', () => {
+    const outer: [number, number][] = [[70, 14], [72, 45], [10, 40], [12, 8]];
+    const allotments = { ...park(outer, square(23, 25, 3)), tags: { landuse: 'allotments' } };
+    const water = pond();
+    const way = road({ highway: 'residential' }, [[43, 5], [43, 48]]);
+    const stream = road({ waterway: 'stream' }, [[48, 17], [60, 17]]);
+    const acrossBorder = { highway: 'service' };
+    const halfRoad = (tags: Record<string, string>) => {
+      const style = classifyLine(tags)!;
+      return style.width / 2 + (style.shoulder ?? 0);
+    };
+    const outsideX = GRID_TOWN + (halfRoad(acrossBorder) + 6.5) * M;
+    const outside = road(acrossBorder, [[outsideX, 32], [outsideX, 42]]);
+    const house = { ...park(square(53, 25, 3), square(53, 25, 1)), tags: { building: 'house' } };
+    const raised = { ...park(square(57, 35, 2)), tags: { 'building:part': 'yes', min_height: '3 m' } };
+    const canopy = { ...park(square(59, 24, 1)), tags: { building: 'roof' } };
+    const data = { ...osmData([way, stream, outside], [allotments, water]), buildings: [house, raised, canopy] };
+    const tile = TOWN_TILE, grid = GRID_TOWN;
+    const cover = buildGroundCover(tile, grid, data, undefined, false);
+    const neighbour = buildGroundCover({ ...tile, x: tile.x + 1 }, grid, data, undefined, false);
+    const shape = cover.shapes.findIndex((s) => s.source === allotments);
+    const frame = cover.shapes[shape].cropRows!;
+    const other = neighbour.shapes.find((s) => s.source === allotments)!.cropRows!;
+    const seam: number[] = [], next: number[] = [], alongEdge: number[] = [];
+    writeCropRows(seam, 0, frame, grid, 27);
+    writeCropRows(next, 0, other, 0, 27);
+    writeCropRows(alongEdge, 0, frame, ...outer[2]);
+    expect(seam[0]).toBeCloseTo(next[0], 7);
+    expect(seam[1]).toBeCloseTo(next[1], 7);
+    expect(alongEdge[1]).toBeCloseTo(0, 7);
+    expect(cover.shapes[cover.locate(32, 32)].kind).toBe('water');
+    expect(cover.shapes[cover.locate(43, 33)].kind).toBe('carriageway');
+    expect(cover.locate(23, 25)).toBe(-1);
+
+    const h = lattice(() => 30);
+    const surface = buildSurfaceTin(tile, grid, h, { cover });
+    const mesh = buildTerrainMesh({ tile, grid, heights: h, cover, surface });
+    const buffers = terrainMeshBuffers(mesh, true);
+    const rows = new Float32Array(buffers.cropRows!);
+    const indices = new Uint32Array(buffers.index);
+    const kindAt = (i: number) => rows[indices[i] * CROP_ROWS_SIZE + 2];
+    expect(Array.from(rows).includes(CROP_ROWS_KIND.allotments)).toBe(true);
+    const edges = new Float32Array(buffers.cropEdges!);
+    const world = latticeToWorld(tile, grid);
+    const distanceInCell = (gx: number, gy: number) => {
+      const [x, y] = world(gx, gy), half = edges[0];
+      const cell = (p: number) => Math.min(CROP_EDGE_GRID - 1, Math.floor((p + half) * CROP_EDGE_GRID / (2 * half)));
+      const header = 4 * (1 + cell(y) * CROP_EDGE_GRID + cell(x));
+      let best = Infinity;
+      for (let i = edges[header]; i < edges[header + 1]; i++) {
+        const area = edges[4 * i + 1];
+        if (area !== frame.area && area !== CROP_SHARED_EDGE) continue;
+        const [ax, ay, bx, by] = edges.subarray(4 * edges[4 * i], 4 * edges[4 * i] + 4);
+        const dx = bx - ax, dy = by - ay;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+        best = Math.min(best, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+      }
+      return best;
+    };
+    expect(distanceInCell(...outer[2])).toBeLessThan(0.02);
+    expect(distanceInCell(23, 22)).toBeLessThan(0.02);
+    expect(distanceInCell(43 + (halfRoad(way.tags) + 1) * M, 36)).toBeCloseTo(1, 1);
+    expect(distanceInCell(32, 32 + 5.5 + M)).toBeCloseTo(1, 2);
+    expect(distanceInCell(54, 17 + (halfRoad(stream.tags) + 1) * M)).toBeCloseTo(1, 1);
+    expect(cover.shapes.some((s) => s.source === outside)).toBe(false);
+    expect(distanceInCell(64, 36)).toBeCloseTo(6.5, 1);
+    expect(distanceInCell(64, 27)).toBeGreaterThan(CROP_SETBACK_M.allotments);
+    expect(distanceInCell(50 - M, 25)).toBeCloseTo(1, 2);
+    expect(distanceInCell(52 + M, 25)).toBeCloseTo(1, 2);
+    expect(distanceInCell(55, 35)).toBeGreaterThan(CROP_SETBACK_M.allotments);
+    expect(distanceInCell(58, 24)).toBeGreaterThan(CROP_SETBACK_M.allotments);
+    for (let i = mesh.nearCount!; i < mesh.lodFirst!; i++) expect(kindAt(i)).toBe(0);
+    expect(Array.from(indices.subarray(mesh.lodFirst, mesh.lodFirst! + mesh.lodCount!), (i) => rows[i * CROP_ROWS_SIZE + 2]))
+      .toContain(CROP_ROWS_KIND.allotments);
+
+    // Exercise the drape used when the surface's triangulation budget drops the parcel edges.
+    const trimmed = buildGroundCover(tile, grid, { ...data, areas: [water] }, undefined, false);
+    const cropped = buildSurfaceTin(tile, grid, h, { cover: trimmed });
+    const original = trimmed.shapes.map(({ source, kind }) => cover.shapes.findIndex((s) => s.source === source && s.kind === kind));
+    const looseSurface = { ...cropped, cover: cropped.cover!.map((i) => i < 0 ? i : original[i]), looseShapes: [shape] };
+    const drape = buildOsmMesh({ tile, detail: 'full', data, sampleHeight: () => 30, tin: looseSurface, cover });
+    expect(drape.cropRows?.length).toBe(drape.vertexCount * CROP_ROWS_SIZE);
+    expect(drape.cropRows?.some((value, i) => i % CROP_ROWS_SIZE === 2 && value === CROP_ROWS_KIND.allotments)).toBe(true);
+    expect(drape.cropEdges).toEqual(edges);
+  });
   it('flat tile collapses to two land triangles plus skirts, no NaN/degenerates', () => {
     const m = buildTerrainMesh({ tile: TILE, grid: GRID, heights: heights(() => 100), skirtDepth: 50 });
     const ts = tris(m);

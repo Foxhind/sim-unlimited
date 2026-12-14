@@ -12,6 +12,8 @@ import { must } from '../engine/gl';
 import { curvatureDrop, frustumPlanes, heightRange, slantTo, type CameraWorld } from './chunks';
 import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
+import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
+import { uploadCropEdges } from './crop-edges';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
@@ -178,6 +180,8 @@ interface OsmChunk {
 interface MeshPayload {
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
+  cropRows?: ArrayBuffer;
+  cropEdges?: ArrayBuffer;
   /** triangle lists into the welded vertices (weld.ts) of the drape, buildings, glass, roads, water; empty: the vertices are the list */
   index: ArrayBuffer;
   bIndex: ArrayBuffer;
@@ -472,7 +476,7 @@ export class OsmManager {
     const msg = await slot.request({ type: 'osm', tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
     return {
-      vertices: buf(msg.vertices), ramps: buf(msg.ramps),
+      vertices: buf(msg.vertices), ramps: buf(msg.ramps), cropRows: msg.cropRows, cropEdges: msg.cropEdges,
       index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
@@ -497,7 +501,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -531,14 +535,17 @@ export class OsmManager {
       gl.vertexAttribPointer(4, 3, gl.FLOAT, false, stride, 8);
       chunk.buffers.push(wb);
     }
-    for (const [location, data, label] of [[6, levels, 'depth levels'], [7, textures, 'surface textures'], [8, eaveShade, 'eave shade'], [9, windowLight, 'window spill']] as const) {
-      if (data?.byteLength !== vertexCount * 4) continue;
+    for (const [location, data, label, stride] of [
+      [6, levels, 'depth levels', 4], [7, textures, 'surface textures', 4], [8, eaveShade, 'eave shade', 4],
+      [9, windowLight, 'window spill', 4], [CROP_ROWS_ATTR, cropRows, 'crop rows', CROP_ROWS_SIZE * 4],
+    ] as const) {
+      if (data?.byteLength !== vertexCount * stride) continue;
       const buffer = must(gl.createBuffer(), `osm ${label}`);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(location);
       if (location === 9) gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 4, 0);
-      else gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 4, 0);
+      else gl.vertexAttribPointer(location, stride / 4, gl.FLOAT, false, stride, 0);
       chunk.buffers.push(buffer);
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
@@ -734,7 +741,12 @@ export class OsmManager {
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
     let turbines: TurbineCollider[] | undefined;
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows);
+    if (chunk.mesh && data.cropEdges) {
+      const edges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
+      chunk.mesh.cropEdges = edges;
+      if (chunk.mesh.medium) chunk.mesh.medium.cropEdges = edges;
+    }
     let lampCount = 0;
     // the heights of what casts shadows here: the buildings, and the trees and props (a foot and a height each)
     {
@@ -954,6 +966,7 @@ export class OsmManager {
     const gl = this.gl;
     for (const b of chunk.buffers) gl.deleteBuffer(b);
     for (const v of chunk.vaos) gl.deleteVertexArray(v);
+    if (chunk.mesh?.cropEdges) gl.deleteTexture(chunk.mesh.cropEdges);
     chunk.buffers = [];
     chunk.vaos = [];
     chunk.mesh = chunk.bmesh = chunk.bcore = undefined;

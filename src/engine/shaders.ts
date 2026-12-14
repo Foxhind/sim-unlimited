@@ -10,6 +10,8 @@ import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M } from '../world/geometry-bounds';
+import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
+import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
@@ -1834,6 +1836,12 @@ layout(location=6) in float aDepthLevel;
 layout(location=7) in float aSurfaceTexture;
 // Position in the fade below a roof eave (zero for other surfaces).
 layout(location=8) in float aEaveShade;
+#ifdef CROP_ROWS
+layout(location=${CROP_ROWS_ATTR}) in vec4 aCropRows;
+out vec2 vCropUV;
+out vec2 vCropXZ;
+flat out vec2 vCrop;
+#endif
 #ifdef BUILDING_SPILL
 // Baked diffuse bounce from ordinary windows and windows that stay on all night.
 layout(location=9) in vec2 aBuildingLight;
@@ -1927,6 +1935,11 @@ void main() {
   float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
   vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
+#ifdef CROP_ROWS
+  vCropUV = aCropRows.xy;
+  vCropXZ = aPos.xz;
+  vCrop = vec2(snowCover ? 0.0 : aCropRows.z, aCropRows.w);
+#endif
   vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
   if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE} && vSurfaceTexture <= ${BUILDING_TEXTURE.SHUTTER}) {
@@ -2097,6 +2110,36 @@ in vec2 vWinUV;
 in vec2 vForkSize;
 flat in vec3 vWinEdge;
 flat in highp uint vGroundMaterial;
+#ifdef CROP_ROWS
+in vec2 vCropUV;
+in vec2 vCropXZ;
+flat in vec2 vCrop;
+uniform highp sampler2D uCropEdges;
+
+vec4 cropEdgeTexel(int i) {
+  int width = textureSize(uCropEdges, 0).x;
+  return texelFetch(uCropEdges, ivec2(i % width, i / width), 0);
+}
+
+float cropEdgeDistance(vec2 p, float area, float limit) {
+  float halfSide = cropEdgeTexel(0).x;
+  if (halfSide <= 0.0) return limit;
+  const int side = ${CROP_EDGE_GRID};
+  ivec2 cell = ivec2(clamp((p / halfSide + 1.0) * (0.5 * float(side)), 0.0, float(side - 1)));
+  ivec2 range = ivec2(cropEdgeTexel(1 + cell.y * side + cell.x).xy);
+  float best = limit * limit;
+  for (int i = range.x; i < range.y; i++) {
+    vec2 entry = cropEdgeTexel(i).xy;
+    if (entry.y != area && entry.y != ${CROP_SHARED_EDGE}.0) continue;
+    vec4 edge = cropEdgeTexel(int(entry.x));
+    vec2 d = edge.zw - edge.xy;
+    float t = clamp(dot(p - edge.xy, d) / max(dot(d, d), 1e-8), 0.0, 1.0);
+    vec2 delta = p - (edge.xy + t * d);
+    best = min(best, dot(delta, delta));
+  }
+  return sqrt(best);
+}
+#endif
 #ifndef NO_WET
 uniform vec2 uWetness;
 flat in float vWet;
@@ -2303,6 +2346,50 @@ void main() {
 #ifdef BUILDING_SPILL
   c += vBuildingLight;
   gWinRef += vBuildingLight;
+#endif
+#ifdef CROP_ROWS
+  // Keep the crop edges crisp up close and filter them over a pixel.
+  vec2 cropWidth = fwidth(vCropUV);
+  float cropAA = clamp(0.5 * length(fwidth(vCropXZ)), 0.0001, ${CROP_EDGE_AA_M});
+  if (vCrop.x > 0.0) {
+    bool allotment = vCrop.x == ${CROP_ROWS_KIND.allotments}.0;
+    float pitch = allotment ? ${CROP_ROW_STYLE.allotments.pitchM} : ${CROP_ROW_STYLE.farmland.pitchM};
+    float row = vCropUV.y / pitch;
+    float rowWidth = cropWidth.y / pitch;
+    float rowDetail = 1.0 - smoothstep(0.18, 0.55, rowWidth);
+    float fill = allotment ? ${CROP_ROW_STYLE.allotments.fill} : ${CROP_ROW_STYLE.farmland.fill};
+    float rowAA = max(0.0001, 0.5 * rowWidth);
+    float ridge = 1.0 - smoothstep(fill * 0.5 - rowAA, fill * 0.5 + rowAA, abs(fract(row + 0.5) - 0.5));
+    vec3 rowTint = vec3(0.23, 0.25, 0.20) * rowDetail;
+    vec3 relief = rowTint * (ridge - fill);
+    vec3 borderTint = -rowTint * fill;
+    float borderWidth = pitch * (1.0 - fill);
+    if (allotment) {
+      const float pathWidth = ${CROP_PLOT_PATH_M.toFixed(2)};
+      const vec3 pathTint = vec3(-0.13);
+      float band = floor(row / 4.0);
+      vec2 plotSize = vec2(17.0, pitch * 4.0);
+      float along = vCropUV.x / plotSize.x + 0.45 * mod(band, 2.0);
+      vec2 plot = vec2(along, row / 4.0);
+      vec2 width = cropWidth / plotSize;
+      vec2 edge = min(fract(plot), 1.0 - fract(plot)) * plotSize;
+      vec2 plotAA = max(vec2(0.0001), 0.5 * cropWidth);
+      vec2 inside = smoothstep(vec2(pathWidth * 0.5) - plotAA, vec2(pathWidth * 0.5) + plotAA, edge);
+      float plotDetail = 1.0 - smoothstep(0.16, 0.46, max(width.x, width.y));
+      float planting = glitterHash(floor(plot));
+      vec3 tint = mix(vec3(0.04, -0.04, -0.07), vec3(-0.15, 0.08, -0.22), planting);
+      float bed = inside.x * inside.y;
+      relief = relief * mix(1.0, bed, plotDetail) + mix(pathTint, tint, bed) * plotDetail;
+      borderTint = pathTint * plotDetail;
+      borderWidth = pathWidth;
+    }
+    float setback = allotment ? ${CROP_SETBACK_M.allotments}.0 : ${CROP_SETBACK_M.farmland}.0;
+    float innerBorder = setback + borderWidth;
+    float edgeDistance = cropEdgeDistance(vCropXZ, vCrop.y, innerBorder + cropAA);
+    float cultivated = smoothstep(setback - cropAA, setback + cropAA, edgeDistance);
+    float rows = smoothstep(innerBorder - cropAA, innerBorder + cropAA, edgeDistance);
+    c *= 1.0 + mix(borderTint, relief, rows) * cultivated * (1.0 - fogAt(vRay, uCamPos.y));
+  }
 #endif
   if (vGroundMaterial != 0u) {
     vec2 size = vec2(0.24);
