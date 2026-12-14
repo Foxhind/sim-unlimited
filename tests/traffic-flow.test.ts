@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { vec3, vec4 } from 'gl-matrix';
 import { LaneFlow, TRAFFIC_HZ } from '../src/world/traffic-flow';
 import { TrafficScene, TrafficTile, type CarBatch } from '../src/world/traffic-scene';
-import { CAR_STRIDE, TrafficBuilder, trafficLanes } from '../src/world/traffic';
+import { CAR_STRIDE, TrafficBuilder, trafficFlow, trafficLanes } from '../src/world/traffic';
+import { solarHour } from '../src/engine/palette';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { data, osmMeshOf, road } from './roads-helpers';
 
@@ -74,7 +75,7 @@ describe('cumulative traffic', () => {
 function tile(start: number, end: number, signal: boolean, reverse = false) {
   const builder = new TrafficBuilder();
   const length = end - start;
-  builder.addWay([0, 0, 0, 0, length, 0, 0, length], length, { spacing: 52, speed: 15 },
+  builder.addWay([0, 0, 0, 0, length, 0, 0, length], length, { minimum: 1, peak: 1, spacing: 52, speed: 15 },
     trafficLanes(1, true, reverse, 4), 177, 2, signal ? [{ ...gate, dir: reverse ? -1 : 1, d: 35 }] : []);
   const { ways, cars } = builder.result();
   return new TrafficTile(ways, cars, vec4.fromValues(start, 0, 0, 0));
@@ -122,7 +123,7 @@ describe('traffic detail', () => {
 function section(a: number, b: number, count: number, reverse = false, stop = false) {
   const builder = new TrafficBuilder();
   const length = b - a;
-  builder.addWay([0, 0, 0, 0, length, 0, 0, length], length, { spacing: 60, speed: 15 },
+  builder.addWay([0, 0, 0, 0, length, 0, 0, length], length, { minimum: 1, peak: 1, spacing: 60, speed: 15 },
     trafficLanes(count, true, reverse, count * 3.5), a + 900, 2,
     stop ? [{ ...gate, dir: reverse ? -1 : 1, d: reverse ? 12 : length - 12 }] : []);
   const { ways, cars } = builder.result();
@@ -179,7 +180,7 @@ describe('changes in lane count', () => {
   it('gives the straight 3-to-2 continuation priority over a side road loaded first', () => {
     const spur = new TrafficBuilder();
     const length = Math.hypot(150, 80);
-    spur.addWay([-150, 0, -80, 0, 0, 0, 0, length], length, { spacing: 65, speed: 13 },
+    spur.addWay([-150, 0, -80, 0, 0, 0, 0, length], length, { minimum: 1, peak: 1, spacing: 65, speed: 13 },
       trafficLanes(1, true, false, 3.5), 24, 2);
     const { ways, cars } = spur.result();
     const tiles = [new TrafficTile(ways, cars, vec4.create()), section(-300, 0, 3), section(0, 300, 2)];
@@ -195,5 +196,61 @@ describe('changes in lane count', () => {
       }
     }
     expect(seen).toEqual(new Set([-1.75, 1.75]));
+  });
+});
+
+describe('daily density in the scene', () => {
+  function roads(highway: string, signal: boolean) {
+    const builder = new TrafficBuilder();
+    const flow = trafficFlow({ highway })!;
+    const lanes = trafficLanes(1, true, false, 3.5);
+    for (let i = 0; i < 40; i++) {
+      const z = 6 * i;
+      builder.addWay([-500, 0, z, 0, 500, 0, z, 1000], 1000, flow, lanes, 1613 * i, 0,
+        signal ? [{ ...gate, dir: 1, d: 500 }] : []);
+    }
+    const { ways, cars } = builder.result();
+    return [new TrafficTile(ways, cars, vec4.create())];
+  }
+
+  it.each([
+    { signal: false, far: false },
+    { signal: true, far: false },
+    { signal: true, far: true },
+  ])('follows longitude at the same instant with %o', ({ signal, far }) => {
+    const time = new Date(Date.UTC(2026, 11, 14, 4));
+    const scene = new TrafficScene();
+    const eye = vec3.fromValues(0, far ? 1700 : 0, 0);
+    const batch = far ? scene.far : scene.near;
+    const count = (tiles: TrafficTile[], lon: number) => {
+      expect(scene.update(tiles, time.getTime() / 1000, solarHour(time, lon), eye, 1500, 3500)).toBe(true);
+      return batch.count;
+    };
+    const main = roads('motorway', signal);
+    const peak = count(main, 60), midnight = count(main, -60);
+    expect(midnight).toBeGreaterThan(peak * 0.30);
+    expect(midnight).toBeLessThan(peak * 0.65);
+    expect(count(main, 60)).toBe(peak);
+    const local = roads('residential', signal);
+    const busy = count(local, 60);
+    expect(busy).toBeLessThan(midnight / 4);
+    expect(busy).toBeGreaterThan(10);
+    expect(count(local, -60)).toBeLessThan(busy / 3);
+  });
+
+  it('preserves existing cars during a morning increase and across midnight', () => {
+    for (const signal of [true, false]) {
+      const tiles = roads('secondary', signal), scene = new TrafficScene();
+      for (const hour of [6.5, 23.99999]) {
+        scene.update(tiles, 59, hour, vec3.create(), 1500, 3500);
+        const before = rows(scene.near);
+        scene.update(tiles, 59.25, (hour + 0.25 / 3600) % 24, vec3.create(), 1500, 3500);
+        const after = rows(scene.near);
+        for (const r of before) {
+          if (r[4] >= 500) continue;
+          expect(after.some(n => n[11] === r[11] && n[0] === r[4] && n[2] === r[6])).toBe(true);
+        }
+      }
+    }
   });
 });

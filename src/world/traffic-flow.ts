@@ -30,7 +30,8 @@ export class LaneFlow {
   private previous: Float64Array;
   private current: Float64Array;
   private tick = NaN;
-  private readonly rate: number;
+  private readonly nominalRate: number;
+  private rate = 0;
   private readonly positions: Float64Array;
   private readonly starts: Float64Array;
   private first = 0;
@@ -38,7 +39,7 @@ export class LaneFlow {
   private sampled = NaN;
 
   constructor(length: number, private speed: number, spacing: number, private seed: number, signals: Gate[]) {
-    this.rate = Math.min(speed / spacing, SATURATION);
+    this.nominalRate = speed / spacing;
     const edges = [0];
     const append = (end: number) => {
       const start = edges[edges.length - 1];
@@ -108,8 +109,10 @@ export class LaneFlow {
   }
 
   /** A short lead-in resolves a recent green, even after a seek or a large time acceleration. */
-  advance(tick: number, hour: number): void {
+  advance(tick: number, hour: number, density = 1): void {
     if (tick === this.tick) return;
+    // Modulate arrivals only. Keep the cumulative counts, including all queued vehicles.
+    this.rate = Math.min(this.nominalRate * density, SATURATION);
     if (!(tick > this.tick && tick - this.tick <= 8)) this.initialise(tick - 4, hour);
     while (this.tick < tick) {
       this.step(++this.tick, hour);

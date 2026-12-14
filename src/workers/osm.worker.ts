@@ -118,7 +118,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 195: bake window light onto neighbouring building surfaces.
 // 196: cars on the roads (trafficWays, trafficCars).
 // 197: directed lanes with stop distances and signal plans.
-export const OSM_MESH_SCHEMA = 197;
+// 198: daily density range per traffic lane, excluding generic roads and busways.
+export const OSM_MESH_SCHEMA = 198;
 
 export interface OsmRequest {
   type: 'osm';

@@ -4,9 +4,9 @@ import type { TrafficStop } from './ground-cover';
 export const WAY_PIECE_FLOATS = 8;
 /**
  * One row per lane: first piece, piece count, way length, offset, spacing, speed, seed,
- * stop count, direction, glow. Each stop follows its lane as distance, mask, shift, duty.
+ * stop count, direction, glow, minimum and peak density. Each stop follows as distance, mask, shift, duty.
  */
-export const LANE_STRIDE = 10;
+export const LANE_STRIDE = 12;
 export const STOP_STRIDE = 4;
 /** Two positions with their times within the tick, then forward xyz and packed appearance. */
 export const CAR_STRIDE = 12;
@@ -16,40 +16,61 @@ export const TRAFFIC_FAR_M = 3500;
 /** every lane left of the rightmost is this much faster than the one to its right */
 const LANE_SPEED_STEP = 0.12;
 
-export interface TrafficFlow {
-  /** metres between the lattice points of one lane (about a fifth of them are empty) */
+/** Multipliers of the class's nominal traffic density, from the quietest hour to rush hour. */
+export interface TrafficDensity {
+  minimum: number;
+  peak: number;
+}
+
+export interface TrafficFlow extends TrafficDensity {
+  /** metres between the lattice points of one lane before thinning */
   spacing: number;
   /** m/s in the rightmost lane */
   speed: number;
 }
 
-/** traffic by highway=*: the higher the class, the denser and faster; classes not listed carry none */
+// Relative demand at each local solar hour, with midnight repeated for interpolation.
+// These are visual tuning parameters, shared by moving dots and the signal simulation.
+const DEMAND = [
+  0.10, 0.06, 0.03, 0.01, 0.00, 0.08, 0.35, 0.76, 1.00, 0.90, 0.76, 0.69,
+  0.68, 0.69, 0.70, 0.74, 0.82, 0.94, 1.00, 0.86, 0.64, 0.45, 0.30, 0.18, 0.10,
+];
+
+export function trafficDensity(profile: TrafficDensity, localHour: number): number {
+  const hour = localHour - 24 * Math.floor(localHour / 24);
+  const i = Math.floor(hour);
+  const demand = DEMAND[i] + (hour - i) * (DEMAND[i + 1] - DEMAND[i]);
+  return profile.minimum + (profile.peak - profile.minimum) * demand;
+}
+
+/** Only these highway classes and their listed ramps carry ordinary motor traffic. */
 const FLOWS: Record<string, TrafficFlow> = {
-  motorway: { spacing: 45, speed: 28 },
-  trunk: { spacing: 50, speed: 25 },
-  primary: { spacing: 60, speed: 17 },
-  secondary: { spacing: 85, speed: 15 },
-  tertiary: { spacing: 130, speed: 13 },
-  unclassified: { spacing: 240, speed: 12 },
-  road: { spacing: 260, speed: 11 },
-  residential: { spacing: 280, speed: 9 },
-  busway: { spacing: 450, speed: 11 },
-  motorway_link: { spacing: 90, speed: 16 },
-  trunk_link: { spacing: 100, speed: 15 },
-  primary_link: { spacing: 120, speed: 12 },
-  secondary_link: { spacing: 160, speed: 11 },
-  tertiary_link: { spacing: 220, speed: 10 },
+  motorway: { spacing: 45, speed: 28, minimum: 0.38, peak: 1 },
+  trunk: { spacing: 50, speed: 25, minimum: 0.27, peak: 1 },
+  primary: { spacing: 60, speed: 17, minimum: 0.14, peak: 1 },
+  secondary: { spacing: 85, speed: 15, minimum: 0.09, peak: 0.95 },
+  tertiary: { spacing: 130, speed: 13, minimum: 0.05, peak: 0.85 },
+  unclassified: { spacing: 240, speed: 12, minimum: 0.02, peak: 0.55 },
+  residential: { spacing: 280, speed: 9, minimum: 0.01, peak: 0.35 },
+};
+const LINKS: Record<string, TrafficFlow> = {
+  motorway_link: { ...FLOWS.motorway, spacing: 90, speed: 16 },
+  trunk_link: { ...FLOWS.trunk, spacing: 100, speed: 15 },
+  primary_link: { ...FLOWS.primary, spacing: 120, speed: 12 },
+  secondary_link: { ...FLOWS.secondary, spacing: 160, speed: 11 },
+  tertiary_link: { ...FLOWS.tertiary, spacing: 220, speed: 10 },
 };
 const UNPAVED = new Set(['unpaved', 'gravel', 'fine_gravel', 'compacted', 'pebblestone', 'dirt', 'earth', 'ground', 'grass', 'mud', 'sand']);
 const CLOSED = new Set(['no', 'private']);
 
 /** the traffic of a road, undefined when it carries none (closed, under construction, a minor class) */
 export function trafficFlow(tags: Record<string, string>): TrafficFlow | undefined {
-  const flow = FLOWS[tags.highway ?? ''];
+  const highway = tags.highway ?? '';
+  const flow = FLOWS[highway] ?? LINKS[highway];
   if (!flow || tags.area === 'yes') return undefined;
   if (CLOSED.has(tags.access) || CLOSED.has(tags.motor_vehicle) || CLOSED.has(tags.vehicle)) return undefined;
   // a gravel road: few cars, and slow
-  if (UNPAVED.has(tags.surface)) return { spacing: flow.spacing * 2.5, speed: flow.speed * 0.6 };
+  if (UNPAVED.has(tags.surface)) return { ...flow, spacing: flow.spacing * 2.5, speed: flow.speed * 0.6 };
   return flow;
 }
 
@@ -110,7 +131,7 @@ export class TrafficBuilder {
     lanes.forEach((lane, li) => {
       const seedForLane = (seed + li * 7919) & 0xffff;
       const header = this.cars.length;
-      this.cars.push(first, count, length, lane.offset, flow.spacing, flow.speed * lane.speed, seedForLane, 0, lane.dir, glow);
+      this.cars.push(first, count, length, lane.offset, flow.spacing, flow.speed * lane.speed, seedForLane, 0, lane.dir, glow, flow.minimum, flow.peak);
       for (const stop of stops) {
         if (stop.dir !== lane.dir) continue;
         this.cars[header + 7]++;

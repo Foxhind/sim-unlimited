@@ -6,7 +6,7 @@ import { tileBounds, type Tile } from '../src/world/geodesy';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
 import {
   CAR_GEOMETRY, CAR_LIGHT_POINTS, CAR_MESH, CAR_SHAPES, LANE_STRIDE, CAR_VERTEX_FLOATS, TrafficBuilder, WAY_PIECE_FLOATS,
-  trafficFlow, trafficLanes, waySeed,
+  trafficDensity, trafficFlow, trafficLanes, waySeed,
 } from '../src/world/traffic';
 
 describe('traffic by road class', () => {
@@ -20,12 +20,32 @@ describe('traffic by road class', () => {
   });
 
   it('no cars on minor, closed or non-road ways', () => {
-    for (const highway of ['service', 'track', 'pedestrian', 'living_street', 'footway', 'raceway', 'construction']) {
+    for (const highway of ['road', 'busway', 'service', 'track', 'pedestrian', 'living_street', 'footway', 'raceway', 'construction']) {
       expect(trafficFlow({ highway }), highway).toBeUndefined();
     }
     expect(trafficFlow({ highway: 'primary', access: 'no' })).toBeUndefined();
     expect(trafficFlow({ highway: 'residential', area: 'yes' })).toBeUndefined();
     expect(trafficFlow({ railway: 'rail' })).toBeUndefined();
+  });
+
+  it('has two smooth daily peaks, with a busy motorway and quiet residential streets', () => {
+    const motorway = trafficFlow({ highway: 'motorway' })!;
+    const residential = trafficFlow({ highway: 'residential' })!;
+    for (const flow of [motorway, residential]) {
+      const at = (hour: number) => trafficDensity(flow, hour);
+      expect(at(4)).toBeLessThan(at(0));
+      expect(at(0)).toBeLessThan(at(12));
+      expect(at(12)).toBeLessThan(at(8));
+      expect(at(18)).toBe(at(8));
+      expect(at(7.5)).toBeCloseTo((at(7) + at(8)) / 2);
+      expect(at(-0.01)).toBeCloseTo(at(23.99));
+      expect(at(23.99999)).toBeCloseTo(at(0), 5);
+    }
+    expect(trafficDensity(motorway, 0)).toBeGreaterThan(0.4);
+    expect(trafficDensity(residential, 8)).toBeLessThan(0.4);
+    expect(trafficDensity(trafficFlow({ highway: 'motorway_link' })!, 0)).toBe(trafficDensity(motorway, 0));
+    expect(trafficDensity(trafficFlow({ highway: 'residential', surface: 'gravel' })!, 8)).toBe(residential.peak);
+    expect(trafficFlow({ highway: 'unclassified' })).toBeDefined();
   });
 
   it('a gravel road carries fewer, slower cars', () => {
@@ -62,7 +82,7 @@ describe('lanes', () => {
 });
 
 describe('TrafficBuilder', () => {
-  const flow = { spacing: 50, speed: 20 };
+  const flow = { spacing: 50, speed: 20, minimum: 0.125, peak: 0.75 };
   const piece = (d0: number, d1: number) => [d0, 0, 0, d0, d1, 0, 0, d1];
 
   it('stores a lane once, including only lights facing the incoming traffic', () => {
@@ -73,7 +93,7 @@ describe('TrafficBuilder', () => {
     ]);
     const { ways, cars } = b.result();
     expect(ways.length).toBe(2 * WAY_PIECE_FLOATS);
-    expect([...cars]).toEqual([0, 2, 1000, 0, 50, 20, 7, 1, 1, 2, 560, 3, 1, 1]);
+    expect([...cars]).toEqual([0, 2, 1000, 0, 50, 20, 7, 1, 1, 2, 0.125, 0.75, 560, 3, 1, 1]);
   });
 
   it('ways index their pieces one after another; lanes of a way differ in seed', () => {
@@ -166,7 +186,9 @@ describe('traffic of a tile', () => {
 
   it('no cars in a tunnel, on a footway, or on a way that does not reach the tile', () => {
     expect(build({ highway: 'primary', tunnel: 'yes' }).cars.length).toBe(0);
-    expect(build({ highway: 'footway' }).cars.length).toBe(0);
+    for (const highway of ['road', 'service', 'track', 'footway', 'living_street', 'busway']) {
+      expect(build({ highway }).cars.length).toBe(0);
+    }
     expect(build({ highway: 'primary' }, b.east + w, b.east + 2 * w).cars.length).toBe(0);
   });
 

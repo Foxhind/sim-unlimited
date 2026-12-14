@@ -1,5 +1,5 @@
 import type { vec3, vec4 } from 'gl-matrix';
-import { CAR_PRESENT, CAR_STRIDE, LANE_STRIDE, STOP_STRIDE, WAY_PIECE_FLOATS } from './traffic';
+import { CAR_PRESENT, CAR_STRIDE, LANE_STRIDE, STOP_STRIDE, trafficDensity, WAY_PIECE_FLOATS } from './traffic';
 import { type Gate, LaneFlow, TRAFFIC_HZ } from './traffic-flow';
 
 function hash(n: number): number {
@@ -45,6 +45,9 @@ class Lane {
   streamSeed: number;
   origin: number;
   interval: number;
+  minimum: number;
+  peak: number;
+  streamDistance = 0;
   span = 1;
   variants = 1;
   pitch = 0;
@@ -53,7 +56,7 @@ class Lane {
   exit?: Float32Array;
   controlled = false;
 
-  constructor(readonly tile: TrafficTile, row: number, readonly first: number, readonly last: number, readonly parallel: Lane[]) {
+  constructor(readonly tile: TrafficTile, readonly row: number, readonly first: number, readonly last: number, readonly parallel: Lane[]) {
     const { ways, lanes } = tile;
     this.speed = lanes[row + 5];
     this.spacing = lanes[row + 4];
@@ -61,6 +64,8 @@ class Lane {
     this.dir = lanes[row + 8];
     this.centre = this.offset = lanes[row + 3];
     this.glow = lanes[row + 9];
+    this.minimum = lanes[row + 10];
+    this.peak = lanes[row + 11];
     this.length = ways[last + 7] - ways[first + 3];
     this.base = this.dir > 0 ? ways[first + 3] : lanes[row + 2] - ways[last + 7];
     this.streamSpeed = this.speed;
@@ -271,7 +276,8 @@ class Corridor {
     }
   }
 
-  update(tick: number, hour: number, eye: vec3, range: number): void {
+  update(tick: number, hour: number, eye: vec3, range: number, seek: boolean): void {
+    if (seek) this.flow = undefined;
     let close = false;
     for (let i = 0; i < this.positions.length; i += 3) {
       const dx = this.positions[i] - eye[0], dy = this.positions[i + 1] - eye[1], dz = this.positions[i + 2] - eye[2];
@@ -281,7 +287,7 @@ class Corridor {
     if (!close) return;
     const first = this.lanes[0];
     this.flow ??= new LaneFlow(this.length, first.speed, first.interval / CAR_PRESENT, this.seed, this.gates);
-    this.flow.advance(tick, hour);
+    this.flow.advance(tick, hour, trafficDensity(first, hour));
     this.cursor = 0;
     this.flow.cars(this.emit);
   }
@@ -304,6 +310,7 @@ export class TrafficScene {
   private readonly tiles = new Set<TrafficTile>();
   private readonly corridors: Corridor[] = [];
   private tick = NaN;
+  private hour = NaN;
   private readonly eye = new Float32Array(3);
   private readonly planes = new Float32Array(16);
   private clip = false;
@@ -329,6 +336,9 @@ export class TrafficScene {
           lane.streamSpeed = lane.speed;
           lane.origin = lane.base;
           lane.interval = lane.spacing;
+          lane.minimum = tile.lanes[lane.row + 10];
+          lane.peak = tile.lanes[lane.row + 11];
+          lane.streamDistance = 0;
           lane.span = lane.variants = 1;
         }
       }
@@ -367,7 +377,7 @@ export class TrafficScene {
    * longitudinal order through the bottleneck and alternate between lanes on the wider side. */
   private connect(chain: Lane[], index: number, count: number): Lane[] {
     const path: Lane[] = [];
-    let variants = 1, length = 0, demand = 0;
+    let variants = 1, length = 0, demand = 0, minimum = 0, peak = 0;
     for (const section of chain) {
       const group = section.parallel;
       const start = Math.round(index * group.length / count);
@@ -379,8 +389,14 @@ export class TrafficScene {
         lane.streamSeed = path[0].seed;
         lane.streamSpeed = path[0].speed;
         lane.origin = path[0].base + length;
+        lane.streamDistance = length;
       }
-      demand += lane.length * lane.span / lane.spacing;
+      // Weight the daily profile by nominal vehicle count. Reclassifying a stretch of
+      // a continuous road must not create or destroy cars at the join.
+      const weight = lane.length * lane.span / lane.spacing;
+      minimum += weight * lane.minimum;
+      peak += weight * lane.peak;
+      demand += weight;
       length += lane.length;
       path.push(lane);
     }
@@ -407,6 +423,8 @@ export class TrafficScene {
     for (let i = 0; i < path.length; i++) {
       const lane = path[i];
       lane.interval = interval;
+      lane.minimum = minimum / demand;
+      lane.peak = peak / demand;
       lane.variants = variants;
       if (i) join(path[i - 1], lane, this.scratch);
       this.lanes.push(lane);
@@ -432,16 +450,20 @@ export class TrafficScene {
     const tick = Math.floor(seconds * TRAFFIC_HZ);
     let changed = rebased || tiles.length !== this.tiles.size;
     for (let i = 0; !changed && i < tiles.length; i++) changed = !this.tiles.has(tiles[i]);
-    if (!changed && tick === this.tick && this.near2 === near * near && Math.abs(Math.sqrt(this.far2) - far) < 25 && !this.viewChanged(eye, planes)) return false;
+    // The inspector can change solar time independently of the motion clock.
+    const delta = Math.abs(hour - this.hour);
+    const seek = Math.min(delta, 24 - delta) > 0.5 / 60;
+    if (!changed && !seek && tick === this.tick && this.near2 === near * near && Math.abs(Math.sqrt(this.far2) - far) < 25 && !this.viewChanged(eye, planes)) return false;
     if (changed) this.rebuild(tiles);
     this.tick = tick;
+    this.hour = hour;
     this.eye.set(eye);
     this.clip = !!planes && planes.length >= 4;
     if (planes && this.clip) for (let i = 0; i < 4; i++) this.planes.set(planes[i], i * 4);
     this.near2 = near * near;
     this.far2 = far * far;
     this.near.count = this.far.count = 0;
-    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + 350);
+    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + 350, seek);
     for (let i = 0; i < this.lanes.length; i++) {
       const lane = this.lanes[i];
       const step = lane.streamSpeed / TRAFFIC_HZ;
@@ -452,9 +474,13 @@ export class TrafficScene {
         const base = (phase - id) * spacing;
         if (base >= lane.length) break;
         const h = hash(id ^ Math.imul(lane.streamSeed, 0x9e3779b1));
-        if ((h >>> 24) >= CAR_PRESENT * 256) continue;
+        const rank = (h >>> 16) / (CAR_PRESENT * 65536);
+        if (rank >= lane.peak) continue;
         const from = base + ((h >>> 16) & 255) * (0.4 / 256) * spacing;
-        this.place(lane, from, from + step, h, false, id);
+        // Decide at entry to the whole stream. Cars already on the road keep their
+        // appearance and trajectory as density changes, including across lane merges.
+        const entryHour = hour - (lane.streamDistance + from) / (lane.streamSpeed * 3600);
+        if (rank < trafficDensity(lane, entryHour)) this.place(lane, from, from + step, h, false, id);
       }
     }
     return true;
