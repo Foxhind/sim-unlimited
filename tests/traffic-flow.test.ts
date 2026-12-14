@@ -254,3 +254,140 @@ describe('daily density in the scene', () => {
     }
   });
 });
+
+describe('junction traffic', () => {
+  const eye = vec3.create();
+  function arm(x: number, z: number, reverse = false, height = 0, stop = false) {
+    const b = new TrafficBuilder();
+    const length = Math.hypot(x, z);
+    b.addWay([0, height, 0, 0, x, height, z, length], length,
+      { speed: 15, spacing: 52, peak: 1, minimum: 1 }, trafficLanes(1, true, reverse, 3.5),
+      1600 + 3 * x + z, 2, stop ? [{ ...gate, d: 12, dir: -1 }] : []);
+    const { ways, cars } = b.result();
+    return new TrafficTile(ways, cars, vec4.create());
+  }
+
+  it('carries the same car around both arms of a T across tiles and a view refresh', () => {
+    const scene = new TrafficScene();
+    const tiles = [arm(-250, 0, true), arm(0, 250), arm(0, -250)];
+    const exits = new Set<number>();
+    let previous: Float32Array[] = [], turns = 0;
+    for (let tick = 0; tick < 360; tick++) {
+      if (tick === 100) tiles.push(tile(800, 900, false));
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 600, 1500);
+      const batch = rows(scene.near);
+      for (const r of previous) {
+        if (Math.hypot(r[4], r[6]) > 40 || r[7] < 1) continue;
+        const next = batch.filter(n => n[11] === r[11] && n[3] === 0);
+        expect(next).toHaveLength(1);
+        expect(next[0][0]).toBeCloseTo(r[4], 5);
+        expect(next[0][2]).toBeCloseTo(r[6], 5);
+        expect(next[0][12]).toBeCloseTo(r[8], 5);
+        expect(next[0][14]).toBeCloseTo(r[10], 5);
+      }
+      for (const r of batch) {
+        if (Math.hypot(r[0], r[2]) > 25) continue;
+        expect(Math.hypot(r[4] - r[0], r[6] - r[2])).toBeLessThan(4);
+        if (r[7] === 1) continue;
+        const next = batch.find(n => n[11] === r[11] && n[3] === r[7])!;
+        expect(next[0]).toBeCloseTo(r[4], 5);
+        expect(next[2]).toBeCloseTo(r[6], 5);
+        expect(next[12]).toBeCloseTo(r[8], 5);
+        expect(next[14]).toBeCloseTo(r[10], 5);
+        expect(r[8]).toBeGreaterThan(0.3);
+        expect(Math.abs(r[10])).toBeGreaterThan(0.3);
+        exits.add(Math.sign(next[10]));
+        turns++;
+      }
+      previous = batch;
+    }
+    expect(exits).toEqual(new Set([-1, 1]));
+    expect(turns).toBeGreaterThan(10);
+  });
+
+  it('preserves a turn during a same-tick rebuild and returns to free flow at distance', () => {
+    const tiles = [arm(-200, 0, true), arm(0, 200)];
+    const scene = new TrafficScene();
+    for (let tick = 0; tick < 120; tick++) {
+      const time = tick / TRAFFIC_HZ;
+      scene.update(tiles, time, 8, eye, 600, 2000);
+      const before = rows(scene.near);
+      if (!before.some(r => r[8] > 0.3 && r[10] > 0.3)) continue;
+      scene.update(tiles, time, 8, eye, 600, 2000, true);
+      expect(rows(scene.near)).toEqual(before);
+      scene.update(tiles, time, 8, vec3.fromValues(0, 1600, 0), 600, 2000);
+      expect(scene.near.count).toBe(0);
+      expect(scene.far.count).toBeGreaterThan(0);
+      expect(rows(scene.far).every(r => r[8] === 0 || r[10] === 0)).toBe(true);
+      return;
+    }
+    throw new Error('Expected a vehicle on the arc');
+  });
+
+  it('rounds bends inside a way and supplies continuous headings for every frame', () => {
+    const b = new TrafficBuilder();
+    b.addWay([-80, 0, 0, 0, 0, 0, 0, 80, 0, 0, 0, 80, 0, 0, 80, 160], 160,
+      { speed: 12, spacing: 45, peak: 1, minimum: 1 }, trafficLanes(2, false, false, 7), 123, 0);
+    const { ways, cars } = b.result();
+    const tiles = [new TrafficTile(ways, cars, vec4.create())];
+    const scene = new TrafficScene();
+    let rotating = 0;
+    for (let tick = 0; tick < 120; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 400, 600);
+      for (const r of rows(scene.near)) {
+        if (Math.hypot(r[0], r[2]) > 15) continue;
+        const dot = r[12] * r[8] + r[14] * r[10];
+        expect(dot).toBeGreaterThan(0.94);
+        if (dot < 0.999) rotating++;
+      }
+    }
+    expect(rotating).toBeGreaterThan(20);
+  });
+
+  it('takes both the straight and diverging paths without reversing or joining a bridge', () => {
+    const tiles = [arm(-200, 0, true), arm(200, 0), arm(180, 120), arm(-200, 0), arm(0, -200, false, 6)];
+    const scene = new TrafficScene();
+    const exits = new Set<string>();
+    for (let tick = 0; tick < 480; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 600, 1500);
+      const batch = rows(scene.near);
+      for (const r of batch) {
+        if (r[8] < 0.5 || r[7] === 1 || r[0] < -12 || r[0] > 12) continue;
+        const next = batch.find(n => n[3] === r[7] && n[11] === r[11])!;
+        expect(next[1]).toBe(0);
+        expect(next[8]).toBeGreaterThan(0);
+        exits.add(next[10] > 0.1 ? 'fork' : 'straight');
+      }
+    }
+    expect(exits).toEqual(new Set(['fork', 'straight']));
+  });
+
+  it('holds turns on red, then releases them to the outgoing lane', () => {
+    const scene = new TrafficScene(), tiles = [arm(-300, 0, true, 0, true), arm(0, 300)];
+    let crossings = 0;
+    for (let tick = 32 * TRAFFIC_HZ; tick < 80 * TRAFFIC_HZ; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 600, 1500);
+      for (const r of rows(scene.near)) {
+        if (tick < 60 * TRAFFIC_HZ && r[0] <= -18) expect(r[4]).toBeLessThanOrEqual(-18);
+        if (tick >= 60 * TRAFFIC_HZ && r[7] < 1 && r[0] < 0) crossings++;
+      }
+    }
+    expect(crossings).toBeGreaterThan(3);
+  });
+
+  it('turns from a one-way approach onto a shared node inside a mapped way', () => {
+    const trunk = road({ highway: 'primary', lanes: '2' }, [[10, 32], [32, 32], [54, 32]]);
+    const spur = road({ highway: 'primary', lanes: '1', oneway: 'yes' }, [[32, 10], [32, 32]]);
+    const { opts, cover } = osmMeshOf(data([trunk, spur]), () => 0);
+    const { ways, cars } = buildOsmMesh({ ...opts, cover }).traffic;
+    const scene = new TrafficScene(), tiles = [new TrafficTile(ways, cars, vec4.create())];
+    const sides = new Set<number>();
+    for (let tick = 0; tick < 320; tick++) {
+      scene.update(tiles, tick / TRAFFIC_HZ, 8, eye, 900, 1500);
+      for (const r of rows(scene.near)) {
+        if (r[7] < 1 && r[10] > 0.35 && Math.abs(r[2]) < 15) sides.add(Math.sign(r[8]));
+      }
+    }
+    expect(sides).toEqual(new Set([-1, 1]));
+  });
+});

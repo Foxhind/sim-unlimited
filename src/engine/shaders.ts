@@ -2577,6 +2577,7 @@ layout(location=2) in float aPart;
 layout(location=3) in vec4 aStart;
 layout(location=4) in vec4 aEnd;
 layout(location=5) in vec4 aHeading;
+layout(location=6) in vec3 aStartHeading;
 uniform mat4 uView;
 uniform mat4 uProj;
 ${ORTHO_VS}
@@ -2616,6 +2617,13 @@ void main() {
   }
   float t = (uCarTime - aStart.w) / max(1e-6, aEnd.w - aStart.w);
   vec3 at = mix(aStart.xyz, aEnd.xyz, t);
+  // Hermite correction to the chord, using the same tangents as the vehicle body.
+  vec3 chord = aEnd.xyz - aStart.xyz;
+  vec3 turn = aHeading.xyz - aStartHeading;
+  if (dot(turn, turn) > 1e-6) {
+    float span = length(chord);
+    at += t * (1.0 - t) * (mix(aStartHeading, -aHeading.xyz, t) * span + (2.0 * t - 1.0) * chord);
+  }
   uint appearance = uint(aHeading.w);
   float hType = float(appearance & 255u) / 256.0;
   uint hPaint = (appearance >> 8u) & 255u;
@@ -2639,7 +2647,8 @@ void main() {
   vec3 lp = light
     ? vec3(box.x + aPos.x * (box.z + 0.06), box.y - 0.5 * box.w + 0.42 + aPos.y * 0.22, aPos.z * width)
     : vec3(box.x + aPos.x * box.z, box.y + aPos.y * box.w, aPos.z * width);
-  vec3 along = aHeading.xyz;
+  // Interpolate tangents across the tick, including the two halves of a junction crossing.
+  vec3 along = mix(aStartHeading, aHeading.xyz, t);
   vec3 fwd = normalize(dot(along.xz, along.xz) > 1e-12 ? along : vec3(1.0, 0.0, 0.0));
   vec3 right = normalize(vec3(-fwd.z, 0.0, fwd.x));
   vec3 up = cross(right, fwd);

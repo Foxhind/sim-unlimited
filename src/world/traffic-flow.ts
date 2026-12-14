@@ -7,7 +7,7 @@ const CELL_M = 18;
 const WAVE_MPS = 9;
 const SATURATION = 0.5;
 /** Enough room even for two 12.4 m lorries. */
-const GAP_M = 13.5;
+export const GAP_M = 13.5;
 const JAM = 1 / GAP_M;
 const CYCLE = SIGNAL.PHASE_S * SIGNAL.PHASES;
 

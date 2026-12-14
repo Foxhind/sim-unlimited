@@ -344,10 +344,10 @@ describe('the OSM worker with the covers', () => {
     expect(new Float32Array(warm.res.rAttrs)).toEqual(new Float32Array(rebuilt.res.rAttrs));
   });
 
-  it('rebuilds a traffic mesh without density profiles and restores traffic buffers from the new cache', async () => {
+  it('rebuilds a traffic mesh without junction splits and restores traffic buffers from the new cache', async () => {
     await osmReply();
     const cached = cachedOf('osmmesh')!;
-    const oldKey = cached.key.replace('/' + OSM_MESH_SCHEMA + '/t', '/197/t');
+    const oldKey = cached.key.replace('/' + OSM_MESH_SCHEMA + '/t', '/198/t');
     expect(oldKey).not.toBe(cached.key);
     store.delete(cached.key);
     store.set(oldKey, { ...cached, key: oldKey, trafficWays: undefined, trafficCars: undefined });

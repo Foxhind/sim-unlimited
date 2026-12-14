@@ -2417,19 +2417,30 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * ribbon, so every tile it crosses gives the same distances along it and the same lattice of cars.
    */
   const traffic = new TrafficBuilder();
+  // A T or cross junction can be an interior vertex of either way. Split only at
+  // shared traffic nodes, never at an incidental crossing of two terrain cuts.
+  const trafficNodes = new Map<string, boolean>();
+  if (tin && opts.detail === 'full') for (const line of opts.data.lines) {
+    if (!trafficFlow(line.tags)) continue;
+    for (const [lon, lat] of line.points) {
+      const key = `${lon},${lat}`;
+      trafficNodes.set(key, trafficNodes.has(key));
+    }
+  }
   const buildTraffic = (line: OsmLine): void => {
     if (!tin || opts.detail !== 'full') return;
     const flow = trafficFlow(line.tags);
     const look = flow && lineLook(line);
     if (!flow || !look || !look.road || look.iceRoad) return;
-    const pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(ll[0], ll[1]) }))
+    const pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(ll[0], ll[1]), ll }))
       .filter((p, i, a) => i === 0 || p.c[0] !== a[i - 1].c[0] || p.c[1] !== a[i - 1].c[1]);
     if (pts.length < 2) return;
     const g = tin.grid;
     // with the cover a road is the terrain's own faces; without it a ribbon `bias` over them
     const bias = cover ? 0 : look.bias;
     const lifted = !!levels && levels.maxLift(line) >= LIFT_EPS_M, level = lifted && levelDeck(line);
-    const pieces: number[] = [];
+    const sections: number[][] = [];
+    let pieces: number[] = [];
     let d = 0;
     for (let i = 0; i + 1 < pts.length; i++) {
       const p = pts[i].c, q = pts[i + 1].c;
@@ -2464,10 +2475,20 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         }
       }
       d += len;
+      const [lon, lat] = pts[i + 1].ll;
+      if (pieces.length && (i + 2 === pts.length || trafficNodes.get(`${lon},${lat}`))) {
+        sections.push(pieces);
+        pieces = [];
+      }
     }
     const oneway = isOnewayRoad(line.tags);
     const lanes = trafficLanes((look.marks & ROAD_MARK.LANES) || (oneway ? 1 : 2), oneway, line.tags.oneway === '-1', look.half * 2);
-    traffic.addWay(pieces, d, flow, lanes, waySeed(line.points[0][0], line.points[0][1]), look.lit ? LIT_ROAD_GLOW : UNLIT_ROAD_GLOW, cover?.stops.get(line));
+    const seed = waySeed(line.points[0][0], line.points[0][1]);
+    const stops = cover?.stops.get(line);
+    for (const section of sections) {
+      const gates = stops?.filter(stop => stop.d >= section[3] && stop.d <= section[section.length - 1]);
+      traffic.addWay(section, d, flow, lanes, seed, look.lit ? LIT_ROAD_GLOW : UNLIT_ROAD_GLOW, gates);
+    }
   };
 
   for (const area of data.areas) buildArea(area);

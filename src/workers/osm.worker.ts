@@ -119,7 +119,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 196: cars on the roads (trafficWays, trafficCars).
 // 197: directed lanes with stop distances and signal plans.
 // 198: daily density range per traffic lane, excluding generic roads and busways.
-export const OSM_MESH_SCHEMA = 198;
+// 199: traffic runs end at shared interior road nodes for junction routing.
+export const OSM_MESH_SCHEMA = 199;
 
 export interface OsmRequest {
   type: 'osm';

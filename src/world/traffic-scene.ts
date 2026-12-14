@@ -1,6 +1,7 @@
+import { ROUTE_MARGIN_M, Route, sampleVehicle, type Vehicle } from './traffic-routes';
 import type { vec3, vec4 } from 'gl-matrix';
 import { CAR_PRESENT, CAR_STRIDE, LANE_STRIDE, STOP_STRIDE, trafficDensity, WAY_PIECE_FLOATS } from './traffic';
-import { type Gate, LaneFlow, TRAFFIC_HZ } from './traffic-flow';
+import { type Gate, GAP_M, LaneFlow, TRAFFIC_HZ } from './traffic-flow';
 
 function hash(n: number): number {
   n = Math.imul(n ^ (n >>> 16), 0x7feb352d);
@@ -24,7 +25,35 @@ export class CarBatch {
   }
 }
 
-class Lane {
+interface Corner {
+  d: number;
+  radius: number;
+  dx: number;
+  dz: number;
+}
+
+/** Identify bends in the original polyline, ignoring collinear terrain cuts. */
+function corners(ways: Float32Array, first: number, last: number): Corner[] | undefined {
+  let result: Corner[] | undefined;
+  let x = 0, z = 0, start = ways[first + 3];
+  for (let i = first; i <= last; i += WAY_PIECE_FLOATS) {
+    const dx = ways[i + 4] - ways[i], dz = ways[i + 6] - ways[i + 2];
+    const inv = 1 / Math.sqrt(dx * dx + dz * dz + 1e-12);
+    const nx = dx * inv, nz = dz * inv;
+    if (i !== first && x * nx + z * nz < 0.9998) {
+      const d = ways[i + 3];
+      const radius = Math.min(10, (d - start) / 2, (ways[last + 7] - d) / 2);
+      if (result) result[result.length - 1].radius = Math.min(result[result.length - 1].radius, (d - start) / 2);
+      (result ??= []).push({ d, radius, dx: nx - x, dz: nz - z });
+      start = d;
+    }
+    x = nx;
+    z = nz;
+  }
+  return result;
+}
+
+export class Lane {
   readonly speed: number;
   readonly spacing: number;
   readonly seed: number;
@@ -34,6 +63,7 @@ class Lane {
   readonly length: number;
   readonly base: number;
   readonly stops: Gate[] = [];
+  private readonly bends?: Corner[];
   // Temporary links between roads, used only while rebuilding the visible network.
   next?: Lane;
   prev?: Lane;
@@ -55,9 +85,13 @@ class Lane {
   entry?: Float32Array;
   exit?: Float32Array;
   controlled = false;
+  nearby = false;
+  local = false;
+  feed = false;
 
   constructor(readonly tile: TrafficTile, readonly row: number, readonly first: number, readonly last: number, readonly parallel: Lane[]) {
     const { ways, lanes } = tile;
+    this.bends = parallel.length ? parallel[0].bends : corners(ways, first, last);
     this.speed = lanes[row + 5];
     this.spacing = lanes[row + 4];
     this.seed = lanes[row + 6];
@@ -101,14 +135,38 @@ class Lane {
     const t = Math.min(1, Math.max(0, (d - ways[i + 3]) / Math.max(1e-6, ways[i + 7] - ways[i + 3])));
     const lateral = this.span === 1 ? this.centre : this.centre + Math.floor(slot * this.span / this.variants) * this.pitch;
     const scale = this.dir / Math.sqrt(dx * dx + dz * dz + 1e-12);
-    const side = scale * lateral;
-    const x = ways[i] + dx * t - dz * side, z = ways[i + 2] + dz * t + dx * side;
+    let fx = dx * scale, fz = dz * scale;
+    let x = ways[i] + dx * t, z = ways[i + 2] + dz * t;
+    if (this.bends) {
+      // Round with a quadratic tangent to both stretches. Offset along its normal
+      // so a corner in the centreline cannot teleport the outer lane sideways.
+      let lo = 0, hi = this.bends.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.bends[mid].d + this.bends[mid].radius < d) lo = mid + 1;
+        else hi = mid;
+      }
+      const bend = this.bends[lo], dist = d - bend.d;
+      if (Math.abs(dist) < bend.radius) {
+        const u = 0.5 * (1 - Math.abs(dist) / bend.radius);
+        x += bend.dx * bend.radius * u * u;
+        z += bend.dz * bend.radius * u * u;
+        const change = dist < 0 ? this.dir * u : -this.dir * u;
+        fx += bend.dx * change;
+        fz += bend.dz * change;
+        const norm = 1 / Math.sqrt(fx * fx + fz * fz + 1e-12);
+        fx *= norm;
+        fz *= norm;
+      }
+    }
+    x -= fz * lateral;
+    z += fx * lateral;
     out[at] = offset[0] + cos * x - sin * z;
     out[at + 1] = offset[1] + ways[i + 1] + dy * t;
     out[at + 2] = offset[2] + sin * x + cos * z;
-    out[8] = scale * (cos * dx - sin * dz);
+    out[8] = cos * fx - sin * fz;
     out[9] = scale * dy;
-    out[10] = scale * (sin * dx + cos * dz);
+    out[10] = sin * fx + cos * fz;
     if (this.entry && s < TAPER_M) this.shift(this.entry, s, -1, slot, out, at);
     if (this.exit && this.length - s < TAPER_M) this.shift(this.exit, this.length - s, 1, slot, out, at);
   }
@@ -119,16 +177,18 @@ class Lane {
     const t = 1 - distance / length;
     const weight = t * t * (3 - 2 * t);
     const slope = sign * 6 * t * (1 - t) / length;
-    out[8] += delta[slot * 3] * slope;
-    out[9] += delta[slot * 3 + 1] * slope;
-    out[10] += delta[slot * 3 + 2] * slope;
-    out[at] += delta[slot * 3] * weight;
-    out[at + 1] += delta[slot * 3 + 1] * weight;
-    out[at + 2] += delta[slot * 3 + 2] * weight;
+    const tangent = -sign * distance * t * t;
+    const derivative = t * (3 * t - 2);
+    for (let k = 0; k < 3; k++) {
+      const position = delta[slot * 6 + k], heading = delta[slot * 6 + 3 + k];
+      out[8 + k] += position * slope + heading * derivative;
+      out[at + k] += position * weight + heading * tangent;
+    }
   }
 }
 
 const TAPER_M = 32;
+const GRAPH_MARGIN_M = 500;
 
 export class TrafficTile {
   sin = 0;
@@ -174,8 +234,17 @@ export class TrafficTile {
   }
 }
 
-/** Join the best straight continuation at a shared centreline endpoint, including across tiles. */
-function linkRoads(lanes: Lane[]): void {
+interface Branch {
+  from: Lane;
+  to: Lane;
+  right: boolean;
+  cosine: number;
+}
+
+/** Keep the best through pairing for the lattice and record the remaining directed exits. */
+function linkRoads(lanes: Lane[], eye: vec3, radius: number): Branch[] {
+  let horizontal2 = 0;
+  const links: Branch[] = [];
   const starts = new Map<number, Lane>();
   // Endpoints are already on the centreline. Read the outermost piece directly.
   const endpoint = (lane: Lane, start: boolean) => {
@@ -183,6 +252,7 @@ function linkRoads(lanes: Lane[]): void {
     const i = start === (lane.dir > 0) ? lane.first : lane.last + 4;
     const x = offset[0] + cos * ways[i] - sin * ways[i + 2];
     const z = offset[2] + sin * ways[i] + cos * ways[i + 2];
+    if (!start) horizontal2 = (x - eye[0]) ** 2 + (z - eye[2]) ** 2;
     return Math.round(x) * 1048576 + Math.round(z);
   };
   let x = 0, z = 0, y = 0;
@@ -206,12 +276,15 @@ function linkRoads(lanes: Lane[]): void {
     if (!list) continue;
     heading(lane, false);
     const dx = x, dz = z, height = y;
-    let best = 0.7;
+    const close = horizontal2 + (height - eye[1]) ** 2 <= radius * radius;
+    let best = 0.97;
     for (let candidate: Lane | undefined = list; candidate; candidate = candidate.atStart) {
       if (candidate === lane) continue;
       heading(candidate, true);
       if (Math.abs(y - height) > 2) continue;
       const score = dx * x + dz * z;
+      // Exclude U-turns, including the reverse direction of the same piece.
+      if (close && score > -0.8) links.push({ from: lane, to: candidate, right: dx * z > dz * x, cosine: score });
       // A side road encountered first must not claim the main road's continuation.
       if (score > best && (!candidate.prev || score > candidate.match)) {
         best = score;
@@ -224,6 +297,7 @@ function linkRoads(lanes: Lane[]): void {
       lane.next.match = best;
     }
   }
+  return links.filter(link => link.from.next !== link.to);
 }
 
 /** Match the ends in world space, so bends and tile transforms cannot introduce a lateral jump.
@@ -235,12 +309,21 @@ function join(a: Lane, b: Lane, scratch: Float32Array): void {
   const weight = a.parallel.length > b.parallel.length ? 1 : a.parallel.length < b.parallel.length ? 0 : 0.5;
   for (let i = 0; i < slots; i++) {
     a.sample(a.length, scratch, 0, i);
+    scratch[12] = scratch[8];
+    scratch[13] = scratch[9];
+    scratch[14] = scratch[10];
     b.sample(0, scratch, 4, i);
     for (let k = 0; k < 3; k++) {
       const diff = scratch[4 + k] - scratch[k];
-      if (diff === 0) continue;
-      if (weight > 0) (exit ??= new Float32Array(3 * slots))[i * 3 + k] = diff * weight;
-      if (weight < 1) (entry ??= new Float32Array(3 * slots))[i * 3 + k] = diff * (weight - 1);
+      // The two tapers also meet with the same tangent on shallow bends.
+      const heading = (scratch[8 + k] - scratch[12 + k]) / 2;
+      if (diff === 0 && Math.abs(heading) < 1e-4) continue;
+      exit ??= new Float32Array(6 * slots);
+      entry ??= new Float32Array(6 * slots);
+      exit[i * 6 + k] = diff * weight;
+      entry[i * 6 + k] = diff * (weight - 1);
+      exit[i * 6 + 3 + k] = heading;
+      entry[i * 6 + 3 + k] = -heading;
     }
   }
   a.exit = exit;
@@ -278,6 +361,12 @@ class Corridor {
 
   update(tick: number, hour: number, eye: vec3, range: number, seek: boolean): void {
     if (seek) this.flow = undefined;
+    // Once routed, only boundary arrivals and newly visible queues need the field.
+    if (this.lanes[0].nearby) {
+      let needed = false;
+      for (const lane of this.lanes) if (lane.feed) { needed = true; break; }
+      if (!needed) return;
+    }
     let close = false;
     for (let i = 0; i < this.positions.length; i += 3) {
       const dx = this.positions[i] - eye[0], dy = this.positions[i + 1] - eye[1], dz = this.positions[i + 2] - eye[2];
@@ -301,7 +390,7 @@ class Corridor {
   };
 }
 
-/** Free flow has a closed-form solution. Only nearby signal corridors need a numerical step. */
+/** Free flow has a closed-form solution. Only nearby signals and junctions need a numerical step. */
 export class TrafficScene {
   readonly near = new CarBatch();
   readonly far = new CarBatch();
@@ -309,6 +398,13 @@ export class TrafficScene {
   private readonly lanes: Lane[] = [];
   private readonly tiles = new Set<TrafficTile>();
   private readonly corridors: Corridor[] = [];
+  private routes = new Map<Lane, Route>();
+  private readonly active: Route[] = [];
+  private readonly pool: Vehicle[] = [];
+  private readonly curve = new Float32Array(CAR_STRIDE);
+  private readonly routeEye = new Float32Array(3);
+  private readonly graphEye = new Float32Array(3);
+  private admission = 1;
   private tick = NaN;
   private hour = NaN;
   private readonly eye = new Float32Array(3);
@@ -317,7 +413,8 @@ export class TrafficScene {
   private near2 = 0;
   private far2 = 0;
 
-  private rebuild(tiles: TrafficTile[]): void {
+  private rebuild(tiles: TrafficTile[], eye: vec3, near: number): void {
+    this.graphEye.set(eye);
     const previous = new Map<Lane, Corridor>();
     for (const corridor of this.corridors) previous.set(corridor.lanes[0], corridor);
     this.tiles.clear();
@@ -329,7 +426,7 @@ export class TrafficScene {
         roads.push(road);
         road.visited = false;
         for (const lane of road.parallel) {
-          lane.controlled = false;
+          lane.controlled = lane.nearby = lane.local = lane.feed = false;
           lane.centre = lane.offset;
           lane.entry = lane.exit = undefined;
           lane.streamSeed = lane.seed;
@@ -343,12 +440,29 @@ export class TrafficScene {
         }
       }
     }
-    linkRoads(roads);
+    // Keep the far lattice connected, but only build route choices within reach
+    // of the detailed simulation before the next graph refresh.
+    const branches = linkRoads(roads, eye, near + ROUTE_MARGIN_M + GRAPH_MARGIN_M);
+    const junctions = new Map<Lane, Route[]>();
+    for (const { from, to } of branches) {
+      if (!junctions.has(from)) junctions.set(from, []);
+      if (!junctions.has(to)) junctions.set(to, []);
+    }
+    const old = this.routes;
+    this.routes = new Map();
+    const register = (lane: Lane) => {
+      const route = old.get(lane) ?? new Route(lane);
+      route.clearLinks();
+      this.routes.set(lane, route);
+      junctions.get(lane.parallel[0])?.push(route);
+      return route;
+    };
     for (const road of roads) {
       if (road.visited) continue;
       if (!road.next && !road.prev) {
         for (const lane of road.parallel) {
           this.lanes.push(lane);
+          if (junctions.has(road)) register(lane);
           if (lane.stops.length) this.corridors.push(new Corridor([lane], this, this.scratch, previous.get(lane)));
         }
         continue;
@@ -364,11 +478,29 @@ export class TrafficScene {
         signals ||= p.stops.length > 0;
         chain.push(p);
       }
+      const routed = chain.some(section => junctions.has(section));
       for (let i = 0; i < count; i++) {
         const path = this.connect(chain, i, count);
+        if (routed) {
+          const routes = path.map(register);
+          for (let k = 1; k < routes.length; k++) routes[k - 1].link(routes[k], false, 5);
+          if (chain[chain.length - 1].next === first) routes[routes.length - 1].link(routes[0], true, 5);
+        }
         if (signals) this.corridors.push(new Corridor(path, this, this.scratch, previous.get(path[0])));
       }
     }
+    for (const { from, to, right, cosine } of branches) {
+      const sources = junctions.get(from)!, targets = junctions.get(to)!;
+      for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        // Prefer the outer lane for an optional turn. At a T every lane needs an exit.
+        if (from.next && i !== (right ? sources.length - 1 : 0)) continue;
+        const index = from.next ? (right ? targets.length - 1 : 0)
+          : Math.floor((i + 0.5) * targets.length / sources.length);
+        source.link(targets[index], true, cosine > 0.7 ? 3 : 1, right && cosine < 0.7);
+      }
+    }
+    for (const route of this.routes.values()) if (route.cars.length) route.restore(this.routes);
     // A retained tile must not keep an unloaded neighbour alive.
     for (const road of roads) road.atStart = road.prev = road.next = undefined;
   }
@@ -454,18 +586,40 @@ export class TrafficScene {
     const delta = Math.abs(hour - this.hour);
     const seek = Math.min(delta, 24 - delta) > 0.5 / 60;
     if (!changed && !seek && tick === this.tick && this.near2 === near * near && Math.abs(Math.sqrt(this.far2) - far) < 25 && !this.viewChanged(eye, planes)) return false;
-    if (changed) this.rebuild(tiles);
+    changed ||= this.near2 !== near * near ||
+      Math.hypot(eye[0] - this.graphEye[0], eye[1] - this.graphEye[1], eye[2] - this.graphEye[2]) > GRAPH_MARGIN_M;
+    if (changed) this.rebuild(tiles, eye, near);
+    const reset = seek || !(tick >= this.tick && tick - this.tick <= 8);
+    const advance = reset || tick !== this.tick;
+    const start = reset ? tick : this.tick + 1;
     this.tick = tick;
     this.hour = hour;
     this.eye.set(eye);
     this.clip = !!planes && planes.length >= 4;
     if (planes && this.clip) for (let i = 0; i < 4; i++) this.planes.set(planes[i], i * 4);
+    const refresh = reset || changed ||
+      Math.hypot(eye[0] - this.routeEye[0], eye[1] - this.routeEye[1], eye[2] - this.routeEye[2]) > 60;
     this.near2 = near * near;
     this.far2 = far * far;
     this.near.count = this.far.count = 0;
-    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + 350, seek);
+    if (refresh) {
+      this.routeEye.set(eye);
+      this.active.length = 0;
+      for (const route of this.routes.values()) {
+        route.prepare(eye, near, reset, this.scratch, this.pool);
+        if (route.active) this.active.push(route);
+      }
+      for (const route of this.active) route.setSource();
+    }
+    // Catch up short frame gaps before admitting this tick's new boundary traffic.
+    if (advance) for (let t = start; t <= tick; t++) {
+      for (const route of this.active) route.commit(this.pool);
+      if (t < tick) this.stepRoutes(t, hour);
+    }
+    for (let i = 0; i < this.corridors.length; i++) this.corridors[i].update(tick, hour, eye, near + ROUTE_MARGIN_M, seek);
     for (let i = 0; i < this.lanes.length; i++) {
       const lane = this.lanes[i];
+      if (lane.local && (!lane.feed || lane.controlled)) continue;
       const step = lane.streamSpeed / TRAFFIC_HZ;
       // Stable gaps and jitter keep the original free-flow lattice from looking like a convoy.
       const spacing = lane.interval;
@@ -483,18 +637,50 @@ export class TrafficScene {
         if (rank < trafficDensity(lane, entryHour)) this.place(lane, from, from + step, h, false, id);
       }
     }
+    if (advance) this.stepRoutes(tick, hour);
+    let count = 0, demand = 0;
+    for (const route of this.active) {
+      const lane = route.lane;
+      count += route.cars.length;
+      demand += lane.length * trafficDensity(lane, hour) / lane.interval;
+      route.draw(this);
+      route.cold = false;
+      route.lane.feed = route.source;
+    }
+    // A clipped network can have many more entrances than exits. Meter arrivals
+    // above nominal demand instead of allowing spillback to lock entire blocks.
+    this.admission = Math.min(1, Math.max(0, 5 - 4 * count / Math.max(4, demand * CAR_PRESENT)));
     return true;
   }
 
-  place(lane: Lane, from: number, to: number, appearance: number, simulated: boolean, id: number): void {
+  private stepRoutes(tick: number, hour: number): void {
+    for (const route of this.active) {
+      const cars = route.cars;
+      route.space = Math.min(route.lane.length - 1e-6, cars.length ? cars[0].to - GAP_M : Infinity);
+    }
+    for (const route of this.active) route.advance(tick, hour);
+  }
+
+  place(lane: Lane, from: number, to: number, appearance: number, simulated: boolean, id: number, car?: Vehicle): void {
     if (to < 0 || from >= lane.length) return;
     const row = this.scratch;
     // Keep the same variant through successive changes such as 3 -> 2 -> 1 -> 3.
     const slot = lane.variants === 1 ? 0 : (id % lane.variants + lane.variants) % lane.variants;
-    lane.sample(Math.max(0, from), row, 0, slot);
+    if (!car && lane.nearby) {
+      if (lane.feed && simulated === lane.controlled) {
+        const route = this.routes.get(lane)!;
+        if (route.cold || hash(appearance) < this.admission * 4294967296) route.admit(appearance, id, from, to, this.pool);
+      }
+      if (lane.local || simulated) return;
+    }
+    if (car) sampleVehicle(car, lane, Math.max(0, from), row, 0, this.curve);
+    else lane.sample(Math.max(0, from), row, 0, slot);
     const dx = row[0] - this.eye[0], dy = row[1] - this.eye[1], dz = row[2] - this.eye[2];
     const distance2 = dx * dx + dy * dy + dz * dz;
-    if (distance2 > this.far2 || simulated !== (lane.controlled && distance2 <= this.near2)) return;
+    if (distance2 > this.far2) return;
+    if (distance2 <= this.near2) {
+      if (!car && (lane.nearby || simulated !== lane.controlled)) return;
+    } else if (simulated) return;
     if (this.clip) {
       const margin = 85 + Math.sqrt(distance2) * 0.15;
       const p = this.planes;
@@ -503,7 +689,11 @@ export class TrafficScene {
       }
     }
     const batch = distance2 <= this.near2 ? this.near : this.far;
-    lane.sample(Math.min(to, lane.length), row, 4, slot);
+    row[12] = row[8];
+    row[13] = row[9];
+    row[14] = row[10];
+    if (car) sampleVehicle(car, lane, Math.min(to, lane.length), row, 4, this.curve);
+    else lane.sample(Math.min(to, lane.length), row, 4, slot);
     row[3] = from < 0 ? -from / (to - from) : 0;
     row[7] = to > lane.length ? (lane.length - from) / (to - from) : 1;
     row[11] = (appearance & 65535) + 65536 * lane.glow;

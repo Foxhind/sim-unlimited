@@ -8,8 +8,8 @@ export const WAY_PIECE_FLOATS = 8;
  */
 export const LANE_STRIDE = 12;
 export const STOP_STRIDE = 4;
-/** Two positions with their times within the tick, then forward xyz and packed appearance. */
-export const CAR_STRIDE = 12;
+/** Two timed positions, end heading and packed appearance, then start heading for frame interpolation. */
+export const CAR_STRIDE = 15;
 /** Slant distance to a mesh. Distant traffic is rendered as points. */
 export const TRAFFIC_DETAIL_M = 1500;
 export const TRAFFIC_FAR_M = 3500;
