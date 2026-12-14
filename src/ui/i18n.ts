@@ -115,6 +115,8 @@ const en = {
   acRole_f16: 'MULTIROLE FIGHTER, ONE ENGINE',
   acRole_an225: 'HEAVY TRANSPORT, SIX ENGINES',
   acRole_c150: 'LIGHT TRAINER, PISTON ENGINE',
+  acRole_p51: 'SINGLE-ENGINE PISTON FIGHTER',
+  acRole_lj60: 'TWIN-ENGINE BUSINESS JET',
 };
 
 export type StringKey = keyof typeof en;
@@ -232,6 +234,8 @@ const ru: Record<StringKey, string> = {
   acRole_f16: 'МНОГОЦЕЛЕВОЙ ИСТРЕБИТЕЛЬ, ОДИН ДВИГАТЕЛЬ',
   acRole_an225: 'ТЯЖЁЛЫЙ ТРАНСПОРТНЫЙ, ШЕСТЬ ДВИГАТЕЛЕЙ',
   acRole_c150: 'ЛЁГКИЙ УЧЕБНЫЙ, ПОРШНЕВОЙ',
+  acRole_p51: 'ОДНОМОТОРНЫЙ ПОРШНЕВОЙ ИСТРЕБИТЕЛЬ',
+  acRole_lj60: 'ДВУХДВИГАТЕЛЬНЫЙ БИЗНЕС-ДЖЕТ',
 };
 
 const ua: Record<StringKey, string> = {
@@ -347,6 +351,8 @@ const ua: Record<StringKey, string> = {
   acRole_f16: 'БАГАТОЦІЛЬОВИЙ ВИНИЩУВАЧ, ОДИН ДВИГУН',
   acRole_an225: 'ВАЖКИЙ ТРАНСПОРТНИЙ, ШІСТЬ ДВИГУНІВ',
   acRole_c150: 'ЛЕГКИЙ НАВЧАЛЬНИЙ, ПОРШНЕВИЙ',
+  acRole_p51: 'ОДНОМОТОРНИЙ ПОРШНЕВИЙ ВИНИЩУВАЧ',
+  acRole_lj60: 'ДВОМОТОРНИЙ БІЗНЕС-ДЖЕТ',
 };
 
 const DICTS: Record<Lang, Record<StringKey, string>> = { en, ru, ua };

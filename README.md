@@ -11,7 +11,7 @@ loading screens.
 
 The early-90s flight sim look comes from flat-shaded polygons, atmospheric haze and a vector HUD. It renders at the screen's native resolution on a custom WebGL2 engine (no Three.js).
 
-Aircraft: Cessna 150, F-16, Su-27, F-117, An-225. Also: an autopilot with autoland, NAV/ADF
+Aircraft: Cessna 150, P-51D Mustang, Learjet 60, F-16, Su-27, F-117, An-225. Also: an autopilot with autoland, NAV/ADF
 radios, time of day with sun, moon and stars, real or preset weather (clouds, rain, snow,
 thunderstorms).
 

@@ -169,14 +169,14 @@ export class AircraftRenderer {
    * in the air it is already running.
    */
   startPropeller(model: FlightModel, running: boolean): void {
-    this.rpm = running ? pistonRpm(0, model.airspeed) : 0;
+    this.rpm = running ? pistonRpm(0, model.airspeed, model.cfg.prop?.governedRpm) : 0;
     this.propStep = 0;
   }
 
   /** the propeller's rpm and angle after dt s (0 while paused) at this throttle */
   spin(model: FlightModel, throttle: number, dt: number): void {
     if (!model.cfg.prop || dt <= 0) return;
-    const target = model.crashed ? 0 : pistonRpm(throttle, model.airspeed);
+    const target = model.crashed ? 0 : pistonRpm(throttle, model.airspeed, model.cfg.prop.governedRpm);
     this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / SPIN_TAU));
     this.propStep = ((this.rpm / 60) * 2 * Math.PI * dt);
     this.propAngle = (this.propAngle + SPIN_SENSE * this.propStep) % (2 * Math.PI);

@@ -5,6 +5,8 @@ import an225Model from './models/an225.json';
 import c150Model from './models/c150.json';
 import f117Model from './models/f117.json';
 import f16Model from './models/f16.json';
+import lj60Model from './models/lj60.json';
+import p51Model from './models/p51.json';
 import su27Model from './models/su27.json';
 
 /** [x, y] rows — linear interpolation, clamped outside. */
@@ -78,7 +80,7 @@ export interface CarryDef {
  */
 export interface GearLeg {
   pos: V3;
-  /** the nose wheel: carries the steering, no brakes */
+  /** the nose or tail wheel: carries the steering, no brakes */
   steer?: boolean;
 }
 
@@ -103,7 +105,7 @@ export interface FbwDef {
   rollRate: number;
 }
 
-export type AircraftId = 'su27' | 'f117' | 'an225' | 'f16' | 'c150';
+export type AircraftId = 'su27' | 'f117' | 'an225' | 'f16' | 'c150' | 'p51' | 'lj60';
 
 /**
  * National markings: the colours the model's roundel slots are painted in (tools/export-aircraft.py: the faces
@@ -169,7 +171,7 @@ export interface AircraftConfig {
   /**
    * A piston engine and propeller in place of a jet: thrust is the static thrust until the shaft power, at the
    * propeller's efficiency, gives less (efficiency x power / airspeed); the power falls with air density.
-   * A fixed-pitch propeller works best at its cruise: its efficiency is `efficiency` x (1 - exp(-V / effSpeed)).
+   * The model uses `efficiency` x (1 - exp(-V / effSpeed)) for the speed-dependent efficiency.
    */
   prop?: { power: number; efficiency: number; effSpeed: number } & PropDef;
   /** the gear does not retract: always down, the gear key does nothing */
@@ -178,7 +180,7 @@ export interface AircraftConfig {
   cruiseSpeed: number;
   maxSpeed: number;
   gearHeight: number;
-  /** the undercarriage legs, measured on the model; the nose leg(s) marked `steer` */
+  /** the undercarriage legs, measured on the model, with the steering leg(s) marked `steer` */
   gear: GearLeg[];
   /** max touchdown sink rate m/s and bank deg before crash */
   landingSinkLimit: number;
@@ -251,7 +253,9 @@ function pair(def: Omit<SurfaceDef, 'part'>, right: PartId, left: PartId): Surfa
 }
 
 /** the exported models by aircraft id */
-const MODELS: Record<AircraftId, ModelJson> = { su27: su27Model, f117: f117Model, an225: an225Model, f16: f16Model, c150: c150Model };
+const MODELS: Record<AircraftId, ModelJson> = {
+  su27: su27Model, f117: f117Model, an225: an225Model, f16: f16Model, c150: c150Model, p51: p51Model, lj60: lj60Model,
+};
 
 /**
  * The separable part (PART_IDS index + 1, 0 = the fuselage) of the model's surface nearest to a point in mesh
@@ -685,9 +689,116 @@ export const C150: AircraftConfig = fromModel({
   view: { eye: [0, 0.42, 0.05], scale: 0.5 },
 });
 
-export const AIRCRAFT: Record<AircraftId, AircraftConfig> = { su27: SU27, f117: F117, an225: AN225, f16: F16, c150: C150 };
+export const P51: AircraftConfig = fromModel({
+  id: 'p51',
+  name: 'P-51D MUSTANG',
+  hudLang: 'en',
+  // Clean airframe at a representative loaded weight. The origin of the mesh is its CG.
+  mass: 4400,
+  inertia: [26500, 33000, 12500],
+  wingArea: 21.65,
+  wingSpan: 11.28,
+  cg: [0, 0, 0],
+  surfaces: [
+    // Root across the fuselage, inner wing with flaps, and tapered outer wing with ailerons.
+    { pos: [0, -0.4, -0.32], normal: UP, area: 2.55, cla: 4.8, alpha0: 3, stall: 19, k: 0.071, carry: { share: 0.85, k: 0.75, stall: 14, offset: 0.45 } },
+    ...pair({ pos: [1.75, -0.25, 0.02], normal: UP, area: 6.05, cla: 4.8, alpha0: 3, stall: 19, k: 0.071, flap: true }, 'wingR', 'wingL'),
+    ...pair({ pos: [4.21, -0.03, 0.18], normal: UP, area: 3.5, cla: 4.8, alpha0: 1, stall: 19, k: 0.071, roll: 15, tau: 0.5 }, 'wingR', 'wingL'),
+    ...pair({ pos: [0.94, 0.22, 4.98], normal: UP, area: 2.15, cla: 2.7, alpha0: -2.5, stall: 18, k: 0.14, pitch: 30, tau: 0.5 }, 'stabR', 'stabL'),
+    { pos: [0, 1.11, 5.12], normal: SIDE, area: 1.92, cla: 2.7, stall: 19, k: 0.16, yaw: 30, tau: 0.5, shield: 0.25 },
+    { pos: [0, -0.04, -1.67], normal: SIDE, area: 2.6, cla: 0.55, stall: 14, k: 0.42 },
+  ],
+  parts: breakPoints(p51Model),
+  partMass: { wingL: 530, wingR: 530, stabL: 48, stabR: 48 },
+  nose: [0, -0.26, -3.47],
+  tail: [0, 0.2, 5.97],
+  bodySide: 9,
+  fbw: { gMax: 8, gMin: -3, alphaLimit: 15, alphaOverride: 22, rollRate: 2 },
+  cd0: 0.017,
+  waveDrag: [[0, 1], [0.58, 1], [0.7, 1.45], [0.8, 2.6]],
+  inducedK: 0.071,
+  spinYaw: 0,
+  vne: 220,
+  thrustDry: 16000,
+  thrustAfterburner: 16000,
+  // Packard Merlin V-1650, 1,695 hp. Hub, radius and blade pitch come from p51-build.py.
+  prop: { power: 1264000, efficiency: 0.85, effSpeed: 35, hub: [0, 0.1, -3.43], radius: 1.7, pitch: 3, governedRpm: 3000, cylinders: 12 },
+  // The air start uses 70% of this reference speed and the approach uses 42%.
+  cruiseSpeed: 108,
+  maxSpeed: 195,
+  // The main wheels and tailwheel meet the runway at the model's 10-degree three-point attitude.
+  gear: [{ pos: [-1.805, -1.85, -0.55] }, { pos: [1.805, -1.85, -0.55] }, { pos: [0, -0.9419, 4.6], steer: true }],
+  gearHeight: 1.73,
+  landingSinkLimit: 3.5,
+  landingBankLimit: 14,
+  flapClBonus: 0.65,
+  flapCd: 0.07,
+  gearCd: 0.023,
+  speedbrakeCd: 0,
+  brakeDecel: 3.2,
+  stallAlpha: 16,
+  nozzles: [],
+  view: { eye: [0, 0.91, -0.02], scale: 0.66 },
+});
+
+export const LJ60: AircraftConfig = fromModel({
+  id: 'lj60',
+  name: 'LEARJET 60',
+  hudLang: 'en',
+  // Mid-weight Model 60. Inertias, panel masses and aerodynamic coefficients are estimates.
+  mass: 9000,
+  inertia: [96000, 126000, 34000],
+  wingArea: 24.57,
+  wingSpan: 13.34,
+  // Origin in lj60-build.py is 9.22 m aft of the nose and 1.55 m above the runway.
+  cg: [0, 0, 0],
+  surfaces: [
+    { pos: [0, -0.71, -0.41], normal: UP, area: 4.57, cla: 4.7, alpha0: 2, stall: 21, k: 0.055, carry: { share: 0.85, k: 0.52, stall: 14, offset: 0.5 } },
+    ...pair({ pos: [2.36, -0.63, 0], normal: UP, area: 6.86, cla: 4.7, alpha0: 2, stall: 21, k: 0.055, flap: true }, 'wingR', 'wingL'),
+    ...pair({ pos: [5.02, -0.49, 0.72], normal: UP, area: 3.14, cla: 4.7, alpha0: 1, stall: 20, k: 0.055, roll: 20, tau: 0.48 }, 'wingR', 'wingL'),
+    ...pair({ pos: [1, 2.57, 7.3], normal: UP, area: 3.18, cla: 2.7, alpha0: -2, stall: 18, k: 0.11, pitch: 24, tau: 0.55 }, 'stabR', 'stabL'),
+    // The single fin, ventral fins and both engines remain on the fuselage.
+    { pos: [0, 1.54, 6.64], normal: SIDE, area: 4.3, cla: 2.5, stall: 18, k: 0.19, yaw: 25, tau: 0.46, shield: 0.25 },
+    { pos: [0, 0, -4.6], normal: SIDE, area: 5.2, cla: 0.5, stall: 12, k: 0.5 },
+  ],
+  parts: breakPoints(lj60Model),
+  partMass: { wingL: 920, wingR: 920, stabL: 85, stabR: 85 },
+  nose: [0, -0.56, -9.22],
+  // A ventral fin strikes the runway before the tail cone.
+  tail: [0, -0.18, 8.01],
+  bodySide: 25,
+  fbw: { gMax: 2.5, gMin: -1, alphaLimit: 14, alphaOverride: 18, rollRate: 0.85 },
+  cd0: 0.023,
+  waveDrag: [[0, 1], [0.71, 1], [0.78, 1.3], [0.82, 1.95], [0.9, 4], [1, 7]],
+  inducedK: 0.055,
+  spinYaw: 0,
+  vne: 180,
+  // Two PW305As, 4,600 lbf each.
+  thrustDry: 40920,
+  thrustAfterburner: 40920,
+  // As on the An-225 this sets the autopilot approach (42%, about 135 kt).
+  cruiseSpeed: 165,
+  maxSpeed: 240,
+  gear: [
+    { pos: [-1.36, -1.55, 0.58] }, { pos: [1.36, -1.55, 0.58] },
+    { pos: [0, -1.55, -7.14], steer: true },
+  ],
+  gearHeight: 1.55,
+  landingSinkLimit: 3.5,
+  landingBankLimit: 8,
+  flapClBonus: 0.84,
+  flapCd: 0.055,
+  gearCd: 0.022,
+  speedbrakeCd: 0.07,
+  brakeDecel: 3.4,
+  stallAlpha: 14,
+  nozzles: [{ pos: [-1.39, 0.63, 4.65], r: 0.26 }, { pos: [1.39, 0.63, 4.65], r: 0.26 }],
+  view: { eye: [-0.36, 0.54, -5.75], scale: 0.95 },
+});
+
+export const AIRCRAFT: Record<AircraftId, AircraftConfig> = { su27: SU27, f117: F117, an225: AN225, f16: F16, c150: C150, p51: P51, lj60: LJ60 };
 /** the order the start screen steps through them */
-export const AIRCRAFT_ORDER: AircraftId[] = ['su27', 'f16', 'f117', 'an225', 'c150'];
+export const AIRCRAFT_ORDER: AircraftId[] = ['su27', 'f16', 'f117', 'an225', 'c150', 'p51', 'lj60'];
 
 export function tableLookup(table: AeroTable, x: number): number {
   if (x <= table[0][0]) return table[0][1];

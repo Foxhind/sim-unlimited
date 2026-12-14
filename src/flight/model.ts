@@ -59,7 +59,7 @@ const SLIP_ANGLE = 8 * D2R;
 const SLIP_CRAWL = 2;
 /**
  * On the wheels the fly-by-wire's ground mode: the stick asks for an attitude, from the one the aircraft stands
- * at (neutral: the nose wheel on the ground) up to GROUND_PITCH_MAX at full aft stick, reached at no more than
+ * at (neutral: all wheels on the ground) up to the take-off attitude at full aft stick, reached at no more than
  * GROUND_PITCH_RATE (derotating, GROUND_DEROTATE); proportional and integral gains on the pitch rate as in the
  * air. The integral carries over at lift-off and touchdown, so the nose neither slams down nor leaps up when
  * the wheels take or give the weight
@@ -71,7 +71,7 @@ const GROUND_ATT_GAIN = 1.5;
 const GROUND_KQ = 6;
 const GROUND_KI = 10;
 /**
- * Nose wheel steering: full travel at a walk; faster, no more than turns the aircraft at STEER_ACCEL sideways
+ * Wheel steering: full travel at a walk; faster, no more than turns the aircraft at STEER_ACCEL sideways
  * at full pedal (the angle falls as 1/speed^2), so at take-off speeds the pedals mostly work the rudder
  */
 const STEER_MAX = 45 * D2R;
@@ -277,8 +277,9 @@ export class FlightModel {
   /** the undercarriage legs, then the nose and tail skids */
   private readonly legs: Leg[];
   private readonly skids: Leg[];
-  /** nose to main wheels, m */
+  /** distance along the ground between the steering wheel and the main wheels, m */
   private readonly wheelbase: number;
+  private readonly tailwheel: boolean;
   /** the pitch the aircraft stands at on its wheels, rad */
   private readonly restPitch: number;
   /** friction coefficient of the wheel brakes, on the main legs */
@@ -344,30 +345,33 @@ export class FlightModel {
       for (const s of own) for (let i = 0; i < 3; i++) cm[i] += (s.pos[i] * s.area) / area;
       return { idx: PART_IDS.indexOf(p.id), tip: p.tip, maxLoad: p.maxLoad, mass: cfg.partMass[p.id] ?? 0, cm };
     });
-    // the weight splits between the nose and the main legs by where they stand fore and aft of the centre of
-    // gravity; each leg's spring carries its share at STRUT_STATIC
+    // Find the resting attitude from the wheel heights. Project their offsets onto the runway to split the
+    // weight about the centre of gravity, including when the airframe sits nose-high on a tailwheel.
     const W0 = cfg.mass * G0;
-    const nose = cfg.gear.filter((g) => g.steer);
+    const steering = cfg.gear.filter((g) => g.steer);
     const main = cfg.gear.filter((g) => !g.steer);
-    const avgZ = (ls: typeof cfg.gear): number => ls.reduce((a, g) => a + g.pos[2], 0) / Math.max(1, ls.length);
-    const zN = avgZ(nose), zM = avgZ(main);
-    this.wheelbase = Math.max(1, zM - zN);
-    const noseShare = nose.length && main.length && zM > zN ? clamp(zM / (zM - zN), 0.03, 0.5) : 0;
-    const mainShare = main.length ? 1 - noseShare : 0;
-    // the nose leg is damped against the aircraft pitching about its main wheels, not just its share of the
-    // weight: otherwise the nose drops through on the derotation and the aircraft wheelbarrows
-    const noseMass = (cfg.inertia[0] + cfg.mass * zM * zM) / this.wheelbase ** 2;
+    const average = (legs: typeof cfg.gear, axis: 1 | 2): number =>
+      legs.reduce((sum, g) => sum + g.pos[axis], 0) / Math.max(1, legs.length);
+    const ySteer = average(steering, 1), yMain = average(main, 1);
+    const zSteer = average(steering, 2), zMain = average(main, 2);
+    const dz = zMain - zSteer;
+    const hasWheelbase = steering.length > 0 && main.length > 0 && dz !== 0;
+    this.tailwheel = hasWheelbase && dz < 0;
+    this.restPitch = hasWheelbase ? Math.atan((yMain - ySteer) / dz) : 0;
+    const sin = Math.sin(this.restPitch), cos = Math.cos(this.restPitch);
+    const mainArm = yMain * sin + zMain * cos;
+    const steerArm = ySteer * sin + zSteer * cos;
+    this.wheelbase = Math.max(1, Math.abs(mainArm - steerArm));
+    const steerShare = hasWheelbase ? clamp(mainArm / (mainArm - steerArm), 0.03, 0.5) : 0;
+    const mainShare = main.length ? 1 - steerShare : 0;
+    // Damp the steering leg against the pitch inertia around the main wheels during rotation and touchdown.
+    const steerMass = (cfg.inertia[0] + cfg.mass * mainArm * mainArm) / this.wheelbase ** 2;
     this.legs = cfg.gear.map((g) => {
-      const share = g.steer ? noseShare / nose.length : mainShare / main.length;
+      const share = g.steer ? steerShare / steering.length : mainShare / main.length;
       const k = (share * W0) / (STRUT_STATIC * (1 + 3 * (STRUT_STATIC / STRUT_TRAVEL) ** 3));
-      const m = g.steer ? Math.max(share * cfg.mass, noseMass / nose.length) : share * cfg.mass;
+      const m = g.steer ? Math.max(share * cfg.mass, steerMass / steering.length) : share * cfg.mass;
       return { x: g.pos[0], y: g.pos[1] - STRUT_STATIC, z: g.pos[2], steer: !!g.steer, k, c: 2 * STRUT_DAMP * Math.sqrt(k * m), comp: 0 };
     });
-    {
-      const avg = (ls: Leg[], k: 'y' | 'z'): number => ls.reduce((a, l) => a + l[k], 0) / ls.length;
-      const n = this.legs.filter((l) => l.steer), m = this.legs.filter((l) => !l.steer);
-      this.restPitch = n.length && m.length ? Math.atan2(avg(m, 'y') - avg(n, 'y'), avg(m, 'z') - avg(n, 'z')) : 0;
-    }
     // the brakes give the config's deceleration with the weight on the main wheels
     this.brakeMu = Math.min(1, cfg.brakeDecel / G0 / Math.max(mainShare, 0.5));
     // the fuselage's ends: stiff, rough, and fatal when driven deep into the ground
@@ -534,7 +538,7 @@ export class FlightModel {
    */
   spawnGround(position: vec3, headingDeg: number, groundHeight: number, probe?: GroundProbe): void {
     this.reset();
-    // standing on its wheels: the pitch the nose and main legs give, the tyres on the ground as drawn
+    // Stand at the pitch set by the undercarriage, with the tyres on the ground as drawn.
     attitudeQuat(this.quat, this.restPitch * R2D, headingDeg, 0);
     this.basis();
     let R = this.rot;
@@ -764,8 +768,8 @@ export class FlightModel {
 
   /**
    * The wheels and the fuselage skids against the ground: each undercarriage leg is a spring and a damper
-   * standing on the ground under it, with a tyre that rolls along its own heading (the nose wheel steered by the
-   * pedals), grips sideways and brakes; the nose and tail touch as stiff, rough skids. The forces go into
+   * standing on the ground under it, with a tyre that rolls along its own heading, grips sideways and brakes.
+   * The pedals steer the nose or tail wheel. The nose and tail touch as stiff, rough skids. The forces go into
    * `accel` (world) and `contactM` (body moments). Returns whether any wheel carries weight.
    */
   private groundContact(c: FlightControls, probe: GroundProbe, gearOut: boolean, accel: vec3, bank: number): boolean {
@@ -784,7 +788,7 @@ export class FlightModel {
     let wow = false;
     let sink = 0;
     const hs = Math.hypot(this.vel[0], this.vel[2]);
-    const steer = c.yaw * Math.min(STEER_MAX, (STEER_ACCEL * this.wheelbase) / Math.max(hs * hs, 1e-3));
+    const steer = (this.tailwheel ? -c.yaw : c.yaw) * Math.min(STEER_MAX, (STEER_ACCEL * this.wheelbase) / Math.max(hs * hs, 1e-3));
     const [wx, wy, wz] = this.omega;
     for (let i = 0; i < pts; i++) {
       const leg = i < legs.length;
@@ -822,7 +826,7 @@ export class FlightModel {
       N = Math.max(0, N);
       l.comp = pen;
       if (leg) wow = true;
-      // along the ground: the tyre rolls along its heading (the nose wheel's turned by the steering), grips sideways
+      // Along the ground the tyre rolls along its heading and grips sideways.
       const sa = leg && l.steer ? steer : 0;
       const sx = Math.sin(sa), sz = -Math.cos(sa);
       let ex = R[0] * sx + R[6] * sz, ey = R[1] * sx + R[7] * sz, ez = R[2] * sx + R[8] * sz;
@@ -954,7 +958,10 @@ export class FlightModel {
         // ground mode, coming in with the airflow over the tail
         const qf = Math.max(qbar, 400);
         const theta = Math.asin(clamp(-R[7], -1, 1));
-        const want = this.restPitch + c.pitch * (c.pitch > 0 ? GROUND_PITCH_MAX : 2 * D2R);
+        // A taildragger can raise its tail into a level take-off roll with forward stick.
+        const noseDownTravel = this.tailwheel ? this.restPitch : 2 * D2R;
+        const noseUpTravel = this.tailwheel ? GROUND_PITCH_MAX - this.restPitch : GROUND_PITCH_MAX;
+        const want = this.restPitch + c.pitch * (c.pitch > 0 ? noseUpTravel : noseDownTravel);
         const e = clamp(GROUND_ATT_GAIN * (want - theta), -GROUND_DEROTATE, GROUND_PITCH_RATE) - wx;
         const raw = ((GROUND_KQ * e + this.fbwI) * this.inertia[0]) / (qf * this.pitchEff);
         const Pg = clamp(raw, -1, 1);

@@ -16,6 +16,10 @@ export interface PropDef {
   radius: number;
   /** geometric pitch, m: how far one turn screws forward; the blade angle is atan(pitch / (2 pi r)) */
   pitch: number;
+  /** full-power RPM of a constant-speed propeller; the game links its governor to the throttle */
+  governedRpm?: number;
+  /** engine cylinders, used for the firing frequency of the four-stroke engine */
+  cylinders?: number;
 }
 
 /** below this the blades are drawn as they are */
@@ -34,10 +38,11 @@ export const GLINT_GAIN = 0.5;
 export const SPIN_TAU = 0.7;
 
 /**
- * The O-200's rpm: ~700 at idle, 2750 at full throttle and cruise; on a fixed-pitch propeller the airstream
- * turns it faster too. `n` is the spooled throttle 0..1, `speed` the airspeed m/s.
+ * Engine RPM at spooled throttle n and airspeed in m/s. The fixed-pitch O-200 speeds up with airflow;
+ * the constant-speed propeller holds the RPM scheduled by its governor.
  */
-export function pistonRpm(n: number, speed: number): number {
+export function pistonRpm(n: number, speed: number, governedRpm?: number): number {
+  if (governedRpm !== undefined) return 700 + (governedRpm - 700) * n;
   return Math.min(3000, 700 + 1750 * n + 6 * speed);
 }
 

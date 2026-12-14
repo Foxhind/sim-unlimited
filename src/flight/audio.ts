@@ -1,11 +1,11 @@
 import type { AircraftConfig } from './aircraft';
 import type { FlightModel } from './model';
 import type { FlightControls } from './model';
-import { pistonRpm } from './propeller';
+import { pistonRpm, type PropDef } from './propeller';
 
 /**
  * The kind of engine an airframe has, which sets its voice:
- * - piston: a four-cylinder engine on a two-blade propeller — firing pulses, a crank lope, a chugging exhaust;
+ * - piston: firing pulses, a crank lope, a chugging exhaust;
  * - fighter: a low-bypass turbofan with afterburner — a deep roar, a turbine whine, the burner's rumble;
  * - turbojet: the same core without a burner, its exhaust muffled (the F-117's slots) — roar and a softer whine;
  * - turbofan: a big high-bypass fan — the fan's buzz-saw over a low roar, a quiet whine.
@@ -145,7 +145,7 @@ export class SoundBank {
   }
 }
 
-/** A four-cylinder four-stroke on a two-blade propeller: two firings and two blade passes a revolution. */
+/** A four-stroke piston engine fires each cylinder once every two revolutions. */
 class PistonVoice implements Voice {
   readonly out: GainNode;
   private fire: OscillatorNode;
@@ -155,7 +155,7 @@ class PistonVoice implements Voice {
   private jitter: GainNode;
   private srcs: AudioScheduledSourceNode[];
 
-  constructor(ctx: BaseAudioContext, bank: SoundBank, private detune: number) {
+  constructor(ctx: BaseAudioContext, bank: SoundBank, private detune: number, private prop: PropDef) {
     this.out = gain(ctx, 0);
     this.tone = filter(ctx, 'lowpass', 400, 0.8);
     this.tone.connect(this.out);
@@ -183,12 +183,11 @@ class PistonVoice implements Voice {
   }
 
   set(n: number, speed: number, _ab: boolean, t: number): void {
-    // fixed pitch: the airstream turns the propeller faster too (O-200: ~700 idle, 2750 at full and cruise)
-    const rpm = pistonRpm(n, speed) * this.detune;
-    const f = (rpm / 60) * 2;
+    const shaftHz = pistonRpm(n, speed, this.prop.governedRpm) * this.detune / 60;
+    const f = shaftHz * (this.prop.cylinders ?? 4) / 2;
     this.fire.frequency.setTargetAtTime(f, t, 0.06);
     this.pulse.frequency.setTargetAtTime(f, t, 0.06);
-    this.crank.frequency.setTargetAtTime(f / 2, t, 0.06);
+    this.crank.frequency.setTargetAtTime(shaftHz, t, 0.06);
     this.jitter.gain.setTargetAtTime(f * (0.02 - 0.012 * n), t, 0.2);
     this.tone.frequency.setTargetAtTime(260 + 1100 * n, t, 0.1);
     this.out.gain.setTargetAtTime(0.4 + 0.6 * n, t, 0.1);
@@ -297,7 +296,7 @@ export class EngineSound {
     const each = this.def.level / Math.sqrt(count);
     this.voices = this.def.pans.map((pan, k) => {
       const detune = 1 + (k - (count - 1) / 2) * 0.0045 + (Math.random() - 0.5) * 0.002;
-      const v = this.def.kind === 'piston' ? new PistonVoice(ctx, bank, detune) : new JetVoice(ctx, bank, this.def, detune);
+      const v = cfg.prop ? new PistonVoice(ctx, bank, detune, cfg.prop) : new JetVoice(ctx, bank, this.def, detune);
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
       v.out.connect(gain(ctx, each)).connect(p).connect(dest);

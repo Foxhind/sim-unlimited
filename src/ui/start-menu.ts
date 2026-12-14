@@ -309,7 +309,7 @@ export class StartMenu {
   private renderAircraft(): void {
     const c = this.cfg, ac = AIRCRAFT[c.aircraft];
     this.get('.aircraft-choice h2').textContent = ac.name;
-    this.get('.aircraft-role').textContent = sentence(t(this.lang, `acRole_${c.aircraft}` as StringKey));
+    this.get('.aircraft-role').textContent = sentence(t(this.lang, `acRole_${c.aircraft}`));
     const variants = this.get('.aircraft-variants');
     variants.replaceChildren();
     for (const [field, key, items] of [['insignia', 'insignia', ac.insignia], ['loadout', 'loadout', ac.loadouts]] as const) {
