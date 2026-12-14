@@ -282,6 +282,45 @@ describe('parseOverpass buildings', () => {
     expect(d.buildings.map((b) => b.tags.height).sort()).toEqual(['15', '20', '45']);
   });
 
+  it.each(['loose', 'way', 'multipolygon'])('keeps a raised building over its lower parts (%s)', (partMember) => {
+    const lowerTags = { 'building:part': 'basement', 'building:levels': '3' };
+    const elements: OverpassJson['elements'] = [
+      ...square,
+      { type: 'node', id: 5, lat: 0, lon: 0.5 },
+      { type: 'node', id: 6, lat: 1, lon: 0.5 },
+      { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'apartments', 'building:min_level': '3', 'building:levels': '14' } },
+      { type: 'way', id: 11, nodes: [1, 5, 6, 4, 1], tags: partMember === 'multipolygon' ? undefined : lowerTags },
+      { type: 'way', id: 12, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'pillar', height: '10' } },
+      { type: 'way', id: 13, nodes: [5, 2, 3, 6, 5], tags: { 'building:part': 'yes', 'building:min_level': '14', 'building:levels': '15' } },
+    ];
+    if (partMember === 'multipolygon') elements.push({
+      type: 'relation', id: 21, members: [{ type: 'way', ref: 11, role: 'outer' }], tags: { ...lowerTags, type: 'multipolygon' },
+    });
+    if (partMember !== 'loose') elements.push({
+      type: 'relation', id: 20, tags: { type: 'building' }, members: [
+        { type: 'way', ref: 10, role: 'outline' },
+        partMember === 'way' ? { type: 'way', ref: 11, role: 'part' } : { type: 'relation', ref: 21, role: 'part' },
+        { type: 'way', ref: 12, role: 'part' },
+        { type: 'way', ref: 13, role: 'part' },
+      ],
+    });
+    const { buildings } = parseOverpass({ elements });
+    expect(buildings.map((b) => b.tags.building ?? b.tags['building:part']).sort()).toEqual(['apartments', 'basement', 'pillar', 'yes']);
+    for (const part of buildings.filter((b) => b.tags['building:part'])) {
+      expect(part.tags[FOOTING_TAG]).toBe('0,0 1,0 1,1 0,1 0,0');
+    }
+  });
+
+  it('still replaces a raised outline with a part starting on the same mapped level', () => {
+    const { buildings } = parseOverpass({ elements: [
+      ...square,
+      { type: 'way', id: 10, nodes: [1, 2, 3, 4, 1], tags: { building: 'yes', 'building:min_level': '3', 'building:levels': '7' } },
+      { type: 'way', id: 11, nodes: [1, 2, 3, 4, 1], tags: { 'building:part': 'yes', 'building:min_level': '3', 'building:levels': '7' } },
+    ] });
+    expect(buildings).toHaveLength(1);
+    expect(buildings[0].tags['building:part']).toBe('yes');
+  });
+
   it('hides an outline over its base when a part comes down to it: the London Eye from 1.5 m, its rim from 0.5 m', () => {
     const d = parseOverpass({
       elements: [

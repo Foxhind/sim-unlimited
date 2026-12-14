@@ -265,11 +265,14 @@ export function isBuildingPart(tags: Record<string, string>): boolean {
 
 /** A mapped part with room for a technical floor above its last occupied level. */
 export const EXPOSED_PART_TAG = 'sim:exposed_part';
+/** Heights of shared storey boundaries, measured from the building's common footing. */
+export const JOINED_BASE_TAG = 'sim:joined_base';
+export const JOINED_TOP_TAG = 'sim:joined_top';
 /** The roof surface is below the parapet, so only the space below that surface counts. */
 export const FLAT_ROOF_BAND_M = FACADE_ZONES.TECH_FLOOR_M + PARAPET.HEIGHT_M;
 
 function roofBandHeight(tags: Record<string, string>, shape: string, eaves: boolean): number {
-  if (isCarPark(tags) || (isBuildingPart(tags) && tags[EXPOSED_PART_TAG] !== 'yes')) return 0;
+  if (tags[JOINED_TOP_TAG] !== undefined || isCarPark(tags) || (isBuildingPart(tags) && tags[EXPOSED_PART_TAG] !== 'yes')) return 0;
   if (shape === 'flat') return hasFacadeZones(tags) && SMALL_WALL_M[tags.building] === undefined ? FLAT_ROOF_BAND_M : 0;
   // A mapped height fixes the ridge. Only lift roofs whose total height is inferred.
   return eaves && parseLength(tags.height) === undefined ? FACADE_ZONES.PITCHED_TECH_FLOOR_M : 0;
@@ -321,8 +324,9 @@ const DEFAULT_PITCH_DEG = 30;
  * a flat roof or pitched roof with eaves, otherwise a styled building's frieze. A building:part counts its levels from the ground
  * like the parts around it, so every part lifts its levels by the plinth (its top always, its bottom
  * when building:min_level is above the ground). Only exposed parts add the roof band.
+ * Pass 'mapped' to compare building volumes before adding facade zones.
  */
-export function computeHeights(tags: Record<string, string>, run?: number, eaves?: boolean): { min: number; wall: number; roof: number } {
+export function computeHeights(tags: Record<string, string>, run?: number, eaves?: boolean, basis: 'rendered' | 'mapped' = 'rendered'): { min: number; wall: number; roof: number } {
   const shape = roofShape(tags);
   const levels = parseLength(tags['building:levels']);
   let roofLevels = parseLength(tags['roof:levels']);
@@ -338,27 +342,32 @@ export function computeHeights(tags: Record<string, string>, run?: number, eaves
   }
 
   const part = isBuildingPart(tags);
+  const addFacadeZones = basis === 'rendered';
+  const joinedBase = addFacadeZones ? parseLength(tags[JOINED_BASE_TAG]) : undefined;
+  const joinedTop = addFacadeZones ? parseLength(tags[JOINED_TOP_TAG]) : undefined;
   let min = parseLength(tags.min_height) ?? 0;
   const minLevel = parseLength(tags['building:min_level']);
-  if (min === 0 && minLevel !== undefined) min = minLevel * LEVEL_M + (part && minLevel > 0 ? FACADE_ZONES.PLINTH_M : 0);
+  if (min === 0 && minLevel !== undefined) min = minLevel * LEVEL_M + (addFacadeZones && part && minLevel > 0 ? FACADE_ZONES.PLINTH_M : 0);
 
   let height = parseLength(tags.height);
   if (height === undefined) {
     // roof levels under a flat roof are still storeys on top of the facade levels
     const flatRoofLevels = shape === 'flat' ? (roofLevels ?? 0) * LEVEL_M : 0;
     const footprintWall = parseLength(tags[FOOTPRINT_WALL_TAG]);
-    const band = roofBandHeight(tags, shape, roof >= 0.01 && (eaves ?? supportsEaves(tags, shape)));
+    const band = addFacadeZones ? roofBandHeight(tags, shape, roof >= 0.01 && (eaves ?? supportsEaves(tags, shape))) : 0;
     if (footprintWall !== undefined && levels === undefined) {
       height = footprintWall + roof + flatRoofLevels + (shape === 'flat' ? 0 : band);
     } else {
-      const plinth = part || (hasFacadeZones(tags) && min < 0.5) ? FACADE_ZONES.PLINTH_M : 0;
-      const crown = band || friezeHeight(tags);
+      const plinth = addFacadeZones && (part || (hasFacadeZones(tags) && min < 0.5)) ? FACADE_ZONES.PLINTH_M : 0;
+      const crown = band || (addFacadeZones && joinedTop === undefined ? friezeHeight(tags) : 0);
       const zones = isCarPark(tags) ? 0 : plinth + crown;
       height = (levels ?? DEFAULT_LEVELS) * LEVEL_M + zones + roof + flatRoofLevels;
     }
+    if (joinedBase !== undefined && min > 0) height += joinedBase - min;
   }
 
-  height = Math.max(height, min + 0.3);
+  min = joinedBase ?? min;
+  height = Math.max(joinedTop ?? height, min + 0.3);
   roof = Math.min(roof, Math.max(0, height - min));
   const wall = Math.max(0, height - roof - min);
   return { min, wall, roof };
@@ -502,7 +511,7 @@ export function withDefaultTags(tags: Record<string, string>, outer: XZ[] | unde
   const farm = FARM_TYPES.has(tags.building);
   const small = farm || area === undefined || area <= HIPPED_DEFAULT_MAX_AREA_M2;
   const pitched = farm ? 'gabled' : HIPPED_DEFAULT_TYPES.has(tags.building) ? 'hipped' : HOUSE_ROOFS[tags.building];
-  if (out['roof:shape'] === undefined && !isPart && small && pitched) {
+  if (out['roof:shape'] === undefined && out[JOINED_TOP_TAG] === undefined && !isPart && small && pitched) {
     const facade = parseLength(tags.height) ?? (levels !== undefined ? levels * LEVEL_M : undefined)
       ?? parseLength(out[FOOTPRINT_WALL_TAG]) ?? DEFAULT_LEVELS * LEVEL_M;
     if (facade <= LOW_RISE_FACADE_M) out['roof:shape'] = pitched;
@@ -1637,7 +1646,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const bb = bbox(outer);
       const vessel = tags['building:part'] || tags.building;
       const tank = tags.man_made === 'storage_tank' || tags.man_made === 'silo' || vessel === 'storage_tank' || vessel === 'silo';
-      const withParapet = !tank && !canopy && !glassy && h.wall >= PARAPET.MIN_WALL_M && h.wall > PARAPET.ONE_STOREY_M + 0.01
+      const withParapet = tags[JOINED_TOP_TAG] === undefined && !tank && !canopy && !glassy && h.wall >= PARAPET.MIN_WALL_M && h.wall > PARAPET.ONE_STOREY_M + 0.01
         && Math.min(bb.maxX - bb.minX, bb.maxZ - bb.minZ) >= PARAPET.MIN_SIDE_M;
       if (withParapet && isChimney(tags)) {
         roofTexture = 0;

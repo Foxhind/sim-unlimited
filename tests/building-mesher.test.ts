@@ -591,6 +591,40 @@ describe('facade zones', () => {
     expect(buildingHeights(next).wall).toBe(9);
   });
 
+  it.each([
+    [{ 'building:levels': '3' }, { 'building:min_level': '3' }, 10],
+    [{ height: '9' }, { 'building:min_level': '3' }, 9],
+  ] as const)('meshes a retained raised body flush with its base and rooftop part (%j)', (lower, raised, join) => {
+    const elements: OverpassJson['elements'] = [];
+    const way = (id: number, ring: [number, number][], tags: Record<string, string>) => {
+      const nodes = ring.slice(0, -1).map(([lon, lat], i) => {
+        const node = 10 * id + i;
+        elements.push({ type: 'node', id: node, lon, lat });
+        return node;
+      });
+      elements.push({ type: 'way', id, nodes: [...nodes, nodes[0]], tags });
+    };
+    way(1, rectM(15, 10), { building: 'apartments', ...raised, 'building:levels': '14' });
+    way(2, rectM(6, 10), { 'building:part': 'basement', ...lower });
+    way(3, rectM(3, 2), { 'building:part': 'yes', 'building:min_level': '14', 'building:levels': '15' });
+    way(4, rectM(1.2, 4).map(([lon, lat]) => [lon + 0.00012, lat]), { 'building:part': 'pillar', 'building:levels': '3' });
+    const { buildings } = parseOverpass({ elements });
+    const [body, base, rooftop, pillar] = buildings;
+    expect(body.tags.building).toBe('apartments');
+    expect(buildingHeights(base)).toEqual({ min: 0, wall: join, roof: 0 });
+    expect(buildingHeights(pillar)).toEqual({ min: 0, wall: join, roof: 0 });
+    expect(buildingHeights(body)).toEqual({ min: join, wall: 43 - join, roof: 0 });
+    expect(buildingHeights(rooftop).min).toBe(43);
+    const faces = (b: OsmBuilding, normalY: number) => {
+      const mesh = build([b]);
+      return ys(mesh).filter((_, i) => Math.abs(mesh.vertices[i * 6 + 4] - normalY) < 0.01);
+    };
+    expect(new Set(faces(base, 1))).toEqual(new Set([100 + join]));
+    expect(new Set(faces(body, -1))).toEqual(new Set([100 + join]));
+    expect(new Set(faces(body, 1))).toEqual(new Set([143]));
+    expect(new Set(faces(rooftop, -1))).toEqual(new Set([143]));
+  });
+
   it('raises a pitched roof with eaves by a technical floor above the window band', () => {
     const b = { rings: [rectM(8, 5)], tags: { building: 'house', 'building:levels': '2', 'roof:shape': 'gabled', 'roof:height': '2' } };
     const m = build([b]);

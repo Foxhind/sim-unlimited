@@ -122,7 +122,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 199: traffic runs end at shared interior road nodes for junction routing.
 // 200: roundabout entry signs.
 // 202: omit street lamps whose posts would stand on a carriageway.
-export const OSM_MESH_SCHEMA = 202;
+// 203: retain raised building bodies over their supports.
+// 204: align shared storey boundaries on raised buildings.
+export const OSM_MESH_SCHEMA = 204;
 
 export interface OsmRequest {
   type: 'osm';

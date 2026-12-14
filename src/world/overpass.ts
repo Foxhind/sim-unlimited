@@ -4,7 +4,8 @@ import { cliffBands } from './cliffs';
 import { craneOnWay, isCrane } from './crane-mesher';
 import { isAntenna } from './mast-mesher';
 import { CLIPPED_ARENA_TAG, outlineKey, STYLE_AT_TAG, STYLE_TYPE_TAG, WATER_ID_TAG, type LonLat, type OsmArea, type OsmBuilding, type OsmDetail, type OsmLine, type OsmPoint, type OsmTileData } from './osm-types';
-import { computeHeights, EXPOSED_PART_TAG, FLAT_ROOF_BAND_M, isColumnPart } from './building-mesher';
+import { computeHeights, EXPOSED_PART_TAG, FACADE_ZONES, FLAT_ROOF_BAND_M, isColumnPart, JOINED_BASE_TAG, JOINED_TOP_TAG } from './building-mesher';
+import { parseLength } from './osm-length';
 import { expandTemples, FOOTING_TAG } from './temples';
 import { underbridges } from './underbridge';
 import { normalizeBridgeWidths } from './bridge-widths';
@@ -394,18 +395,18 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       for (const r of rings) keepArena(outline, r);
       groupStyle.set(rel.id, outline);
       if (rings[0]?.[0]?.length) groupRing.set(rel.id, rings[0][0]);
-      // S3DB: when parts exist, the outline itself is not drawn (part relations are drawn as multipolygons),
-      // unless no part reaches the ground: then the outline is the base they stand on
+      // Part relations are drawn as multipolygons. Only parts at the outline's base can replace it.
+      let replaced = false;
       for (const p of partWays) {
         const geom = wayGeom(p);
         if (geom.length > 3 && buildingVisible(p.tags ?? {})) {
           const part = { rings: [geom], tags: p.tags ?? {} };
           partGroup.set(part, rel.id);
           buildings.push(part);
+          replaced ||= replacesOutline(part.tags, outline);
         }
       }
-      const replaces = (p: RawWay | RawRelation) => outline.building !== 'roof' || !isColumnPart(p.tags ?? {});
-      if (!partRelations.some(replaces) && !partWays.some((p) => replaces(p) && reachesBase(p.tags ?? {}, outline))) {
+      if (!replaced && !partRelations.some(({ tags = {} }) => buildingVisible(tags) && replacesOutline(tags, outline))) {
         delete outline.type;
         if (buildingVisible(outline)) for (const r of rings) buildings.push({ rings: r, tags: outline });
       }
@@ -753,34 +754,63 @@ export function shareStyleInParts(
   return buildings.map((b) => shared.get(b) ?? b);
 }
 
-/**
- * a part that comes down to its outline's base (the ground, or the outline's own min_height: the
- * London Eye's rim from 0.5 m under an outline from 1.5 m), so the outline is not a body under it
- */
-function reachesBase(part: Record<string, string>, outline: Record<string, string>): boolean {
-  return computeHeights(part).min <= Math.max(computeHeights(outline).min, 0) + BASE_TOLERANCE_M;
-}
-/** a part based no higher than this over its outline's base stands on that base */
 const BASE_TOLERANCE_M = 0.5;
 
-/**
- * S3DB: a building outline with building:part areas inside is drawn by its parts only. Parts of a
- * type=building relation are handled with the relation; this catches the far more common untied case,
- * where every part lying in the outline belongs to it. A part is in an outline when a point inside the
- * part lies within the outline's footprint. An outline none of whose
- * parts comes down to its base (reachesBase; all mapped from a min_height or building:min_level up: a dome and a tower
- * over a body mapped only as the outline) stays: it is the body the parts stand on, else they float.
- */
+/** Parts can replace a raised body if they extend into it from its base. */
+function replacesOutline(part: Record<string, string>, outline: Record<string, string>): boolean {
+  const base = Math.max(computeHeights(outline, undefined, undefined, 'mapped').min, 0);
+  if (isColumnPart(part) && (base > 0 || outline.building === 'roof')) return false;
+  const { min, wall, roof } = computeHeights(part, undefined, undefined, 'mapped');
+  return min <= base + BASE_TOLERANCE_M && (base === 0 || min + wall + roof > base);
+}
+
+/** Remove replaced outlines and align retained raised bodies with their adjoining parts. */
 export function hideOutlinesWithParts(buildings: OsmBuilding[]): OsmBuilding[] {
-  const grounded = new Set<OsmBuilding>();
-  for (const [part, outlines] of partOwners(buildings)) {
+  const owners = partOwners(buildings);
+  if (!owners.size) return buildings;
+  const replaced = new Set<OsmBuilding>();
+  for (const [part, outlines] of owners) {
     for (const o of outlines) {
-      // A column represents a support, so the canopy outline still supplies the roof.
-      if (o.tags.building === 'roof' && isColumnPart(part.tags)) continue;
-      if (reachesBase(part.tags, o.tags)) grounded.add(o);
+      if (replacesOutline(part.tags, o.tags)) replaced.add(o);
     }
   }
-  return grounded.size ? buildings.filter((b) => !grounded.has(b)) : buildings;
+  const stacks = new Map<OsmBuilding, { below: OsmBuilding[]; above: OsmBuilding[] }>();
+  for (const [part, outlines] of owners) {
+    // The first outline also supplies this part's footing.
+    const [outline] = outlines;
+    if (replaced.has(outline) || !(outline.tags.min_height || outline.tags['building:min_level'])) continue;
+    const stack = stacks.get(outline) ?? { below: [], above: [] };
+    if (storeysMeet(part, outline)) stack.below.push(part);
+    if (storeysMeet(outline, part)) stack.above.push(part);
+    stacks.set(outline, stack);
+  }
+  const joined = new Map<OsmBuilding, Record<string, string>>();
+  for (const [outline, { below, above }] of stacks) {
+    if (below.length) joinStoreys(below, [outline]);
+    if (above.length) joinStoreys([outline], above);
+  }
+  if (!replaced.size && !joined.size) return buildings;
+  return buildings.filter(b => !replaced.has(b)).map(b => {
+    const tags = joined.get(b);
+    return tags === undefined ? b : { ...b, tags: { ...b.tags, ...tags } };
+  });
+
+  function joinStoreys(lower: OsmBuilding[], upper: OsmBuilding[]): void {
+    const measuredBase = upper.map(b => parseLength(b.tags.min_height)).find(h => h !== undefined && h > 0);
+    const measuredTop = lower.map(b => parseLength(b.tags.height)).find(h => h !== undefined);
+    const base = computeHeights(upper[0].tags, undefined, undefined, 'mapped').min;
+    // Use one height along the entire join, even when only one of its parts has a measured height.
+    const y = String(measuredBase ?? measuredTop ?? (base + FACADE_ZONES.PLINTH_M));
+    for (const b of lower) joined.set(b, { ...joined.get(b), [JOINED_TOP_TAG]: y });
+    for (const b of upper) joined.set(b, { ...joined.get(b), [JOINED_BASE_TAG]: y });
+  }
+}
+
+function storeysMeet(lower: OsmBuilding, upper: OsmBuilding): boolean {
+  if (parseLength(lower.tags.height) === undefined && parseLength(lower.tags['building:levels']) === undefined) return false;
+  const below = computeHeights(lower.tags, undefined, undefined, 'mapped');
+  const above = computeHeights(upper.tags, undefined, undefined, 'mapped');
+  return below.roof === 0 && above.min > 0 && Math.abs(below.min + below.wall - above.min) <= 0.01;
 }
 
 function pointInRing(p: LonLat, ring: LonLat[]): boolean {
