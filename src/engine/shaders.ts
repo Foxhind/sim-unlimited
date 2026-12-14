@@ -163,12 +163,14 @@ const EARTH_R = 6371000;
 const EMIT_GLSL = `
 vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 vec3 linearToSrgb(vec3 l) { return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, l)); }
-vec3 emitLight(vec3 c, float g) {
-  if (g == 1.0) return c;
+vec3 emissionLinear(vec3 c, float g) {
   vec3 lin = srgbToLinear(c);
   float top = max(max(lin.r, lin.g), max(lin.b, 1e-4));
-  lin *= clamp(${HDR_PEAK.toFixed(2)} / top, 1.0, g);
-  return linearToSrgb(lin);
+  return lin * clamp(${HDR_PEAK.toFixed(2)} / top, 1.0, g);
+}
+vec3 emitLight(vec3 c, float g) {
+  if (g == 1.0) return c;
+  return linearToSrgb(emissionLinear(c, g));
 }
 `;
 const COLOUR_GLSL = `${EMIT_GLSL}
@@ -297,6 +299,15 @@ vec4 sceneShade(vec3 n, float clearSky) {
   return vec4(mix(vec3(1.0), c, uDirect.z), brightness);
 }
 `;
+const SUN_DISC_GLSL = `
+// Whiten the disc and the scattered light together as the winter sun rises.
+float winterWhite(float sunY) {
+  return smoothstep(0.0, 0.075, sunY);
+}
+vec3 sunDiscColour(float sunY, float winterSun) {
+  return mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), winterSun * winterWhite(sunY));
+}
+`;
 /**
  * The drawn sky in direction dir (SKY_FS), the sun toward sun: its bands, the sunset glow's rings
  * round the sun, the far side darker and bluer. uSunGlow: the glow's strength (palette.ts glow).
@@ -309,10 +320,6 @@ float winterHorizonGlow(vec2 dir, vec3 sun) {
   float len = dot(dir, dir) * dot(sun.xz, sun.xz);
   float toward = clamp(dot(dir, sun.xz) * inversesqrt(max(len, 1e-8)), -1.0, 1.0);
   return exp(-4.0 * (1.0 - toward));
-}
-// Whiten the disc and the scattered light together as the winter sun rises.
-float winterWhite(float sunY) {
-  return smoothstep(0.0, 0.075, sunY);
 }
 vec3 winterSkyAt(vec3 dir, vec3 sun) {
   float up = max(dir.y, 0.0);
@@ -394,7 +401,7 @@ float iceThaw(float tempC) { return tempC - (${CLIMATE.ICE_C.toFixed(1)}); }
 const GLOW_VS = `
 uniform int uGlow;
 ${CLIMATE_GLSL}
-${COLOUR_GLSL}${SUNLIGHT_GLSL}${SKY_COLOUR_GLSL}
+${COLOUR_GLSL}${SUNLIGHT_GLSL}${SUN_DISC_GLSL}${SKY_COLOUR_GLSL}
 // skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
 // powers of the look's height gone (they are 1); run for every vertex (hazeAt)
 vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
@@ -611,6 +618,18 @@ const SPECKLE_LIFT = 1.3;
 const GLASS_SHEEN_STEPS = 4;
 const GLASS_SHEEN_MAX = 0.7;
 const GLASS_GLINT = ['0.9995', '0.998', '0.992'] as const;
+const GLASS_SUN_GLSL = `
+uniform float uSunEmit;
+uniform float uWinterSun;
+float sunAboveHorizon() {
+  return clamp((uGlitterSun.y + 0.01) / 0.05, 0.0, 1.0);
+}
+vec3 glassSunCore(vec3 glass, float strength) {
+  vec3 sun = sunDiscColour(uGlitterSun.y, uWinterSun);
+  // A clear reflection core approaches the disc's luminance in both SDR and XDR.
+  return linearToSrgb(mix(srgbToLinear(glass), emissionLinear(sun, uSunEmit), 0.90 * strength));
+}
+`;
 /** the water's twinkles: candidate dots (worldDot), one per TWINKLE_PER_PX dot pixels, each lit now and then */
 const TWINKLE_PER_PX = 40;
 const TWINKLE_BASE_M = 0.25;
@@ -968,13 +987,13 @@ vec3 glassShine(vec3 g, float r, float fog) {
   vec3 n = normalize(gWinN + t * (fract(r * 31.0) - 0.5) * 0.06 + up * (fract(r * 53.0) - 0.5) * 0.06);
   float fres = pow(1.0 - clamp(dot(-gWinD, n), 0.0, 1.0), 4.0);
   g = mix(g, uHaze, (floor(fres * 3.0 + 0.5) / 3.0) * 0.35 * (1.0 - fog));
-  float sunUp = clamp((uGlitterSun.y + 0.01) / 0.05, 0.0, 1.0);
-  float power = sunUp * gWinSun * (1.0 - fog);
+  float sunlight = sunAboveHorizon() * gWinSun;
+  float power = sunlight * (1.0 - fog);
   if (power > 0.0) {
     float m = max(dot(reflect(gWinD, n), uGlitterSun), 0.0);
     float spot = pow(m, 300.0) * power;
     float sheen = pow(m, 30.0) * power;
-    if (spot > 0.35) g = mix(g, uGlitterCore, ${GLINT_CORE});
+    if (spot > 0.35) g = glassSunCore(g, sunlight);
     else if (spot > 0.08) g = mix(g, uGlitterCore, ${GLINT_MID});
     else if (sheen > 0.25) g = mix(g, uGlitterCore, ${GLINT_SHEEN});
   }
@@ -2183,8 +2202,8 @@ uniform float uOutlined;
 uniform float uEmit;
 // > 0: see-through (1 - renderer.opacity; 0, the default, in every other pass), the blend's source alpha
 uniform float uClear;
-// glass (renderer.gloss): rgb the sun's glint colour × its strength, w the gloss 0..1 (0: not glass)
-uniform vec4 uGloss;
+// Glass (renderer.gloss): the strength of the reflection and sky sheen.
+uniform float uGloss;
 // 1: rare lighter dots on the ground (renderer.speckle: terrain and OSM areas)
 uniform int uSpeckle;
 // wireframe (renderer.wire): 0 off; 1 edges in the face's colour, 2 in uWireColor; the faces filled
@@ -2210,7 +2229,7 @@ uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
 uniform bool uLampLens;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 #ifndef NO_WET
 ${WET_FILM_GLSL}
 // The base rotation has length 5, giving a 3.2 m noise cell.
@@ -2523,18 +2542,24 @@ void main() {
   if (selfLit > 0.5) c = emitLight(c, uEmit);
   // see-through: the blend's source alpha (the target's own alpha is kept, renderer.drawWorld)
   if (uClear > 0.0) alpha = 1.0 - uClear;
-  if (uGloss.w > 0.0) {
+#ifndef NO_WINDOWS
+  if (uGloss > 0.0) {
     // glass: toward grazing angles it mirrors the sky (Fresnel) and hides what is behind it; stepped
     float fres = pow(1.0 - abs(dot(gWinN, gWinD)), 5.0);
-    fres = floor(fres * ${GLASS_SHEEN_STEPS}.0 + 0.5) / ${GLASS_SHEEN_STEPS}.0 * ${GLASS_SHEEN_MAX.toFixed(2)} * uGloss.w;
+    fres = floor(fres * ${GLASS_SHEEN_STEPS}.0 + 0.5) / ${GLASS_SHEEN_STEPS}.0 * ${GLASS_SHEEN_MAX.toFixed(2)} * uGloss;
     c = mix(c, uHaze, fres);
     alpha = mix(alpha, 1.0, fres);
     // the sun mirrored to the eye: a stepped hot spot, opaque at its core
-    float s = dot(reflect(gWinD, gWinN), uSunDir);
+    float s = dot(reflect(gWinD, gWinN), uGlitterSun);
     float g = s > ${GLASS_GLINT[0]} ? 1.0 : s > ${GLASS_GLINT[1]} ? 0.55 : s > ${GLASS_GLINT[2]} ? 0.25 : 0.0;
-    c = min(c + uGloss.rgb * (g * visibility), vec3(1.0));
-    alpha = mix(alpha, 1.0, g);
+    if (g > 0.0) {
+      float sunlight = sunAboveHorizon() * gWinSun * uGloss * (1.0 - fogAt(vRay, uCamPos.y));
+      if (g == 1.0) c = glassSunCore(c, sunlight);
+      else c = min(c + mix(vec3(0.5), vec3(1.0), uGlitterCore) * (g * sunlight), vec3(1.0));
+      alpha = mix(alpha, 1.0, g * sunlight);
+    }
   }
+#endif
   if (uWire > 0) {
     // an edge is drawn by both faces that share it: half its width on each side
     float half_ = 0.5 * uWireWidth;
@@ -3380,8 +3405,7 @@ void main() {
   float disc = 1.0 - step(0.03, ang);
   if (uWinterSun > 0.0) disc = mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun);
   if (disc > 0.0) {
-    float white = uWinterSun * winterWhite(uSunDir.y);
-    vec3 sun = mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), white);
+    vec3 sun = sunDiscColour(uSunDir.y, uWinterSun);
     col = mix(col, emitLight(sun, uSunEmit), disc);
   }
   oColor = vec4(col, 1.0);

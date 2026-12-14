@@ -331,7 +331,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
@@ -1153,11 +1153,8 @@ export class Renderer {
     gl.uniform1f(u.uEmit, this.selfLit ? this.selfLitGain : this.emission('trafficLights'));
     const blend = this.additive || this.opacity < 1 || blendCoverage;
     gl.uniform1f(u.uClear, this.additive ? 0 : 1 - this.opacity);
-    if (this.gloss > 0) {
-      const g = this.sunGlint(offset[1]);
-      const k = (this.gloss * g.strength) / 255;
-      gl.uniform4f(u.uGloss, g.rgb[0] * k, g.rgb[1] * k, g.rgb[2] * k, this.gloss);
-    } else gl.uniform4f(u.uGloss, 0, 0, 0, 0);
+    gl.uniform1f(u.uGloss, this.gloss);
+    gl.uniform1f(u.uSunEmit, this.emission('sun'));
     if (blend) {
       gl.enable(gl.BLEND);
       // colour blended or added; the destination's alpha (silhouette marks) left as it is

@@ -59,12 +59,19 @@ describe('sun colour', () => {
   });
 
   it('the sun uses its LUT colour, with a soft disc in clear winter light', () => {
-    expect(SKY_FS).toContain('float white = uWinterSun * winterWhite(uSunDir.y);');
-    expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), white)`);
+    expect(SKY_FS).toContain('sunDiscColour(uSunDir.y, uWinterSun)');
+    expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), winterSun * winterWhite(sunY))`);
     expect(SKY_FS).toContain('mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun)');
     const lut = buildLUT(paletteAt(45));
     applySunColors(lut, 45);
     expect(entry(lut, LIGHT.SUN)).toEqual([255, 255, 255]);
+  });
+
+  it('uses the sun disc emission for the reflection core in facade and greenhouse glass', () => {
+    expect(WORLD_FS).toContain('sunDiscColour(uGlitterSun.y, uWinterSun)');
+    expect(WORLD_FS).toContain('emissionLinear(sun, uSunEmit)');
+    expect(WORLD_FS).toContain('g = glassSunCore(g, sunlight)');
+    expect(WORLD_FS).toContain('c = glassSunCore(c, sunlight)');
   });
 
   it('keeps the visible disc warm white against a saturated halo at the horizon', () => {
