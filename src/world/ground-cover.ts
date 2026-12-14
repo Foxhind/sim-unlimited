@@ -20,7 +20,7 @@ import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, trim
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
-import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
+import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, ROUNDABOUT_SIGN_GAP_M, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
 import {
@@ -659,7 +659,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   const isRound = (l: OsmLine): boolean => l.tags.junction === 'roundabout' || l.tags.junction === 'circular';
   {
     const carriageway = (l: OsmLine) => { const st = l.tags.highway ? classifyLine(l.tags) : undefined; return !!st && !st.path && !isTunnel(l.tags) && l.points.length >= 2; };
-    const atNode = new Map<string, { line: OsmLine; i: number }[]>();
+    type WayNode = { line: OsmLine; i: number };
+    const atNode = new Map<string, WayNode[]>();
     for (const line of data.lines) {
       if (!carriageway(line)) continue;
       line.points.forEach((p, i) => {
@@ -673,8 +674,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const nodeId = (k: string, layer: number) => `${k}|${layer}`;
     // the candidate nodes, each with its arms
     const candidates = new Set<string>();
+    const roundaboutNodes: [key: string, ways: WayNode[]][] = [];
     for (const [k, here] of atNode) {
       if (here.length < 2) continue;
+      if (here.some(({ line }) => line.tags.junction === 'roundabout')) roundaboutNodes.push([k, here]);
       for (const layer of new Set(here.map((o) => roadLayer(o.line.tags)))) {
         const at = here[0].line.points[here[0].i];
         // three roads of standing (no driveway, track or yard counts), one of them painted
@@ -817,6 +820,44 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         if (!cuts) cutAt.set(a.line, cuts = new Map());
         // the ribbon past the trim starts there (an arm out along the way) or ends there (back along it)
         cuts.set(a.dTrim, { arm: a, start: a.out === 1 });
+      }
+    }
+
+    // Mark entries even where the roads do not qualify for junction paint or kerb trimming.
+    for (const [key, here] of roundaboutNodes) {
+      for (const { line, i } of here) {
+        if (isRound(line)) continue;
+        const layer = roadLayer(line.tags);
+        const ring = here.find(({ line: w }) => w.tags.junction === 'roundabout' && roadLayer(w.tags) === layer);
+        if (!ring || lifted(ring.line, lengthOf(ring.line)[ring.i])) continue;
+        const dNode = lengthOf(line)[i];
+        if (lifted(line, dNode)) continue;
+        const centre = drawnPts(line)?.map(({ c }) => c);
+        if (!centre) continue;
+        const p = toLattice(line.points[i]);
+        const index = i === 0 ? 0 : i === line.points.length - 1 ? centre.length - 1 :
+          centre.findIndex(([x, y]) => Math.abs(x - p[0]) < 1e-7 && Math.abs(y - p[1]) < 1e-7);
+        if (index < 0) continue;
+        const half = classifyLine(line.tags)!.width / 2;
+        const trim = taken.get(line)?.get(key) ?? classifyLine(ring.line.tags)!.width / 2;
+        const ow = onewayOf(line.tags);
+        for (const out of [1, -1] as const) {
+          if (ow === out) continue;
+          const arm = out === 1 ? centre.slice(index) : centre.slice(0, index + 1).reverse();
+          if (arm.length < 2) continue;
+          const cum = cumulative(arm), length = cum[arm.length - 1];
+          const d = Math.min((trim + ROUNDABOUT_SIGN_GAP_M) * latticePerMetre, length * 0.8);
+          if (d <= trim * latticePerMetre || lifted(line, dNode + out * d / latticePerMetre)) continue;
+          const end = cum.findIndex((s) => s > d), a = arm[end - 1], b = arm[end];
+          const segment = cum[end] - cum[end - 1], t = d - cum[end - 1];
+          const u: P2 = [(b[0] - a[0]) / segment, (b[1] - a[1]) / segment];
+          const at: P2 = [a[0] + t * u[0], a[1] + t * u[1]];
+          const tries = [1, 2, 4].map((f): P2 => {
+            const offset = (half + SIGN_SETBACK_M * f) * latticePerMetre;
+            return [at[0] + u[1] * offset, at[1] - u[0] * offset];
+          });
+          pendingSigns.push({ tries, facing: u, kind: 'roundabout' });
+        }
       }
     }
 

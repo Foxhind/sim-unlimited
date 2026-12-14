@@ -13,8 +13,9 @@ import type { OsmTileData } from '../src/world/osm-types';
 import { osmFilter, parseOverpass } from '../src/world/overpass';
 import { lineNetwork, painted, ribbonGeom } from '../src/world/ribbon-shapes';
 import { streetLightMap } from '../src/world/street-light';
+import { buildTerrainMesh } from '../src/world/terrain-mesher';
 import { buildTerrainTin, tinSampler } from '../src/world/terrain-tin';
-import { GRID as COVER_GRID, M as COVER_M, osmMeshOf, pond, rail, road, TILE as COVER_TILE } from './roads-helpers';
+import { GRID as COVER_GRID, lattice, M as COVER_M, osmMeshOf, pond, rail, road, TILE as COVER_TILE } from './roads-helpers';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 const GRID = 16;
@@ -67,8 +68,8 @@ describe('road kinds', () => {
   it('tracks and unpaved roads are gravel or earth without shoulders; paved ones asphalt', () => {
     expect(classifyLine({ highway: 'track' })).toMatchObject({ ramp: GRAVEL_ROAD_RAMP, shoulder: 0 });
     expect(classifyLine({ highway: 'track', tracktype: 'grade5' })?.ramp).toBe(DIRT_ROAD_RAMP);
-    expect(classifyLine({ highway: 'unclassified', surface: 'dirt' })).toMatchObject({ ramp: DIRT_ROAD_RAMP, shoulder: 0 });
-    expect(classifyLine({ highway: 'track', surface: 'asphalt' })?.ramp).toBe(RAMP.ASPHALT);
+    expect(classifyLine({ highway: 'unclassified', surface: 'dirt' })).toMatchObject({ ramp: surfaceMaterial('earth'), shoulder: 0 });
+    expect(classifyLine({ highway: 'track', surface: 'asphalt' })?.ramp).toBe(surfaceMaterial('asphalt', false));
     expect(classifyLine({ highway: 'service', service: 'parking_aisle' })).toMatchObject({ width: 3, shoulder: 0 });
     expect(classifyLine({ highway: 'primary', bridge: 'yes' })?.shoulder).toBe(0);
   });
@@ -76,9 +77,9 @@ describe('road kinds', () => {
   it('footways are narrow paving, paths beaten earth, both minor, unpainted and without shoulders', () => {
     expect(classifyLine({ highway: 'footway' })).toMatchObject({ ramp: PAVING_RAMP, width: 2, shoulder: 0, minor: true, marks: 0, path: true });
     expect(classifyLine({ highway: 'path' })).toMatchObject({ ramp: TRAIL_RAMP, width: 1.5 });
-    expect(classifyLine({ highway: 'path', surface: 'paving_stones' })?.ramp).toBe(PAVING_RAMP);
-    expect(classifyLine({ highway: 'footway', surface: 'gravel' })?.ramp).toBe(TRAIL_RAMP);
-    expect(classifyLine({ highway: 'cycleway', surface: 'asphalt' })?.ramp).toBe(RAMP.ASPHALT);
+    expect(classifyLine({ highway: 'path', surface: 'paving_stones' })?.ramp).toBe(surfaceMaterial('paving_stones', false));
+    expect(classifyLine({ highway: 'footway', surface: 'gravel' })?.ramp).toBe(surfaceMaterial('gravel'));
+    expect(classifyLine({ highway: 'cycleway', surface: 'asphalt' })?.ramp).toBe(surfaceMaterial('asphalt', false));
     expect(classifyLine({ highway: 'footway', width: '3' })?.width).toBe(3);
     // Unpaved mountain paths carry winter snow just like gravel and dirt roads.
     expect((TRAIL_RAMP & SNOW_FLAG) !== 0).toBe(true);
@@ -87,6 +88,27 @@ describe('road kinds', () => {
     }
     // under every road where they meet
     expect(roadRank({ highway: 'footway' })).toBeLessThan(roadRank({ highway: 'service' }));
+  });
+
+  it('carries distinct tagged materials through terrain covers, the near road mesh and standalone ribbons', () => {
+    const ways = [
+      { highway: 'tertiary', surface: 'asphalt', snow: false },
+      { highway: 'tertiary', surface: 'paving_stones', snow: false },
+      { highway: 'tertiary', surface: 'concrete:plates', snow: false },
+      { highway: 'footway', surface: 'gravel', snow: true },
+    ];
+    const lines = ways.map(({ highway, surface }, i) => road({ highway, surface }, [[8, 14 + 12 * i], [56, 14 + 12 * i]]));
+    const flat = () => GROUND;
+    const { opts, cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+    const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+    const near = buildOsmMesh({ ...opts, cover });
+    const ribbons = buildOsmMesh(opts);
+    for (const { highway, surface, snow } of ways) {
+      const ramp = surfaceMaterial(surface, snow)!;
+      expect(band(terrain, ramp).n, surface).toBeGreaterThan(0);
+      expect(band(ribbons.roads, ramp).n, surface).toBeGreaterThan(0);
+      if (highway !== 'footway') expect(band(near.roads, ramp).n, surface).toBeGreaterThan(0);
+    }
   });
 
   it('a lit footway gets no street lamps', () => {

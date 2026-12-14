@@ -328,6 +328,7 @@ export const GROUND_SURFACE_RGB = {
 } as const satisfies Record<string, RGB>;
 export const GROUND_SURFACE_START = MAT.TRAIL + 1;
 export const GROUND_SURFACE_NAMES = Object.keys(GROUND_SURFACE_RGB) as (keyof typeof GROUND_SURFACE_RGB)[];
+export const PAVED_GROUND_SURFACES = ['asphalt', 'concrete', 'concrete:plates', 'paving_stones', 'sett', 'cobblestone'] as const;
 export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
 export const RAMP_STEPS = 16;
 /** Explicit ice geometry is a crossing. Water uses the ice ramp only as a shader result. */

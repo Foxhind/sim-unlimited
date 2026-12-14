@@ -4,7 +4,7 @@
  * biases and glows the ground cover is drawn with
  */
 import { surfaceMaterial } from './surface-materials';
-import { colour, colourOf, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
 import type { LonLat } from './osm-types';
@@ -344,7 +344,7 @@ export const GRAVEL_ROAD_RAMP = snowy(colour(146, 134, 110));
 export const DIRT_ROAD_RAMP = snowy(colour(118, 102, 80));
 const GRAVEL_SURFACES = new Set(['unpaved', 'gravel', 'fine_gravel', 'compacted', 'pebblestone', 'shells']);
 const DIRT_SURFACES = new Set(['dirt', 'earth', 'ground', 'grass', 'mud', 'sand', 'grass_paver', 'woodchips']);
-const PAVED_SURFACES = new Set(['paved', 'asphalt', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'sett', 'cobblestone']);
+const PAVED_SURFACES = new Set(['paved', 'concrete:lanes', ...PAVED_GROUND_SURFACES]);
 /** railway ballast (the track on it is WORLD_FS trackAt): grey-brown crushed stone, cleared of snow */
 export const BALLAST_RAMP = colour(104, 98, 90);
 /** Active railway ways drawn by the detailed OSM layer. */
@@ -447,7 +447,7 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
       const unpaved = surface !== undefined && (GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface) ||
         surface === 'rock' || surface === 'scree' || surface === 'stone' || surface === 'snow' || surface === 'ice');
       const paved = surface === undefined ? path.paved : PAVED_SURFACES.has(surface) || (path.paved && !unpaved);
-      const ramp = surface === 'asphalt' ? RAMP.ASPHALT : paved ? PAVING_RAMP : TRAIL_RAMP;
+      const ramp = surfaceMaterial(surface, !paved) ?? (paved ? PAVING_RAMP : TRAIL_RAMP);
       return { ramp, width: Math.min(osmWidthM(tags.width) ?? path.width, 8), shoulder: 0, minor: true, marks: 0, path: true };
     }
     let kind = ROAD_KINDS[hw] ?? (/^(motorway|trunk|primary|secondary|tertiary)_link$/.test(hw) ? LINK_ROAD : undefined);
@@ -461,8 +461,10 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
       (isOnewayRoad(tags) ? Math.max(ONEWAY_MIN_WIDTH_M, defaultWidth / 2) : defaultWidth);
     const surface = tags.surface ?? (hw === 'track' ? 'unpaved' : undefined);
     const unpaved = surface !== undefined && !PAVED_SURFACES.has(surface) && (GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface));
-    const ramp = !unpaved ? (hw === 'pedestrian' ? RAMP.CONCRETE : RAMP.ASPHALT)
-      : DIRT_SURFACES.has(surface!) || (hw === 'track' && (tags.tracktype === 'grade4' || tags.tracktype === 'grade5')) ? DIRT_ROAD_RAMP : GRAVEL_ROAD_RAMP;
+    const dirt = surface !== undefined && (DIRT_SURFACES.has(surface) || (hw === 'track' && (tags.tracktype === 'grade4' || tags.tracktype === 'grade5')));
+    const taggedSurface = tags.surface === 'unpaved' && dirt ? 'earth' : tags.surface;
+    const fallback = unpaved ? (dirt ? DIRT_ROAD_RAMP : GRAVEL_ROAD_RAMP) : hw === 'pedestrian' ? RAMP.CONCRETE : RAMP.ASPHALT;
+    const ramp = surfaceMaterial(taggedSurface, unpaved) ?? fallback;
     // a bridge has railings, not shoulders (and no strip painted over the water under it)
     const shoulder = unpaved || (tags.bridge && tags.bridge !== 'no') ? 0 : kind.shoulder;
     return { ramp, width, shoulder, minor: kind.minor, marks: unpaved ? 0 : roadMarks(hw, tags) };

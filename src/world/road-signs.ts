@@ -10,7 +10,8 @@ import type { P2 } from './ribbon-shapes';
  * signs at its approaches: the road painted through it is the priority road, the others give way (a
  * mapped highway=stop or give_way node on the approach decides for it); a one-way road arriving has
  * a no-entry sign facing the junction; a pedestrian crossing a sign for each direction of its
- * traffic. Traffic drives on the right, as the traffic lights have it. The signs are drawn near
+ * traffic. Roundabout entries also have a mandatory circulation sign. Traffic drives on the right,
+ * as the traffic lights have it. The signs are drawn near
  * only: those within SIGN_DETAIL_M of the camera, their faces written anew as it moves (signFaces).
  */
 
@@ -158,8 +159,8 @@ export function arrowTris(turns: number): P2[] {
 }
 
 /** the road signs drawn */
-export type SignKind = 'giveWay' | 'stop' | 'priority' | 'crossing' | 'noEntry';
-export const SIGN_KINDS: ReadonlyArray<SignKind> = ['giveWay', 'stop', 'priority', 'crossing', 'noEntry'];
+export type SignKind = 'giveWay' | 'stop' | 'priority' | 'crossing' | 'noEntry' | 'roundabout';
+export const SIGN_KINDS: ReadonlyArray<SignKind> = ['giveWay', 'stop', 'priority', 'crossing', 'noEntry', 'roundabout'];
 
 /**
  * A sign, metres: its post POLE_HALF each way to HEIGHT (the lamp posts' grey), the plate's centre CENTRE_Y over the post's
@@ -169,6 +170,8 @@ export const SIGN_KINDS: ReadonlyArray<SignKind> = ['giveWay', 'stop', 'priority
 export const SIGN_SHAPE = { POLE_HALF: 0.04, HEIGHT: 2.9, CENTRE_Y: 2.4, BACK: 0.045, FACE: 0.06, ART: 0.07 } as const;
 /** a sign's post stands this far off the carriageway's edge, metres */
 export const SIGN_SETBACK_M = 0.8;
+/** Space between a roundabout sign and any priority sign at the entry, metres. */
+export const ROUNDABOUT_SIGN_GAP_M = 3;
 /** a mapped highway=stop or give_way node is its approach's within this of the junction's node along the way, metres */
 export const SIGN_NODE_REACH_M = 40;
 
@@ -185,12 +188,29 @@ const regular = (n: number, r: number, turn: number): P2[] =>
   Array.from({ length: n }, (_, k): P2 => [r * Math.cos(turn + (2 * Math.PI * k) / n), r * Math.sin(turn + (2 * Math.PI * k) / n)]);
 const bar = (hw: number, hh: number): P2[] => [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
 
+/** Three counter-clockwise arrows, each made of a curved shaft and a triangular head. */
+function roundaboutArrows(): P2[][] {
+  const polys: P2[][] = [];
+  const polar = (r: number, a: number): P2 => [r * Math.cos(a), r * Math.sin(a)];
+  for (let k = 0; k < 3; k++) {
+    const start = Math.PI / 6 + k * (2 * Math.PI / 3), step = Math.PI / 8;
+    for (let j = 0; j < 3; j++) {
+      const a = start + j * step, b = a + step;
+      polys.push([polar(0.20, a), polar(0.26, a), polar(0.26, b), polar(0.20, b)]);
+    }
+    const end = start + 3 * step;
+    const [x, y] = polar(0.23, end);
+    polys.push([polar(0.15, end), polar(0.31, end), [x - 0.13 * Math.sin(end), y + 0.13 * Math.cos(end)]]);
+  }
+  return polys;
+}
+
 /**
  * A sign's plate as convex polygons about its centre, metres (x to the right as one faces the sign,
  * y up): its outline in its ground colour, then what is drawn on it. Give way: a white triangle point
  * down in a red border; stop: a red octagon with a white band; the priority road: a yellow diamond
  * in a white border; a pedestrian crossing: a blue square with a white triangle; no entry: a red
- * disc with a white bar.
+ * disc with a white bar; roundabout: a blue disc with white arrows.
  */
 export function signPlate(kind: SignKind): { face: P2[]; ramp: number; art: { pts: P2[]; ramp: number }[] } {
   const C = SIGN_RGB;
@@ -200,6 +220,7 @@ export function signPlate(kind: SignKind): { face: P2[]; ramp: number; art: { pt
     case 'priority': return { face: regular(4, 0.46, 0), ramp: C.WHITE, art: [{ pts: regular(4, 0.3, 0), ramp: C.YELLOW }] };
     case 'crossing': return { face: bar(0.35, 0.35), ramp: C.BLUE, art: [{ pts: regular(3, 0.27, Math.PI / 2), ramp: C.WHITE }] };
     case 'noEntry': return { face: regular(8, 0.38, Math.PI / 8), ramp: C.RED, art: [{ pts: bar(0.25, 0.06), ramp: C.WHITE }] };
+    case 'roundabout': return { face: regular(12, 0.38, Math.PI / 12), ramp: C.BLUE, art: roundaboutArrows().map((pts) => ({ pts, ramp: C.WHITE })) };
   }
 }
 

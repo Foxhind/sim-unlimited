@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG } from './palette';
+import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG } from './palette';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
@@ -1940,8 +1940,7 @@ void main() {
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id : 0u;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
-    || id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('asphalt')}u
-    || id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('concrete')}u);
+    || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
   bool paint = id == ${ZEBRA_WHITE}u || id == ${ZEBRA_YELLOW}u;
   // Untextured roofs carry the height above the building foot just as tiled roofs do.
   bool roof = aWinEdge == vec3(0.0) && aWinUV.y > 0.0 && n.y > 0.0;

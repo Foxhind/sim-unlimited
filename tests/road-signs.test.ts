@@ -236,6 +236,39 @@ describe('road signs', () => {
     const out = road({ highway: 'tertiary', oneway: 'yes' }, [[32, 32], [32, 56]]);
     expect(buildGroundCover(TILE, GRID, data([ew, out])).signs.map((s) => s.kind).sort()).toEqual(['priority', 'priority']);
   });
+  it('marks the roundabout entry before its priority sign, with a blue plate and white arrows', () => {
+    const ring = road({ highway: 'secondary', junction: 'roundabout' }, [[37, 32], [32, 27], [27, 32], [32, 37], [37, 32]]);
+    const entry = road({ highway: 'secondary' }, [[8, 32], [27 - 20 * M, 32], [27, 32]]);
+    const stop = { at: entry.points[1], tags: { highway: 'stop' } };
+    const { opts, cover } = osmMeshOf(data([ring, entry], [], [stop]), () => 300);
+    const sign = cover.signs.find((s) => s.kind === 'roundabout')!;
+    const priority = cover.signs.find((s) => s.kind === 'stop')!;
+    expect(sign.at[0]).toBeLessThan(priority.at[0]);
+    expect(about(sign, 27, 32).across).toBeGreaterThan(classifyLine(entry.tags)!.width / 2);
+    expect(sign.facing[0]).toBeCloseTo(-1);
+
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const i = mesh.signs.findIndex((v, n) => n % SIGN_STRIDE === 4 && SIGN_KINDS[v] === 'roundabout');
+    expect(i).toBeGreaterThanOrEqual(4);
+    const row = mesh.signs.subarray(i - 4, i + 1);
+    const verts = new Float32Array(SIGN_MAX_VERTICES * 6), ramps = new Uint32Array(SIGN_MAX_VERTICES);
+    const n = signFaces(row, row[0], row[1], row[2], SIGN_DETAIL_M, verts, ramps);
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThanOrEqual(SIGN_MAX_VERTICES);
+    expect(Array.from(ramps.subarray(0, n))).toEqual(expect.arrayContaining([SIGN_RGB.BLUE, SIGN_RGB.WHITE]));
+  });
+  it('marks unpainted approaches, respecting reversed one-way entries, exits and road layers', () => {
+    const ring = road({ highway: 'residential', junction: 'roundabout' }, [[37, 32], [32, 27], [27, 32], [32, 37], [37, 32]]);
+    const west = road({ highway: 'residential' }, [[8, 32], [27, 32]]);
+    const north = road({ highway: 'residential', oneway: '-1' }, [[32, 27], [32, 8]]);
+    const east = road({ highway: 'residential', oneway: 'yes' }, [[37, 32], [56, 32]]);
+    const south = road({ highway: 'residential', layer: '1' }, [[32, 56], [32, 37]]);
+    const cover = buildGroundCover(TILE, GRID, data([ring, west, north, east, south]));
+    const signs = cover.signs.filter((s) => s.kind === 'roundabout');
+    expect(signs).toHaveLength(2);
+    expect(signs.some((s) => s.at[0] < 27 && s.at[1] > 32 && s.facing[0] < -0.99)).toBe(true);
+    expect(signs.some((s) => s.at[1] < 27 && s.at[0] < 32 && s.facing[1] < -0.99)).toBe(true);
+  });
   it('a pedestrian crossing: a sign for each direction before the stripes, on its right, facing it', () => {
     const road1 = road({ highway: 'secondary' }, [[8, 32], [24, 32], [56, 32]]);
     const walk = road({ highway: 'footway', footway: 'crossing', crossing: 'marked' }, [[24, 20], [24, 32], [24, 44]]);
