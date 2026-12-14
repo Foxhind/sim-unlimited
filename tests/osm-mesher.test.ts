@@ -11,6 +11,7 @@ import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
 import { tinToWorld } from '../src/world/terrain-mesher';
 import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
+import { TREE_STRIDE } from '../src/world/props-mesher';
 import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
 import { TUNNEL_OPENING_M } from '../src/world/road-tunnels';
 import {
@@ -782,8 +783,11 @@ describe('roads and water as the terrain’s own faces', () => {
     const m = buildOsmMesh({ ...opts, cover });
     expect(m.vertexCount).toBe(0);
     expect(m.pitchLines.length).toBe(0);
-    // the pitch's floodlights and the street lamps still stand
-    expect(m.lampPosts.length).toBe(buildOsmMesh(opts).lampPosts.length);
+    const draped = buildOsmMesh(opts);
+    // Keep the four pitch floodlights and omit the single street lamp on the junction.
+    expect(m.lampPosts.subarray(0, 4 * TREE_STRIDE)).toEqual(draped.lampPosts.subarray(0, 4 * TREE_STRIDE));
+    expect(m.lampPosts.length).toBe(draped.lampPosts.length - TREE_STRIDE);
+    expect(m.lamps.length).toBe(draped.lamps.length - 4);
   });
 
   it('still draws a road the budget dropped as a ribbon, lying on the ground’s faces, lifted by nothing', () => {

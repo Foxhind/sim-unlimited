@@ -61,6 +61,24 @@ function surfacesOver(m: { vertices: Float32Array; vertexCount: number }, x: num
   return out;
 }
 
+it('omits the lamp and its light at a T-junction while keeping the next lamp along the street', () => {
+  const main = road({ highway: 'tertiary', width: '14' }, [[20, 32], [32, 32], [44, 32]]);
+  const side = road({ highway: 'residential', oneway: 'yes' }, [[32, 32 + 57.5 * COVER_CELLS_PER_M], [32, 32]]);
+  const { opts, cover } = osmMeshOf({ lines: [main, side], areas: [], points: [] }, () => GROUND);
+  const original = buildOsmMesh(opts), fixed = buildOsmMesh({ ...opts, cover });
+  const onRoad = (x: number, z: number) => {
+    const { lon, lat } = enuToLatLon(tileCenter(COVER_TILE), x, -z, 0);
+    const [lx, ly] = tileLattice(COVER_TILE, COVER_GRID)([lon, lat]);
+    return cover.locate(lx, ly, (i) => cover.shapes[i].kind !== 'carriageway') >= 0;
+  };
+  expect(original.lampPosts).toHaveLength(2 * TREE_STRIDE);
+  expect(original.lamps).toHaveLength(8);
+  expect(onRoad(original.lampPosts[0], original.lampPosts[2])).toBe(false);
+  expect(onRoad(original.lampPosts[TREE_STRIDE], original.lampPosts[TREE_STRIDE + 2])).toBe(true);
+  expect(fixed.lampPosts).toEqual(original.lampPosts.subarray(0, TREE_STRIDE));
+  expect(fixed.lamps).toEqual(original.lamps.subarray(0, 4));
+});
+
 /** a lattice point of roads-helpers' tile in its tile-centre metres */
 function coverEnu(x: number, y: number): [number, number] {
   const ll = gridLatLon(COVER_TILE, x, y, COVER_GRID);

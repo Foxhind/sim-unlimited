@@ -121,7 +121,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 198: daily density range per traffic lane, excluding generic roads and busways.
 // 199: traffic runs end at shared interior road nodes for junction routing.
 // 200: roundabout entry signs.
-export const OSM_MESH_SCHEMA = 200;
+// 202: omit street lamps whose posts would stand on a carriageway.
+export const OSM_MESH_SCHEMA = 202;
 
 export interface OsmRequest {
   type: 'osm';

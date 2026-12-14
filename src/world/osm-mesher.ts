@@ -690,10 +690,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
   };
 
-  /**
-   * street lamps along a road: pole beside it, arm over it, a light under the arm's head; all in the
-   * colour of the row (streetLampKey of its tags)
-   */
+  const skipNonCarriageway = (i: number): boolean => cover!.shapes[i].kind !== 'carriageway';
+  const roadUnderLamp = (lon: number, lat: number): boolean => {
+    if (!cover) return false;
+    const [x, y] = toLattice([lon, lat]);
+    const r = LAMP_SHAPE.POLE_HALF * Math.SQRT2 * latticePerMetre;
+    const onRoad = (x: number, y: number) => cover.locate(x, y, skipNonCarriageway) >= 0;
+    return onRoad(x, y) || onRoad(x - r, y - r) || onRoad(x - r, y + r) || onRoad(x + r, y - r) || onRoad(x + r, y + r);
+  };
+
+  /** Street lamps along a road: poles beside the carriageway and lenses facing back over it. */
   const placeLamps = (points: LonLat[], half: number, fixedSide: 1 | -1 | 0, tags: Record<string, string>, lift?: Lift, level = false): void => {
     const p = points.map(([lon, lat]) => enu(lon, lat));
     const value = streetLampValue(streetLampKey(tags));
@@ -708,16 +714,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const dx = (bx - ax) / len, dz = (bz - az) / len;
       while (next <= walked + len) {
         const t = next - walked;
-        const nx = -dz * side, nz = dx * side; // towards this lamp's side
-        const fx = ax + dx * t + nx * (half + LAMP_SETBACK_M);
-        const fz = az + dz * t + nz * (half + LAMP_SETBACK_M);
+        const nx = -dz * side, nz = dx * side;
+        next += LAMP_SPACING_M;
+        if (!fixedSide) side = -side;
         const x = ax + dx * t, z = az + dz * t;
-        const raised = lift?.({ x, z }) ?? 0;
-        const elevated = raised >= DECK_CLEAR_M;
+        const fx = x + nx * (half + LAMP_SETBACK_M), fz = z + nz * (half + LAMP_SETBACK_M);
+        const raised = lift?.({ x, z }) ?? 0, elevated = raised >= DECK_CLEAR_M;
         const ll = enuToLatLon(center, elevated && level ? x : fx, -(elevated && level ? z : fz), 0);
+        if (!elevated && roadUnderLamp(ll.lon, ll.lat)) continue;
         // on a lifted road the lamp stands on the deck's edge
         const y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0) + raised;
-        // the post, its arm turned back over the road
         const yaw = Math.atan2(-nz, -nx);
         const h = lampHead(fx, y0, fz, yaw);
         const covered = deckClearance.blocks([fx, y0, fz], [fx, y0 + LAMP_SHAPE.HEIGHT, fz], LAMP_SHAPE.POLE_HALF * Math.SQRT2, y0, tags) ||
@@ -729,8 +735,6 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           pushInstance(lampPosts, fx, y0, fz, 1, LAMP_RAMP, INSTANCE.LAMP, yaw);
           lamps.push(h.x, h.y, h.z, source);
         }
-        if (!fixedSide) side = -side;
-        next += LAMP_SPACING_M;
       }
       walked += len;
     }
