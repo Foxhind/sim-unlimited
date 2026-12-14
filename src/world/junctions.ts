@@ -318,6 +318,32 @@ export function junctionPieces(
   return pieces;
 }
 
+/** Split convex junction pieces at a common line, keeping the same cut points on both sides. */
+export function splitJunctionPieces(pieces: ReadonlyArray<P2[]>, signedDistance: (p: P2) => number): [P2[][], P2[][]] {
+  const inside: P2[][] = [], outside: P2[][] = [];
+  for (const piece of pieces) {
+    const inner: P2[] = [], outer: P2[] = [];
+    const distances = piece.map((p) => {
+      const d = signedDistance(p);
+      return Math.abs(d) <= 1e-9 ? 0 : d;
+    });
+    for (let i = 0; i < piece.length; i++) {
+      const j = (i + 1) % piece.length, d = distances[i], next = distances[j];
+      const p = piece[i];
+      if (d <= 0) inner.push(p);
+      if (d >= 0) outer.push(p);
+      if (d * next < 0) {
+        const cut = add(p, mul(sub(piece[j], p), d / (d - next)));
+        inner.push(cut);
+        outer.push(cut);
+      }
+    }
+    if (inner.length >= 3) inside.push(inner);
+    if (outer.length >= 3) outside.push(outer);
+  }
+  return [inside, outside];
+}
+
 /**
  * The outline of the union of convex pieces (counter-clockwise): their edges split wherever another
  * piece's edge crosses or touches them, each stretch kept where just outside it (to its right) no

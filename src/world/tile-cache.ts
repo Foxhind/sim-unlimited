@@ -49,7 +49,8 @@
 // 208: mark paved parking in both terrain and draped area meshes for rain reflections.
 // 209: keep tagged road and path surface materials in both terrain and OSM meshes.
 // 210: keep road surfaces clear of sleepers, crossing panels and catenary masts.
-export const SCHEMA_VERSION = 210;
+// 211: carry side-road materials to the straight edge of the wider road at junctions.
+export const SCHEMA_VERSION = 211;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

@@ -136,6 +136,31 @@ describe('junctions in the ground cover', () => {
   });
 
   const ew = road({ highway: 'secondary' }, [[8, 32], [32, 32], [56, 32]]);
+  it('carries the material of an oblique side road to the straight edge of the wider road', () => {
+    const at = (x: number, y: number): P2 => [32 + x * M, 32 + y * M];
+    const main = road({ highway: 'primary', width: '10', surface: 'asphalt' }, [at(-80, 0), at(0, 0), at(80, 0)]);
+    const side = road({ highway: 'residential', width: '6', surface: 'unpaved' }, [at(0, 0), at(35, 80)]);
+    const { cover, tin } = coverTin(data([side, main]), () => 40);
+    for (const x of [-2, 1, 5]) {
+      const asphalt = shapeAt(cover, ...at(x, 4.8));
+      const gravel = shapeAt(cover, ...at(x, 5.2));
+      expect(asphalt?.source).toBe(main);
+      expect(gravel?.source).toBe(side);
+      expect(gravel?.junction).toBeTruthy();
+      expect(asphalt?.junction).toBe(gravel?.junction);
+      expect(codeAt(cover, TILE, ...at(x, 5.2))).toBeUndefined();
+    }
+    const edge = at(0, 5)[1];
+    const faces = tin.tris.map(({ a, b, c }, i) => ({
+      shape: cover.shapes[tin.cover![i]],
+      ys: [tin.vy[a], tin.vy[b], tin.vy[c]],
+    })).filter(({ shape }) => shape?.junction && shape.kind === 'carriageway');
+    expect(faces.some(({ shape }) => shape.source === side)).toBe(true);
+    expect(faces.every(({ shape, ys }) => shape.source === side
+      ? Math.min(...ys) >= edge - 1e-7
+      : Math.max(...ys) <= edge + 1e-7)).toBe(true);
+  });
+
   it('a street joining a road: the street stops short, the road’s paint goes on across but for its edge line on the street’s side', () => {
     const street = road({ highway: 'tertiary' }, [[32, 32], [32, 56]]);
     const cover = buildGroundCover(TILE, GRID, data([ew, street]));

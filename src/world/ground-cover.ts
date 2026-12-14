@@ -16,7 +16,7 @@ import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-st
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
-import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
+import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, splitJunctionPieces, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
@@ -1260,6 +1260,35 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     if (d) Object.assign(d.shape, { overlay: true, paint: ZEBRA_WHITE });
   };
 
+  /** A narrower side road takes the fillets up to the straight edge between the wider road's ends. */
+  const junctionMaterialSeams = (j: Junction, corners: ReadonlyArray<[P2, P2]>) => {
+    if (j.nodes.length !== 1 || j.arms.length < 3 || j.arms.length > 4 || j.arms.some((a) => isRound(a.line))) return;
+    const [a, b, ...branches] = j.arms.map((_, i) => i).sort((p, q) => j.arms[q].arm.half - j.arms[p].arm.half);
+    if (j.arms[b].arm.half <= j.arms[branches[0]].arm.half) return;
+    const u = armOut(j.arms[a]), v = armOut(j.arms[b]);
+    if (u[0] * v[0] + u[1] * v[1] > OPPOSING_FLOW_COS) return;
+    const main = j.arms[a].line;
+    const ramp = classifyLine(main.tags)!.ramp;
+    if (classifyLine(j.arms[b].line.tags)!.ramp !== ramp) return;
+
+    const seams: { line: OsmLine; distance(p: P2): number }[] = [];
+    for (const side of [0, 1] as const) {
+      // The outward frame of the opposite arm is reversed, so its matching corner is on the other side.
+      const p = corners[a][side], q = corners[b][1 - side];
+      const dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy);
+      if (length < 1e-9) continue;
+      const cross = ([x, y]: P2) => dx * (y - p[1]) - dy * (x - p[0]);
+      const orientation = cross(j.nodes[0]) < 0 ? 1 : -1;
+      const distance = (point: P2) => orientation * cross(point) / length;
+      if (distance(corners[a][1 - side]) >= 0 || distance(corners[b][side]) >= 0) continue;
+      const outside = branches.filter((i) => corners[i].some((c) => distance(c) > 1e-9));
+      if (outside.length !== 1 || corners[outside[0]].some((c) => distance(c) < -1e-9)) continue;
+      const line = j.arms[outside[0]].line;
+      if (classifyLine(line.tags)!.ramp !== ramp) seams.push({ line, distance });
+    }
+    return { main, seams };
+  };
+
   /**
    * A junction's surface: a carriageway over its arms (their priority, and a little more), the
    * union of its pieces (junctionPieces: the arms to their trimmed ends, the kerbs' wedges; the ways
@@ -1316,9 +1345,24 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const fillHoles = j.nodes.length > 1 && j.inner.length === j.nodes.length - 1;
     const road = surface([...junctionPieces(j.shape, arms, corners, () => 0, latticePerMetre, triangulate), ...between()], fillHoles);
     if (!road.tris.length) return;
-    const draft = add('carriageway', lead, prio, road.tris, road.outline, tieBreak(j.at));
     const token = {};
+    const tie = tieBreak(j.at);
+    let main = road;
+    const branches: { line: OsmLine; part: ReturnType<typeof surface> }[] = [];
+    const materials = junctionMaterialSeams(j, corners);
+    for (const seam of materials?.seams ?? []) {
+      const [inside, outside] = splitJunctionPieces(main.pieces, seam.distance);
+      if (inside.length === 0 || outside.length === 0) continue;
+      main = surface(inside);
+      branches.push({ line: seam.line, part: surface(outside) });
+    }
+    const source = branches.length && materials ? materials.main : lead;
+    const draft = add('carriageway', source, prio, main.tris, main.outline, tie);
     if (draft) draft.shape.junction = token;
+    for (const { line, part } of branches) {
+      const branch = add('carriageway', line, prio, part.tris, part.outline, tie);
+      if (branch) branch.shape.junction = token;
+    }
     if (road.filled) {
       const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
       for (const ring of road.outline) for (const [x, y] of ring) {
@@ -1348,7 +1392,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const skip = (a: P2, b: P2) => corners.some(([r, l]) => (near(a, r) && near(b, l)) || (near(a, l) && near(b, r))) || (onEdge(a) && onEdge(b));
       // round the carriageway's outline as the cover keeps it (thinned): the band's inner edge on its very points
       const band = surface(bandPieces(road.outline.map((l) => thinLine(l, THIN_M * latticePerMetre)), width, skip));
-      const sd = band.tris.length ? add('shoulder', lead, prio, band.tris, band.outline, tieBreak(j.at)) : undefined;
+      const sd = band.tris.length ? add('shoulder', lead, prio, band.tris, band.outline, tie) : undefined;
       if (sd) Object.assign(sd.shape, { junction: token, overlay: true });
     }
     if (draft && j.through.size) {
