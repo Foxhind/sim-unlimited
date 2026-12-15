@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { mat4, vec3 } from 'gl-matrix';
+import { describe, expect, it, vi } from 'vitest';
 import { ICE_ROAD_LINE_INDEX } from '../src/engine/palette';
 import { buildFarOsm, FAR_OSM_RADIUS_M, farOsmTiles, mvtBuildings, mvtRoads } from '../src/world/far-osm';
+import { FarOsmManager } from '../src/world/far-osm-manager';
 import { BUILDING_SILHOUETTE_STRIDE } from '../src/world/building-silhouettes';
-import { tileBounds, tileForLatLon, type Tile } from '../src/world/geodesy';
+import { tileBounds, tileCenter, tileForLatLon, type Tile } from '../src/world/geodesy';
 import { decodeMvt, ringArea, type MvtValue } from '../src/world/mvt';
 import { DETAIL_RADIUS_M, DETAIL_Z, selectLeaves } from '../src/world/chunks';
 
@@ -150,4 +152,45 @@ describe('far OSM ring tiles', () => {
   it('none above the far radius', () => {
     expect(farOsmTiles(cam, FAR_OSM_RADIUS_M + 100, new Set())).toEqual([]);
   });
+});
+
+it('queues an evicted far OSM tile again immediately when the camera returns', async () => {
+  const started: Array<{ tile: Tile; complete: () => void }> = [];
+  class FakeWorker {
+    onmessage?: (event: { data: { type: string; id: number } }) => void;
+    postMessage({ id, tile }: { id: number; tile: Tile }): void {
+      started.push({ tile, complete: () => this.onmessage?.({ data: { type: 'mesh', id } }) });
+    }
+    terminate(): void {}
+  }
+
+  vi.stubGlobal('Worker', FakeWorker);
+  vi.useFakeTimers();
+  const manager = new FarOsmManager({} as WebGL2RenderingContext, tileCenter(TILE));
+  try {
+    const tile = (dx: number) => ({ ...TILE, x: TILE.x + dx });
+    const update = (at: Tile, tiles: Tile[]) => {
+      const origin = tileCenter(at);
+      const cam = { latLon: origin, pos: vec3.create(), alt: 0, velocity: vec3.create() };
+      manager.update(cam, mat4.create(), mat4.create(), 0, origin, tiles, new Set());
+    };
+
+    update(tile(-8), [-3, -4, -5, -6, -7, -8].map(tile));
+    expect(started.map(({ tile: t }) => t.x - TILE.x)).toEqual([-8, -7, -6, -5]);
+    update(TILE, [tile(1), tile(2)]);
+    await vi.advanceTimersByTimeAsync(0);
+    const evicted = tile(-4);
+    const key = `${evicted.z}/${evicted.x}/${evicted.y}`;
+    expect(manager.chunks.has(key)).toBe(false);
+    expect(manager.stats.errors).toBe(0);
+
+    update(evicted, [evicted]);
+    started[0].complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.at(-1)?.tile).toEqual(evicted);
+  } finally {
+    manager.disposeAll();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

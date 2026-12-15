@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RequestQueue, RetryableError } from '../src/engine/queue';
+import { QueueEvictedError, RequestQueue, RetryableError } from '../src/engine/queue';
 
 describe('RequestQueue', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -52,6 +52,58 @@ describe('RequestQueue', () => {
     await vi.advanceTimersByTimeAsync(100);
     await Promise.all([blocker, a, b]);
     expect(calls).toBe(1);
+  });
+
+  it('keeps the nearest waiting tiles after the camera moves and fills the queue', async () => {
+    const q = new RequestQueue(1);
+    q.updateTileBudget(2, () => 0); // ceil(2 × 1.2) = 3 waiting slots
+    const order: string[] = [];
+    const job = (key: string) => async () => { order.push(key); };
+    const active = q.submit('active', 100, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      order.push('active');
+    });
+    const far = q.submit('far', 1, job('far'));
+    const evicted = expect(far).rejects.toBeInstanceOf(QueueEvictedError);
+    const mid = q.submit('mid', 2, job('mid'));
+    const close = q.submit('close', 3, job('close'));
+    expect(q.pendingCount).toBe(3);
+
+    const distances = new Map([['far', 20], ['mid', 9], ['close', 5]]);
+    q.updateTileBudget(2, (key) => distances.get(key)!);
+    await expect(q.submit('too-far', 25, job('too-far'))).rejects.toBeInstanceOf(QueueEvictedError);
+    const nearest = q.submit('nearest', 1, job('nearest'));
+    await evicted;
+    expect(q.pendingCount).toBe(3);
+    expect(q.activeCount).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(10);
+    await Promise.all([active, mid, close, nearest]);
+    expect(order).toEqual(['active', 'nearest', 'close', 'mid']);
+  });
+
+  it('trims waiting tiles when coverage shrinks and preserves an already-started retry', async () => {
+    const q = new RequestQueue(1);
+    q.updateTileBudget(3, () => 0);
+    const build = vi.fn(async () => {
+      if (build.mock.calls.length === 1) throw new RetryableError(50);
+      return 'retried';
+    });
+    const retry = q.submit('retry', 100, build);
+    const active = q.submit('active', 1, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    const waiting = vi.fn(async () => 'obsolete');
+    const dropped = expect(q.submit('obsolete', 2, waiting)).rejects.toBeInstanceOf(QueueEvictedError);
+    await vi.advanceTimersByTimeAsync(0);
+
+    q.updateTileBudget(0, () => 100);
+    await dropped;
+    await vi.advanceTimersByTimeAsync(50);
+    await active;
+    await expect(retry).resolves.toBe('retried');
+    expect(waiting).not.toHaveBeenCalled();
+    expect(q.pendingCount).toBe(0);
   });
 
   it('backs off exponentially on RetryableError then succeeds', async () => {

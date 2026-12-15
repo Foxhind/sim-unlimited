@@ -2,14 +2,14 @@ import { mat4, vec3, vec4 } from 'gl-matrix';
 import { detail, FULL_DETAIL } from './detail';
 import type { LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, TRACK_EDGE } from '../engine/palette';
-import { RequestQueue, tileWorkerCount } from '../engine/queue';
+import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { OsmRequest } from '../workers/osm.worker';
 import { TileWorker } from './tile-worker';
 import { osmSourceMode } from './osm-source';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
-import { curvatureDrop, frustumPlanes, heightRange, slantTo, type CameraWorld } from './chunks';
+import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld } from './chunks';
 import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
@@ -410,33 +410,36 @@ export class OsmManager {
     this.planes = frustumPlanes(this.vp, 2 * farLightSize(pointSize) / Math.max(1, this.gl.drawingBufferHeight));
     const orthographic = proj[15] === 1;
 
+    this.queue.updateTileBudget(tiles.length, (key) => tilePriority(this.chunks.get(key)!.centerEnu, cam.pos));
     const needed = new Set<string>();
-    for (const tile of tiles) {
-      const key = `${tile.z}/${tile.x}/${tile.y}`;
-      needed.add(key);
-      let chunk = this.chunks.get(key);
-      if (!chunk) {
-        chunk = {
-          tile, key,
-          status: 'pending',
-          buffers: [],
-          vaos: [],
-          offset: vec4.create(),
-          centerEnu: vec3.create(),
-          radius: tileSizeMeters(tile),
-          lastUsed: now,
-          lastAttempt: now,
-        };
-        this.refreshOffset(chunk);
-        this.chunks.set(key, chunk);
-        this.request(chunk, cam);
-      } else if (chunk.status === 'error' && now - chunk.lastAttempt > RETRY_DELAY_MS) {
-        chunk.status = 'pending';
-        chunk.lastAttempt = now;
-        this.request(chunk, cam);
+    this.queue.submitBatch(() => {
+      for (const tile of tiles) {
+        const key = `${tile.z}/${tile.x}/${tile.y}`;
+        needed.add(key);
+        let chunk = this.chunks.get(key);
+        if (!chunk) {
+          chunk = {
+            tile, key,
+            status: 'pending',
+            buffers: [],
+            vaos: [],
+            offset: vec4.create(),
+            centerEnu: vec3.create(),
+            radius: tileSizeMeters(tile),
+            lastUsed: now,
+            lastAttempt: now,
+          };
+          this.refreshOffset(chunk);
+          this.chunks.set(key, chunk);
+          this.request(chunk, cam);
+        } else if (chunk.status === 'error' && now - chunk.lastAttempt > RETRY_DELAY_MS) {
+          chunk.status = 'pending';
+          chunk.lastAttempt = now;
+          this.request(chunk, cam);
+        }
+        chunk.lastUsed = now;
       }
-      chunk.lastUsed = now;
-    }
+    });
 
     this.renderList = [];
     this.shownList = [];
@@ -459,12 +462,15 @@ export class OsmManager {
   }
 
   private request(chunk: OsmChunk, cam: CameraWorld): void {
-    // nearest first
-    const priority = Math.hypot(chunk.centerEnu[0] - cam.pos[0], chunk.centerEnu[2] - cam.pos[2]);
     void this.queue
-      .submit(chunk.key, priority, () => this.buildInWorker(chunk))
+      .submit(chunk.key, tilePriority(chunk.centerEnu, cam.pos), () => this.buildInWorker(chunk))
       .then((data) => this.upload(chunk, data))
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (this.chunks.get(chunk.key) !== chunk) return;
+        if (err instanceof QueueEvictedError) {
+          this.chunks.delete(chunk.key);
+          return;
+        }
         chunk.status = 'error';
         chunk.lastAttempt = performance.now();
       });

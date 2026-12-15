@@ -4,6 +4,12 @@ export class RetryableError extends Error {
   }
 }
 
+export class QueueEvictedError extends Error {
+  constructor() {
+    super('Evicted from the request queue');
+  }
+}
+
 const MAX_SERVER_DELAY_MS = 600000;
 
 interface Entry<T> {
@@ -30,7 +36,10 @@ export function tileWorkerCount(cores: number | undefined = globalThis.navigator
  */
 export class RequestQueue {
   private entries = new Map<string, Entry<unknown>>();
+  private waiting = new Set<Entry<unknown>>();
+  private maxWaiting = Infinity;
   private active = 0;
+  private batching = false;
 
   constructor(readonly concurrency: number, private baseBackoffMs = 1000, private maxBackoffMs = 30000) {}
 
@@ -44,11 +53,50 @@ export class RequestQueue {
     return this.active;
   }
 
+  /** Cap requests that have yet to start at the current tile count plus 20%. */
+  updateTileBudget(tileCount: number, priority: (key: string) => number): void {
+    this.maxWaiting = Math.ceil(tileCount * 6 / 5);
+    for (const entry of this.entries.values()) {
+      if (!entry.running) entry.priority = priority(entry.key);
+    }
+    this.trim();
+  }
+
+  /** Admit a frame's tiles together so a large change in coverage needs only one sort. */
+  submitBatch(submit: () => void): void {
+    this.batching = true;
+    try {
+      submit();
+    } finally {
+      this.batching = false;
+      this.pump();
+      this.trim();
+    }
+  }
+
+  private trim(): void {
+    if (this.waiting.size <= this.maxWaiting) return;
+    const ordered = [...this.waiting].sort((a, b) => a.priority - b.priority);
+    for (const entry of ordered.slice(this.maxWaiting)) this.evict(entry);
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+
   submit<T>(key: string, priority: number, run: () => Promise<T>): Promise<T> {
     const existing = this.entries.get(key);
     if (existing) {
       existing.priority = Math.min(existing.priority, priority);
       return existing.promise as Promise<T>;
+    }
+    if (!this.batching && this.active >= this.concurrency && this.waiting.size >= this.maxWaiting) {
+      let farthest: Entry<unknown> | undefined;
+      for (const entry of this.waiting) {
+        if (!farthest || entry.priority >= farthest.priority) farthest = entry;
+      }
+      if (!farthest || priority >= farthest.priority) return Promise.reject(new QueueEvictedError());
+      this.evict(farthest);
     }
     let resolve!: (v: T) => void;
     let reject!: (e: unknown) => void;
@@ -57,8 +105,10 @@ export class RequestQueue {
       reject = rej;
     });
     const entry: Entry<T> = { key, priority, run, resolve, reject, promise, attempts: 0, running: false };
-    this.entries.set(key, entry as Entry<unknown>);
-    this.pump();
+    const queued = entry as Entry<unknown>;
+    this.entries.set(key, queued);
+    this.waiting.add(queued);
+    if (!this.batching) this.pump();
     return promise;
   }
 
@@ -67,7 +117,14 @@ export class RequestQueue {
     if (!e) return;
     if (e.timer) clearTimeout(e.timer);
     this.entries.delete(key);
+    this.waiting.delete(e);
     e.reject(new Error('cancelled'));
+  }
+
+  private evict(entry: Entry<unknown>): void {
+    this.entries.delete(entry.key);
+    this.waiting.delete(entry);
+    entry.reject(new QueueEvictedError());
   }
 
   private pump(): void {
@@ -78,6 +135,7 @@ export class RequestQueue {
         if (!best || e.priority < best.priority) best = e;
       }
       if (!best) return;
+      this.waiting.delete(best);
       best.running = true;
       this.active++;
       void this.execute(best);

@@ -1,10 +1,10 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { must } from '../engine/gl';
-import { RequestQueue } from '../engine/queue';
+import { QueueEvictedError, RequestQueue } from '../engine/queue';
 import type { FarOsmRequest } from '../workers/far-osm.worker';
 import { TileWorker } from './tile-worker';
 import type { Renderer } from '../engine/renderer';
-import { frustumPlanes, sphereInFrustum, type CameraWorld } from './chunks';
+import { frustumPlanes, sphereInFrustum, tilePriority, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { farLightSize } from './osm-manager';
 import { FAR_WINDOWS } from '../engine/palette';
@@ -93,24 +93,27 @@ export class FarOsmManager {
       this.origin = origin;
       for (const c of this.chunks.values()) this.refreshOffset(c);
     }
-    for (const tile of tiles) {
-      const key = `${tile.z}/${tile.x}/${tile.y}`;
-      let c = this.chunks.get(key);
-      if (!c) {
-        c = {
-          tile, key, status: 'pending', buffers: [], vaos: [],
-          offset: vec4.create(), centerEnu: vec3.create(), radius: tileSizeMeters(tile), lastUsed: now, lastAttempt: now,
-        };
-        this.refreshOffset(c);
-        this.chunks.set(key, c);
-        this.request(c, cam);
-      } else if (c.status === 'error' && now - c.lastAttempt > RETRY_DELAY_MS) {
-        c.status = 'pending';
-        c.lastAttempt = now;
-        this.request(c, cam);
+    this.queue.updateTileBudget(tiles.length, (key) => tilePriority(this.chunks.get(key)!.centerEnu, cam.pos));
+    this.queue.submitBatch(() => {
+      for (const tile of tiles) {
+        const key = `${tile.z}/${tile.x}/${tile.y}`;
+        let c = this.chunks.get(key);
+        if (!c) {
+          c = {
+            tile, key, status: 'pending', buffers: [], vaos: [],
+            offset: vec4.create(), centerEnu: vec3.create(), radius: tileSizeMeters(tile), lastUsed: now, lastAttempt: now,
+          };
+          this.refreshOffset(c);
+          this.chunks.set(key, c);
+          this.request(c, cam);
+        } else if (c.status === 'error' && now - c.lastAttempt > RETRY_DELAY_MS) {
+          c.status = 'pending';
+          c.lastAttempt = now;
+          this.request(c, cam);
+        }
+        c.lastUsed = now;
       }
-      c.lastUsed = now;
-    }
+    });
 
     mat4.multiply(this.vp, proj, view);
     const planes = frustumPlanes(this.vp);
@@ -130,11 +133,15 @@ export class FarOsmManager {
   }
 
   private request(c: FarChunk, cam: CameraWorld): void {
-    const priority = Math.hypot(c.centerEnu[0] - cam.pos[0], c.centerEnu[2] - cam.pos[2]);
     void this.queue
-      .submit(c.key, priority, () => this.build(c.tile))
+      .submit(c.key, tilePriority(c.centerEnu, cam.pos), () => this.build(c.tile))
       .then((p) => this.upload(c, p))
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (this.chunks.get(c.key) !== c) return;
+        if (err instanceof QueueEvictedError) {
+          this.chunks.delete(c.key);
+          return;
+        }
         c.status = 'error';
         c.lastAttempt = performance.now();
       });

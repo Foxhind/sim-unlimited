@@ -1,5 +1,5 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { RequestQueue, tileWorkerCount } from '../engine/queue';
+import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
@@ -32,6 +32,7 @@ const LOD_FACTOR = 1.7;
 const ALT_WEIGHT = 1.5;
 const UNLOAD_DELAY_MS = 10000;
 const RETRY_DELAY_MS = 5000;
+const REBUILD_SUFFIX = '#rebuild';
 /**
  * Two tile variants: coarse terrain without OSM (z8–z13 by distance) and detailed z14 terrain
  * with OSM, used within this slant distance of the camera (the full profile's: detail.ts sets it at
@@ -51,6 +52,12 @@ export function gridForZoom(_z: number): number {
 function horizontalDistance(a: LatLon, b: LatLon): number {
   const [e, n] = latLonToEnu(a, b.lat, b.lon, 0);
   return Math.hypot(e, n);
+}
+
+export function tilePriority(center: vec3, camera: vec3): number {
+  const dx = center[0] - camera[0];
+  const dz = center[2] - camera[2];
+  return dx * dx + dz * dz;
 }
 
 /**
@@ -287,6 +294,7 @@ export class ChunkManager {
   private rr = 0;
   private vp = mat4.create();
   private planes: Float32Array[] = [];
+  private requestFrom = vec3.create();
 
   constructor(private gl: WebGL2RenderingContext, origin: LatLon, workerCount = tileWorkerCount()) {
     this.origin = origin;
@@ -353,40 +361,48 @@ export class ChunkManager {
       const k = `${p.z}/${p.x}/${p.y}`;
       if (!parents.has(k)) { parents.add(k); wanted.push(p); }
     }
+    vec3.copy(this.requestFrom, cam.pos);
+    this.queue.updateTileBudget(wanted.length, (key) => {
+      const tileKey = key.endsWith(REBUILD_SUFFIX) ? key.slice(0, -REBUILD_SUFFIX.length) : key;
+      const c = this.chunks.get(tileKey)!;
+      return tilePriority(c.centerEnu, this.requestFrom);
+    });
     const needed = new Set<string>();
-    for (const tile of wanted) {
-      const key = `${tile.z}/${tile.x}/${tile.y}`;
-      needed.add(key);
-      let chunk = this.chunks.get(key);
-      if (chunk?.status === 'error' && now - chunk.lastAttempt > RETRY_DELAY_MS) {
-        // imagery or DEM was unreachable: try again
-        this.chunks.delete(key);
-        chunk = undefined;
+    this.queue.submitBatch(() => {
+      for (const tile of wanted) {
+        const key = `${tile.z}/${tile.x}/${tile.y}`;
+        needed.add(key);
+        let chunk = this.chunks.get(key);
+        if (chunk?.status === 'error' && now - chunk.lastAttempt > RETRY_DELAY_MS) {
+          // imagery or DEM was unreachable: try again
+          this.chunks.delete(key);
+          chunk = undefined;
+        }
+        if (!chunk) {
+          chunk = {
+            tile,
+            key,
+            grid: gridForZoom(tile.z),
+            status: 'pending',
+            buffers: [],
+            offset: vec4.create(),
+            centerEnu: vec3.create(),
+            coarse: 0,
+            radius: tileSizeMeters(tile),
+            lastUsed: now,
+            lastAttempt: now,
+          };
+          this.refreshOffset(chunk);
+          this.chunks.set(key, chunk);
+          if (tile.z === DETAIL_Z && !detailReady(key)) chunk.awaitingDetail = true;
+          else this.request(chunk);
+        } else if (chunk.awaitingDetail && detailReady(key)) {
+          chunk.awaitingDetail = undefined;
+          this.request(chunk);
+        }
+        if (chunk.status === 'ready') chunk.lastUsed = now;
       }
-      if (!chunk) {
-        chunk = {
-          tile,
-          key,
-          grid: gridForZoom(tile.z),
-          status: 'pending',
-          buffers: [],
-          offset: vec4.create(),
-          centerEnu: vec3.create(),
-          coarse: 0,
-          radius: tileSizeMeters(tile),
-          lastUsed: now,
-          lastAttempt: now,
-        };
-        this.refreshOffset(chunk);
-        this.chunks.set(key, chunk);
-        if (tile.z === DETAIL_Z && !detailReady(key)) chunk.awaitingDetail = true;
-        else this.request(chunk, lookahead ?? cam.latLon);
-      } else if (chunk.awaitingDetail && detailReady(key)) {
-        chunk.awaitingDetail = undefined;
-        this.request(chunk, lookahead ?? cam.latLon);
-      }
-      if (chunk.status === 'ready') chunk.lastUsed = now;
-    }
+    });
 
     // render leaves, falling back to the nearest ready ancestor while children load; a z14 leaf
     // is ready only with its OSM. A tile shown whole hides any of its descendants shown too.
@@ -412,9 +428,12 @@ export class ChunkManager {
     this.renderList = list.filter((c) => c.bounds?.intersects(this.planes, c.offset, eye) ?? true);
 
     for (const [key, c] of this.chunks) {
-      if (!needed.has(key) && !seen.has(key) && now - c.lastUsed > UNLOAD_DELAY_MS) {
+      if (needed.has(key) || seen.has(key)) {
+        // A rebuild evicted before it started can be queued again while its mesh is still needed.
+        if (c.stale && !this.queue.has(`${key}${REBUILD_SUFFIX}`)) this.rebuild(c.tile);
+      } else if (now - c.lastUsed > UNLOAD_DELAY_MS) {
         this.queue.cancel(key);
-        this.queue.cancel(`${key}#rebuild`);
+        this.queue.cancel(`${key}${REBUILD_SUFFIX}`);
         this.dispose(c);
         this.chunks.delete(key);
       }
@@ -425,13 +444,17 @@ export class ChunkManager {
     return enuToLatLon(this.origin, p[0], -p[2], p[1]);
   }
 
-  /** the chunk's mesh from a worker, nearest to `from` first */
-  private request(chunk: Chunk, from: LatLon): void {
+  private request(chunk: Chunk): void {
     chunk.lastAttempt = performance.now();
     void this.queue
-      .submit(chunk.key, horizontalDistance(from, tileCenter(chunk.tile)), () => this.buildInWorker(chunk))
+      .submit(chunk.key, tilePriority(chunk.centerEnu, this.requestFrom), () => this.buildInWorker(chunk))
       .then((data) => this.upload(chunk, data))
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (this.chunks.get(chunk.key) !== chunk) return;
+        if (err instanceof QueueEvictedError) {
+          this.chunks.delete(chunk.key);
+          return;
+        }
         chunk.status = 'error';
         chunk.lastAttempt = performance.now();
       });
@@ -577,17 +600,18 @@ export class ChunkManager {
     }
     const gen = (c.stale ?? 0) + 1;
     c.stale = gen;
-    const qkey = `${key}#rebuild`;
+    const qkey = `${key}${REBUILD_SUFFIX}`;
     this.queue.cancel(qkey);
     void this.queue
-      .submit(qkey, 0, () => this.buildInWorker(c))
+      .submit(qkey, tilePriority(c.centerEnu, this.requestFrom), () => this.buildInWorker(c))
       .then((data) => {
         if (this.chunks.get(key) !== c || c.stale !== gen) return; // unloaded or rebuilt again meanwhile
         this.dispose(c);
         this.upload(c, data);
         c.stale = undefined;
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (err instanceof QueueEvictedError) return;
         // failed (not superseded): dropped and requested again, as a tile whose build failed
         if (this.chunks.get(key) === c && c.stale === gen) this.invalidate(tile);
       });
@@ -598,7 +622,7 @@ export class ChunkManager {
     for (const [key, c] of this.chunks) {
       if (tile && key !== `${tile.z}/${tile.x}/${tile.y}`) continue;
       this.queue.cancel(key);
-      this.queue.cancel(`${key}#rebuild`);
+      this.queue.cancel(`${key}${REBUILD_SUFFIX}`);
       this.dispose(c);
       this.chunks.delete(key);
     }
