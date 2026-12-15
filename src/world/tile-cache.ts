@@ -56,7 +56,8 @@
 // 217: support mixed-material deck joints with the more durable support material.
 // 218: share cross-sections between bridge shells and their wearing surfaces.
 // 219: stop footbridge landings and their parapets at the carriageway edge.
-export const SCHEMA_VERSION = 219;
+// 220: align the river bank with the road bed at skew bridge landings.
+export const SCHEMA_VERSION = 220;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

@@ -491,6 +491,28 @@ it('lays a road’s bank from its cover’s edge down to the water as one steep 
   expect(cracks(tin)).toBe(0);
 });
 
+it.each([-1, 1])('keeps the bank out of the river under a skew bridge landing (turn %i)', turn => {
+  // The approach and the bridge each turn about six degrees from the
+  // north-south axis. Their common end section runs east-west.
+  const point = (x: number, y: number): P2 => [32 + x * M, 32 + y * M];
+  const street = { highway: 'tertiary', lanes: '2' };
+  const approach = road(street, [point(4 * turn, -40), point(0, 0)]);
+  const span = road({ ...street, bridge: 'yes', layer: '1' }, [point(0, 0), point(3 * turn, 30)]);
+  const river = road({ waterway: 'river', width: '18' }, [point(-50, 4), point(50, 4)]);
+  const d = data([approach, span, river]), net = buildRoadNet(d.lines);
+  const flat = () => 110;
+  const roads = roadSurfaceOf(TILE, d, net, demOf(net, flat));
+  const cover = buildGroundCover(TILE, GRID, d, roads);
+  const tin = buildSurfaceTin(TILE, GRID, lattice(flat), { roads, cover });
+  const water = roads.z[net.ways.find(w => w.water)!.first];
+  const sample = tinLatticeSampler(tin);
+  for (const x of [-5, -3, 0, 3, 5]) {
+    expect(sample(...point(x, 0))).toBeGreaterThan(water + 1);
+    for (const y of [0.5, 2, 6]) expect(sample(...point(x, y)), String([x, y])).toBeCloseTo(water, 2);
+  }
+  expect(cracks(tin)).toBe(0);
+});
+
 it('shares the border’s points of a road’s bank with the neighbour: where its rows cross, as laid (cut before thinned)', () => {
   // a curving residential across the border to the east tile, a canal (18 m wide, its water 2.5 m
   // down) 10 m off it, a street across both far into the east tile (beyond the west's view)

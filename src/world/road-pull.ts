@@ -491,25 +491,26 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       if (m === 0 && (w.bridge || w.tunnel) && (!w.approach || (roads.lift?.[o] ?? 0) >= DECK_CLEAR_M)) atStructure[k] = 1;
     }
   });
-  /** per way: its ends at a structure — the end point and the unit direction out of the way there */
-  const endsOf = (w: NetWay): Array<[number, number, number, number]> => {
-    const ends: Array<[number, number, number, number]> = [];
+  /** A road bed ends at the cross-section through sample e, facing out of the road. */
+  interface BedEnd { e: number; dx: number; dy: number; landing?: boolean }
+  const endsOf = (w: NetWay): BedEnd[] => {
+    const ends: BedEnd[] = [];
     if (w.bridge || w.tunnel || w.count < 2) return ends;
     for (const [e, o] of [[w.first, w.first + 1], [w.first + w.count - 1, w.first + w.count - 2]]) {
       if (!atStructure[e]) continue;
       const dx = sx[e] - sx[o], dy = sy[e] - sy[o], l = Math.hypot(dx, dy);
-      if (l > 0) ends.push([sx[e], sy[e], dx / l, dy / l]);
+      if (l > 0) ends.push({ e, dx: dx / l, dy: dy / l });
     }
     return ends;
   };
-  const structureEnds: Array<Array<[number, number, number, number]>> = ways.map(endsOf);
+  const structureEnds = ways.map(endsOf);
   /** 1 well inside a way's reach, falling to 0 at an end at a structure; −1 past it (nothing there) */
   const reachOf = (way: number, x: number, y: number, m: number, slack = END_SLACK_M): number => {
     const ends = structureEnds[way];
     if (!ends.length) return 1;
     let f = 1;
-    for (const [ex, ey, dx, dy] of ends) {
-      const past = ((x - ex) * dx + (y - ey) * dy) * m;
+    for (const { e, dx, dy } of ends) {
+      const past = ((x - sx[e]) * dx + (y - sy[e]) * dy) * m;
       if (past > slack) return -1;
       f = Math.min(f, smoothStep(-past / STRUCTURE_FADE_M));
     }
@@ -711,6 +712,18 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
           dx = (dx + ax) / sum;
           dy = (dy + ay) / sum;
           half *= 2 / sum;
+          // The ground ribbon and deck meet on this bisector. A square bed
+          // would extend into the channel on the inside of the bend.
+          const approach = net.samples[other].way;
+          const cut = structureEnds[approach].find(c => c.e === other);
+          // At a junction immediately before the bridge a mitre may
+          // reach behind the last approach segment, cutting its shoulder.
+          const setback = (ways[approach].half + BANK_M) * Math.abs(dx * ay - dy * ax) / (dx * ax + dy * ay);
+          if (cut && !rail && !path && setback < adj[0][1]) {
+            cut.dx = -dx;
+            cut.dy = -dy;
+            cut.landing = true;
+          }
         }
       }
       const m = mpc(y), reach = (half + LANDING_BLEND_M + BANK_M) / m;
@@ -928,11 +941,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   /**
    * The bank of a run of road way `wi` (bed half width `half`, `normals` its runNormals): its two rows
    * (ROAD_BED_REACH_M less BANK_IN_M and plus BANK_M off its axis) round the run — along each side,
-   * round a dead end, square across an end at a bridge or a tunnel (where its bed stops) — where the
+   * round a dead end, across the bed cut at a bridge or a tunnel — where the
    * water row runs over a river's bed no road's reaches, rung to rung: each piece of them reaches to
    * the rungs past the water, so the rows cross what bounds it there (its edge, another road's rows).
    */
-  function bankLines(run: number[], half: number, normals: Array<Array<[number, number]>>): Pt[][] {
+  function bankLines(run: number[], half: number, normals: Array<Array<[number, number]>>, ends: BedEnd[]): Pt[][] {
     // covered, the road's row is its cover's edge (the bed's): the water row BANK_M beyond it
     const rIn = half + ROAD_BED_REACH_M - BANK_IN_M, rOut = half + (covered ? 0 : ROAD_BED_REACH_M) + BANK_M;
     // the samples a river's bed comes near (within the water row's reach and half the samples' spacing):
@@ -964,19 +977,26 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const loops: Rung[][] = [];
     if (run.length > 3 && sx[run[0]] === sx[run[run.length - 1]] && sy[run[0]] === sy[run[run.length - 1]]) loops.push(left, right);
     else {
-      /** the rungs round end e (its stretch from o) from rung `from` (the side it ends on) to rung `to`: square ones moved onto it */
+      /** The rungs around end e, including the corners at a structure. */
       const end = (e: number, o: number, from: Rung, to: Rung): Rung[] => {
         const l = Math.hypot(sx[e] - sx[o], sy[e] - sy[o]), ux = (sx[e] - sx[o]) / l, uy = (sy[e] - sy[o]) / l;
         if (atStructure[e]) {
-          // square: the bed stops on the line across the end (reachOf), the road row a hair short of it
-          const back = cells(e, BANK_IN_M), fore = cells(e, covered ? BANK_M : END_SLACK_M + BANK_M);
+          // Keep the water row parallel to the bed cut and beyond the
+          // landing blend. Slide each corner along its own approach edge.
+          const cut = ends.find(c => c.e === e && c.landing);
+          const dx = cut?.dx ?? ux, dy = cut?.dy ?? uy;
+          const back = cells(e, BANK_IN_M), fore = cells(e, covered && !cut ? BANK_M : END_SLACK_M + BANK_M);
           const onto = (r: Rung) => {
             r.a = { x: r.a.x - ux * back, y: r.a.y - uy * back };
-            r.b = { x: r.b.x + ux * fore, y: r.b.y + uy * fore };
+            const past = (r.b.x - sx[e]) * dx + (r.b.y - sy[e]) * dy;
+            // A landing bisects a turn of less than 90 degrees, so the
+            // dot product is always at least cos(45 degrees).
+            const shift = cut ? (fore - past) / (ux * dx + uy * dy) : fore;
+            r.b = { x: r.b.x + ux * shift, y: r.b.y + uy * shift };
           };
           onto(from);
           onto(to);
-          return [{ a: { x: sx[e] - ux * back, y: sy[e] - uy * back }, b: { x: sx[e] + ux * fore, y: sy[e] + uy * fore }, k: e }];
+          return [{ a: { x: sx[e] - ux * back, y: sy[e] - uy * back }, b: { x: sx[e] + dx * fore, y: sy[e] + dy * fore }, k: e }];
         }
         // round: from the one side through ahead to the other
         const fx = from.a.x - sx[e], fy = from.a.y - sy[e], fl = Math.hypot(fx, fy) || 1, nx = fx / fl, ny = fy / fl;
@@ -1236,12 +1256,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     for (const k of ends) atStructure[k] = 1;
     // their ends square: nothing of them past (reachOf)
     for (let v = nWays; v < ways.length; v++) {
-      const w = ways[v], out: Array<[number, number, number, number]> = [];
-      for (const [e, o] of [[w.first, w.first + 1], [w.first + w.count - 1, w.first + w.count - 2]]) {
-        const dx = sx[e] - sx[o], dy = sy[e] - sy[o], l = Math.hypot(dx, dy);
-        if (l > 0) out.push([sx[e], sy[e], dx / l, dy / l]);
-      }
-      structureEnds.push(out);
+      structureEnds.push(endsOf(ways[v]));
     }
     const firstNew = nSeg;
     geometry();
@@ -1323,7 +1338,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (run.length >= 2) {
           const normals = runNormals(run);
           if (!way.water) {
-            const lines = bankLines(run, way.half, normals);
+            const lines = bankLines(run, way.half, normals, structureEnds[wi]);
             if (lines.length) banks.push({ way: wi, lines });
           }
           for (const side of [-1, 1]) {
