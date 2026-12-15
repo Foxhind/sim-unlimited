@@ -69,10 +69,10 @@ const LINE_INDEX = rampIndex(RAMP.HULL_LIGHT, 8);
 const MAX_PANELS = 120;
 
 /**
- * A square prism of side t from p to q, side faces only (the ends are hidden in the joints), into a
+ * A square prism of side t from p to q, optionally capped for exposed joints, into a
  * mesh of pos + normal (stride 6) with a face colour per vertex: a member of a lattice truss.
  */
-export function pushPrism(verts: number[], ramps: number[], ramp: number, p: V3, q: V3, t: number): void {
+export function pushPrism(verts: number[], ramps: number[], ramp: number, p: V3, q: V3, t: number, capped = false): void {
   const d: V3 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
   const len = Math.hypot(d[0], d[1], d[2]);
   if (len < 1e-6) return;
@@ -105,6 +105,12 @@ export function pushPrism(verts: number[], ramps: number[], ramp: number, p: V3,
       verts.push(pt[0], pt[1], pt[2], nn[0], nn[1], nn[2]);
       ramps.push(ramp);
     }
+  }
+  if (capped) for (const base of [p, q]) {
+    const [a, b, c, e] = signs.map(([u, v]) => corner(base, u, v));
+    const n: V3 = base === p ? [-d[0], -d[1], -d[2]] : d;
+    pushTri(verts, ramps, ramp, a, base === p ? e : b, c, n);
+    pushTri(verts, ramps, ramp, a, c, base === p ? b : e, n);
   }
 }
 

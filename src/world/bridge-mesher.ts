@@ -1,7 +1,7 @@
 /**
  * What carries a lifted road (road-levels.ts): under a bridge its slab, parapets and piers, under
- * an approach its embankment. The deck itself is the road's ribbon (osm-mesher); this is the body
- * below and beside it, built from the deck's centre line.
+ * an approach its embankment. The road surface and the structural faces share cross-sections.
+ * Only the surface triangles are sent to the road renderer for paint and material attributes.
  */
 import { colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, RAMP, TIMBER_RAILING } from '../engine/palette';
 import { WINDOW_ATTR_FLOATS } from './building-mesher';
@@ -66,6 +66,8 @@ export interface DeckStation {
   nx: number;
   nz: number;
   half: number;
+  /** An exposed landing follows the ground across the entire section. */
+  landing?: 'ground' | 'street';
   /**
    * the deck's edges here in plan (x, z), left and right, and the parapets' inner edges: where the
    * way bends or meets others (deckJoint), the edges of the stretches met; else square to the way,
@@ -75,6 +77,9 @@ export interface DeckStation {
   r?: [number, number];
   li?: [number, number];
   ri?: [number, number];
+  /** Original carriageway boundaries preserved when an outline adds a verge. */
+  laneL?: [number, number];
+  laneR?: [number, number];
   /** Asymmetric left and right widths when a mapped outline extends the slab. */
   outlineWidths?: [number, number];
 }
@@ -97,8 +102,10 @@ export interface DeckRun {
    * there theirs too: deckJoint): no cut end there, the deck closed to the node instead
    */
   joined?: [boolean, boolean];
-  /** a bridge: a top of its own just under the deck's ribbon (what a ribbon's round end leaves open at a corner) */
-  cap?: boolean;
+  /** Depth reserved for pavement that follows the faces of an at-grade junction. */
+  pavement?: number;
+  /** The wearing surface is part of the shell, even when drawn in the road pass. */
+  surface?: (a: V3, b: V3, c: V3, da: number, db: number, dc: number) => void;
   /** face colour of the embankment's slopes */
   earth: number;
   /** the embankment's slope, this far out for a metre down (default SLOPE; 0: walls straight down) */
@@ -172,6 +179,7 @@ export interface JointLeg {
   /** unit direction away from the node (x, z) */
   dir: [number, number];
   half: number;
+  length?: number;
 }
 
 /**
@@ -200,7 +208,23 @@ export function deckJoint(node: [number, number], legs: ReadonlyArray<JointLeg>,
     const nb = left(b.dir), hb = b.half - edgeInset(b.half, inset);
     const den = a.dir[0] * b.dir[1] - a.dir[1] * b.dir[0];
     const opposite = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] < 0;
-    const mid: [number, number] = [node[0] + (na[0] * ha - nb[0] * hb) * side / 2, node[1] + (na[1] * ha - nb[1] * hb) * side / 2];
+    const scale = (ha + hb) * side / 4;
+    const mid: [number, number] = [node[0] + (na[0] - nb[0]) * scale, node[1] + (na[1] - nb[1]) * scale];
+    // Bound both projections by the shorter span. Use the outer width for
+    // the limit so that an inset corner can never overtake the outer one.
+    if (legs.length === 2 && a.length && b.length) {
+      const bx = na[0] - nb[0], bz = na[1] - nb[1], len = Math.hypot(bx, bz);
+      if (len > 1e-6) {
+        const half = (a.half + b.half) / 2;
+        const reach = Math.abs(den) / len;
+        const radius = Math.min(2 * half / len, MITRE_LIMIT * half, 0.45 * Math.min(a.length, b.length) / Math.max(reach, 1e-6));
+        const f = side * radius * (ha + hb) / (2 * half * len);
+        return [node[0] + bx * f, node[1] + bz * f];
+      }
+    }
+    // Unequal offsets intersect far along a shallow turn. Taper to one common
+    // cross-section instead. Both the kerb and the parapet use the same bisector.
+    if (opposite && a.half !== b.half) return mid;
     if (Math.abs(den) < 1e-3) return opposite ? mid : own;
     // a's edge: node + na·ha·side + t·a.dir; b's, on its other side: node − nb·hb·side + u·b.dir
     const ex = -nb[0] * hb * side - na[0] * ha * side, ez = -nb[1] * hb * side - na[1] * ha * side;
@@ -231,7 +255,7 @@ export function deckJoint(node: [number, number], legs: ReadonlyArray<JointLeg>,
 export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, owner?: OsmLine['tags']) => void): PackedMesh {
   const verts: number[] = [];
   const ramps: number[] = [];
-  const railPanels: { first: number; from: number; to: number }[] = [];
+  const railPanels: { first: number; from: number; to: number; flipped: boolean }[] = [];
   /** a flat-shaded triangle; its normal turned towards `out` */
   const tri = (a: V3, b: V3, c: V3, out: V3, ramp: number): void => {
     let nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
@@ -241,7 +265,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
     if (len < 1e-9) return;
     const s = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / len;
     nx *= s; ny *= s; nz *= s;
-    for (const p of [a, b, c]) {
+    for (const p of s < 0 ? [a, c, b] : [a, b, c]) {
       verts.push(p[0], p[1], p[2], nx, ny, nz);
       ramps.push(ramp);
     }
@@ -257,8 +281,12 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
     if (length < 0.5) return;
     const steps = Math.ceil(length / 0.75);
     for (const [low, high] of [[a, b], [b, a]] as const) {
-      const start: V3 = [low.x, low.top - 0.25 - rise, low.z];
-      const end: V3 = [high.x, high.top - 0.25, high.z];
+      // Mount the diagonals on opposite faces of the posts so the beams
+      // pass each other at the centre of the bay.
+      const offset = (TIMBER_PIER_M + TIMBER_BRACE_M) / (2 * length);
+      const x = (high.z - low.z) * offset, z = (low.x - high.x) * offset;
+      const start: V3 = [low.x + x, low.top - 0.25 - rise, low.z + z];
+      const end: V3 = [high.x + x, high.top - 0.25, high.z + z];
       let clear = true;
       for (let i = 1; i < steps && clear; i++) {
         const f = i / steps;
@@ -266,10 +294,33 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
         const y = start[1] + (end[1] - start[1]) * f;
         clear = !run.blocked?.(x, z) && y > (run.groundAt?.(x, z) ?? -Infinity) + TIMBER_BRACE_M;
       }
-      if (clear) pushPrism(verts, ramps, TIMBER_RAMP, start, end, TIMBER_BRACE_M);
+      if (clear) pushPrism(verts, ramps, TIMBER_RAMP, start, end, TIMBER_BRACE_M, true);
     }
   };
+  const depth = (run: DeckRun) => isTimberBridge(run.owner, run.outline?.tags) ? TIMBER_SLAB_M : run.slabDepth ?? SLAB_THICK_M;
+  // A seam pairs half-sections (axis to one outside corner). This also works at
+  // a T junction, where the other half belongs to a different neighbour.
+  interface Section {
+    centre: V3; lane: V3; inner: V3; outer: V3; base: V3; foot: V3;
+    wall: boolean; out: V3; ramp: number;
+  }
+  const seams = new Map<string, Section>();
+  const up: V3 = [0, 1, 0], down: V3 = [0, -1, 0];
+  const higher = (p: V3): V3 => [p[0], p[1] + PARAPET_M, p[2]];
+  const wallEnd = (s: Section) => quad(s.outer, s.inner, higher(s.inner), higher(s.outer), s.out, s.ramp);
+  const close = (s: Section) => {
+    const key = s.centre.concat(s.outer).map(Math.fround).join(',');
+    const other = seams.get(key);
+    if (!other) { seams.set(key, s); return; }
+    seams.delete(key);
+    if (s.wall !== other.wall) wallEnd(s.wall ? s : other);
+    // Only the exposed step under a material change needs an end face.
+    const [deep, shallow] = s.base[1] < other.base[1] ? [s, other] : [other, s];
+    quad(deep.base, deep.foot, shallow.foot, shallow.base, deep.out, deep.ramp);
+  };
   const jointSupports = new Set<DeckStation>();
+  const jointBottom = new Map<DeckStation, number>();
+  const neighbours = new Map<DeckRun, Set<DeckRun>>();
   const endpoints = new Map<string, Array<{ run: DeckRun; station: DeckStation; next: DeckStation }>>();
   for (const run of runs) {
     const st = run.stations, last = st.length - 1;
@@ -292,43 +343,71 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
       else levels.push([end]);
     }
     for (const level of levels) {
+      if (level.length < 2) continue;
+      const y = Math.max(...level.map(e => e.station.y));
+      const bottom = Math.max(...level.map(e => e.run.solid ? Math.min(e.station.ground, y) - FOOT_M : y - depth(e.run)));
+      for (const { run, station } of level) {
+        station.y = y;
+        station.landing = undefined;
+        jointBottom.set(station, bottom);
+        const adjacent = neighbours.get(run) ?? new Set();
+        for (const e of level) adjacent.add(e.run);
+        neighbours.set(run, adjacent);
+      }
       const sorted = level.map((end) => ({ ...end, material: supportMaterial(end.run) }))
         .sort((a, b) => b.material.rank - a.material.rank || b.station.half - a.station.half);
-      const { run, station: s, next, material } = sorted[0];
+      const { material } = sorted[0];
+      // An approach on retaining walls is already a full-width abutment.
+      if (level.some(e => e.run.solid)) continue;
       if (sorted.at(-1)!.material.rank === material.rank) continue;
-      const length = Math.hypot(next.x - s.x, next.z - s.z);
-      if (length < 1e-6) continue;
-      const top = level[0].station.y - CAP_M;
-      if (top - s.ground < 0.25) continue;
-      const dx = (next.x - s.x) / length, dz = (next.z - s.z) / length;
-      const width = Math.max(...level.map(({ station }) => station.half)) * 0.9;
-      const halfLength = JOINT_PIER_LENGTH_M / 2;
-      const corners: V3[] = [
-        [s.x - dz * width - dx * halfLength, top, s.z + dx * width - dz * halfLength],
-        [s.x - dz * width + dx * halfLength, top, s.z + dx * width + dz * halfLength],
-        [s.x + dz * width + dx * halfLength, top, s.z - dx * width + dz * halfLength],
-        [s.x + dz * width - dx * halfLength, top, s.z - dx * width - dz * halfLength],
-      ];
+      // Extrude a stepped profile along the shared cut. The deeper slab
+      // bears on the low seat, the thinner one on the high seat.
+      const [deep, shallow] = sorted.sort((a, b) => depth(b.run) - depth(a.run));
+      const { run, station: s, next } = deep;
+      const low = y - depth(run), high = y - depth(shallow.run);
+      if (low - s.ground < 0.25) continue;
+      const ux = next.x - s.x, uz = next.z - s.z;
+      let dx = s.l && s.r ? s.l[1] - s.r[1] : ux;
+      let dz = s.l && s.r ? s.r[0] - s.l[0] : uz;
+      const length = Math.hypot(dx, dz) * Math.sign(dx * ux + dz * uz);
+      if (Math.abs(length) < 1e-6) continue;
+      dx /= length;
+      dz /= length;
+      const width = Math.min(...level.map(({ station }) => station.half)) * 0.9;
+      const h = JOINT_PIER_LENGTH_M / 2;
+      const point = (u: number, v: number, height: number): V3 =>
+        [s.x - dz * u + dx * v, height, s.z + dx * u + dz * v];
+      const corners = [-width, width].flatMap(u => [point(u, -h, 0), point(u, h, 0)]);
       const joined = new Set(level.flatMap(({ run }) => run.owner ? [run.owner] : []));
       if (run.blocked?.(s.x, s.z, joined) || corners.some(([x, , z]) => run.blocked?.(x, z, joined))) continue;
       const foot = Math.min(s.ground, s.groundL, s.groundR, ...corners.map(([x, , z]) => run.groundAt?.(x, z) ?? s.ground)) - FOOT_M;
-      const outs: V3[] = [[-dz, 0, dx], [dx, 0, dz], [dz, 0, -dx], [-dx, 0, -dz]];
-      for (let k = 0; k < corners.length; k++) {
-        const a = corners[k], b = corners[(k + 1) % corners.length];
-        quad([a[0], foot, a[2]], [b[0], foot, b[2]], b, a, outs[k], material.ramp);
+      const rise = (p: typeof deep) => h * (p.next.y - y) / Math.max(h, Math.abs((p.next.x - s.x) * dx + (p.next.z - s.z) * dz));
+      const profile = (u: number) => [
+        point(u, -h, foot), point(u, h, foot), point(u, h, low + rise(deep)),
+        point(u, 0, low), point(u, 0, high), point(u, -h, high + rise(shallow)),
+      ];
+      const left = profile(width), right = profile(-width);
+      const outs: V3[] = [down, [dx, 0, dz], up, [dx, 0, dz], up, [-dx, 0, -dz]];
+      for (let i = 0; i < left.length; i++) {
+        const j = (i + 1) % left.length;
+        quad(left[i], right[i], right[j], left[j], outs[i], material.ramp);
+        if (i && j) {
+          tri(left[0], left[i], left[j], [-dz, 0, dx], material.ramp);
+          tri(right[0], right[i], right[j], [dz, 0, -dx], material.ramp);
+        }
       }
       for (const end of level) jointSupports.add(end.station);
     }
   }
 
-  const beside = besideDeck(runs);
+  const beside = besideDeck(runs, neighbours);
   for (const [ri, run] of runs.entries()) {
     const st = run.stations;
     if (st.length < 2) continue;
     /** a point `u` metres left of the centre line at station s, at height y */
     const at = (s: DeckStation, u: number, y: number): V3 => [s.x + s.nx * u, y, s.z + s.nz * u];
     /** the deck's top at an edge: a level deck's at the centre line's, else as far over the ground there as on the centre line */
-    const edgeY = (s: DeckStation, side: 1 | -1): number => (run.level ? s.y : s.y - s.ground + (side === 1 ? s.groundL : s.groundR));
+    const edgeY = (s: DeckStation, side: 1 | -1): number => (run.level || jointBottom.has(s) ? s.y : s.y - s.ground + (side === 1 ? s.groundL : s.groundR));
     /** the deck's edge at station s on `side`, or the parapet's inner edge there, at height y */
     const edge = (s: DeckStation, side: 1 | -1, y: number, inner = false): V3 => {
       const p = inner ? (side === 1 ? s.li : s.ri) : side === 1 ? s.l : s.r;
@@ -346,11 +425,12 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
 
     if (run.bridge) {
       const timber = isTimberBridge(run.owner, run.outline?.tags);
-      const slabDepth = timber ? TIMBER_SLAB_M : run.slabDepth ?? SLAB_THICK_M;
+      const slabDepth = depth(run);
       // A suspended slab and its parapets receive lamps at deck height, like the road ribbon.
       const lighting = run.solid ? 0 : ELEVATED_SURFACE_FLAG;
       const wood = (TIMBER_RAMP | lighting) >>> 0;
-      const c = timber && !run.solid ? wood : (RAMP.CONCRETE | lighting) >>> 0;
+      const pierRamp = supportMaterial(run).ramp;
+      const c = (pierRamp | lighting) >>> 0;
       const soffit = (a: V3, b: V3, c0: V3, d?: V3) => {
         tri(a, b, c0, [0, -1, 0], c);
         onSoffit?.(a, b, c0, run.owner);
@@ -361,6 +441,31 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
       };
       /** the bottom of the deck's side at station s: its slab's, or a wall's foot in the ground */
       const under = (s: DeckStation, side: 1 | -1): number => (run.solid ? footAt(s, side) : edgeY(s, side) - slabDepth);
+      const surface = (a: V3, b: V3, c0: V3, d: V3, from: number, to: number) => {
+        if (!run.surface) return quad(a, b, c0, d, up, c);
+        run.surface(a, b, c0, from, to, to);
+        run.surface(a, c0, d, from, to, from);
+      };
+      const section = (s: DeckStation, side: 1 | -1, out: V3, wall: boolean): Section => {
+        const y = edgeY(s, side), inner = edge(s, side, y, true), outer = edge(s, side, y);
+        if (s.landing && run.groundAt) {
+          for (const p of [inner, outer]) p[1] = run.groundAt(p[0], p[2]);
+        }
+        const base = run.solid ? Math.min(s.ground, s.y) - FOOT_M : s.y - slabDepth;
+        const foot = run.solid ? footAt(s, side) : outer[1] - slabDepth;
+        // An outline can add a sidewalk without widening the painted road.
+        const widened = (s.outlineWidths?.[side === 1 ? 0 : 1] ?? s.half) > s.half;
+        const laneEdge = side === 1 ? s.laneL : s.laneR;
+        const lane: V3 = laneEdge ? [laneEdge[0], inner[1], laneEdge[1]]
+          : widened ? at(s, side * (s.half - edgeInset(s.half, PARAPET_THICK_M)), inner[1]) : inner;
+        const pavement = jointBottom.has(s) ? 0 : Math.min(run.pavement ?? 0, slabDepth / 2);
+        if (pavement) {
+          inner[1] -= pavement;
+          if (lane !== inner) lane[1] -= pavement;
+        }
+        return { centre: [s.x, s.y - pavement, s.z], lane, inner, outer, base: [s.x, base, s.z],
+          foot: edge(s, side, foot), wall, out, ramp: c };
+      };
       for (let i = 0; i + 1 < st.length; i++) {
         const a = st[i], b = st[i + 1];
         const t = along(a, b);
@@ -369,8 +474,8 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
           // out from this stretch (its own normal: a station's at a joint points anywhere)
           const n: V3 = [t[2] * side, 0, -t[0] * side];
           // in pieces: a parapet only where no other deck lies beside the edge
-          const ea = edge(a, side, 0), eb = edge(b, side, 0), ia = edge(a, side, 0, true), ib = edge(b, side, 0, true);
-          const ua = under(a, side), ub = under(b, side);
+          const ea = edge(a, side, 0), eb = edge(b, side, 0);
+
           const pieces = Math.max(1, Math.ceil(Math.hypot(eb[0] - ea[0], eb[2] - ea[2]) / SHARED_DECK.PIECE_M));
           const lerp = (p: V3, q: V3, f: number, y: number): V3 => [p[0] + (q[0] - p[0]) * f, y, p[2] + (q[2] - p[2]) * f];
           const flags = Array.from({ length: pieces }, (_, k) => {
@@ -402,63 +507,58 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
               soffit(bottom[0], bottom[1], bottom[2]);
             }
           }
-          // the pieces alike in spans
+          const start = section(a, side, [-t[0], 0, -t[2]], !timber && !flags[0]);
+          const end = section(b, side, t, !timber && !flags.at(-1));
+          close(start);
+          close(end);
+          if (start.lane !== start.inner || end.lane !== end.inner) quad(start.lane, end.lane, end.inner, start.inner, up, c);
+          surface(start.centre, end.centre, end.lane, start.lane, a.d, b.d);
+          if (run.solid) quad(start.base, end.base, end.foot, start.foot, down, c);
+          else soffit(start.base, end.base, end.foot, start.foot);
+
+          // Split the vertical edge of a deeper slab at its neighbour's soffit.
+          const step = (s: DeckStation, e: Section): V3 => {
+            const y = jointBottom.get(s);
+            return y !== undefined && y > e.foot[1] ? [e.foot[0], y, e.foot[2]] : e.foot;
+          };
+          const sa = step(a, start), sb = step(b, end);
+          tri(start.foot, end.foot, sb, n, c);
+          tri(start.foot, sb, end.outer, n, c);
+          tri(start.foot, end.outer, sa, n, c);
+          tri(sa, end.outer, start.outer, n, c);
+
+          // A change of parapet state only splits the narrow edge band.
+          const mix = (p: V3, q: V3, f: number) => lerp(p, q, f, p[1] + (q[1] - p[1]) * f);
           for (let k0 = 0; k0 < pieces;) {
             let k1 = k0 + 1;
             while (k1 < pieces && flags[k1] === flags[k0]) k1++;
             const f0 = k0 / pieces, f1 = k1 / pieces, shared = flags[k0];
             k0 = k1;
-            const y0 = ya + (yb - ya) * f0, y1 = ya + (yb - ya) * f1;
-            const u0 = ua + (ub - ua) * f0, u1 = ua + (ub - ua) * f1;
-            // The slab's side includes the solid parapet only on open edges.
-            const top = shared || timber ? 0 : PARAPET_M;
-            quad(lerp(ea, eb, f0, u0), lerp(ea, eb, f1, u1), lerp(ea, eb, f1, y1 + top), lerp(ea, eb, f0, y0 + top), n, c);
-            if (shared) continue;
-            if (timber) {
-              // The same cutout as a fence, with a strip on top to keep the handrail visible from above.
-              const insetA = Math.max(TIMBER_RAILING.DEPTH_M, edgeInset(a.half, PARAPET_THICK_M));
-              const insetB = Math.max(TIMBER_RAILING.DEPTH_M, edgeInset(b.half, PARAPET_THICK_M));
-              const point = (f: number, height: number, inset: number): V3 => {
-                const y = ya + (yb - ya) * f + height;
-                return lerp(lerp(ea, ia, inset / insetA, y), lerp(eb, ib, inset / insetB, y), f, y);
-              };
-              const mid = TIMBER_RAILING.DEPTH_M / 2;
-              const first = ramps.length;
-              quad(point(f0, 0, mid), point(f1, 0, mid), point(f1, PARAPET_M, mid), point(f0, PARAPET_M, mid), n, wood);
-              if (ramps.length === first + 6) {
-                const length = b.d - a.d;
-                // Keep the post phase across bends and tile cuts.
-                railPanels.push({ first, from: a.d + length * f0, to: a.d + length * f1 });
-              }
-              quad(point(f0, PARAPET_M, 0), point(f1, PARAPET_M, 0), point(f1, PARAPET_M, TIMBER_RAILING.DEPTH_M),
-                point(f0, PARAPET_M, TIMBER_RAILING.DEPTH_M), [0, 1, 0], wood);
+            const o0 = mix(start.outer, end.outer, f0), o1 = mix(start.outer, end.outer, f1);
+            const i0 = mix(start.inner, end.inner, f0), i1 = mix(start.inner, end.inner, f1);
+            const d0 = a.d + (b.d - a.d) * f0, d1 = a.d + (b.d - a.d) * f1;
+            if (!shared && !timber) {
+              quad(o0, o1, higher(o1), higher(o0), n, c);
+              quad(higher(o0), higher(o1), higher(i1), higher(i0), up, c);
+              quad(i0, i1, higher(i1), higher(i0), [-n[0], 0, -n[2]], c);
+              if (f0 > 0) quad(o0, i0, higher(i0), higher(o0), start.out, c);
+              if (f1 < 1) quad(o1, i1, higher(i1), higher(o1), end.out, c);
               continue;
             }
-            quad(lerp(ea, eb, f0, y0 + PARAPET_M), lerp(ea, eb, f1, y1 + PARAPET_M), lerp(ia, ib, f1, y1 + PARAPET_M), lerp(ia, ib, f0, y0 + PARAPET_M), [0, 1, 0], c);
-            quad(lerp(ia, ib, f0, y0), lerp(ia, ib, f1, y1), lerp(ia, ib, f1, y1 + PARAPET_M), lerp(ia, ib, f0, y0 + PARAPET_M), [-n[0], 0, -n[2]], c);
+            surface(i0, i1, o1, o0, d0, d1);
+            if (shared) continue;
+            const rail = (o: V3, p: V3, inset: number) =>
+              mix(o, p, Math.min(1, inset / (Math.hypot(o[0] - p[0], o[2] - p[2]) || 1)));
+            const width = TIMBER_RAILING.DEPTH_M;
+            const p0 = rail(o0, i0, width / 2), p1 = rail(o1, i1, width / 2);
+            const first = ramps.length;
+            quad(p0, p1, higher(p1), higher(p0), n, wood);
+            if (ramps.length === first + 6) railPanels.push({ first, from: d0, to: d1, flipped: side === 1 });
+            quad(higher(o0), higher(o1), higher(rail(o1, i1, width)), higher(rail(o0, i0, width)), up, wood);
           }
         }
-        // the slab's underside
-        if (!run.solid) soffit(edge(a, 1, under(a, 1)), edge(b, 1, under(b, 1)), edge(b, -1, under(b, -1)), edge(a, -1, under(a, -1)));
-        // its own top, just under the ribbon
-        if (run.cap) quad(edge(a, 1, edgeY(a, 1) - CAP_M), edge(b, 1, edgeY(b, 1) - CAP_M), edge(b, -1, edgeY(b, -1) - CAP_M), edge(a, -1, edgeY(a, -1) - CAP_M), [0, 1, 0], c);
       }
-      // its ends
       for (const [s, o, k] of [[st[0], st[1], 0], [st[st.length - 1], st[st.length - 2], 1]] as const) {
-        const out: V3 = along(o, s);
-        const l = edge(s, 1, edgeY(s, 1)), r = edge(s, -1, edgeY(s, -1));
-        if (run.joined?.[k]) {
-          // at a joint: closed to the node, between its two corners (the decks met there fill the rest)
-          const node = (y: number): V3 => [s.x, y, s.z];
-          if (run.cap) tri(edge(s, 1, l[1] - CAP_M), node(s.y - CAP_M), edge(s, -1, r[1] - CAP_M), [0, 1, 0], c);
-          if (run.solid) {
-            // walls under it from each corner to the node: what stands under the end of a slab met here
-            const foot = Math.min(footAt(s, 1), footAt(s, -1));
-            quad(edge(s, 1, foot), node(foot), node(s.y - CAP_M), edge(s, 1, l[1] - CAP_M), out, c);
-            quad(node(foot), edge(s, -1, foot), edge(s, -1, r[1] - CAP_M), node(s.y - CAP_M), out, c);
-          } else soffit(edge(s, 1, under(s, 1)), node(s.y - slabDepth), edge(s, -1, under(s, -1)));
-          continue;
-        }
         const overhang = run.overhang?.[k] ?? 0;
         if (onSoffit && !run.solid && overhang > 0) {
           const reach = Math.min(SOFFIT_REACH_M, overhang) / Math.max(1e-6, Math.hypot(s.x - o.x, s.z - o.z));
@@ -469,18 +569,6 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
           const c0 = past(a, edge(o, 1, under(o, 1))), d = past(b, edge(o, -1, under(o, -1)));
           onSoffit(a, b, d, run.owner);
           onSoffit(a, d, c0, run.owner);
-        }
-        // a cut end: the slab's (a wall's) face
-        quad(l, r, edge(s, -1, under(s, -1)), edge(s, 1, under(s, 1)), out, c);
-        if (timber) continue;
-        // and each parapet's end over it (where the edge has one: open, not beside another deck)
-        for (const side of [1, -1] as const) {
-          const y = edgeY(s, side);
-          const e = edge(s, side, 0), ins = along(s, o);
-          // a little way in from the end, out from the edge
-          const n: V3 = side === 1 ? [s.nx, 0, s.nz] : [-s.nx, 0, -s.nz];
-          if (beside(ri, e[0] + ins[0] * 0.5, e[2] + ins[2] * 0.5, n, y)) continue;
-          quad(edge(s, side, y), edge(s, side, y, true), edge(s, side, y + PARAPET_M, true), edge(s, side, y + PARAPET_M), out, c);
         }
       }
       if (run.solid) continue;
@@ -533,9 +621,15 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
             const previous = previousSupports[index];
             if (previous) braceBay(previous, support, run);
           }
+          const cap = (y: number, out: V3) => {
+            const [a, b, c, d] = ring.map(([u, v]) => pier(u, v, y));
+            quad(a, b, c, d, out, pierRamp);
+          };
+          cap(top, up);
+          cap(foot, down);
           for (let k = 0; k < 4; k++) {
             const [u0, v0] = ring[k], [u1, v1] = ring[(k + 1) % 4];
-            quad(pier(u0, v0, foot), pier(u1, v1, foot), pier(u1, v1, top), pier(u0, v0, top), outs[k], timber ? TIMBER_RAMP : RAMP.CONCRETE);
+            quad(pier(u0, v0, foot), pier(u1, v1, foot), pier(u1, v1, top), pier(u0, v0, top), outs[k], pierRamp);
           }
         }
         previousSupports = supports;
@@ -611,15 +705,25 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
       quad(tl, tr, [tr[0], y, tr[2]], [tl[0], y, tl[2]], out, earth);
     }
   }
+  // Remaining half-sections are exposed ends, including tile cuts.
+  for (const s of seams.values()) {
+    tri(s.centre, s.lane, s.base, s.out, s.ramp);
+    if (s.lane !== s.inner) tri(s.lane, s.inner, s.base, s.out, s.ramp);
+    tri(s.inner, s.foot, s.base, s.out, s.ramp);
+    tri(s.inner, s.outer, s.foot, s.out, s.ramp);
+    if (s.wall) wallEnd(s);
+  }
   const mesh: PackedMesh = { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps) };
   if (railPanels.length) {
     const attrs = new Float32Array(ramps.length * WINDOW_ATTR_FLOATS);
-    for (const { first, from, to } of railPanels) {
+    for (const { first, from, to, flipped } of railPanels) {
       const bottomA = [from, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
       const bottomB = [to, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
       const topB = [to, PARAPET_M, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
       const topA = [from, PARAPET_M, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
-      attrs.set([...bottomA, ...bottomB, ...topB, ...bottomA, ...topB, ...topA], first * WINDOW_ATTR_FLOATS);
+      attrs.set(flipped
+        ? [...bottomA, ...topB, ...bottomB, ...bottomA, ...topA, ...topB]
+        : [...bottomA, ...bottomB, ...topB, ...bottomA, ...topB, ...topA], first * WINDOW_ATTR_FLOATS);
     }
     mesh.attrs = attrs;
   }
@@ -632,7 +736,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
  * tracks, a bridge's carriageways and pavements side by side): which run, how far out its edge is,
  * and its top there
  */
-function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: V3, y: number) => { run: number; d: number; top: number } | undefined {
+function besideDeck(runs: DeckRun[], neighbours: Map<DeckRun, Set<DeckRun>>): (self: number, x: number, z: number, out: V3, y: number) => { run: number; d: number; top: number } | undefined {
   interface Stretch { run: number; a: DeckStation; b: DeckStation; t0: number; t1: number; minX: number; maxX: number; minZ: number; maxZ: number }
   const CELL = 16;
   const grid = new Map<string, Stretch[]>();
@@ -672,7 +776,7 @@ function besideDeck(runs: DeckRun[]): (self: number, x: number, z: number, out: 
   const over = (self: number, x: number, z: number, y: number, reach: number): { run: number; top: number } | undefined => {
     const { layer, group } = runs[self];
     for (const st of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) {
-      if (st.run === self || x < st.minX || x > st.maxX || z < st.minZ || z > st.maxZ) continue;
+      if (st.run === self || neighbours.get(runs[self])?.has(runs[st.run]) || x < st.minX || x > st.maxX || z < st.minZ || z > st.maxZ) continue;
       const shared = group !== undefined && runs[st.run].group === group;
       if (!shared && (runs[st.run].layer !== layer || reach > SHARED_DECK.GAP_M)) continue;
       const top = topOver(st, x, z);

@@ -44,6 +44,8 @@ describe('a footbridge and its approaches', () => {
     let vertices = 0;
     for (let i = 0; i < mesh.roads.vertexCount; i++) {
       if (mesh.roadAttrs[i * 5 + 4] !== TIMBER_DECK_UV) continue;
+      // The board coordinate is measured on the centre line, including at a mitred end.
+      if (Math.abs(mesh.roads.vertices[i * 6 + 2] - start[1]) > 0.01) continue;
       vertices++;
       expect(mesh.roadAttrs[i * 5]).toBeCloseTo(mesh.roads.vertices[i * 6] - start[0], 2);
     }
@@ -171,13 +173,13 @@ describe('a footbridge and its approaches', () => {
     // at the node, from the deck up: the node itself and the two decks' shared corners (their edges' and their parapets' inner edges'), no square end
     const legs = [{ dir: [1, 0] as [number, number], half: 1 }, { dir: [0, 1] as [number, number], half: 1 }];
     const corners = [node, ...deckJoint(node, legs).flatMap((e) => [e.l, e.r]), ...deckJoint(node, legs, PARAPET_THICK_M).flatMap((e) => [e.l, e.r])];
-    const deck = Math.max(...v.filter((p) => Math.hypot(p.x - node[0], p.z - node[1]) < 0.05).map((p) => p.y));
+    const deck = opts.roads!.z[opts.roads!.net.ways.find(w => w.line === f.bridge)!.first];
     const round = v.filter((p) => Math.hypot(p.x - node[0], p.z - node[1]) < 1.6 && p.y > deck - 0.01);
     expect(round.length).toBeGreaterThan(12);
     for (const p of round) expect(Math.min(...corners.map((q) => Math.hypot(p.x - q[0], p.z - q[1])))).toBeLessThan(0.02);
     // each outer corner carries a parapet's top: the parapets run on round the corner
     for (const q of deckJoint(node, legs)[0] ? [deckJoint(node, legs)[0].l, deckJoint(node, legs)[0].r] : []) {
-      expect(round.some((p) => Math.hypot(p.x - q[0], p.z - q[1]) < 0.02 && Math.abs(p.y - (deck + 0.03 + PARAPET_M)) < 0.02)).toBe(true);
+      expect(round.some((p) => Math.hypot(p.x - q[0], p.z - q[1]) < 0.02 && Math.abs(p.y - (deck + PARAPET_M)) < 0.02)).toBe(true);
     }
   });
 });

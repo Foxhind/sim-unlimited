@@ -54,7 +54,9 @@
 // 215: build thin timber decks, piers and open railings on wooden bridges.
 // 216: brace timber piers, render railings as cutouts and orient deck boards across the way.
 // 217: support mixed-material deck joints with the more durable support material.
-export const SCHEMA_VERSION = 217;
+// 218: share cross-sections between bridge shells and their wearing surfaces.
+// 219: stop footbridge landings and their parapets at the carriageway edge.
+export const SCHEMA_VERSION = 219;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

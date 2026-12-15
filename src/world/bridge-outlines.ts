@@ -1,6 +1,7 @@
 import { PARAPET_THICK_M, type DeckRun, type DeckStation } from './bridge-mesher';
+import type { GroundCover } from './ground-cover';
 import { signedOutlineDistance } from './level-outline';
-import type { LonLat, OsmArea } from './osm-types';
+import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import { roadLayer } from './way-styles';
 
 type XZ = [number, number];
@@ -16,6 +17,69 @@ const EDGE_OUTSIDE_TOLERANCE_M = 0.6;
 const EDGE_OUTSIDE_RATIO = 0.02;
 /** Maximum width jump per metre of deck next to a locked joint or sharp bend vertex. */
 const MAX_TAPER_SLOPE = 0.2;
+
+/** A path's mapped junction is on the street axis. End its raised part at the
+ * actual asphalt boundary, including the two sides of each parapet. */
+export function trimPathLanding(
+  stations: DeckStation[], end: 0 | 1, path: OsmLine, cover: GroundCover,
+  toLattice: (p: LonLat) => XZ, lattice: (x: number, z: number) => XZ, groundAt: (x: number, z: number) => number,
+): boolean {
+  const first = end ? stations.at(-1)! : stations[0];
+  const road = (i: number) => cover.shapes[i].kind === 'carriageway' && cover.shapes[i].source !== path;
+  const outside = (a: XZ, b: XZ) => cover.outside([a, b], cover.shapes.length, road);
+  const start = lattice(first.x, first.z);
+  const street = cover.shapes[cover.locate(...start, i => !road(i))]?.source;
+  if (!street || !('points' in street)) return false;
+  // A crossing in plan alone can be an overpass. The shared node can be
+  // internal to an approach, before the point where it starts to rise.
+  const nodes = new Set(street.points.map(p => p.join(',')));
+  if (!path.points.some(p => nodes.has(p.join(',')) && !outside(start, toLattice(p)).length)) return false;
+
+  const sign = end ? -1 : 1;
+  const at = (i: number) => stations[end ? stations.length - 1 - i : i];
+  for (let i = 1; i < stations.length; i++) {
+    const a = at(i - 1), b = at(i);
+    const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+    if (len < 1e-6) continue;
+    const nx = sign * dz / len, nz = -sign * dx / len;
+    const p = lattice(a.x, a.z), q = lattice(b.x, b.z);
+    const hit = outside(p, q)[0]?.[0];
+    if (!hit) continue;
+    const fraction = Math.hypot(hit[0] - p[0], hit[1] - p[1]) / Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const x = a.x + fraction * dx, z = a.z + fraction * dz;
+    const half = a.half + fraction * (b.half - a.half);
+    // Cast parallel to the path on both sides of the centre hit. At a
+    // skew crossing one corner reaches the street before the other.
+    const edge = (offset: number): XZ => {
+      const point = (d: number): XZ => [x + offset * nx + dx * d / len, z + offset * nz + dz * d / len];
+      const reach = Math.max(half, Math.abs(a.d - first.d) + fraction * len, (1 - fraction) * len);
+      const from = lattice(...point(-reach)), to = lattice(...point(reach));
+      const scale = 2 * reach / Math.hypot(to[0] - from[0], to[1] - from[1]);
+      let best = Infinity;
+      for (const [exit] of outside(from, to)) {
+        if (exit[0] === from[0] && exit[1] === from[1]) continue;
+        const d = Math.hypot(exit[0] - from[0], exit[1] - from[1]) * scale - reach;
+        if (Math.abs(d) < Math.abs(best)) best = d;
+      }
+      return point(Number.isFinite(best) ? best : 0);
+    };
+    const l = edge(half), r = edge(-half), inner = half - Math.min(half * 0.4, PARAPET_THICK_M);
+    const ground = groundAt(x, z);
+    const landing: DeckStation = {
+      x, z, nx, nz, half, l, r, li: edge(inner), ri: edge(-inner), d: a.d + fraction * (b.d - a.d),
+      ground, groundL: groundAt(...l), groundR: groundAt(...r), y: ground, landing: 'street',
+    };
+    // A station immediately outside the road can still lie behind the
+    // farther corner. Skip it to keep both edges in travel order.
+    const ahead = ([u, v]: XZ) => ((u - x) * dx + (v - z) * dz) / len;
+    const past = Math.max(0, ahead(l), ahead(r)) + 1e-3;
+    while (i < stations.length && ahead([at(i).x, at(i).z]) <= past) i++;
+    stations.splice(end ? stations.length - i : 0, i, landing);
+    return true;
+  }
+  stations.length = 0;
+  return true;
+}
 
 interface Outline {
   source: OsmArea;
@@ -114,8 +178,8 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
     for (const [si, s] of st.entries()) {
       const outline = matched[ri][si];
       if (!outline) continue;
-      // Preserve shared mitred corners at multi-deck joints (deckJoint).
-      if ((si === 0 && run.joined?.[0]) || (si === st.length - 1 && run.joined?.[1])) {
+      // Preserve mitred joints and end sections already cut to the street.
+      if (s.landing === 'street' || (si === 0 && run.joined?.[0]) || (si === st.length - 1 && run.joined?.[1])) {
         locked[si] = true;
         continue;
       }
@@ -242,16 +306,17 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
       const widths: XZ = [s.half, s.half];
       const at = (u: number): XZ => [s.x + s.nx * u, s.z + s.nz * u];
       if (left !== undefined) {
+        s.laneL = s.li;
         s.l = at(left); s.li = at(left - Math.min(PARAPET_THICK_M, left * 0.4));
         widths[0] = left;
       }
       if (right !== undefined) {
+        s.laneR = s.ri;
         s.r = at(-right); s.ri = at(-right + Math.min(PARAPET_THICK_M, right * 0.4));
         widths[1] = right;
       }
       if (widths[0] !== s.half || widths[1] !== s.half) {
         s.outlineWidths = widths;
-        run.cap = true;
       }
     }
   }

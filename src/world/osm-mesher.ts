@@ -2,7 +2,7 @@ import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-
 import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
 import { cropEdges } from './crop-edges';
 import earcut from 'earcut';
-import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, TIMBER_DECK_UV, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -30,8 +30,8 @@ import { buildRailSites } from './rail-sites';
 import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
-import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
-import { bridgeOutlineAtEnds, fitBridgeOutlines } from './bridge-outlines';
+import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
+import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { surfaceMaterial } from './surface-materials';
 
@@ -1162,7 +1162,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   for (const w of opts.roads?.net.ways ?? []) if (w.approach) approaches.add(w.line);
   /** a lifted way as the bridge and embankment builder takes it: its centre line and what it looks like */
   /** `halves`: a painted road's half widths (its shoulders with them) at metres `d` along it, where they are not `half` all along (painted) */
-  const raisedWays: { line: OsmLine; half: number; bias: number; pts: { c: P2; e: [number, number]; d: number }[]; halves?: { d: number[]; h: number[] } }[] = [];
+  interface RaisedPoint { c: P2; e: P2; d: number; mapped?: boolean }
+  const raisedWays: {
+    line: OsmLine; half: number; bias: number; pts: RaisedPoint[];
+    surface?: DeckRun['surface']; ends?: RibbonEnds; pavement?: number;
+    halves?: { d: number[]; h: number[] };
+  }[] = [];
   /**
    * A way the road levels lift: its centre line with a vertex every LIFT_STEP_M where it is lifted
    * (the lift bends between the vertices of a long straight), and the lift of a ribbon vertex — that
@@ -1178,13 +1183,15 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     const lens = src.slice(1).map((p, i) => Math.hypot(p.e[0] - src[i].e[0], p.e[1] - src[i].e[1]));
     const scale = wayLen / (lens.reduce((a, b) => a + b, 0) || 1);
-    const pts: { c: P2; e: [number, number]; d: number }[] = [];
+    const pts: RaisedPoint[] = [];
     let at = 0;
     for (let i = 0; i < src.length; i++) {
-      pts.push({ ...src[i], d: at * scale });
+      pts.push({ ...src[i], d: at * scale, mapped: true });
       if (i + 1 === src.length) break;
       const a = src[i], b = src[i + 1], d0 = at * scale, d1 = (at + lens[i]) * scale;
-      const n = Math.ceil(lens[i] / LIFT_STEP_M);
+      const steps = Math.ceil(lens[i] / LIFT_STEP_M);
+      // Include the crown even when a crossing lies at the middle of a long segment.
+      const n = isBridge(line.tags) && steps > 1 ? steps + steps % 2 : steps;
       for (let k = 1; k < n; k++) {
         const f = k / n;
         // only where it is lifted: the rest of a long way stays as it was
@@ -1219,6 +1226,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return { pts, lift };
   };
 
+  // A road meeting the middle of a bank road shares the at-grade part of
+  // its surface with that junction. The TIN owns this part of the landing.
+  const groundArms = new Map<string, number>();
+  if (cover) for (const line of opts.data.lines) {
+    if (!line.tags.highway || isBridge(line.tags) || isTunnel(line.tags)) continue;
+    line.points.forEach((p, i) => {
+      const key = p.join(',');
+      groundArms.set(key, (groundArms.get(key) ?? 0) + (i && i + 1 < line.points.length ? 2 : 1));
+    });
+  }
   const buildRibbon = (line: OsmLine): void => {
     const look = lineLook(line);
     if (!tin) return;
@@ -1254,8 +1271,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (raised) pts = raised.pts;
     const lift = raised?.lift;
     // a deck as wide as its road is drawn (narrowing into a narrower continuation)
-    if (raised && look.road && look.marks) {
-      const p = painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold), w = raisedWays[raisedWays.length - 1];
+    const paint = raised && look.road && look.marks ? painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold) : undefined;
+    if (paint) {
+      const p = paint, w = raisedWays.at(-1)!;
       const scale = (raisedWays[raisedWays.length - 1].pts.at(-1)?.d ?? 0) / (p.d[p.d.length - 1] || 1);
       if (p.c.length && p.half.some((h) => Math.abs(h - look.half) > 1e-6)) w.halves = { d: p.d.map((d) => d * scale), h: p.half.map((h) => h + look.shoulder) };
     }
@@ -1264,6 +1282,43 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     // nothing of it reaches this tile: skip the work
     const g = tin.grid, r = Math.max(look.half + look.shoulder, look.zone) * latticePerMetre;
     if (c.every((p) => p[0] < -r) || c.every((p) => p[0] > g + r) || c.every((p) => p[1] < -r) || c.every((p) => p[1] > g + r)) return;
+    // The body owns lifted triangles. A separate drape would cut through the
+    // slab at mitres and at every change of grade or width.
+    const shell = raised && (look.bridge || (look.road && PATH_STRUCTURE.has(line.tags.highway)));
+    let drape = !shell;
+    if (shell) {
+      const w = raisedWays.at(-1)!;
+      w.ends = coverJoints?.(line, ends);
+      // On low carriageways over a bank, part of the asphalt belongs to the
+      // terrain. Keep the structural slab closed below the clipped pavement.
+      if (asCover && look.road && !look.path && !isTimberBridge(line.tags, outlineOf(line)?.tags)) {
+        const banks = [line.points[0], line.points.at(-1)!].map(p => groundArms.get(p.join(',')) ?? 0);
+        const low = banks.some(Boolean) && !deckLandings?.has(line) && levels!.maxLift(line) < PIER_MIN_CLEAR_M + SLAB_THICK_M;
+        if (low || banks.some(count => count >= 2)) {
+          drape = true;
+          w.pavement = DECK_FLOOR_M + DECK_OVER_PATH_M;
+        }
+      }
+      const attrs = look.rail ? trackSegs(pts) : paint?.segs;
+      const distances = !look.timber && paint ? paint.d : w.pts.map(p => p.d);
+      const vertex = ([x, y, z]: [number, number, number]): Vtx => ({ x, y, z });
+      let segment = 0;
+      if (!drape && !tramOnRoadDeck(line)) w.surface = (a, b, c, from, to, third) => {
+        const d = (from + to) / 2;
+        while (segment + 2 < distances.length && d > distances[segment + 1]) segment++;
+        const first = roads.ramps.length;
+        const col = (look.ramp | ELEVATED_SURFACE_FLAG) >>> 0;
+        const positive = (b[2] - a[2]) * (c[0] - a[0]) > (b[0] - a[0]) * (c[2] - a[2]);
+        const va = vertex(a), vb = vertex(b), vc = vertex(c);
+        // Projection onto each tangent gives two values at a mitre. The board
+        // coordinate belongs to the station and is shared across its width.
+        const attr: VertexAttr | undefined = look.timber
+          ? p => [p === va ? from : p === vb ? to : third, 0, 0, 0, TIMBER_DECK_UV]
+          : attrs?.[segment];
+        emitTri(va, positive ? vb : vc, positive ? vc : vb, col, roads, attr);
+        if (look.rail && !look.tram) railsOnBallast(roads, first, roads, RAIL_TOP_M);
+      };
+    }
     if (asCover) {
       // The rails over the ground faces, including the pavement shared with a tramway.
       if (look.rail || look.tram) {
@@ -1283,15 +1338,27 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           }
         }
       }
-      liftedRibbons(line, look, pts, lift);
+      if (drape || look.tram) liftedRibbons(line, look, pts, lift, !drape);
       return;
     }
     const lit = look.lit ? (ramp: number) => withGlow(ramp, LIT_ROAD_GLOW) : (ramp: number) => ramp;
     // with the cover a way the TIN dropped lies on the faces too, its bias the key of its depth level,
     // but on the faces of the covers senior to it (its `kind` of cover, a road's priority and tie)
     const draw = (kind: CoverKind, cl: P2[], half: number | number[], ramp: number, bias: number, out: Out, segs?: VertexAttr[], ends?: RibbonEnds, lift?: Lift): void => {
-      if (cover) looseRibbon(kind, look.prio, look.tie, cl, half, ramp, bias, out, segs, ends, lift);
-      else ribbon(cl, half, ramp, bias, out, segs, ends, lift);
+      const part = (c: P2[], h: number | number[], attr?: VertexAttr[], cap?: RibbonEnds) => {
+        if (cover) looseRibbon(kind, look.prio, look.tie, c, h, ramp, bias, out, attr, cap, lift);
+        else ribbon(c, h, ramp, bias, out, attr, cap, lift);
+      };
+      if (!shell) return part(cl, half, segs, ends);
+      const w = raisedWays.at(-1)!;
+      const ground = coverLift
+        ? groundRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift)
+        : groundRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), (_, d) => levels!.liftAt(line, d) >= DECK_MIN_LIFT_M);
+      const cum = cumulative(cl);
+      for (const [a, b] of ground.runs) {
+        const slice = runPart(cl, cum, half, w.ends ?? ends ?? ROUND_ENDS, a, b, ground.len);
+        if (slice.c.length > 1) part(slice.c, slice.half, segs?.slice(slice.first), slice.ends);
+      }
     };
     const kind: CoverKind = look.path ? 'path' : look.road ? 'carriageway' : look.out === water ? 'water' : 'runway';
     if (look.zone && !cover) ribbon(c, look.zone, RAIL_ZONE_RAMP, 0, railGround, undefined, ROUND_ENDS, undefined, (_, _lifts, f) => isSeaFace(tin, f) || !!tin.standingWater?.[f]);
@@ -1319,7 +1386,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     // the track: each segment's vertices carry u along the line and v across it; its rails over it
     if (look.tram && (!look.bridge || tramOnRoadDeck(line))) return;
     draw('ballast', c, look.zone ? look.zone : look.half, look.ramp, cover && look.zone ? SLEEPER_BIAS : RAIL_BIAS, roads, trackSegs(pts, look.zone ? 'sleepers' : 'ballast'), ROUND_ENDS, lift);
-    if (!look.tram) groundRails(c, look.ramp, trackSegs(pts, 'rails'), ROUND_ENDS, lift);
+    if (!look.tram && !shell) groundRails(c, look.ramp, trackSegs(pts, 'rails'), ROUND_ENDS, lift);
   };
 
   /**
@@ -1540,7 +1607,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * plain way's ramp rises from the ground itself: drawn from its foot); lower, it lies on the face
    * (a ground's, a shoulder's: onGround), so the carriageway goes on to the junction.
    */
-  const liftedRibbons = (line: OsmLine, look: NonNullable<ReturnType<typeof lineLook>>, pts: { c: P2; e: [number, number] }[], lift?: Lift): void => {
+  const liftedRibbons = (line: OsmLine, look: NonNullable<ReturnType<typeof lineLook>>, pts: { c: P2; e: [number, number] }[], lift?: Lift, trackOnly = false): void => {
     const { runs, len } = liftedRuns(line, line.points.map(([lon, lat]) => enu(lon, lat)), coverLift!);
     if (!runs.length) return;
     let cl = pts.map((p) => p.c), half: number | number[] = look.half, segs: VertexAttr[] | undefined;
@@ -1592,7 +1659,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         joinRoad: look.road,
       } : undefined;
       // Lifted ballast needs a tie at overlapping tracks; steel follows the same surface.
-      if (!railsOnly) {
+      if (!railsOnly && !trackOnly) {
         const first = out.ramps.length;
         ribbon(part.c, part.half, look.ramp, 0, out, segs?.slice(part.first), part.ends, raisedBy(overPaths, tie), shared ? undefined : raisedOut(leftOut, tie), floor);
         onGround(part.c, part.half, look.bias, out, low);
@@ -2119,6 +2186,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const buildBridges = (): PackedMesh & { deckHeight?: DeckHeightSampler; beacons?: Float32Array } => {
     if (!levels || !tin || !raisedWays.length) return { vertices: new Float32Array(0), ramps: new Uint32Array(0) };
     const g = tin.grid;
+    const latticeAt = (x: number, z: number): P2 => {
+      const ll = enuToLatLon(center, x, -z, 0);
+      return toLattice([ll.lon, ll.lat]);
+    };
     const groundAt = (x: number, z: number): number => {
       const ll = enuToLatLon(center, x, -z, 0);
       return Math.max(sampleHeight(ll.lon, ll.lat), 0);
@@ -2169,8 +2240,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const nodeKey = (e: [number, number]): string => `${Math.round(e[0] * 1000)},${Math.round(e[1] * 1000)}`;
     const atNode = new Map<string, Array<{ w: (typeof raisedWays)[number]; i: number }>>();
     for (const w of raisedWays) {
-      if (!structure(w.line)) continue;
+      if (!structure(w.line) && !isBridge(w.line.tags)) continue;
+      // A sampling point can fall on another road without being an OSM node.
       w.pts.forEach((p, i) => {
+        if (!p.mapped) return;
         const k = nodeKey(p.e), list = atNode.get(k);
         if (list) list.push({ w, i });
         else atNode.set(k, [{ w, i }]);
@@ -2190,7 +2263,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             if (oj < 0 || oj >= o.pts.length || !built(o, oi, oj)) continue;
             const dx = o.pts[oj].e[0] - o.pts[oi].e[0], dz = o.pts[oj].e[1] - o.pts[oi].e[1], len = Math.hypot(dx, dz);
             if (len < 1e-6) continue;
-            legs.push({ dir: [dx / len, dz / len], half: o.half });
+            legs.push({ dir: [dx / len, dz / len], half: halfOf(o, o.pts[oi].d), length: len });
             ids.push(`${n}:${oj > oi ? 1 : 0}`);
           }
         });
@@ -2212,11 +2285,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     /** a way's deck's half width `d` metres along it: its road's as drawn */
     const halfOf = (w: (typeof raisedWays)[number], d: number): number => {
       const hs = w.halves;
-      if (!hs) return w.half;
+      // A mapped carriageway width excludes its parapets.
+      const extra = isBridge(w.line.tags) && w.line.tags.highway && !structure(w.line) && !isTimberBridge(w.line.tags, outlineOf(w.line)?.tags) ? PARAPET_THICK_M : 0;
+      if (!hs) return w.half + extra;
       let k = 1;
       while (k < hs.d.length - 1 && hs.d[k] < d) k++;
       const d0 = hs.d[k - 1], d1 = hs.d[k], t = d1 > d0 ? Math.max(0, Math.min(1, (d - d0) / (d1 - d0))) : 0;
-      return hs.h[k - 1] + (hs.h[k] - hs.h[k - 1]) * t;
+      return hs.h[k - 1] + (hs.h[k] - hs.h[k - 1]) * t + extra;
     };
     interface DeckSpan {
       a: P2; dx: number; dz: number; lengthSq: number;
@@ -2256,21 +2331,50 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
             const nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l;
             const [x, z] = p.e, ground = groundAt(x, z), half = halfOf(w, p.d);
             const base = level ? groundAlong(w.line, p.d) : ground;
+            const cut = (i === 0 && overhangFrom > 0) || (i === raw.length - 1 && overhangTo > 0);
+            const clearance = cover && !path && !cut && p.lift >= JUNCTION_LIFT_M ? DECK_OVER_PATH_M : 0;
             return {
-              d: p.d, x, z, y: base + bias + p.lift, ground,
+              d: p.d, x, z, y: base + bias + p.lift + clearance, ground,
               groundL: groundAt(x + nx * half, z + nz * half), groundR: groundAt(x - nx * half, z - nz * half),
               nx, nz, half,
               ...(p.edges ? { l: p.edges.l, r: p.edges.r, li: p.edges.li, ri: p.edges.ri } : {}),
             };
           });
+          const joined: [boolean, boolean] = [(raw[0].edges?.legs ?? 0) >= 2, (raw.at(-1)!.edges?.legs ?? 0) >= 2];
+          if (bridge) for (const k of [0, 1] as const) {
+            if (joined[k] || (k ? overhangTo : overhangFrom) > 0) continue;
+            if (path && cover && !group && trimPathLanding(stations, k, w.line, cover, toLattice, latticeAt, groundAt)) {
+              if (stations.length < 2) { cur = []; return; }
+              continue;
+            }
+            const s = k ? stations.at(-1)! : stations[0];
+            const inside = k ? s.d < w.pts.at(-1)!.d - 1e-5 : s.d > 1e-5;
+            const dir = inside ? undefined : k ? w.ends?.end : w.ends?.start;
+            if (dir) {
+              // Use the same bisector as the ground ribbon on the other bank.
+              const sign = k ? -1 : 1;
+              const [e] = deckJoint([s.x, s.z], [
+                { dir: [-s.nz * sign, s.nx * sign], half: s.half }, { dir, half: s.half },
+              ]);
+              s.l = k ? e.r : e.l;
+              s.r = k ? e.l : e.r;
+              const inset = 1 - Math.min(0.4, PARAPET_THICK_M / s.half);
+              const inner = ([x, z]: P2): P2 => [s.x + (x - s.x) * inset, s.z + (z - s.z) * inset];
+              s.li = inner(s.l);
+              s.ri = inner(s.r);
+            }
+            if (cover && opts.roads && (inside || dir || deckLandings?.has(w.line)) && !group) {
+              s.landing = 'ground';
+              s.y = s.ground;
+            }
+          }
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);
           runs.push({
-            stations, bridge, blocked, owner: w.line.tags, level, groundAt, layer, group, outline,
+            stations, bridge, blocked, joined, surface: w.surface, pavement: w.pavement, owner: w.line.tags, level, groundAt, layer, group, outline,
             cut: [overhangFrom > 0, overhangTo > 0], overhang: [overhangFrom, overhangTo],
             earth: groundColourAt(ll.lon, ll.lat),
             // Ramps and stairs at ground level stand on walls. Raised walkways use slabs.
-            ...(path ? { solid: !isBridge(w.line.tags) && roadLayer(w.line.tags) <= 0, cap: true, joined: [(raw[0].edges?.legs ?? 0) >= 2, (raw[raw.length - 1].edges?.legs ?? 0) >= 2] as [boolean, boolean] } : {}),
-            ...(tramOnRoadDeck(w.line) ? { cap: true } : {}),
+            solid: path && !isBridge(w.line.tags) && roadLayer(w.line.tags) <= 0,
           });
         }
         cur = [];
@@ -2306,7 +2410,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           return {
             e: [a.e[0] + (b.e[0] - a.e[0]) * t, a.e[1] + (b.e[1] - a.e[1]) * t], d, lift,
             // at a vertex of a structure: its edges as its joint there has them (cut by the tile: square)
-            edges: !path ? undefined : t === 0 ? edgesAt(w, i, i + 1) : t === 1 ? edgesAt(w, i + 1, i) : undefined,
+            edges: !bridge ? undefined : t === 0 ? edgesAt(w, i, i + 1) : t === 1 ? edgesAt(w, i + 1, i) : undefined,
           };
         };
         const from = at(t0);
@@ -2324,8 +2428,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const bounds = tileBounds(tile);
     let locate: ReturnType<typeof latticeLocator> | undefined;
     const cableStayed = buildCableStayedBridge(runs, opts.data.areas, enu, groundAt, (x, z) => {
-      const { lon, lat } = enuToLatLon(center, x, -z, 0);
-      const [u, v] = toLattice([lon, lat]);
+      const [u, v] = latticeAt(x, z);
       const face = (locate ??= latticeLocator(tin, g))(u, v)?.tri;
       const shape = cover?.shapes[cover.locate(u, v)];
       return shape?.kind === 'water' || (face !== undefined && (isSeaFace(tin, face) || !!tin.standingWater?.[face]));

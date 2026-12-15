@@ -68,7 +68,12 @@ describe('bridge bodies and embankments', () => {
     for (const side of [-1, 1]) {
       const uv = p.flatMap((v, i) => Math.sign(v.z) === side && attrs[i * 5 + 4] === TIMBER_RAILING.SURFACE
         ? [[attrs[i * 5], Math.round(attrs[i * 5 + 1] * 10)]] : []);
-      expect(uv).toEqual([[0, 0], [10, 0], [10, 9], [0, 0], [10, 9], [0, 9]]);
+      expect(uv).toHaveLength(6);
+      for (const [i, v] of p.entries()) {
+        if (attrs[i * 5 + 4] !== TIMBER_RAILING.SURFACE) continue;
+        expect(attrs[i * 5]).toBeCloseTo(v.x);
+        expect(attrs[i * 5 + 1]).toBeCloseTo(v.y - 106);
+      }
     }
     const adjacent = { ...deck, stations: deck.stations.map((s) => ({ ...s, z: s.z + 11 })) };
     const openEdges = points(buildDecks([deck, adjacent])).filter((v) => v.ramp === wood && v.y > 106);
@@ -91,7 +96,7 @@ describe('bridge bodies and embankments', () => {
       Array.from({ length: 16 }, (_, i) => i * 6),
     );
     const braces = (mesh: ReturnType<typeof buildDecks>) => points(mesh).filter((v, i) =>
-      v.ramp === colourOf(GROUND_SURFACE_RGB.wood) && Math.abs(mesh.vertices[i * 6 + 4]) > 0.1);
+      v.ramp === colourOf(GROUND_SURFACE_RGB.wood) && Math.abs(mesh.vertices[i * 6 + 4]) > 0.1 && Math.abs(mesh.vertices[i * 6 + 4]) < 0.999);
     expect(braces(high).some((v) => v.x < 6.1 && v.y > GROUND + 0.3 && v.y < GROUND + 1)).toBe(true);
     expect(braces(buildDecks([timber(102)]))).toEqual([]);
     const crossing = buildDecks([timber(106, (x) => Math.abs(x - 3) < 0.8)]);
@@ -107,7 +112,10 @@ describe('bridge bodies and embankments', () => {
     concrete.blocked = (_x, _z, joined) => !joined?.has(timber.owner);
     const underJoint = (runs: DeckRun[]) => points(buildDecks(runs)).filter((v) => near(v.y, GROUND - 1) && Math.abs(v.x - 10) <= 0.51);
     const foot = underJoint([concrete, timber]);
-    expect(foot).toHaveLength(12);
+    expect(new Set(foot.map(p => [p.x, p.z].join())).size).toBe(4);
+    const seats = points(buildDecks([concrete, timber])).filter(v => v.ramp === RAMP.CONCRETE);
+    expect(Math.max(...seats.filter(p => near(p.x, 9.5)).map(p => p.y))).toBeCloseTo(105);
+    expect(Math.max(...seats.filter(p => near(p.x, 10.5)).map(p => p.y))).toBeCloseTo(105.92);
     expect(foot.every((v) => v.ramp === RAMP.CONCRETE)).toBe(true);
     expect(Math.max(...foot.map((v) => v.x)) - Math.min(...foot.map((v) => v.x))).toBeCloseTo(1);
     const upper = { ...timber, stations: timber.stations.map((s) => ({ ...s, y: 110 })) };
@@ -200,7 +208,7 @@ describe('bridge bodies and embankments', () => {
     expect(Math.max(...p.map((v) => Math.abs(v.z)))).toBeCloseTo(5, 2);
     expect(p.filter((v) => near(v.y, 106 - SLAB_THICK_M))).toEqual([]);
     const feet = p.filter((v) => v.y < GROUND);
-    expect(feet.every((v) => near(v.y, GROUND - 1) && near(Math.abs(v.z), 5))).toBe(true);
+    expect(feet.every((v) => near(v.y, GROUND - 1) && (near(Math.abs(v.z), 5) || near(v.z, 0)))).toBe(true);
     expect(new Set(feet.map((v) => v.x)).size).toBe(10);
     // the walls' feet follow the ground under each edge
     const low = points(buildDecks([{ ...run(106, true), solid: true, groundAt: (_x, z) => (z > 0 ? GROUND - 2 : GROUND) }]));
@@ -242,11 +250,13 @@ describe('bridge bodies and embankments', () => {
     expect(gap(buildDecks([{ ...run(106, true), layer: 2 }, { ...shift(run(106, true), 10 + SHARED_DECK.GAP_M + 1), layer: 2 }])).length).toBe(0);
   });
 
-  it('a top of its own just under the deck (cap), edge to edge', () => {
-    const p = points(buildDecks([{ ...run(106, true), cap: true }]));
-    const top = p.filter((v) => near(v.y, 106 - 0.03));
-    expect(top.length).toBe(9 * 6);
-    expect(Math.max(...top.map((v) => Math.abs(v.z)))).toBeCloseTo(5, 2);
+  it('closes the slab at deck height between the parapets without a recessed duplicate surface', () => {
+    const mesh = buildDecks([run(106, true, () => true)]);
+    const p = points(mesh);
+    const top = p.filter((v, i) => near(v.y, 106) && mesh.vertices[i * 6 + 4] > 0.99);
+    expect(top.length).toBeGreaterThan(0);
+    expect(Math.max(...top.map((v) => Math.abs(v.z)))).toBeCloseTo(5 - PARAPET_THICK_M, 2);
+    expect(p.some(v => near(v.y, 106 - 0.03))).toBe(false);
   });
 
   it('spans a wider verge only between runs of the same shared deck', () => {
@@ -311,9 +321,9 @@ describe('bridge bodies and embankments', () => {
     expect(Math.hypot(...h.r)).toBeLessThanOrEqual(MITRE_LIMIT * 2 + 1e-9);
   });
 
-  it('a deck with its edges given (a joint) runs to them, parapets and all; joined, it is closed to the node, not cut', () => {
+  it('a deck with prescribed corners closes even if its neighbour is missing', () => {
     // a ramp west to east whose start meets another deck at 45°: its edges there skewed
-    const r: DeckRun = { ...run(106, true), solid: true, cap: true, joined: [true, false] };
+    const r: DeckRun = { ...run(106, true), solid: true, joined: [true, false] };
     r.stations[0] = { ...r.stations[0], l: [-5, -5], r: [5, 5], li: [-4.7, -4.7], ri: [4.7, 4.7] };
     const p = points(buildDecks([r]));
     // the wall and the parapet from the given corners, top to foot
@@ -323,12 +333,11 @@ describe('bridge bodies and embankments', () => {
       expect(at.some((v) => near(v.y, GROUND - 1))).toBe(true);
     }
     expect(p.some((v) => near(v.x, -4.7) && near(v.z, -4.7) && near(v.y, 106 + PARAPET_M))).toBe(true);
-    // closed to the node: the cap's triangle and the walls under it from each corner to the node
+    // The deck and bottom both reach the centre of the section.
     const node = p.filter((v) => near(v.x, 0) && near(v.z, 0));
-    expect(node.some((v) => near(v.y, 106 - 0.03))).toBe(true);
+    expect(node.some((v) => near(v.y, 106))).toBe(true);
     expect(node.some((v) => near(v.y, GROUND - 1))).toBe(true);
-    // no parapet end across the deck there (the deck it meets carries the parapet on)
-    expect(p.filter((v) => near(v.x, 0) && near(Math.abs(v.z), 5))).toEqual([]);
+    expect(p.some(v => near(v.x, -4.7) && near(v.z, -4.7) && near(v.y, 106))).toBe(true);
     // the far end, not joined: cut square, its parapets closed
     expect(p.some((v) => near(v.x, 90) && near(Math.abs(v.z), 4.7) && near(v.y, 106))).toBe(true);
   });

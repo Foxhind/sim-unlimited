@@ -956,11 +956,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for the separate rail ground mask, narrower sleeper ribbons and elevated-light flags on roads and slabs.
     // The pitch overlay's palette index includes the expanded world material bank.
     // The main mesh's material ramps now mark paved parking for rain reflections.
+    // Bridge tops now share the slab sections, including the closed parapets and pier ends.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  2856, 4016387443, 4222037106, 21033, 1192392807, 381867821, 309448143, 2685, 849177254, 243433191, 570, 2770884446, 3577872917,
+  2856, 4016387443, 4222037106, 20802, 4145149098, 1920109182, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
   275609523, 3846229633, 502236304, 1538648268,
 ];
