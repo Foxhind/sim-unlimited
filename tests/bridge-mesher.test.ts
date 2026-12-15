@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ELEVATED_SURFACE_FLAG, LIGHT, RAMP } from '../src/engine/palette';
+import { colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, LIGHT, RAMP, TIMBER_RAILING } from '../src/engine/palette';
 import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SHARED_DECK, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
 import { DeckClearance } from '../src/world/deck-clearance';
 import { buildCableStayedBridge } from '../src/world/cable-stayed-bridge';
@@ -57,6 +57,62 @@ describe('bridge bodies and embankments', () => {
     for (const v of m.vertices) expect(Number.isFinite(v)).toBe(true);
   });
 
+  it('uses one cutout panel on each open timber edge', () => {
+    const deck = { ...run(106, true), owner: { surface: 'wood' } };
+    deck.stations = deck.stations.slice(0, 2);
+    const mesh = buildDecks([deck]), p = points(mesh);
+    const wood = (colourOf(GROUND_SURFACE_RGB.wood) | ELEVATED_SURFACE_FLAG) >>> 0;
+    const attrs = mesh.attrs!;
+    expect(attrs.length).toBe(p.length * 5);
+    expect(p.some((v) => v.y > 106 && v.ramp !== wood)).toBe(false);
+    for (const side of [-1, 1]) {
+      const uv = p.flatMap((v, i) => Math.sign(v.z) === side && attrs[i * 5 + 4] === TIMBER_RAILING.SURFACE
+        ? [[attrs[i * 5], Math.round(attrs[i * 5 + 1] * 10)]] : []);
+      expect(uv).toEqual([[0, 0], [10, 0], [10, 9], [0, 0], [10, 9], [0, 9]]);
+    }
+    const adjacent = { ...deck, stations: deck.stations.map((s) => ({ ...s, z: s.z + 11 })) };
+    const openEdges = points(buildDecks([deck, adjacent])).filter((v) => v.ramp === wood && v.y > 106);
+    expect(openEdges.some((v) => v.z < 0)).toBe(true);
+    expect(openEdges.some((v) => v.z > 15)).toBe(true);
+    expect(openEdges.every((v) => v.z < 0 || v.z > 15)).toBe(true);
+    expect(Math.min(...p.filter((v) => v.ramp === wood).map((v) => v.y))).toBeCloseTo(105.92, 4);
+    const pier = p.filter((v) => near(v.y, GROUND - 1) && Math.abs(v.x - 6) < 0.1 && v.z > 4.7);
+    expect(pier.length).toBeGreaterThan(0);
+    expect(pier.every((v) => v.ramp === colourOf(GROUND_SURFACE_RGB.wood))).toBe(true);
+    expect(Math.max(...pier.map((v) => v.x)) - Math.min(...pier.map((v) => v.x))).toBeCloseTo(0.16);
+    expect(Math.max(...pier.map((v) => v.z)) - Math.min(...pier.map((v) => v.z))).toBeCloseTo(0.16);
+  });
+
+  it('braces high timber supports six metres apart and leaves the crossing below open', () => {
+    const timber = (y: number, blocked?: DeckRun['blocked']) => ({ ...run(y, true, blocked), owner: { surface: 'wood' } });
+    const high = buildDecks([timber(106)]);
+    const bases = points(high).filter((v) => near(v.y, GROUND - 1));
+    expect([...new Set(bases.map((v) => Math.round(v.x)))].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 16 }, (_, i) => i * 6),
+    );
+    const braces = (mesh: ReturnType<typeof buildDecks>) => points(mesh).filter((v, i) =>
+      v.ramp === colourOf(GROUND_SURFACE_RGB.wood) && Math.abs(mesh.vertices[i * 6 + 4]) > 0.1);
+    expect(braces(high).some((v) => v.x < 6.1 && v.y > GROUND + 0.3 && v.y < GROUND + 1)).toBe(true);
+    expect(braces(buildDecks([timber(102)]))).toEqual([]);
+    const crossing = buildDecks([timber(106, (x) => Math.abs(x - 3) < 0.8)]);
+    expect(braces(crossing).every((v) => v.x > 5.9)).toBe(true);
+  });
+
+  it('shares one concrete support where concrete and timber spans meet', () => {
+    const concrete = run(106, true);
+    concrete.stations = concrete.stations.slice(0, 2);
+    concrete.owner = { bridge: 'yes' };
+    const timber = { ...run(106, true), owner: { bridge: 'yes', surface: 'wood' } };
+    timber.stations = timber.stations.slice(0, 2).map((s) => ({ ...s, x: s.x + 10 }));
+    concrete.blocked = (_x, _z, joined) => !joined?.has(timber.owner);
+    const underJoint = (runs: DeckRun[]) => points(buildDecks(runs)).filter((v) => near(v.y, GROUND - 1) && Math.abs(v.x - 10) <= 0.51);
+    const foot = underJoint([concrete, timber]);
+    expect(foot).toHaveLength(12);
+    expect(foot.every((v) => v.ramp === RAMP.CONCRETE)).toBe(true);
+    expect(Math.max(...foot.map((v) => v.x)) - Math.min(...foot.map((v) => v.x))).toBeCloseTo(1);
+    const upper = { ...timber, stations: timber.stations.map((s) => ({ ...s, y: 110 })) };
+    expect(underJoint([concrete, upper]).every((v) => v.ramp === colourOf(GROUND_SURFACE_RGB.wood))).toBe(true);
+  });
   it.each(['way', 'outline'])('keeps footings out of water when the %s is tagged cable-stayed', (source) => {
     const tag = { 'bridge:structure': 'cable-stayed' };
     const deck = { ...run(106, true), owner: source === 'way' ? tag : {} };

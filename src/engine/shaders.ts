@@ -15,7 +15,7 @@ import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, WOOD_FENCE } from './palette';
+import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
 import { CAR_GLASS, CAR_PAINTS, CAR_PART, CAR_SHAPES, CARGO_PAINTS, HEAD_LIGHT, TAIL_LIGHT } from '../world/traffic';
@@ -1513,6 +1513,15 @@ float fencePitch(float span, float nominal) {
 }
 
 bool fenceBars(vec2 uv, vec3 edge) {
+  if (edge.z == ${TIMBER_RAILING.SURFACE}.0) {
+    float post = mod(uv.x, ${TIMBER_RAILING.PITCH_M});
+    float railLow = ${TIMBER_RAILING.RAIL_TOPS_M[0]} - uv.y;
+    float railMid = ${TIMBER_RAILING.RAIL_TOPS_M[1]} - uv.y;
+    return post <= ${TIMBER_RAILING.POST_M}
+      || (railLow >= 0.0 && railLow <= ${TIMBER_RAILING.RAIL_HEIGHT_M})
+      || (railMid >= 0.0 && railMid <= ${TIMBER_RAILING.RAIL_HEIGHT_M})
+      || uv.y >= ${TIMBER_RAILING.RAIL_TOPS_M[2] - TIMBER_RAILING.HANDRAIL_HEIGHT_M};
+  }
   float span = abs(edge.x), height = -edge.y;
   float rim = min(uv.x, span - uv.x);
   bool gate = edge.x < 0.0;
@@ -2426,9 +2435,13 @@ void main() {
       case ${GROUND_SURFACE_NAMES.indexOf('sand')}u: size = vec2(0.6, 0.28); break;
       default: break;
     }
-    vec2 uv = wxz / size;
+    bool deckPlanks = (vWinEdge.z == ${TIMBER_DECK_UV}.0 && vWinEdge.xy == vec2(0.0))
+      || (vElevated > 0.5 && vWinEdge.x < ${TRACK_EDGE + 0.5}
+        && vGroundMaterial == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('wood')}u);
+    // Each deck board spans the width of the deck, with seams only along the way.
+    vec2 uv = deckPlanks ? vec2(0.5, vWinUV.x / size.y) : wxz / size;
     if (laid && size.x < 1.0) uv.x += 0.5 * mod(floor(uv.y), 2.0);
-    vec2 sampleWidth = fw / size;
+    vec2 sampleWidth = (deckPlanks ? vec2(0.0, fwidth(vWinUV.x)) : fw) / size;
     float detail = 1.0 - smoothstep(0.18, 0.55, max(sampleWidth.x, sampleWidth.y));
     vec2 joint = min(fract(uv), 1.0 - fract(uv));
     float shade = 0.09 * (glitterHash(floor(uv)) - 0.5);

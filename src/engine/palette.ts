@@ -240,6 +240,14 @@ export const FENCE_GRID = {
 /** Positive surface attribute for a wood fence: wide vertical planks on two cross-rails. */
 export const WOOD_FENCE = { SURFACE: 1, PITCH_M: 0.16, BOARD_SHARE: 0.86, RAIL_HEIGHTS: [0.22, 0.78] as const } as const;
 
+/** Timber bridge cutouts in metres, with post phase measured from the start of the way. */
+export const TIMBER_RAILING = {
+  SURFACE: 3, POST_M: 0.08, PITCH_M: 0.72, DEPTH_M: 0.12,
+  RAIL_TOPS_M: [0.3, 0.6, 0.9], RAIL_HEIGHT_M: 0.06, HANDRAIL_HEIGHT_M: 0.08,
+} as const;
+/** A wood surface with UVs in metres along and across the deck. */
+export const TIMBER_DECK_UV = 4;
+
 /** Positive surface attribute for a chain-link fence: diagonal wire mesh between posts and tension wires. */
 export const CHAIN_LINK_FENCE = {
   SURFACE: 2, POST_STEP_M: 2.8, POST_HALF_M: 0.032, CELL_M: 0.14, WIRE_HALF_M: 0.011,

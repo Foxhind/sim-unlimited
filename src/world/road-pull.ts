@@ -13,6 +13,7 @@
  * Everything is a function of the point and the network round it, in metres at the point's own
  * latitude: two tiles that see the same roads give the same F on their shared border.
  */
+import type { GorgeSurface } from './gorges';
 import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
@@ -23,6 +24,8 @@ import type { TunnelApproaches } from './road-tunnels';
 
 /** the roads of a tile with the height of each network sample: H and the lift */
 export interface RoadSurface {
+  /** The paired cliff profiles fitted with this network, at the mesh grid resolution. */
+  gorge?: (grid: number, heights: Float32Array) => GorgeSurface;
   net: RoadNet;
   z: Float64Array;
   /** the raw DEM at each sample (the base relief under a bridge: bridgeDecks); without it every bridge is lifted whole */

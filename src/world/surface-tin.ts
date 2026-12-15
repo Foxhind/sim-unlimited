@@ -5,6 +5,7 @@
  * pulled ground (road-pull.ts); each face then takes the cover under its centre. One function for
  * every builder of a tile's surface: the terrain mesh, the OSM drape and the collision ground.
  */
+import { fitGorges } from './gorges';
 import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
 import { RUSSKY, russkyDeckFloor } from './cable-stayed-sites';
@@ -150,6 +151,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   const set = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as TinOptions;
   const tinOpts: TinOptions = tile.z === ROADS_Z ? { ...Z14_RELIEF, ...set } : given;
   if (cover?.mappedLand) tinOpts.mappedLand = true;
+  const gorge = roads?.gorge?.(grid, heights);
   const pull = roads && roads.net.ways.length ? roadPullOf(tile, grid, roads, !!cover) : undefined;
   if (!pull && !cover) return buildTerrainTin(tile, grid, heights, tinOpts);
   // where the covers' edges cross the tile border, whether kept or not: the neighbour has them too
@@ -194,6 +196,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
           }
         }
       }
+      if (gorge) points.push(...gorge.points);
       points.push(...coverBorder);
       // the outlines while the vertices last: their distinct points and CROSSINGS more for where
       // they cross the isolines, the beds and each other (one build, mostly); over the budget, again
@@ -217,7 +220,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
         extraPoints: points,
         reshape: (x, y, h) => {
           if (!pull) return h;
-          const base = pull.surface(x, y, h, roadAt);
+          const base = gorge ? gorge.height(x, y, h, pull, roadAt) : pull.surface(x, y, h, roadAt);
           const grade = cover?.junctionGradeAt(x, y);
           return grade ? base + grade.weight * (pull.junctionHeight(x, y, grade.lines, base) - base) : base;
         },
@@ -549,17 +552,26 @@ export async function fetchRoadSurface(
   pads: ReadonlyArray<Pad>,
 ): Promise<RoadSurface | undefined> {
   if (tile.z !== ROADS_Z) return undefined;
-  const net = buildRoadNet(data.lines);
+  let net = buildRoadNet(data.lines);
   if (!net.ways.length) return undefined;
-  return roadSurfaceOf(tile, data, net, await fetchRoadDem(net, pads));
+  let dem = await fetchRoadDem(net, pads);
+  const gorge = fitGorges(tile, data.lines, net, dem);
+  if (gorge?.shifted) {
+    // Re-sample the corrected centreline on the already decoded DEM tiles.
+    net = buildRoadNet(data.lines);
+    dem = await fetchRoadDem(net, pads);
+  }
+  return roadSurfaceOf(tile, data, net, dem, gorge);
 }
 
 /**
  * The heights of a tile's network from its raw DEM: the window along it, water down in its channel
  * (WATER_DEPTH_M), and the lifts of bridges over what they cross between the two surfaces
  */
-export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmArea[] }, net: RoadNet, dem: ArrayLike<number>): RoadSurface {
+export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmArea[] }, net: RoadNet, dem: ArrayLike<number>,
+  gorge?: ReturnType<typeof fitGorges>): RoadSurface {
   const h = solveRoadHeights(net, dem, roadWindow(tileCenter(tile).lat));
+  if (gorge) dem = gorge.grade(net, dem, h);
   net.samples.forEach((s, i) => (h[i] -= net.ways[s.way].depth));
   // H along each way by metres from its start
   const wayOf = new Map<OsmLine, number>();
@@ -594,7 +606,7 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const b = tileBounds(tile);
   const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north, data.areas);
   const tunnels = lowerTunnelApproaches(net, z, dem);
-  return { net, z, dem, over: bridgeCrossings(net, data.lines), lift, deckGroups, ...(tunnels ? { tunnels } : {}) };
+  return { net, z, dem, ...(gorge && { gorge: gorge.surface }), over: bridgeCrossings(net, data.lines), lift, deckGroups, ...(tunnels ? { tunnels } : {}) };
 }
 
 /**

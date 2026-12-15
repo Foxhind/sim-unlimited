@@ -524,6 +524,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const solidAttrs = new Float32Array(decks * WINDOW_ATTR_FLOATS);
     for (const [p, kind] of parts) {
       if (p === walls) solidAttrs.set(walls.attrs, (at - core) * WINDOW_ATTR_FLOATS);
+      if (p === mesh.bridges && mesh.bridges.attrs) solidAttrs.set(mesh.bridges.attrs, (at - core) * WINDOW_ATTR_FLOATS);
       kinds.mark(at, kind);
       at += p.ramps.length;
     }

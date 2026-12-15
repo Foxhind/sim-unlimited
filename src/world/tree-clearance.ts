@@ -1,3 +1,4 @@
+import { CLIFF_TAG } from './cliffs';
 import earcut, { flatten } from 'earcut';
 import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
 import type { CoverShape } from './ground-cover';
@@ -104,7 +105,7 @@ export function treeClearance(
 
   // Use whole pitches so their edges stay clear of crowns across tile borders too.
   for (const { tags, rings } of areas) {
-    const clearing = tags.man_made === 'clearcut' || tags.natural === 'glacier' || isPisteType(tags['piste:type']);
+    const clearing = tags[CLIFF_TAG] === 'yes' || tags.man_made === 'clearcut' || tags.natural === 'glacier' || isPisteType(tags['piste:type']);
     if ((!clearing && tags.leisure !== 'pitch') || (rings[0]?.length ?? 0) < 3) continue;
     const { vertices, holes } = flatten(rings);
     const triangles = earcut(vertices, holes);

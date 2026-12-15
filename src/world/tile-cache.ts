@@ -50,7 +50,11 @@
 // 209: keep tagged road and path surface materials in both terrain and OSM meshes.
 // 210: keep road surfaces clear of sleepers, crossing panels and catenary masts.
 // 211: carry side-road materials to the straight edge of the wider road at junctions.
-export const SCHEMA_VERSION = 211;
+// 213: cut river gorges between opposing mapped cliffs and keep their faces bare.
+// 215: build thin timber decks, piers and open railings on wooden bridges.
+// 216: brace timber piers, render railings as cutouts and orient deck boards across the way.
+// 217: support mixed-material deck joints with the more durable support material.
+export const SCHEMA_VERSION = 217;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

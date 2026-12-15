@@ -6,7 +6,7 @@ import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
-import { buildBuildingMesh, hangarTargets } from './building-mesher';
+import { buildBuildingMesh, hangarTargets, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { clipTileData } from './clip';
 import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './props-mesher';
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
@@ -30,11 +30,12 @@ import { buildRailSites } from './rail-sites';
 import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
-import { buildDecks, deckJoint, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
+import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { bridgeOutlineAtEnds, fitBridgeOutlines } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
+import { surfaceMaterial } from './surface-materials';
 
-import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
+import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
   AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
@@ -187,7 +188,7 @@ export interface OsmMeshData extends TerrainMeshData {
    * what carries the lifted roads (bridge-mesher.ts): slabs, parapets and piers of the bridges, the
    * embankments of their approaches; solid like the buildings, and drawn with them
    */
-  bridges: TerrainMeshData;
+  bridges: TerrainMeshData & { attrs?: Float32Array };
   bridgeBeacons: Float32Array;
   /** The top of a nearby raised way on the requested layer, in tile ENU. */
   deckHeight?: DeckHeightSampler;
@@ -1105,6 +1106,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     // A separately layered tramway can share the slab while retaining its own track bed.
     return !!road?.tags.highway && roadLayer(line.tags) === roadLayer(road.tags);
   };
+  const outlineAtEnds = bridgeOutlineAtEnds(opts.data.areas);
+  const outlineOf = (line: OsmLine) => outlineAtEnds(line.points[0], line.points.at(-1)!);
+  const timberDeck = (line: OsmLine): boolean =>
+    (!line.tags.surface || isTimberBridge({ surface: line.tags.surface })) && isTimberBridge(line.tags, outlineOf(line)?.tags);
   /** how a line is drawn: undefined when it is not drawn at all */
   const lineLook = (line: OsmLine) => {
     const style = classifyLine(line.tags, true);
@@ -1114,6 +1119,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const tram = line.tags.railway === 'tram';
     const lit = road && !iceRoad && isLitRoad(line.tags);
     const bridge = !iceRoad && isBridge(line.tags);
+    const timber = bridge && !style.rail && timberDeck(line);
+    const ramp = timber && line.tags.surface !== 'wood' ? surfaceMaterial('wood')! : style.ramp;
     return {
       half: style.width / 2,
       road,
@@ -1122,6 +1129,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       rail: !!style.rail,
       tram,
       bridge,
+      timber,
       minor: !!style.minor,
       path: !!style.path,
       marks: style.marks ?? 0,
@@ -1141,7 +1149,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         : LINE_BIAS,
       // a street-lit surface glows at night (the shader shows the level only then); an unlit road
       // a little too, lighter than the ground round it
-      ramp: iceRoad ? ICE_ROAD_RAMP : lit ? withGlow(style.ramp, LIT_ROAD_GLOW) : road ? withGlow(style.ramp, UNLIT_ROAD_GLOW) : style.ramp,
+      ramp: iceRoad ? ICE_ROAD_RAMP : lit ? withGlow(ramp, LIT_ROAD_GLOW) : road ? withGlow(ramp, UNLIT_ROAD_GLOW) : ramp,
     };
   };
   /** where roads meet (the whole ways, not this tile's share): ribbon ends, forks, paint gaps */
@@ -1302,7 +1310,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     if (!look.rail) {
       if (!p) {
-        draw(kind, c, look.half, look.ramp, look.bias, look.out, undefined, ends, lift);
+        draw(kind, c, look.half, look.ramp, look.bias, look.out, look.timber ? timberDeckSegs(pts) : undefined, ends, lift);
         return;
       }
       if (p.c.length) draw(kind, p.c, p.half, look.ramp, look.bias, look.out, p.segs, ends, lift);
@@ -1545,6 +1553,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       half = p.half;
       segs = p.segs;
     }
+    else if (look.timber) segs = timberDeckSegs(pts);
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
     const tramRails = look.tram && (!look.rail || railsOnly) ? trackSegs(pts, 'rails') : undefined;
     const tramTrack = tramRails ? pts.map((p) => p.c) : [];
@@ -2107,7 +2116,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * What carries the lifted ways (bridge-mesher.ts). With the cover, the slab and the ribbon
    * use the same limits where the road goes back onto the ground.
    */
-  const buildBridges = (): { vertices: Float32Array; ramps: Uint32Array; deckHeight?: DeckHeightSampler; beacons?: Float32Array } => {
+  const buildBridges = (): PackedMesh & { deckHeight?: DeckHeightSampler; beacons?: Float32Array } => {
     if (!levels || !tin || !raisedWays.length) return { vertices: new Float32Array(0), ramps: new Uint32Array(0) };
     const g = tin.grid;
     const groundAt = (x: number, z: number): number => {
@@ -2221,17 +2230,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     interface Raw { e: [number, number]; d: number; lift: number; edges?: Edges }
     const runs: DeckRun[] = [];
-    const outlineAtEnds = bridgeOutlineAtEnds(opts.data.areas);
     for (const w of raisedWays) {
       const path = structure(w.line);
       const bridge = isBridge(w.line.tags) || path;
       const group = opts.roads?.deckGroups?.get(w.line);
-      const outline = isBridge(w.line.tags) ? outlineAtEnds(w.line.points[0], w.line.points.at(-1)!) : undefined;
+      const outline = isBridge(w.line.tags) ? outlineOf(w.line) : undefined;
       const lifts = liftsOf.get(w)!;
       const layer = roadLayer(w.line.tags), level = levelDeck(w.line), bias = w.bias * biasScale;
       const supports = barrierDecks.get(layer);
-      const blocked = (x: number, z: number): boolean => others.some((o) => {
-        if (o.tags === w.line.tags) return false;
+      const blocked: NonNullable<DeckRun['blocked']> = (x, z, joined) => others.some((o) => {
+        if (o.tags === w.line.tags || joined?.has(o.tags)) return false;
         const dx = o.b[0] - o.a[0], dz = o.b[1] - o.a[1], l2 = dx * dx + dz * dz;
         const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - o.a[0]) * dx + (z - o.a[1]) * dz) / l2)) : 0;
         return Math.hypot(x - o.a[0] - dx * t, z - o.a[1] - dz * t) < o.reach;
@@ -2327,6 +2335,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     });
     const slab = buildDecks(runs, (a, b, c, owner) => deckClearance.add(a, b, c, owner));
     const mesh = cableStayed ? joinMeshes([slab, cableStayed]) : slab;
+    if (cableStayed && slab.attrs) {
+      // The cable-stayed structure follows the slab and has no fence attributes.
+      mesh.attrs = new Float32Array(mesh.ramps.length * WINDOW_ATTR_FLOATS);
+      mesh.attrs.set(slab.attrs);
+    }
     const deckHeight: DeckHeightSampler = (x, z, layer, ground) => {
       let best = Infinity, height: number | undefined;
       for (const s of barrierDecks.get(layer) ?? []) {

@@ -48,7 +48,7 @@ export interface CoverShape {
   kind: CoverKind;
   /** the way, area or point it comes from */
   source: OsmLine | OsmArea | OsmPoint;
-  /** roadPriority of a carriageway or shoulder (the senior of two roads lies over the junior); 0 else */
+  /** roadPriority of a carriageway or shoulder (the senior of two roads lies over the junior), 1 for cliff bands, 0 otherwise */
   prio: number;
   /** its triangles, six numbers each (lattice x, y of three corners) */
   tris: Float64Array;
@@ -1519,7 +1519,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         const tris = new Float64Array(idx.length * 2);
         idx.forEach((v, k) => { tris[2 * k] = coords[2 * v]; tris[2 * k + 1] = coords[2 * v + 1]; });
         const kind = style ? areaKind(area.tags, style) : 'tulips';
-        const draft = add(kind, area, 0, tris, kept.map((r) => [...r, r[0]]));
+        // A mapped cliff face interrupts the surrounding woodland.
+        const draft = add(kind, area, style?.kind === 'cliff' ? 1 : 0, tris, kept.map((r) => [...r, r[0]]));
         if (draft && tulipRamp !== undefined) draft.shape.paint = tulipRamp;
         if (draft && style?.kind === 'farmland') draft.shape.cropRows = cropRows(area.tags.landuse, kept[0], tile, grid);
         if (style && belts && beltFilter(area.tags, DEFAULT_AREA_STYLES)) buildBelt(area, kept);

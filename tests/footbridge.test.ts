@@ -3,6 +3,7 @@
  * under them left as it was), met in mitres; the rest of a long pavement a way on the ground
  */
 import { describe, expect, it } from 'vitest';
+import { TIMBER_DECK_UV, TIMBER_RAILING } from '../src/engine/palette';
 import { deckJoint, PARAPET_M, PARAPET_THICK_M } from '../src/world/bridge-mesher';
 import { latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
@@ -34,6 +35,22 @@ function fixture() {
 }
 
 describe('a footbridge and its approaches', () => {
+  it('passes along-deck plank coordinates and railing cutouts to the tile meshes', () => {
+    const { d, bridge } = fixture();
+    bridge.tags.surface = 'wood';
+    const { opts, cover } = osmMeshOf(d, flat);
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const start = enu(bridge.points[0]);
+    let vertices = 0;
+    for (let i = 0; i < mesh.roads.vertexCount; i++) {
+      if (mesh.roadAttrs[i * 5 + 4] !== TIMBER_DECK_UV) continue;
+      vertices++;
+      expect(mesh.roadAttrs[i * 5]).toBeCloseTo(mesh.roads.vertices[i * 6] - start[0], 2);
+    }
+    expect(vertices).toBeGreaterThan(0);
+    expect(mesh.bridges.attrs?.some((v, i) => i % 5 === 4 && v === TIMBER_RAILING.SURFACE)).toBe(true);
+  });
+
   it('keeps a side link at an interior deck node above the terrain', () => {
     const bridge = road({ highway: 'footway', bridge: 'yes', layer: '1' }, [[30, 31], [31, 31], [32, 31]]);
     const link = road({ highway: 'footway', layer: '1' }, [[31, 31], [31, 31 + 4 * M]]);

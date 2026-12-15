@@ -4,7 +4,7 @@
  * ends, shifts onto a fork and stops its paint (lineNetwork); and the vertex attributes of a painted
  * road and a railway track (painted, trackSegs). Pure geometry: no terrain, no mesh.
  */
-import { FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
+import { FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TIMBER_DECK_UV, TRACK_EDGE } from '../engine/palette';
 import { forwardLaneCount, taggedTurns, TURN } from './road-signs';
 import type { LonLat, OsmLine } from './osm-types';
 import { classifyLine, isBridge, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
@@ -1111,13 +1111,21 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
  * across it, with a mode for WORLD_FS trackAt or railsAt.
  */
 export function trackSegs(pts: { e: P2 }[], mode: 'ballast' | 'sleepers' | 'rails' = 'ballast'): VertexAttr[] {
+  return surfaceSegs(pts, TRACK_EDGE, mode === 'rails' ? 1 : 0, mode === 'sleepers' ? 1 : 0);
+}
+
+export function timberDeckSegs(pts: { e: P2 }[]): VertexAttr[] {
+  return surfaceSegs(pts, 0, 0, TIMBER_DECK_UV);
+}
+
+function surfaceSegs(pts: { e: P2 }[], edgeX: number, edgeY: number, surface: number): VertexAttr[] {
   const segs: VertexAttr[] = [];
   let u0 = 0;
   for (let i = 0; i + 1 < pts.length; i++) {
     const [ax, az] = pts[i].e, [bx, bz] = pts[i + 1].e;
     const len = Math.hypot(bx - ax, bz - az) || 1;
     const dx = (bx - ax) / len, dz = (bz - az) / len, start = u0;
-    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, TRACK_EDGE, mode === 'rails' ? 1 : 0, mode === 'sleepers' ? 1 : 0]);
+    segs.push((p) => [start + (p.x - ax) * dx + (p.z - az) * dz, (p.z - az) * dx - (p.x - ax) * dz, edgeX, edgeY, surface]);
     u0 += len;
   }
   return segs;
