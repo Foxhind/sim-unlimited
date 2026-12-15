@@ -112,9 +112,10 @@ describe('a real tile’s far faces', () => {
     expect(shadowCorners.every((v) => v < t.farCount!)).toBe(true);
     const packed = terrainMeshBuffers(t, true);
     const index = new Uint32Array(packed.index);
+    const shadowFirst = t.vertexCount + (packed.grassCount ?? 0);
     expect(packed.shadowCount).toBe(shadowCorners.length);
-    expect(index.length).toBe(t.vertexCount + shadowCorners.length);
-    expect(index.subarray(t.vertexCount)).toEqual(shadowCorners.map((corner) => index[corner]));
+    expect(index.length).toBe(shadowFirst + shadowCorners.length);
+    expect(index.subarray(shadowFirst)).toEqual(shadowCorners.map((corner) => index[corner]));
   });
 });
 

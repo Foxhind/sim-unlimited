@@ -16,6 +16,10 @@ import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 import { CROP_EDGE_TEXTURE_WIDTH, uploadCropEdges } from '../world/crop-edges';
+import { GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
+import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, writeGrassPatches } from './grass';
+import { frustumPlanes } from '../world/geometry-bounds';
+import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
@@ -25,6 +29,13 @@ export interface Mesh {
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
   first?: number;
+}
+
+export interface GrassSurface {
+  mesh: Mesh;
+  offset: vec4;
+  coarse?: number;
+  drapedCrops?: true;
 }
 
 
@@ -53,6 +64,11 @@ export class Renderer {
   width = 0;
   height = 0;
   msaa = false;
+  grassInView = false;
+  vegetationBlend = 0;
+  vegetationEnabled = false;
+  private vegetationTexture?: WebGLTexture;
+  private grass?: ReturnType<Renderer['createGrass']>;
 
   private fbo: WebGLFramebuffer;
   /** the world in RGB (2x supersampled with msaa) */
@@ -331,10 +347,11 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
+      if (v === 'ground') defs.push('VEGETATION_TEXTURE');
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
       const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
@@ -346,6 +363,10 @@ export class Renderer {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
     }
+    gl.uniform1i(this.world.ground.u.uVegetationTexture, VEGETATION_UNIT);
+    gl.activeTexture(gl.TEXTURE0 + VEGETATION_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, this.emptyCropEdges);
+    gl.activeTexture(gl.TEXTURE0);
     const railGroundProg = createProgram(gl, depthed(RAIL_GROUND_VS), depthed(RAIL_GROUND_FS));
     this.railGround = {
       prog: railGroundProg,
@@ -945,6 +966,7 @@ export class Renderer {
     this.light = light;
     this.cloudGlowUploaded = false;
     this.waterInView = false;
+    this.grassInView = false;
     this.skylineDrawn = false;
     vec3.zero(this.wetReflection);
     this.trianglesDrawn = 0;
@@ -1117,13 +1139,13 @@ export class Renderer {
     // the lightest variant that has what these faces need
     const { prog, u } = this.world[this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
     gl.useProgram(prog);
-    const cropEdges = mesh.cropEdges ?? this.emptyCropEdges;
-    if (u.uCropEdges && cropEdges !== this.boundCropEdges) {
-      gl.activeTexture(gl.TEXTURE0 + CROP_EDGES_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D, cropEdges);
-      gl.activeTexture(gl.TEXTURE0);
-      this.boundCropEdges = cropEdges;
+    if (u.uVegetationBlend) {
+      const enabled = this.vegetationEnabled && !this.wire;
+      if (enabled && !this.vegetationTexture) this.vegetationTexture = this.createVegetationTexture();
+      gl.uniform1f(u.uVegetationBlend, this.vegetationBlend);
+      gl.uniform1i(u.uVegetationEnabled, enabled ? 1 : 0);
     }
+    if (u.uCropEdges) this.bindCropEdges(mesh.cropEdges);
     if (this.bare && !this.cloudGlowUploaded) {
       this.setCloudGlow(u);
       this.cloudGlowUploaded = true;
@@ -1232,6 +1254,159 @@ export class Renderer {
       gl.drawArraysInstanced(gl.POINTS, CAR_LIGHT_POINTS.first, pointSize > 0 ? CAR_LIGHT_POINTS.count : 1, count);
       gl.depthMask(true);
     }
+  }
+
+  private createVegetationTexture(): WebGLTexture {
+    const gl = this.gl;
+    const texture = must(gl.createTexture(), 'ground vegetation texture');
+    gl.activeTexture(gl.TEXTURE0 + VEGETATION_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    const size = VEGETATION_TEXTURE_SIZE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, size, size, 0, gl.RG, gl.UNSIGNED_BYTE, vegetationTexturePixels());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE0);
+    return texture;
+  }
+
+  private bindCropEdges(edges = this.emptyCropEdges): void {
+    if (edges === this.boundCropEdges) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + CROP_EDGES_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, edges);
+    gl.activeTexture(gl.TEXTURE0);
+    this.boundCropEdges = edges;
+  }
+
+  private createGrass() {
+    const gl = this.gl;
+    const depth = (src: string) => this.reversedZ ? src.replace('#version 300 es\n', '#version 300 es\n#define REVERSED_Z 1\n') : src;
+    const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
+    const surface = createProgram(gl, GRASS_SURFACE_VS, GRASS_SURFACE_FS);
+    const u = uniformMap(gl, blades, [
+      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend',
+      'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+    ]);
+    gl.useProgram(blades);
+    gl.uniform1i(u.uSurface, GRASS_UNIT);
+    gl.uniform1i(u.uLut, LUT_UNIT);
+    gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
+    const surfaceU = uniformMap(gl, surface, ['uOffset', 'uCoarse', 'uCamPos', 'uCapture', 'uCropEdges']);
+    gl.useProgram(surface);
+    gl.uniform1i(surfaceU.uCropEdges, CROP_EDGES_UNIT);
+
+    const tex = must(gl.createTexture(), 'grass surface texture');
+    gl.activeTexture(gl.TEXTURE0 + GRASS_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32UI, GRASS_MAP_SIZE, GRASS_MAP_SIZE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE0);
+    const fbo = must(gl.createFramebuffer(), 'grass surface framebuffer');
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Grass surface framebuffer is incomplete');
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+
+    const cells = new Int32Array(GRASS_PATCH_CAPACITY * 2);
+    const buffer = must(gl.createBuffer(), 'grass patch origins');
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, cells.byteLength, gl.STREAM_DRAW);
+    const vao = must(gl.createVertexArray(), 'grass VAO');
+    gl.bindVertexArray(vao);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribDivisor(0, GRASS_PATCH_INSTANCES);
+    gl.bindVertexArray(null);
+    return {
+      fbo, blades, surface, u, vao, buffer, cells, counts: new Uint16Array(GRASS_DRAWS.length), viewProj: mat4.create(),
+      surfaceU,
+    };
+  }
+
+  drawGrass(
+    surfaces: IterableIterator<GrassSurface>, masks: Iterable<GrassSurface> | undefined,
+    view: mat4, proj: mat4, camPos: vec3, fogStart: number, fogEnd: number, windFromDeg = 60, windMs = 1,
+  ): void {
+    if (this.wire || this.orthoFar > 0 || this.vegetationBlend >= 1) return;
+    const first = surfaces.next();
+    if (first.done) return;
+    const gl = this.gl, grass = this.grass ??= this.createGrass();
+    const { surfaceU } = grass;
+
+    // Cull in eye-relative coordinates so the small patches retain precision after a rebase.
+    const vp = mat4.copy(grass.viewProj, view);
+    vp[12] = vp[13] = vp[14] = 0;
+    const planes = frustumPlanes(mat4.multiply(vp, proj, vp));
+    let patches = 0;
+    for (let i = 0; i < GRASS_DRAWS.length; i++) {
+      const { range, spacing } = GRASS_DRAWS[i];
+      const count = writeGrassPatches(grass.cells, patches, planes, camPos[0], camPos[2], range, spacing);
+      grass.counts[i] = count;
+      patches += count;
+    }
+    if (!patches) return;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, grass.fbo);
+    gl.viewport(0, 0, GRASS_MAP_SIZE, GRASS_MAP_SIZE);
+    gl.disable(gl.DEPTH_TEST);
+    gl.clearBufferuiv(gl.COLOR, 0, CLEAR_GRASS_SURFACE);
+    gl.useProgram(grass.surface);
+    gl.uniform3fv(surfaceU.uCamPos, camPos);
+    for (let next: IteratorResult<GrassSurface> = first; !next.done; next = surfaces.next()) {
+      const { mesh, offset, coarse, drapedCrops } = next.value;
+      gl.uniform1i(surfaceU.uCapture, drapedCrops ? GRASS_CAPTURE.crops : GRASS_CAPTURE.terrain);
+      setPlacement(gl, surfaceU.uOffset, offset);
+      gl.uniform1i(surfaceU.uCoarse, coarse ?? 0);
+      this.bindCropEdges(mesh.cropEdges);
+      this.drawMesh(mesh, false);
+    }
+    if (masks) {
+      gl.uniform1i(surfaceU.uCapture, GRASS_CAPTURE.mask);
+      gl.uniform1i(surfaceU.uCoarse, 0);
+      for (const { mesh, offset } of masks) {
+        setPlacement(gl, surfaceU.uOffset, offset);
+        this.drawMesh(mesh, false);
+      }
+    }
+
+    const scale = this.msaa ? 2 : 1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.viewport(0, 0, this.width * scale, this.height * scale);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.useProgram(grass.blades);
+    const { u } = grass;
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform1f(u.uTime, this.time);
+    gl.uniform1f(u.uVegetationBlend, this.vegetationBlend);
+    const wind = windFromDeg * Math.PI / 180;
+    gl.uniform3f(u.uWind, -Math.sin(wind), Math.cos(wind), windMs);
+    gl.uniform1f(u.uOriginLat, this.originLat);
+    gl.uniform1f(u.uSeason, this.season);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    this.setLight(u, true);
+    this.setShadow(u, true);
+    gl.bindVertexArray(grass.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, grass.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, grass.cells, 0, patches * 2);
+    let firstPatch = 0;
+    for (let i = 0; i < GRASS_DRAWS.length; i++) {
+      const count = grass.counts[i];
+      if (!count) continue;
+      const { near, vertices } = GRASS_DRAWS[i];
+      const instances = count * GRASS_PATCH_INSTANCES;
+      gl.uniform1i(u.uNear, near ? 1 : 0);
+      gl.vertexAttribIPointer(0, 2, gl.INT, 0, firstPatch * 2 * Int32Array.BYTES_PER_ELEMENT);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, vertices, instances);
+      this.trianglesDrawn += (vertices - 2) * instances;
+      firstPatch += count;
+    }
+    this.grassInView = true;
   }
 
   /** Q36: instanced trees of one type: its `vertexCount` geometry vertices from `first`, `count` instances. */
@@ -1717,6 +1892,9 @@ const SHADOW_UNIT = 6;
 /** texture unit the street lamps' light map stays bound to */
 const STREET_UNIT = 7;
 const CROP_EDGES_UNIT = 8;
+const GRASS_UNIT = 9;
+const VEGETATION_UNIT = 10;
+const CLEAR_GRASS_SURFACE = new Uint32Array(4);
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
 const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
 /** shadow map texels a side */

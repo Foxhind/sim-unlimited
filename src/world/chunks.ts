@@ -1,6 +1,7 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
-import type { Mesh, Renderer } from '../engine/renderer';
+import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
+import { GRASS_BLADE_REACH_M, GRASS_MAX_HEIGHT_M, GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
@@ -10,7 +11,7 @@ import { uploadCropEdges } from './crop-edges';
 import type { TileRequest } from '../workers/terrain.worker';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
-import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
+import { frustumPlanes, GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import {
   enuToLatLon,
   frameYaw,
@@ -23,6 +24,8 @@ import {
   type Tile,
 } from './geodesy';
 import { detail as detailProfile, FULL_DETAIL } from './detail';
+
+export { frustumPlanes } from './geometry-bounds';
 
 export const MIN_Z = 8;
 export const MAX_Z = 14;
@@ -151,26 +154,6 @@ export function coarseEdges(t: Tile, drawn: (key: string) => boolean): number {
   return mask;
 }
 
-/** Six frustum planes from a view-projection matrix (Gribble–Hartmann). */
-export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {
-  const m = vp;
-  const bottom = 1 + lowerNdcMargin;
-  const planes: Float32Array[] = [];
-  const rows = [
-    [m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12]],
-    [m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12]],
-    [bottom * m[3] + m[1], bottom * m[7] + m[5], bottom * m[11] + m[9], bottom * m[15] + m[13]],
-    [m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13]],
-    [m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]],
-    [m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]],
-  ];
-  for (const r of rows) {
-    const len = Math.hypot(r[0], r[1], r[2]) || 1;
-    planes.push(new Float32Array([r[0] / len, r[1] / len, r[2] / len, r[3] / len]));
-  }
-  return planes;
-}
-
 export function sphereInFrustum(planes: Float32Array[], center: vec3, radius: number): boolean {
   for (const p of planes) {
     if (p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] < -radius) return false;
@@ -197,6 +180,7 @@ export interface Chunk {
   lodFirst?: number;
   lodCount?: number;
   shadowMesh?: Mesh;
+  grass?: { mesh: Mesh; bounds: GeometryBounds };
   bounds?: GeometryBounds;
   water?: GeometryBounds;
   buffers: WebGLBuffer[];
@@ -284,6 +268,7 @@ export class ChunkManager {
   grade: ColourGrade = NEUTRAL_GRADE;
   /** Keep editable area colours for the editor's shader. */
   liveAreaColours = false;
+  grassEnabled = false;
   /** z14 leaves wanted this frame: the detailed tiles whose OSM must load */
   detailTiles: Tile[] = [];
   /** z14 tiles drawn this frame (terrain and OSM both ready): only these show their OSM */
@@ -494,6 +479,14 @@ export class ChunkManager {
       gl.vertexAttribPointer(location, size, gl.FLOAT, false, size * 4, 0);
       chunk.buffers.push(buffer);
     }
+    if (this.grassEnabled && data.vegetation) {
+      const buffer = must(gl.createBuffer(), 'terrain vegetation');
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data.vegetation, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(VEGETATION_ATTR);
+      gl.vertexAttribPointer(VEGETATION_ATTR, 1, gl.UNSIGNED_BYTE, false, 1, 0);
+      chunk.buffers.push(buffer);
+    }
     const ib = bindIndex(gl, vao, data.index);
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
@@ -503,12 +496,26 @@ export class ChunkManager {
     bounds.includeVertices(data.vertices, 6, data.morph);
     chunk.bounds = bounds;
     chunk.water = waterBounds(data.vertices, data.ramps);
-    // The full mesh comes first, then the optional far and shadow runs of the same index.
+    // The full mesh comes first, then the optional far, grass and shadow runs of the same index.
     const shadowCount = data.shadowCount ?? 0;
+    const grassCount = data.grassCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
-    chunk.mesh = { vao, vertexCount: data.lodFirst ?? shadowFirst };
+    const grassFirst = shadowFirst - grassCount;
+    chunk.mesh = { vao, vertexCount: data.lodFirst ?? grassFirst };
     if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
     chunk.shadowMesh = shadowCount > 0 ? { vao, first: shadowFirst, vertexCount: shadowCount } : undefined;
+    if (this.grassEnabled && grassCount && data.index) {
+      const v = new Float32Array(data.vertices);
+      const indices = new Uint32Array(data.index, grassFirst * 4, grassCount);
+      const morph = data.morph && new Float32Array(data.morph);
+      const bounds = new GeometryBounds();
+      for (const j of indices) {
+        const k = j * 6;
+        const dy = morph?.[j * 2] ?? 0;
+        bounds.include(v[k], v[k + 1], v[k + 2], GRASS_BLADE_REACH_M, 0.05 + Math.max(0, -dy), GRASS_MAX_HEIGHT_M + Math.max(0, dy));
+      }
+      chunk.grass = { mesh: { vao, first: grassFirst, vertexCount: grassCount, cropEdges: chunk.mesh.cropEdges }, bounds };
+    }
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
     chunk.lodFirst = data.lodCount ? data.lodFirst : undefined;
@@ -524,6 +531,7 @@ export class ChunkManager {
     chunk.buffers = [];
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;
+    chunk.grass = undefined;
     chunk.bounds = undefined;
     chunk.water = undefined;
     chunk.vao = undefined;
@@ -543,6 +551,15 @@ export class ChunkManager {
       renderer.drawWorld(mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, this.stitch ? c.coarse : 0);
     }
     renderer.speckle = false;
+  }
+
+  *grassSurfaces(eye: vec3, drapedCrops?: Iterable<GrassSurface>): IterableIterator<GrassSurface> {
+    for (const c of this.shownList) {
+      if (c.grass?.bounds.intersects(this.planes, c.offset, eye, undefined, GRASS_RANGE_M)) {
+        yield { mesh: c.grass.mesh, offset: c.offset, coarse: this.stitch ? c.coarse : 0 };
+      }
+    }
+    if (drapedCrops) yield* drapedCrops;
   }
 
   /**

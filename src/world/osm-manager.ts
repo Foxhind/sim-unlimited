@@ -6,7 +6,7 @@ import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queu
 import type { OsmRequest } from '../workers/osm.worker';
 import { TileWorker } from './tile-worker';
 import { osmSourceMode } from './osm-source';
-import type { Mesh, Renderer } from '../engine/renderer';
+import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld } from './chunks';
@@ -15,6 +15,7 @@ import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
+import { GRASS_RANGE_M } from '../engine/grass';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { uploadBuildingSilhouettes } from './building-silhouettes';
@@ -90,6 +91,7 @@ interface LensSet {
 }
 
 interface SurfaceMesh extends Mesh {
+  hasCropRows?: boolean;
   medium?: Mesh;
 }
 
@@ -568,7 +570,7 @@ export class OsmManager {
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
     chunk.vaos.push(vao);
-    return { vao, vertexCount: count, medium };
+    return { vao, vertexCount: count, medium, hasCropRows: !!cropRows?.byteLength };
   }
 
   private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
@@ -1022,6 +1024,28 @@ export class OsmManager {
   private showsProp(type: number): boolean {
     if (type === INSTANCE.TURBINE) return this.shows(STRUCTURE.WIND_TURBINE);
     return type === INSTANCE.AC || type === INSTANCE.LAMP || type === INSTANCE.SIGNAL ? this.layers.props : this.layers.trees;
+  }
+
+  private *nearbyGrassChunks(eye: vec3): IterableIterator<OsmChunk> {
+    for (const c of this.renderList) {
+      if (Math.hypot(eye[0] - c.centerEnu[0], eye[2] - c.centerEnu[2]) <= c.radius + GRASS_RANGE_M) yield c;
+    }
+  }
+
+  /** Crop beds left out of the terrain triangulation are drawn as OSM overlays. */
+  *grassDrapes(eye: vec3): IterableIterator<GrassSurface> {
+    if (!this.layers.areas) return;
+    for (const c of this.nearbyGrassChunks(eye)) {
+      if (c.mesh?.hasCropRows) yield { mesh: c.mesh, offset: c.offset, drapedCrops: true };
+    }
+  }
+
+  /** Road and water meshes also cover ribbons the terrain triangulation left out. */
+  *grassMasks(eye: vec3): IterableIterator<GrassSurface> {
+    for (const c of this.nearbyGrassChunks(eye)) {
+      if (c.rmesh && this.layers.roads) yield { mesh: c.rmesh, offset: c.offset };
+      if (c.wmesh && this.layers.water) yield { mesh: c.wmesh, offset: c.offset };
+    }
   }
 
   draw(

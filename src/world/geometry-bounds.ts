@@ -1,10 +1,30 @@
-import type { vec3, vec4 } from 'gl-matrix';
+import type { mat4, vec3, vec4 } from 'gl-matrix';
 import { MATERIAL_FLAG, PAYLOAD_MASK, RAMP } from '../engine/palette';
 
 const EARTH_DIAMETER_M = 2 * 6371000;
 
 /** Limit the animated reflection pass to tiles with nearby water in the view. */
 export const WATER_REFLECTION_M = 800;
+
+/** Six frustum planes from a view-projection matrix (Gribble–Hartmann). */
+export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {
+  const m = vp;
+  const bottom = 1 + lowerNdcMargin;
+  const planes: Float32Array[] = [];
+  const rows = [
+    [m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12]],
+    [m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12]],
+    [bottom * m[3] + m[1], bottom * m[7] + m[5], bottom * m[11] + m[9], bottom * m[15] + m[13]],
+    [m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13]],
+    [m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]],
+    [m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]],
+  ];
+  for (const r of rows) {
+    const len = Math.hypot(r[0], r[1], r[2]) || 1;
+    planes.push(new Float32Array([r[0] / len, r[1] / len, r[2] / len, r[3] / len]));
+  }
+  return planes;
+}
 
 /** Terrain interleaves land and water. The separate OSM water mesh needs no ramp filter. */
 export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer): GeometryBounds | undefined {

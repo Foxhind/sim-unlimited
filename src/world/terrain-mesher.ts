@@ -1,16 +1,18 @@
-import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
+import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, MATERIAL_FLAG, PAYLOAD_MASK, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { SHADOW_TERRAIN_TOL_M, thinFaces } from './far-lod';
 import { weld } from './weld';
 import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
 import { cropEdges } from './crop-edges';
 import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
-import { coverRamp, type GroundCover } from './ground-cover';
+import { coverRamp, type CoverShape, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
 import type { TileBorders } from './terrain-source';
 import { isSeaFace, type TerrainTin, type TinOptions } from './terrain-tin';
 import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-tin';
 import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
+import { DETAIL_Z } from './chunks';
+import { VEGETATION, type Vegetation } from '../engine/grass';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
 const SHADOW_TERRAIN_MAX_EDGE_M = 160;
@@ -24,6 +26,9 @@ export interface TerrainMeshData {
   morph?: Float32Array;
   cropRows?: Float32Array;
   cropEdges?: Float32Array<ArrayBuffer>;
+  vegetation?: Uint32Array;
+  /** First corner of each ground triangle that supports detailed vegetation. */
+  grassCorners?: number[];
   /**
    * With `cover`, the vertices in the order: the ground and the covers other than the below, the
    * skirts, the roads, rails and runways, the water. The first `nearCount` are the ground and the
@@ -52,6 +57,9 @@ export interface TerrainTileBuffers {
   morph?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
+  vegetation?: ArrayBuffer;
+  /** Index run after the visible terrain and before the optional shadow faces. */
+  grassCount?: number;
   nearCount?: number;
   farCount?: number;
   lodFirst?: number;
@@ -106,6 +114,33 @@ function faceRamp(avgH: number, ny: number): number {
   if (avgH < 3) return RAMP.SAND;
   if (avgH > 250 && avgH < 1600) return RAMP.FOREST;
   return RAMP.GRASS;
+}
+
+function growsGrass(shape: CoverShape): boolean {
+  const { kind, source: { tags } } = shape;
+  if (kind === 'pitch' || kind === 'aeroArea') return tags.surface === 'grass';
+  if (kind !== 'area' && kind !== 'belt' && kind !== 'zone') return false;
+  if (tags.surface !== undefined) return tags.surface === 'grass';
+  return tags.natural === 'grassland' || tags.natural === 'heath' ||
+    tags.landuse === 'meadow' || tags.landuse === 'grass' || tags.landuse === 'village_green' ||
+    tags.landuse === 'recreation_ground' || tags.leisure === 'park' || tags.leisure === 'garden' ||
+    tags.leisure === 'golf_course';
+}
+
+function vegetationCover(shape: CoverShape): Vegetation {
+  if (growsGrass(shape)) return VEGETATION.grass;
+  const { kind, source: { tags } } = shape;
+  if (kind !== 'area' && kind !== 'belt' && kind !== 'zone') return VEGETATION.none;
+  if (tags.surface !== undefined && tags.surface !== 'ground' && tags.surface !== 'grass') return VEGETATION.none;
+  if (tags.landuse === 'farmland' || tags.landuse === 'allotments' || tags.landuse === 'vineyard') return VEGETATION.crop;
+  if (tags.landuse === 'forest' || tags.landuse === 'orchard' || tags.natural === 'wood' || tags.natural === 'scrub') return VEGETATION.woodland;
+  return VEGETATION.none;
+}
+
+function greenGround(ramp: number): boolean {
+  if (isMaterial(ramp)) return (ramp & (MATERIAL_FLAG | PAYLOAD_MASK)) === RAMP.GRASS;
+  const [r, g, b] = rgbOf(ramp);
+  return g > r + 4 && g > b + 10;
 }
 
 /**
@@ -195,19 +230,27 @@ function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceColor?: Fa
  */
 export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): TerrainTileBuffers & { index: ArrayBuffer } {
   // welded (weld.ts): the near and far counts, ranges of the triangle list, are the same of the index
+  const vegetationStream = 2 + Number(!!mesh.morph) + Number(!!mesh.cropRows);
   const w = weld(mesh.vertexCount, [
     { data: mesh.vertices, size: 6, normal: true },
     { data: mesh.ramps, size: 1 },
     ...(mesh.morph ? [{ data: mesh.morph, size: 2 }] : []),
     ...(mesh.cropRows ? [{ data: mesh.cropRows, size: CROP_ROWS_SIZE }] : []),
+    ...(mesh.vegetation ? [{ data: mesh.vegetation, size: 1 }] : []),
   ]);
+  const grassCount = (mesh.grassCorners?.length ?? 0) * 3;
+  const shadowCount = mesh.shadowCorners?.length ?? 0;
   let index = w.index;
-  if (mesh.shadowCorners) {
-    index = new Uint32Array(w.index.length + mesh.shadowCorners.length);
+  if (grassCount || shadowCount) {
+    index = new Uint32Array(w.index.length + grassCount + shadowCount);
     index.set(w.index);
-    for (let i = 0; i < mesh.shadowCorners.length; i++) {
-      index[w.index.length + i] = w.index[mesh.shadowCorners[i]];
+    let at = w.index.length;
+    for (const corner of mesh.grassCorners ?? []) {
+      index[at++] = w.index[corner];
+      index[at++] = w.index[corner + 1];
+      index[at++] = w.index[corner + 2];
     }
+    for (const corner of mesh.shadowCorners ?? []) index[at++] = w.index[corner];
   }
   return {
     vertices: w.streams[0].buffer as ArrayBuffer,
@@ -216,11 +259,13 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
     cropRows: mesh.cropRows ? (w.streams[mesh.morph ? 3 : 2].buffer as ArrayBuffer) : undefined,
     cropEdges: mesh.cropEdges?.buffer,
+    vegetation: mesh.vegetation ? Uint8Array.from(w.streams[vegetationStream]).buffer : undefined,
+    grassCount: grassCount || undefined,
     nearCount: covered ? mesh.nearCount : undefined,
     farCount: covered ? mesh.farCount : undefined,
     lodFirst: covered ? mesh.lodFirst : undefined,
     lodCount: covered ? mesh.lodCount : undefined,
-    shadowCount: mesh.shadowCorners?.length,
+    shadowCount: shadowCount || undefined,
   };
 }
 
@@ -256,10 +301,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const ramps = new Uint32Array(vertexCount);
   const morph = coarse ? new Float32Array(vertexCount * 2) : undefined;
   let cropRows: Float32Array | undefined;
+  let vegetation: Uint32Array | undefined;
   let fi = 0;
   let ri = 0;
   /** `k`: the TIN vertex this one stands on (a skirt's bottom moves with its top) */
-  const pushV = (x: number, y: number, z: number, n: [number, number, number], ramp: number, k: number, rows?: CropRows) => {
+  const pushV = (x: number, y: number, z: number, n: [number, number, number], ramp: number, k: number, rows?: CropRows, plants: Vegetation = VEGETATION.none) => {
     if (morph && coarse) {
       morph[ri * 2] = coarse.dh[k];
       morph[ri * 2 + 1] = coarse.edges[k];
@@ -273,6 +319,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     if (rows) {
       cropRows ??= new Float32Array(vertexCount * CROP_ROWS_SIZE);
       writeCropRows(cropRows, ri * CROP_ROWS_SIZE, rows, vx[k], vy[k]);
+    }
+    if (plants !== VEGETATION.none) {
+      vegetation ??= new Uint32Array(vertexCount);
+      vegetation[ri] = plants;
     }
     ramps[ri++] = ramp;
   };
@@ -291,7 +341,9 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   /** the order of the faces: 0 ground and the covers drawn with it, 1 roads, rails and runways, 2 water */
   const GROUND = 0, ROAD = 1, WATER = 2;
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
-  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number }[] = [];
+  const grassDetail = tile.z === DETAIL_Z;
+  const plantCovers = grassDetail ? opts.cover?.shapes.map(vegetationCover) : undefined;
+  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number; plants: Vegetation }[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
@@ -314,23 +366,32 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
         if (!surface.standingWater?.[ti]) crop = s.cropRows;
       }
     }
+    const surfaceShape = surface.cover?.[ti] ?? -1;
+    let plants: Vegetation = VEGETATION.none;
+    if (grassDetail && group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
+      plants = surfaceShape >= 0 ? plantCovers?.[surfaceShape] ?? VEGETATION.none :
+        greenGround(ramp) ? VEGETATION.grass : VEGETATION.none;
+      if (plants === VEGETATION.grass && ay < 0.82) plants = VEGETATION.none;
+    }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
-    const info = { n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape };
+    const info = { n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants };
     faces.push(info);
     edgeInfo.set(ekey(t.a, t.b), info);
     edgeInfo.set(ekey(t.b, t.c), info);
     edgeInfo.set(ekey(t.c, t.a), info);
   }
   const shadowCorner = new Uint32Array(vx.length);
+  const grassCorners: number[] = [];
   const pushFaces = (group: number) => {
     for (let ti = 0; ti < tris.length; ti++) {
       const f = faces[ti];
       if (f.group !== group) continue;
+      if (grassDetail && (f.plants !== VEGETATION.none || f.crop)) grassCorners.push(ri);
       const t = tris[ti];
       for (const k of [t.a, t.b, t.c]) {
         if (group !== WATER) shadowCorner[k] = ri;
-        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k, f.crop);
+        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k, f.crop, f.plants);
       }
     }
   };
@@ -385,7 +446,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let i = skirtFirst; i < nearCount; i++) shadowCorners[shadow.length + i - skirtFirst] = i;
   }
 
-  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners };
+  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri) };
 
   // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
   // night glow level is its patch (the glow goes face by face; each face left keeps its own); the
@@ -401,7 +462,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const t = tris[ti], f = faces[ti];
       if (f.group === WATER) { locked[t.a] = locked[t.b] = locked[t.c] = 1; continue; }
       const patchRamp = isLiveAreaRamp(f.ramp) ? f.ramp : (f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0;
-      const key = patchRamp + (f.crop ? 3 + f.shape : f.group) * 4294967296;
+      const patchGroup = f.crop ? 3 + f.shape : f.group;
+      const key = patchRamp + (4 * patchGroup + f.plants) * 4294967296;
       let patch = patches.get(key);
       if (patch === undefined) patches.set(key, patch = patches.size);
       land.push(ti);
@@ -412,7 +474,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let q = 0; q < thin.from.length; q++) {
       const t: Tri = { a: thin.faces[3 * q], b: thin.faces[3 * q + 1], c: thin.faces[3 * q + 2] };
       const n = faceNormal(wx, vyH, wz, t), f = faces[land[thin.from[q]]];
-      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, f.ramp, k, f.crop);
+      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, f.ramp, k, f.crop, f.plants);
     }
     pushSkirts();
   }
@@ -420,6 +482,6 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
-    nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners,
+    nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
   };
 }

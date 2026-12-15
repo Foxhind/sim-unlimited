@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { colourOf, LUT_SIZE, RAMP, rampGlowLevel, rampIndex, snowy, withGlow } from '../src/engine/palette';
+import { VEGETATION } from '../src/engine/grass';
 import { DEFAULT_AREA_STYLES, filterColour, halfFilter } from '../src/world/area-styles';
 import { buildGroundCover, coverRamp } from '../src/world/ground-cover';
 import { buildOsmMesh, LIT_PITCH_LINE_INDEX, PITCH_LINE_INDEX } from '../src/world/osm-mesher';
@@ -278,6 +279,45 @@ describe('buildTerrainMesh (faces by their cover)', () => {
     expect(kindsInRange(m, town.tin, town.cover, 0, m.nearCount!)).toContain('ballast');
     expect(kindsInRange(m, town.tin, town.cover, m.nearCount!, m.farCount!)).toEqual(new Set(['carriageway']));
     expect(kindsInRange(m, town.tin, town.cover, m.farCount!, m.vertexCount)).toEqual(new Set(['water']));
+  });
+
+  it('packs grass faces on parks and open ground while excluding roads, rail and water', () => {
+    const m = buildTerrainMesh(town.opts);
+    const corners = new Set(m.grassCorners);
+    const park = faceWhere((kind, tags) => kind === 'area' && tags.leisure === 'park');
+    expect(corners.has(vertexOfFace(m, town.tin, park))).toBe(true);
+    for (const kind of ['carriageway', 'ballast', 'water']) {
+      const face = faceWhere((candidate) => candidate === kind);
+      const corner = vertexOfFace(m, town.tin, face);
+      expect(corner).toBeGreaterThanOrEqual(0);
+      expect(corners.has(corner)).toBe(false);
+      expect(m.vegetation?.[corner]).toBe(VEGETATION.none);
+    }
+    const packed = terrainMeshBuffers(m, true);
+    const index = new Uint32Array(packed.index);
+    expect(packed.grassCount).toBe(corners.size * 3);
+    expect(Array.from(index.subarray(m.vertexCount, m.vertexCount + packed.grassCount!))).toEqual(
+      [...corners].flatMap((corner) => [index[corner], index[corner + 1], index[corner + 2]]),
+    );
+  });
+
+  it('packs field and woodland materials into both vegetation representations', () => {
+    const field = areaOf({ landuse: 'farmland' }, square(17, 22, 8));
+    const wood = areaOf({ natural: 'wood' }, square(44, 22, 8));
+    const model = townMesh(osmData([], [field, wood]), relief);
+    const mesh = buildTerrainMesh(model.opts);
+    const packed = terrainMeshBuffers(mesh, true);
+    const indices = new Uint32Array(packed.index);
+    const vegetation = new Uint8Array(packed.vegetation!);
+    const grass = new Set(mesh.grassCorners);
+    for (const [area, kind] of [[field, VEGETATION.crop], [wood, VEGETATION.woodland]] as const) {
+      const face = model.tin.cover!.findIndex((cover) => model.cover.shapes[cover]?.source === area &&
+        model.cover.shapes[cover].kind === 'area');
+      const corner = vertexOfFace(mesh, model.tin, face);
+      expect(corner).toBeGreaterThanOrEqual(0);
+      expect(grass.has(corner)).toBe(true);
+      expect([0, 1, 2].map((i) => vegetation[indices[corner + i]])).toEqual([kind, kind, kind]);
+    }
   });
 
   it('keeps the underlying terrain and park ramps where metro and railway masks overlap', () => {

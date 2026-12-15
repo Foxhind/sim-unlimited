@@ -1,4 +1,5 @@
 import { FramePacer } from './engine/frame-pace';
+import { vegetationBlend } from './engine/grass';
 import { mat4, vec3, type quat } from 'gl-matrix';
 import unsciiHex from '../assets/fonts/unscii-16.hex?raw';
 import uaPatchHex from '../assets/fonts/unscii-16-ua-patch.hex?raw';
@@ -125,6 +126,9 @@ rig.groundAt = (x, z) => {
 };
 const aircraftRenderer = new AircraftRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
+const grassMode = new URLSearchParams(window.location.search).get('grass');
+chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
+renderer.vegetationEnabled = chunks.grassEnabled;
 const osm = new OsmManager(gl, start.latLon);
 let rotorSpeed = 0;
 function turbineStep(previous: vec3, attitude: quat, dt: number): void {
@@ -1197,8 +1201,16 @@ function frame(now: number): void {
     menuPanorama.draw(menu.banner ?? { x: 0, y: 0, w: renderer.width, h: renderer.height }, renderer.width, renderer.height);
   }
   renderer.rimWeight = rim.terrain;
+  renderer.vegetationBlend = land && chunks.grassEnabled
+    ? vegetationBlend(camPos[1] - (ground.heightAt(camLatLon.lon, camLatLon.lat) ?? skyGround.y))
+    : 0;
   profiler.stage('рельеф');
   if (land) chunks.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, detail.houseRadiusM);
+  if (land && chunks.grassEnabled && renderer.vegetationBlend < 1) {
+    profiler.stage('трава');
+    renderer.drawGrass(chunks.grassSurfaces(camPos, osm.grassDrapes(camPos)), osm.grassMasks(camPos), view, proj, camPos,
+      fogStartM, fogEndM, wx?.windFromDeg, wx?.windMs);
+  }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   profiler.stage('OSM: здания, дороги, вода, деревья, огни');

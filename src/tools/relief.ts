@@ -12,6 +12,7 @@ import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
+import { vegetationBlend } from '../engine/grass';
 import { parseMapLink, RELIEF_TILES_ACROSS } from '../ui/map-links';
 import { CloudField } from '../world/cloud-field';
 import { CLOUD_RGB, cloudLayers, deckHorizon, sunBlockingDeck, underDecks } from '../world/clouds';
@@ -169,6 +170,9 @@ const canvas = $<HTMLCanvasElement>('screen');
 const marks = $<HTMLCanvasElement>('marks');
 const renderer = new Renderer(canvas);
 const chunks = new ChunkManager(renderer.gl, state.centre);
+const grassMode = new URLSearchParams(location.search).get('grass');
+chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
+renderer.vegetationEnabled = chunks.grassEnabled;
 let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
@@ -465,7 +469,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     return false;
   }
   if (checked('osm') && osm.trafficNeedsFrame(now / 1000)) return false;
-  if (fly.on && (renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
+  if (fly.on && (renderer.grassInView || renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
     `${canvas.clientWidth}x${canvas.clientHeight}@${window.devicePixelRatio}`, renderer.output,
@@ -566,7 +570,14 @@ function frame(now: number): void {
     });
   }
   renderer.rimWeight = rim.terrain;
+  renderer.vegetationBlend = chunks.grassEnabled
+    ? (fly.on ? vegetationBlend(cam.pos[1] - shadowGroundY) : 1)
+    : 0;
   chunks.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, osmOn ? HOUSE_RADIUS_M : undefined);
+  if (fly.on && chunks.grassEnabled && renderer.vegetationBlend < 1) {
+    renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
+      view, proj, cam.pos, fogStart, fogEnd, activeWeather?.windFromDeg, activeWeather?.windMs);
+  }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   if (osmOn) {
@@ -1129,7 +1140,8 @@ function init(): void {
     const heading = ((Math.round(yaw) % 360) + 360) % 360;
     // The manual sun has no clock of its own, so keep the selected solar date and time.
     const when = Math.floor(sunInstant().getTime() / 1000);
-    window.open(`index.html#${lat},${lon},${alt},${heading},,${when},,,${state.weather}`, '_blank', 'noopener');
+    const grassQuery = chunks.grassEnabled ? '?grass=1' : '';
+    window.open(`index.html${grassQuery}#${lat},${lon},${alt},${heading},,${when},,,${state.weather}`, '_blank', 'noopener');
   };
   $('openTile').onclick = () => selected && openTileInspector(selected);
   $('dropTile').onclick = () => selected && void dropCache([selected]);
