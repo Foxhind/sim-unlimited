@@ -68,6 +68,10 @@ export interface DeckStation {
   half: number;
   /** An exposed landing follows the ground across the entire section. */
   landing?: 'ground' | 'street';
+  /** Sides open to foot traffic on the segment adjoining this endpoint. */
+  open?: ReadonlySet<1 | -1>;
+  /** Sections at the far edges of those paths, still flush on the outside. */
+  pathEdge?: ReadonlySet<1 | -1>;
   /**
    * the deck's edges here in plan (x, z), left and right, and the parapets' inner edges: where the
    * way bends or meets others (deckJoint), the edges of the stretches met; else square to the way,
@@ -448,8 +452,11 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
       };
       const section = (s: DeckStation, side: 1 | -1, out: V3, wall: boolean): Section => {
         const y = edgeY(s, side), inner = edge(s, side, y, true), outer = edge(s, side, y);
-        if (s.landing && run.groundAt) {
+        if ((s.landing || s.pathEdge?.has(side)) && run.groundAt) {
           for (const p of [inner, outer]) p[1] = run.groundAt(p[0], p[2]);
+          // Keep the outside flush, but give the deck a slight crossfall
+          // above the terrain triangles that continue under the opening.
+          if (s.pathEdge?.has(side)) inner[1] = Math.max(inner[1], outer[1] + 0.01);
         }
         const base = run.solid ? Math.min(s.ground, s.y) - FOOT_M : s.y - slabDepth;
         const foot = run.solid ? footAt(s, side) : outer[1] - slabDepth;
@@ -478,9 +485,10 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
 
           const pieces = Math.max(1, Math.ceil(Math.hypot(eb[0] - ea[0], eb[2] - ea[2]) / SHARED_DECK.PIECE_M));
           const lerp = (p: V3, q: V3, f: number, y: number): V3 => [p[0] + (q[0] - p[0]) * f, y, p[2] + (q[2] - p[2]) * f];
+          const open = a.open?.has(side) || b.open?.has(side);
           const flags = Array.from({ length: pieces }, (_, k) => {
             const fm = (k + 0.5) / pieces, mid = lerp(ea, eb, fm, 0);
-            return !!beside(ri, mid[0], mid[2], n, ya + (yb - ya) * fm);
+            return open || !!beside(ri, mid[0], mid[2], n, ya + (yb - ya) * fm);
           });
           // the gap to the deck beside it decked over (from the one of the two first in `runs`), a
           // hair under the ribbons, with its underside; where only one end of a piece reaches it, a
@@ -528,7 +536,8 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
           tri(sa, end.outer, start.outer, n, c);
 
           // A change of parapet state only splits the narrow edge band.
-          const mix = (p: V3, q: V3, f: number) => lerp(p, q, f, p[1] + (q[1] - p[1]) * f);
+          // Reuse the section vertices exactly at both ends, even near zero.
+          const mix = (p: V3, q: V3, f: number) => f === 0 ? p : f === 1 ? q : lerp(p, q, f, p[1] + (q[1] - p[1]) * f);
           for (let k0 = 0; k0 < pieces;) {
             let k1 = k0 + 1;
             while (k1 < pieces && flags[k1] === flags[k0]) k1++;
@@ -545,7 +554,10 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
               if (f1 < 1) quad(o1, i1, higher(i1), higher(o1), end.out, c);
               continue;
             }
-            surface(i0, i1, o1, o0, d0, d1);
+            // Fan both triangles from the inner corner at the parapet,
+            // independent of the direction in which the way was mapped.
+            if (a.open?.has(side)) surface(o0, o1, i1, i0, d0, d1);
+            else surface(i0, i1, o1, o0, d0, d1);
             if (shared) continue;
             const rail = (o: V3, p: V3, inset: number) =>
               mix(o, p, Math.min(1, inset / (Math.hypot(o[0] - p[0], o[2] - p[2]) || 1)));

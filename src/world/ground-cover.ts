@@ -29,7 +29,7 @@ import { computeHeights, isCanopy } from './building-mesher';
 import { clipToBox } from './depth-levels';
 import {
   BALLAST_RAMP, beltFilter, carParkRamp, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
-  LINK_RANK, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
+  LINK_RANK, PATH_KINDS, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
   roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle,
 } from './way-styles';
 
@@ -482,8 +482,20 @@ export function liftedJoints(
       if (!lifted(line, at ? len : 0)) continue;
       const p = line.points[at ? line.points.length - 1 : 0];
       const kind = family(line.tags), floor = line.tags.highway ? Math.min(roadRank(line.tags), LINK_RANK) : -Infinity;
-      const others = (atNode.get(nodeKey(p)) ?? []).filter((o) =>
+      const incident = atNode.get(nodeKey(p)) ?? [];
+      let others = incident.filter((o) =>
         o.line !== line && family(o.line.tags) === kind && (!o.line.tags.highway || roadRank(o.line.tags) >= floor));
+      // A promenade can narrow to a footway beyond the bridge. Match its
+      // continuation across the rank change, leaving transverse paths alone.
+      // A round approach cap here would pull the bank into the channel.
+      if (!others.length && line.tags.highway === 'pedestrian') {
+        const a = inward(line, at);
+        others = incident.filter(o => {
+          if (!a || !o.end || !PATH_KINDS[o.line.tags.highway]) return false;
+          const b = inward(o.line, nodeKey(o.line.points[0]) === nodeKey(p) ? 0 : 1);
+          return b && a[0] * b[0] + a[1] * b[1] < -Math.SQRT1_2;
+        });
+      }
       if (others.length === 1 && others[0].end) {
         const o = others[0].line, oAt: 0 | 1 = nodeKey(o.points[0]) === nodeKey(p) ? 0 : 1;
         set(line, at, inward(o, oAt), true);

@@ -18,6 +18,58 @@ const EDGE_OUTSIDE_RATIO = 0.02;
 /** Maximum width jump per metre of deck next to a locked joint or sharp bend vertex. */
 const MAX_TAPER_SLOPE = 0.2;
 
+/** Split the landing at a side path. The slab continues to the approach,
+ * but the parapet stops at the path boundary on the affected side. */
+export function trimPathCorners(
+  stations: DeckStation[], end: 0 | 1, node: LonLat, cover: GroundCover,
+  toLattice: (p: LonLat) => XZ, lattice: (x: number, z: number) => XZ,
+): void {
+  const s = end ? stations.at(-1)! : stations[0], next = end ? stations.at(-2)! : stations[1];
+  const dx = next.x - s.x, dz = next.z - s.z;
+  const origin = toLattice(node);
+  const transverse = (i: number) => {
+    const { kind, source } = cover.shapes[i];
+    if (kind !== 'path' || !('points' in source)) return false;
+    const k = source.points.findIndex(p => p[0] === node[0] && p[1] === node[1]);
+    if (k < 0) return false;
+    return [source.points[k - 1], source.points[k + 1]].some(p => {
+      if (!p) return false;
+      const [x, z] = toLattice(p);
+      const u = x - origin[0], v = z - origin[1];
+      return Math.abs(u * dz - v * dx) > Math.abs(u * dx + v * dz);
+    });
+  };
+  const hitAt = (key: 'l' | 'r' | 'li' | 'ri', offset: number) => {
+    const [x, z] = s[key] ?? [s.x + offset * s.nx, s.z + offset * s.nz];
+    const p = lattice(x, z), q = lattice(x + dx, z + dz);
+    const hit = cover.outside([p, q], cover.shapes.length, transverse)[0]?.[0];
+    if (!hit) return;
+    const t = Math.hypot(hit[0] - p[0], hit[1] - p[1]) / Math.hypot(q[0] - p[0], q[1] - p[1]);
+    // Keep an ordered section even when paths approach from both ends.
+    if (t > 1e-5 && t < 0.5) return { t, point: [x + dx * t, z + dz * t] as XZ };
+  };
+  const inner = s.half - Math.min(PARAPET_THICK_M, s.half * 0.4);
+  const edges: Partial<DeckStation> = {};
+  const sides = new Set<1 | -1>();
+  let t = 0;
+  for (const side of [1, -1] as const) {
+    const outerKey = side === 1 ? 'l' : 'r', innerKey = side === 1 ? 'li' : 'ri';
+    const a = hitAt(outerKey, side * s.half), b = hitAt(innerKey, side * inner);
+    if (!a || !b) continue;
+    edges[outerKey] = a.point;
+    edges[innerKey] = b.point;
+    sides.add(side);
+    t = Math.max(t, a.t, b.t);
+  }
+  if (!sides.size) return;
+  s.open = sides;
+  const mix = (key: 'd' | 'half' | 'ground' | 'groundL' | 'groundR' | 'y') => s[key] + (next[key] - s[key]) * t;
+  stations.splice(end ? stations.length - 1 : 1, 0, {
+    x: s.x + dx * t, z: s.z + dz * t, nx: s.nx, nz: s.nz, half: mix('half'), d: mix('d'),
+    y: mix('y'), ground: mix('ground'), groundL: mix('groundL'), groundR: mix('groundR'), pathEdge: sides, ...edges,
+  });
+}
+
 /** A path's mapped junction is on the street axis. End its raised part at the
  * actual asphalt boundary, including the two sides of each parapet. */
 export function trimPathLanding(
@@ -45,6 +97,8 @@ export function trimPathLanding(
     const p = lattice(a.x, a.z), q = lattice(b.x, b.z);
     const hit = outside(p, q)[0]?.[0];
     if (!hit) continue;
+    // A continuation already meets the end section at the pavement boundary.
+    if (i === 1 && hit[0] === p[0] && hit[1] === p[1]) return false;
     const fraction = Math.hypot(hit[0] - p[0], hit[1] - p[1]) / Math.hypot(q[0] - p[0], q[1] - p[1]);
     const x = a.x + fraction * dx, z = a.z + fraction * dz;
     const half = a.half + fraction * (b.half - a.half);

@@ -31,7 +31,7 @@ import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
-import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathLanding } from './bridge-outlines';
+import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { surfaceMaterial } from './surface-materials';
 
@@ -1174,7 +1174,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * of the point of the centre line nearest to it. Undefined for a way on the ground.
    */
   const raise = (line: OsmLine, src: { c: P2; e: [number, number] }[], half: number, bias: number): { pts: { c: P2; e: [number, number] }[]; lift: Lift } | undefined => {
-    if (!levels || levels.maxLift(line) < LIFT_EPS_M) return undefined;
+    if (!levels) return undefined;
+    if (levels.maxLift(line) < LIFT_EPS_M) {
+      // A short footbridge may have only its two grounded endpoints sampled.
+      // Keep its shell when the cover has excluded the entire span.
+      if (!coverLift || !isBridge(line.tags) || !PATH_STRUCTURE.has(line.tags.highway)) return undefined;
+      if (groundRuns(line, src.map(p => p.e), coverLift).runs.length) return undefined;
+    }
     // metres along the way itself at each vertex (a fork's shift stretches the drawn line a little)
     let wayLen = 0;
     for (let i = 1; i < line.points.length; i++) {
@@ -1291,7 +1297,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       w.ends = coverJoints?.(line, ends);
       // On low carriageways over a bank, part of the asphalt belongs to the
       // terrain. Keep the structural slab closed below the clipped pavement.
-      if (asCover && look.road && !look.path && !isTimberBridge(line.tags, outlineOf(line)?.tags)) {
+      if (asCover && look.road && !PATH_STRUCTURE.has(line.tags.highway) && !isTimberBridge(line.tags, outlineOf(line)?.tags)) {
         const banks = [line.points[0], line.points.at(-1)!].map(p => groundArms.get(p.join(',')) ?? 0);
         const low = banks.some(Boolean) && !deckLandings?.has(line) && levels!.maxLift(line) < PIER_MIN_CLEAR_M + SLAB_THICK_M;
         if (low || banks.some(count => count >= 2)) {
@@ -2363,9 +2369,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
               s.li = inner(s.l);
               s.ri = inner(s.r);
             }
-            if (cover && opts.roads && (inside || dir || deckLandings?.has(w.line)) && !group) {
+            const node = k ? w.line.points.at(-1)! : w.line.points[0];
+            const arms = path && !inside ? groundArms.get(node.join(',')) ?? 0 : 0;
+            if (cover && opts.roads && (inside || dir || arms || deckLandings?.has(w.line)) && !group) {
               s.landing = 'ground';
               s.y = s.ground;
+              if (arms >= 2) trimPathCorners(stations, k, node, cover, toLattice, latticeAt);
             }
           }
           const m = raw[raw.length >> 1].e, ll = enuToLatLon(center, m[0], -m[1], 0);

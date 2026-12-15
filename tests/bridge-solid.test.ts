@@ -77,6 +77,48 @@ const crossing = road({ highway: 'residential' }, [at(-30, 10), at(30, 10)]);
 const flat = () => 100;
 
 describe('bridge shell in the final tile buffers', () => {
+  it.each([false, true])('keeps both side paths open on a short promenade bridge (reversed: %s)', reversed => {
+    // Fethiye: the two paths along the canal join the promenade on the same side.
+    const promenade = { highway: 'pedestrian', surface: 'unhewn_cobblestone', width: '5' };
+    const path = { highway: 'footway', width: '2' };
+    const ends = [at(0, 0), at(0, 9.98)];
+    const span = road({ ...promenade, bridge: 'yes', layer: '1' }, reversed ? [...ends].reverse() : ends);
+    const approach = road({ ...path, width: '4' }, [at(0, -30), ends[0]]);
+    const { opts, cover } = osmMeshOf(data([
+      span, approach, road(promenade, [ends[1], at(0, 40)]),
+      road(path, [ends[0], at(20, -3)]), road(path, [ends[1], at(20, 6.98)]),
+      road({ waterway: 'canal', layer: '-1', width: '8' }, [at(-30, 5), at(30, 5)]),
+    ]), flat);
+    // The narrower approach must not leave a round cap projecting into the canal.
+    const bank = cover.shapes.find(s => s.source === approach && s.kind === 'path')!;
+    expect(Math.max(...bank.outline.flat().map(p => p[1]))).toBeCloseTo(ends[0][1], 6);
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const deck = checkShell(mesh).flat();
+    const c = tileCenter(TILE);
+    const [lon0, lat0] = span.points[reversed ? 1 : 0];
+    const [x0, n0] = latLonToEnu(c, lat0, lon0, 0);
+    // Only the two ends and the exposed edge of each opening touch the paths.
+    const checkHeight = ([x, y, z]: Point) => {
+      const { lon, lat } = enuToLatLon(c, x, -z, 0);
+      expect(y).toBeCloseTo(opts.sampleHeight(lon, lat), 3);
+    };
+    for (const end of [0, 9.98]) {
+      const seam = deck.filter(p => Math.abs(p[2] + n0 - end) < 0.01);
+      expect(Math.min(...seam.map(p => p[0] - x0))).toBeCloseTo(-2.2, 2);
+      expect(Math.max(...seam.map(p => p[0] - x0))).toBeCloseTo(2.5, 2);
+      seam.forEach(checkHeight);
+    }
+    deck.filter(p => p[0] - x0 > 2.49).forEach(checkHeight);
+    const rails = faces(mesh.bridges, () => true).flat().filter(p => p[1] > 100.5);
+    for (const side of [-1, 1]) {
+      const edge = rails.filter(p => (p[0] - x0) * side > 2);
+      const along = edge.map(([x, , z]) => z + n0 + (side > 0 ? 0.15 * (x - x0) : 0));
+      const inset = side > 0 ? Math.hypot(1, 0.15) : 0;
+      expect(Math.min(...along)).toBeCloseTo(inset, 2);
+      expect(Math.max(...along)).toBeCloseTo(9.98 - inset, 2);
+    }
+  });
+
   it.each([false, true])('cuts the whole oblique landing at the asphalt edge (approach: %s)', approach => {
     const street = road({ highway: 'tertiary', width: '8' }, [at(0, -30), at(0, 0), at(0, 30)]);
     const under = road({ highway: 'residential' }, [at(14, -30), at(14, 30)]);

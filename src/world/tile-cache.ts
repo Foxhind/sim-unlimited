@@ -57,7 +57,8 @@
 // 218: share cross-sections between bridge shells and their wearing surfaces.
 // 219: stop footbridge landings and their parapets at the carriageway edge.
 // 220: align the river bank with the road bed at skew bridge landings.
-export const SCHEMA_VERSION = 220;
+// 221: keep promenade decks closed and leave side paths open at their landings.
+export const SCHEMA_VERSION = 221;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
