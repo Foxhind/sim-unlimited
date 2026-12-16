@@ -10,7 +10,7 @@ import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M } from '../world/geometry-bounds';
-import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_INSTANCES, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
+import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
@@ -1847,6 +1847,36 @@ const WORLD_PROJECT_GLSL = `
   gl_Position.z = depthZ(gl_Position);
 `;
 
+const [GRASS_FAR, GRASS_NEAR] = GRASS_DRAWS;
+
+// The billboard turns with the eye, but its light must stay fixed in world space.
+// Both passes shade the same material, including seasonal shifts and cast shadows.
+const GRASS_LIGHT_VS = `
+vec3 litGrass(vec3 leaf, vec4 light, float fog, vec3 haze) {
+  vec3 colour = imageryShade(leaf, light.a * 11.0, 0u);
+  return min(hazeMix(colour, haze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
+}
+void grassColours(uint surfaceRamp, bool crop, bool wood, float variation, float height,
+                  float fog, vec3 haze, out vec3 colour, out vec3 shadow) {
+  vec3 ground = (surfaceRamp & ${MATERIAL_FLAG}u) != 0u ? vec3(0.31, 0.43, 0.18) : rgbOf(surfaceRamp);
+  vec3 base = crop ? vec3(0.48, 0.45, 0.20) : wood ? vec3(0.18, 0.29, 0.12) : vec3(0.28, 0.41, 0.14);
+  vec3 tip = crop ? vec3(0.76, 0.67, 0.34) : wood ? vec3(0.36, 0.49, 0.22) : vec3(0.52, 0.60, 0.26);
+  vec3 leaf = mix(ground, mix(base, tip, variation), crop || wood ? 0.74 : 0.54);
+  const vec3 n = vec3(0.0, 1.0, 0.0);
+  colour = litGrass(leaf, sceneLight(n, height), fog, haze);
+  shadow = uShadowOn > 0.5 ? litGrass(leaf, sceneShade(n, directSunAt(height)), fog, haze) : colour;
+}
+`;
+
+// x is the fraction of curved blades replaced by the ground, y the fraction of triangles.
+const GRASS_FADE_GLSL = `
+vec2 grassFade(float dist) {
+  return mix(vec2(uVegetationBlend), vec2(1.0), smoothstep(
+    vec2(${GRASS_NEAR.fadeFrom}.0, ${GRASS_FAR.fadeFrom}.0),
+    vec2(${GRASS_NEAR.range}.0, ${GRASS_FAR.range}.0), vec2(dist)));
+}
+`;
+
 export const WORLD_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -1869,6 +1899,9 @@ layout(location=8) in float aEaveShade;
 #ifdef VEGETATION_TEXTURE
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
 flat out float vVegetation;
+flat out vec3 vGrassLit;
+flat out vec3 vGrassShade;
+uniform bool uVegetationEnabled;
 #endif
 #ifdef CROP_ROWS
 layout(location=${CROP_ROWS_ATTR}) in vec4 aCropRows;
@@ -1930,6 +1963,9 @@ uniform highp int uWindows;
 out vec3 vBary;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${WORLD_DEPTH_PULL_GLSL}
 ${LIVE_AREA_COLOUR_GLSL}
+#ifdef VEGETATION_TEXTURE
+${GRASS_LIGHT_VS}
+#endif
 void main() {
   uint ramp = aRamp;
 #ifdef LIVE_AREA_COLOURS
@@ -2005,6 +2041,13 @@ void main() {
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
   vHaze = hazeAt(rel);
+#ifdef VEGETATION_TEXTURE
+  if (uVegetationEnabled && vVegetation > 0.0) {
+    // Taller, lighter blades cover more of a pixel than short ones.
+    grassColours(ramp, vVegetation == ${VEGETATION.crop}.0, vVegetation == ${VEGETATION.woodland}.0,
+      0.59, height, fog, vHaze, vGrassLit, vGrassShade);
+  }
+#endif
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
@@ -2040,8 +2083,6 @@ void main() {
 ${WORLD_PROJECT_GLSL}
 }
 `;
-
-const [GRASS_FAR, GRASS_NEAR] = GRASS_DRAWS;
 
 // Relative terrain height occupies 19 bits at 4096 steps per metre across the 100 m window.
 const GRASS_HEIGHT_BITS = 19;
@@ -2079,7 +2120,7 @@ float cropEdgeDistance(vec2 p, float area, float limit) {
   return sqrt(best);
 }
 
-vec4 cropBed(vec2 cropWidth, float cropAA) {
+vec4 cropBed(vec2 cropWidth, float cropAA, float rowReach) {
   bool allotment = vCrop.x == ${CROP_ROWS_KIND.allotments}.0;
   float pitch = allotment ? ${CROP_ROW_STYLE.allotments.pitchM} : ${CROP_ROW_STYLE.farmland.pitchM};
   float row = vCropUV.y / pitch;
@@ -2089,6 +2130,17 @@ vec4 cropBed(vec2 cropWidth, float cropAA) {
   float rowAA = max(0.0001, 0.5 * rowWidth);
   float ridge = 1.0 - smoothstep(fill * 0.5 - rowAA, fill * 0.5 + rowAA, abs(fract(row + 0.5) - 0.5));
   float plantingCoverage = mix(fill, ridge, rowDetail);
+#ifdef VEGETATION_TEXTURE
+  // Integrate the periodic planted strips along the ray. Stems in front of the
+  // soil hide the furrow when looking across rows, but leave it open along them.
+  float span = rowReach / pitch;
+  if (abs(span) > rowAA) {
+    vec2 ends = row + vec2(0.0, span) + 0.5 * fill;
+    vec2 integral = floor(ends) * fill + min(fract(ends), vec2(fill));
+    float average = clamp((integral.y - integral.x) / span, 0.0, 1.0);
+    plantingCoverage = mix(plantingCoverage, mix(fill, average, rowDetail), smoothstep(rowAA, 3.0 * rowAA, abs(span)));
+  }
+#endif
   vec3 rowTint = vec3(0.23, 0.25, 0.20) * rowDetail;
   vec3 relief = rowTint * (ridge - fill);
   vec3 borderTint = -rowTint * fill;
@@ -2123,6 +2175,14 @@ vec4 cropBed(vec2 cropWidth, float cropAA) {
 }
 `;
 
+// Snap both passes to one world grid so a moving eye cannot reseed a row boundary.
+const GRASS_MAP_VS = `
+vec2 grassMapOrigin() {
+  const float texel = ${2 * GRASS_RANGE_M / GRASS_MAP_SIZE};
+  return floor(uCamPos.xz / texel + 0.5) * texel;
+}
+`;
+
 /** Rasterize the visible terrain's grass faces into a small, camera-local surface map. */
 export const GRASS_SURFACE_VS = `#version 300 es
 precision highp float;
@@ -2140,9 +2200,10 @@ out float vHeight;
 out vec2 vCropUV;
 out vec2 vCropXZ;
 flat out vec2 vCrop;
-${PLACE_VS}
+${PLACE_VS}${GRASS_MAP_VS}
 void main() {
-  vec3 rel = toWorld(aPos) - uCamPos;
+  vec3 wp = toWorld(aPos);
+  vec3 rel = wp - uCamPos;
   if ((int(aMorph.y) & uCoarse) != 0) rel.y += aMorph.x;
   vHeight = rel.y;
   vRamp = aRamp;
@@ -2150,7 +2211,7 @@ void main() {
   vCropUV = aCropRows.xy;
   vCropXZ = aPos.xz;
   vCrop = aCropRows.zw;
-  gl_Position = vec4(rel.xz / ${GRASS_RANGE_M}.0, 0.5, 1.0);
+  gl_Position = vec4((wp.xz - grassMapOrigin()) / ${GRASS_RANGE_M}.0, 0.5, 1.0);
 }
 `;
 
@@ -2175,7 +2236,7 @@ void main() {
   bool crops = vCrop.x > 0.0;
   if (uCapture == ${GRASS_CAPTURE.crops} && !crops) discard;
   uint plants = crops ? ${VEGETATION.crop}u : uint(vVegetation);
-  float coverage = crops ? cropBed(cropWidth, cropAA).a : 1.0;
+  float coverage = crops ? cropBed(cropWidth, cropAA, 0.0).a : 1.0;
   if (plants == 0u || coverage <= 0.0) {
     oSurface = uvec2(0u);
     return;
@@ -2208,7 +2269,7 @@ flat out float vDitherOffset;
 out float vLogW;
 out float vBlade;
 ${ORTHO_VS}${FOG_GLSL}${GLOW_VS}${SHADOW_RECEIVE_VS}
-
+${GRASS_MAP_VS}${GRASS_LIGHT_VS}${GRASS_FADE_GLSL}
 uint grassHash(uint seed) {
   seed ^= seed >> 16u;
   seed *= 0x7feb352du;
@@ -2227,8 +2288,9 @@ void main() {
   const int side = ${GRASS_PATCH_SIDE};
   float spacing = uNear ? ${GRASS_NEAR.spacing} : ${GRASS_FAR.spacing};
   float range = uNear ? ${GRASS_NEAR.range}.0 : mapRange;
-  float fadeFrom = uNear ? ${GRASS_NEAR.fadeFrom}.0 : ${GRASS_FAR.fadeFrom}.0;
-  int inPatch = gl_InstanceID % ${GRASS_PATCH_INSTANCES};
+  int vertices = uNear ? ${GRASS_NEAR.vertices} : ${GRASS_FAR.vertices};
+  int inPatch = gl_VertexID / vertices;
+  int vertex = gl_VertexID - inPatch * vertices;
   ivec2 cell = aPatchCell + ivec2(inPatch % side, inPatch / side);
   uint seed = uint(cell.x) * 1597334677u ^ uint(cell.y) * 3812015801u;
   if (uNear) seed ^= 2654435769u;
@@ -2237,17 +2299,21 @@ void main() {
   vec2 relXZ = xz - uCamPos.xz;
   gl_Position = vec4(2.0, 0.0, 0.5, 1.0);
   if (dot(relXZ, relXZ) >= range * range) return;
-  ivec2 pixel = ivec2((relXZ / (2.0 * mapRange) + 0.5) * float(${GRASS_MAP_SIZE}));
+  vec2 mapXZ = xz - grassMapOrigin();
+  if (any(greaterThanEqual(abs(mapXZ), vec2(mapRange)))) return;
+  ivec2 pixel = ivec2((mapXZ / (2.0 * mapRange) + 0.5) * float(${GRASS_MAP_SIZE}));
   uvec2 surface = texelFetch(uSurface, pixel, 0).rg;
   if (surface.r == 0u) return;
   float y = float((surface.r & ${GRASS_HEIGHT_MASK}u) - 1u) / 4096.0 - mapRange;
   uint plants = (surface.r >> ${GRASS_HEIGHT_BITS}u) & 3u;
   float planting = float(surface.r >> ${GRASS_COVERAGE_SHIFT}u) / 255.0;
   float dist = length(vec3(relXZ.x, y, relXZ.y));
-  // Share the fade between thinning and fragment coverage so the blades keep their shape.
-  float density = sqrt(1.0 - smoothstep(fadeFrom, range, dist));
-  vCoverage = density * smoothstep(0.0, 0.16, density - 0.84 * grassRandom(seed + 3u));
-  vCoverage *= planting * (1.0 - uVegetationBlend);
+  // Thin whole stems. Only a narrow interval around each stem's threshold needs dithering.
+  vec2 fade = grassFade(dist);
+  float keep = 1.0 - (uNear ? fade.x : fade.y);
+  float band = min(0.07, min(keep, 1.0 - keep));
+  float selection = grassRandom(seed + 3u);
+  vCoverage = planting * (band > 0.0 ? smoothstep(-band, band, keep - selection) : keep);
   if (vCoverage <= 0.0) return;
   vDitherOffset = jitter.x;
 
@@ -2267,7 +2333,7 @@ void main() {
   float heightScale = crop ? ${CROP_BLADE_HEIGHT_SCALE} : wood ? ${WOODLAND_BLADE_HEIGHT_SCALE} : 1.0;
   float height = mix(0.26, 0.78, variation) * mix(0.74, 1.25, tuft) * heightScale;
   float width = mix(0.024, 0.059, grassRandom(seed + 5u));
-  vBlade = float(gl_VertexID / 2) / (uNear ? 3.0 : 1.0);
+  vBlade = float(vertex / 2) / float(vertices / 2);
   vec2 across = dot(relXZ, relXZ) > 1e-5 ? normalize(vec2(-relXZ.y, relXZ.x)) : vec2(uView[0][0], uView[2][0]);
   vec2 lean = across * mix(-0.24, 0.24, grassRandom(seed + 6u));
   if (dist < 20.0) {
@@ -2276,7 +2342,7 @@ void main() {
     float windFade = 1.0 - smoothstep(12.0, 20.0, dist);
     lean += windFade * uWind.xy * (0.05 + min(uWind.z, 16.0) * 0.05) * (0.65 + 0.29 * sway + 0.06 * ripple);
   }
-  float sideSign = (gl_VertexID & 1) == 0 ? -0.5 : 0.5;
+  float sideSign = (vertex & 1) == 0 ? -0.5 : 0.5;
   vec3 p = root - vec3(0.0, 0.05, 0.0);
   p.y += height * vBlade;
   p.xz += height * lean * (vBlade * vBlade) + across * (sideSign * width * (1.0 - vBlade * vBlade));
@@ -2284,24 +2350,17 @@ void main() {
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
 
-  vec3 ground = (surface.g & ${MATERIAL_FLAG}u) != 0u ? vec3(0.31, 0.43, 0.18) : rgbOf(surface.g);
-  vec3 base = crop ? vec3(0.48, 0.45, 0.20) : wood ? vec3(0.18, 0.29, 0.12) : vec3(0.28, 0.41, 0.14);
-  vec3 tip = crop ? vec3(0.76, 0.67, 0.34) : wood ? vec3(0.36, 0.49, 0.22) : vec3(0.52, 0.60, 0.26);
-  vec3 leaf = mix(ground, mix(base, tip, variation), crop || wood ? 0.74 : 0.54);
-  uvec3 rgb = uvec3(clamp(leaf, 0.0, 1.0) * 255.0 + 0.5);
-  uint ramp = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
-  vec3 n = normalize(vec3(across.x * 0.3, 1.0, across.y * 0.3));
-  vec4 lit = sceneLight(n, root.y);
-  vec4 shade = sceneShade(n, directSunAt(root.y));
+  shadowCoord(p, vec3(0.0, 1.0, 0.0));
+  // Only even vertices above the root supply flat colours (grassPatchIndices).
+  if (vertex < 2 || (vertex & 1) != 0) return;
   vec3 rel = root - uCamPos;
-  shadeColours(ramp, lit.a * 11.0, lit.rgb, shade.a * 11.0, shade.rgb, uShadowOn > 0.5,
-    fogAt(rel, uCamPos.y), hazeAt(rel), temp, vColor, vShade);
-  shadowCoord(p, n);
+  grassColours(surface.g, crop, wood, variation, root.y, fogAt(rel, uCamPos.y), hazeAt(rel), vColor, vShade);
 }
 `;
 
 export const GRASS_FS = `#version 300 es
 precision highp float;
+uniform bool uNear;
 flat in vec3 vColor;
 flat in float vCoverage;
 flat in float vDitherOffset;
@@ -2315,7 +2374,8 @@ void main() {
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)) + vDitherOffset));
     if (noise >= vCoverage) discard;
   }
-  float value = mix(0.62, 1.16, smoothstep(0.0, 1.0, vBlade));
+  // The triangle has proportionally more dark root than the curved strip.
+  float value = mix(uNear ? 0.62 : 0.68, 1.16, smoothstep(0.0, 1.0, vBlade));
   oColor = vec4(min(value * sunShaded(sunLit()), 1.0), 0.0);
   writeLogDepth();
 }
@@ -2449,6 +2509,8 @@ flat in vec3 vRef;
 flat in float vCloudSun;
 #ifdef VEGETATION_TEXTURE
 flat in float vVegetation;
+flat in vec3 vGrassLit;
+flat in vec3 vGrassShade;
 uniform sampler2D uVegetationTexture;
 uniform float uVegetationBlend;
 uniform bool uVegetationEnabled;
@@ -2506,66 +2568,53 @@ uniform vec3 uStreetGain;
 uniform bool uLampLens;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
 #ifdef VEGETATION_TEXTURE
-vec2 projectedGrassBlades(vec2 xz, vec3 toCamera, float incidence, vec4 jac, float density, bool crop, bool wood) {
-  float horizontal = length(toCamera.xz);
-  vec2 along = toCamera.xz / horizontal;
-  vec2 across = vec2(-along.y, along.x);
-  float pixelHalfWidth = 0.5 * (abs(dot(jac.xy, across)) + abs(dot(jac.zw, across)));
-  float spacing = crop ? 0.42 : wood ? 0.51 : 0.43;
-  float height = crop ? 0.78 : wood ? 0.44 : 0.58;
-
-  // Walk root cells along the horizontal projection of the view ray. The local tangent plane
-  // gives the height of the ray above each root, so every tapered stroke points up in world space.
-  float rise = max(incidence, 0.08) / (max(vStreetNormal.y, 0.2) * horizontal);
-  float pixelHeight = rise * (abs(dot(jac.xy, along)) + abs(dot(jac.zw, along)));
-  float strokeHeight = clamp(2.65 * pixelHeight, height, 2.25 * height);
-  float resolved = (1.0 - smoothstep(0.22, 0.46, pixelHalfWidth)) * (1.0 - smoothstep(0.47, 1.0, pixelHeight / strokeHeight));
-  if (resolved <= 0.0) return vec2(0.0);
-
-  // Keep separated strokes as their apparent width falls below a pixel. Fewer roots let the
-  // remaining blades widen without filling the gaps that make the texture readable.
-  float thinning = smoothstep(0.032, 0.19, max(pixelHalfWidth, 0.25 * pixelHeight));
-  float keep = mix(density, density * 0.35, thinning);
-  float extraWidth = thinning * min(0.105, pixelHalfWidth * 0.72);
-  float aa = clamp(pixelHalfWidth, 0.002, 0.16);
-  float reach = min(strokeHeight / rise, 3.05);
-  vec2 grid = xz / spacing;
-  ivec2 cell = ivec2(floor(grid));
-  ivec2 stepCell = ivec2(mix(vec2(-1.0), vec2(1.0), greaterThanEqual(along, vec2(0.0))));
-  vec2 stride = spacing / max(abs(along), vec2(1e-5));
-  vec2 edge = (vec2(stepCell) * (0.5 - fract(grid)) + 0.5) * stride;
-  vec2 blade = vec2(0.0);
-  for (int i = 0; i < 12; ++i) {
-    uint bits = winHash(uint(cell.x) * 1597334677u ^ uint(cell.y) * 3812015801u);
-    vec2 jitter = vec2(uvec2(bits, bits >> 8u) & 255u) / 255.0;
-    vec2 root = (vec2(cell) - grid + mix(vec2(0.15), vec2(0.85), jitter)) * spacing;
-    float distance = dot(root, along);
-    float variation = float((bits >> 16u) & 255u) / 255.0;
-    float tip = distance * rise / (strokeHeight * mix(0.54, 1.0, variation));
-    float selection = float(bits >> 24u) / 255.0;
-    if (selection < keep + 0.12 && tip >= 0.0 && tip < 1.0 && distance < reach) {
-      float width = (mix(0.017, 0.039, variation) + extraWidth) * (1.0 - 0.80 * tip);
-      float lean = (jitter.x - 0.5) * 0.070 * tip;
-      float side = abs(dot(root, across) + lean);
-      float overlap = max(0.0, min(side + aa, width) - max(side - aa, -width));
-      float coverage = overlap / (2.0 * aa);
-      coverage *= 1.0 - smoothstep(keep - 0.10, keep + 0.12, selection);
-      coverage *= (1.0 - smoothstep(0.87, 1.0, tip)) * (1.0 - smoothstep(2.1, 3.05, distance));
-      if (coverage > blade.x) {
-        float tone = mix(-0.77, 1.40, smoothstep(0.1, 0.65, tip)) + 0.36 * (variation - 0.5);
-        blade = vec2(coverage, tone);
-      }
+${GRASS_FADE_GLSL}
+// Intersect the eye ray with vertical sheets fixed to the field. In each sheet
+// only the cell under the ray can contribute. Jitter the base as well as the tip
+// so neighbouring stems do not line up in horizontal bands.
+float grassSheets(vec2 xz, vec2 along, float rise, float aa) {
+  const float spacing = 1.1;
+  const float cell = 0.15;
+  float axis = abs(along.x);
+  if (axis < 0.4) return 0.0;
+  float stepX = sign(along.x);
+  float pos = xz.x / spacing;
+  float plane = floor(pos + 0.5);
+  float dz = spacing * along.y / along.x;
+  float z = xz.y + (plane - pos) * dz;
+  float detail = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    float d = (plane - pos) * stepX;
+    float col = z / cell;
+    uint bits = winHash(uint(int(plane)) * 1597334677u ^ uint(int(floor(col))) * 3812015801u);
+    vec4 jitter = vec4(uvec4(bits, bits >> 8u, bits >> 16u, bits >> 24u) & 255u) / 255.0;
+    float tip = (d + jitter.y - 0.5) * max(rise * spacing / axis, 0.34) / mix(0.42, 1.0, jitter.z);
+    if (tip > 0.0 && tip < 1.0) {
+      float root = mix(0.24, 0.76, jitter.x);
+      float center = mix(root, mix(0.14, 0.86, jitter.w), tip);
+      float side = abs(fract(col) - center) * cell * axis;
+      float width = (0.018 + 0.015 * jitter.z) * (1.0 - tip * tip);
+      float coverage = max(0.0, min(side + aa, width) - max(side - aa, -width)) / (2.0 * aa);
+      float tone = mix(-0.25, 0.30, smoothstep(0.0, 0.85, tip)) + 0.30 * (jitter.z - 0.5);
+      detail = mix(detail, tone, coverage);
     }
-    if (min(edge.x, edge.y) >= reach) break;
-    if (edge.x < edge.y) {
-      cell.x += stepCell.x;
-      edge.x += stride.x;
-    } else {
-      cell.y += stepCell.y;
-      edge.y += stride.y;
-    }
+    plane += stepX;
+    z += stepX * dz;
   }
-  return vec2(blade.x * resolved, blade.y);
+  return detail;
+}
+
+float projectedGrassBlades(vec2 xz, vec2 along, float rise, vec4 jac, float height) {
+  vec2 across = vec2(-along.y, along.x);
+  float aa = max(0.002, 0.5 * (abs(dot(jac.xy, across)) + abs(dot(jac.zw, across))));
+  float pixelHeight = rise * (abs(dot(jac.xy, along)) + abs(dot(jac.zw, along)));
+  float resolved = (1.0 - smoothstep(0.03, 0.12, aa)) * (1.0 - smoothstep(0.12, 0.48, pixelHeight / height));
+  if (resolved <= 0.0) return 0.0;
+
+  // Cross the sheets so there is no turn at which the grass is seen edge-on.
+  float x = grassSheets(xz, along, rise / height, aa);
+  float z = grassSheets(xz.yx, along.yx, rise / height, aa);
+  return resolved * mix(z, x, smoothstep(0.16, 0.84, along.x * along.x));
 }
 #endif
 #ifdef CROP_ROWS
@@ -2707,21 +2756,39 @@ void main() {
   c += vBuildingLight;
   gWinRef += vBuildingLight;
 #endif
+  vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
 #ifdef VEGETATION_TEXTURE
+  vec3 toCamera = -gWinD;
+  float horizontal = length(toCamera.xz);
+  float incidence = max(0.05, dot(vStreetNormal, toCamera));
+  float projection = max(vStreetNormal.y, 0.0) / incidence;
+  float slope = horizontal * projection;
+  float planting = 1.0;
+  vec2 fade = vec2(0.0);
   float vegetationWeight = 0.0;
   if (uVegetationEnabled && vVegetation > 0.0) {
-    float distanceFade = smoothstep(${GRASS_FAR.fadeFrom}.0, ${GRASS_RANGE_M}.0, length(vRay));
-    vegetationWeight = mix(uVegetationBlend, 1.0, distanceFade);
+    fade = grassFade(length(vRay));
+    if (fade.x > 0.0) vegetationWeight = 1.0;
   }
 #endif
 #ifdef CROP_ROWS
   // Keep the crop edges crisp up close and filter them over a pixel.
   vec2 cropWidth = fwidth(vCropUV);
   float cropAA = clamp(0.5 * length(fwidth(vCropXZ)), 0.0001, ${CROP_EDGE_AA_M});
-  if (vCrop.x > 0.0) {
-    vec4 bed = cropBed(cropWidth, cropAA);
+  float rowReach = 0.0;
 #ifdef VEGETATION_TEXTURE
-    vegetationWeight *= bed.a;
+  vec2 rowDelta = vec2(dFdx(vCropUV.y), dFdy(vCropUV.y));
+  if (vegetationWeight > 0.0 && vCrop.x > 0.0) {
+    // Recover metres across a row per metre in world XZ, including the tile rotation.
+    float det = jac.x * jac.w - jac.y * jac.z;
+    vec2 across = rowDelta.x * vec2(jac.w, -jac.z) + rowDelta.y * vec2(-jac.y, jac.x);
+    if (abs(det) > 1e-10) rowReach = 0.55 * projection * dot(toCamera.xz, across / det);
+  }
+#endif
+  if (vCrop.x > 0.0) {
+    vec4 bed = cropBed(cropWidth, cropAA, rowReach);
+#ifdef VEGETATION_TEXTURE
+    planting = bed.a;
 #endif
     c *= 1.0 + bed.rgb * (1.0 - fogAt(vRay, uCamPos.y));
   }
@@ -2755,40 +2822,34 @@ void main() {
     if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
     c *= 1.0 + detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
   }
-  vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
 #ifdef VEGETATION_TEXTURE
-  if (vegetationWeight > 0.0) {
+  if (vegetationWeight > 0.0 && planting > 0.0) {
     bool crop = vVegetation == ${VEGETATION.crop}.0;
     bool wood = vVegetation == ${VEGETATION.woodland}.0;
     float scale = (crop ? 0.68 : wood ? 0.57 : 1.0) / ${VEGETATION_TEXTURE_PERIOD_M}.0;
     vec2 uv = wxz * scale;
     vec2 gradX = jac.xy * scale, gradY = jac.zw * scale;
-    // A displaced height tap adds small shadows beneath the blades.
-    float sun = visibility * vDirectSun;
-    vec2 shadowOffset = uSun.xz * scale * (crop ? 0.18 : wood ? 0.14 : 0.08) / max(uSun.y, 0.23);
-    float leaf = textureGrad(uVegetationTexture, uv, gradX, gradY).r;
-    float caster = textureGrad(uVegetationTexture, uv + shadowOffset, gradX, gradY).r;
-    float shade = max(caster - leaf * 0.45, 0.0) * (0.12 + 0.40 * sun);
-    vec3 tint = crop ? vec3(0.90, 0.68, 0.31) : wood ? vec3(0.25, 0.42, 0.20) : vec3(0.38, 0.56, 0.24);
-    vec3 detail = tint * (leaf - 0.10) - shade;
-    vec3 toCamera = -gWinD;
-    float incidence = max(0.0, dot(vStreetNormal, toCamera));
-    float grazing = 1.0 - smoothstep(0.36, 0.78, incidence);
-    if (grazing > 0.0 && dot(toCamera.xz, toCamera.xz) > 0.001) {
-      // Vary the spacing and gaps of the strokes in world space, leaving the base ground colour alone.
-      const mat2 turn = mat2(0.82, 0.57236, -0.57236, 0.82);
-      const mat2 densityUV = turn * 0.54;
-      float density = textureGrad(uVegetationTexture, densityUV * uv, densityUV * gradX, densityUV * gradY).g;
-      float offset = textureGrad(uVegetationTexture, 0.23 * uv + vec2(0.19, 0.68), 0.23 * gradX, 0.23 * gradY).g;
-      vec2 roots = turn * wxz + vec2(density - 0.5, offset - 0.5) * 1.35;
-      vec2 rayXZ = turn * toCamera.xz;
-      vec3 ray = vec3(rayXZ.x, toCamera.y, rayXZ.y);
-      float planting = clamp(0.72 + 1.75 * (density - 0.5), 0.27, 0.97);
-      vec2 blade = projectedGrassBlades(roots, ray, incidence, vec4(turn * jac.xy, turn * jac.zw), planting, crop, wood);
-      detail *= 1.0 - 0.54 * grazing;
-      detail = mix(detail, tint * blade.y * (0.85 + 0.30 * sun) - shade, grazing * blade.x);
+    float heightScale = crop ? ${CROP_BLADE_HEIGHT_SCALE} : wood ? ${WOODLAND_BLADE_HEIGHT_SCALE} : 1.0;
+
+    // Replace just the projected area lost to thinning. The probability of seeing soil
+    // through overlapping blades is exp(-area); the two populations add in the exponent.
+    const vec2 area = 0.0415 * 0.52 * vec2(0.56, 0.43) /
+      vec2(${GRASS_NEAR.spacing ** 2}, ${GRASS_FAR.spacing ** 2});
+    float cover = 1.0 - exp(-dot(area, fade) * heightScale * slope * planting);
+    vec2 tuft = textureGrad(uVegetationTexture, uv, gradX, gradY).rg;
+    vec2 offset = uSun.xz * scale * (0.11 * heightScale / max(uSun.y, 0.23));
+    float caster = textureGrad(uVegetationTexture, uv + offset, gradX, gradY).r;
+    float relief = (tuft.r - 0.10) * 0.42 + 0.20 * (tuft.g - 0.5)
+      - max(caster - tuft.r, 0.0) * 0.24 * visibility * vDirectSun;
+    float grazing = smoothstep(0.65, 2.0, slope);
+    float detail = relief * (1.0 - 0.65 * grazing);
+    if (grazing > 0.0) {
+      detail += grazing * projectedGrassBlades(wxz, toCamera.xz / horizontal, 1.0 / slope, jac, 0.78 * heightScale);
     }
-    c *= 1.0 + vegetationWeight * detail * (1.0 - fogAt(vRay, uCamPos.y));
+    // The tips become more visible as low angles hide the darker roots.
+    vec3 grass = shadowColour(vGrassLit, vGrassShade, visibility) * mix(0.88, 0.90, smoothstep(3.0, 18.0, slope));
+    vec3 field = mix(c, grass, cover) * (1.0 + detail * fade.x * min(1.0, planting * 2.0));
+    c = mix(c, field, vegetationWeight * (1.0 - fogAt(vRay, uCamPos.y)));
   }
 #endif
   vec2 winFw = fwidth(vWinUV);
@@ -2818,8 +2879,9 @@ void main() {
     float fog = fogAt(vRay, uCamPos.y);
     vec2 id;
 #ifdef VEGETATION_TEXTURE
-    if (vegetationWeight < 1.0 && fog < 1.0 && worldDot(wxz, jac, ${SPECKLE_PER_PX}.0, ${SPECKLE_BASE_M}.0, id) && waterRand(id, 23.0) >= fog) {
-      c = mix(c, min(c * ${SPECKLE_LIFT.toFixed(2)} + 0.02, 1.0), 1.0 - vegetationWeight);
+    float speckle = 1.0 - vegetationWeight * fade.x * planting;
+    if (speckle > 0.0 && fog < 1.0 && worldDot(wxz, jac, ${SPECKLE_PER_PX}.0, ${SPECKLE_BASE_M}.0, id) && waterRand(id, 23.0) >= fog) {
+      c = mix(c, min(c * ${SPECKLE_LIFT.toFixed(2)} + 0.02, 1.0), speckle);
     }
 #else
     if (fog < 1.0 && worldDot(wxz, jac, ${SPECKLE_PER_PX}.0, ${SPECKLE_BASE_M}.0, id) && waterRand(id, 23.0) >= fog) {

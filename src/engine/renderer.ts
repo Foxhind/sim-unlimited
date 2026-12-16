@@ -17,7 +17,7 @@ import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 import { CROP_EDGE_TEXTURE_WIDTH, uploadCropEdges } from '../world/crop-edges';
 import { GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
-import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, writeGrassPatches } from './grass';
+import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, grassPatchIndices, writeGrassPatches } from './grass';
 import { frustumPlanes } from '../world/geometry-bounds';
 import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
 
@@ -1316,11 +1316,14 @@ export class Renderer {
     const vao = must(gl.createVertexArray(), 'grass VAO');
     gl.bindVertexArray(vao);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribDivisor(0, GRASS_PATCH_INSTANCES);
+    gl.vertexAttribDivisor(0, 1);
+    const indices = grassPatchIndices();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, must(gl.createBuffer(), 'grass patch indices'));
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
     return {
       fbo, blades, surface, u, vao, buffer, cells, counts: new Uint16Array(GRASS_DRAWS.length), viewProj: mat4.create(),
-      surfaceU,
+      surfaceU, indexCount: indices.length, capture: new Int32Array(4),
     };
   }
 
@@ -1338,10 +1341,13 @@ export class Renderer {
     const vp = mat4.copy(grass.viewProj, view);
     vp[12] = vp[13] = vp[14] = 0;
     const planes = frustumPlanes(mat4.multiply(vp, proj, vp));
+    const { capture } = grass;
+    capture[0] = capture[1] = GRASS_MAP_SIZE;
+    capture[2] = capture[3] = 0;
     let patches = 0;
     for (let i = 0; i < GRASS_DRAWS.length; i++) {
       const { range, spacing } = GRASS_DRAWS[i];
-      const count = writeGrassPatches(grass.cells, patches, planes, camPos[0], camPos[2], range, spacing);
+      const count = writeGrassPatches(grass.cells, patches, planes, camPos[0], camPos[2], range, spacing, capture);
       grass.counts[i] = count;
       patches += count;
     }
@@ -1351,6 +1357,8 @@ export class Renderer {
     gl.viewport(0, 0, GRASS_MAP_SIZE, GRASS_MAP_SIZE);
     gl.disable(gl.DEPTH_TEST);
     gl.clearBufferuiv(gl.COLOR, 0, CLEAR_GRASS_SURFACE);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(capture[0], capture[1], capture[2] - capture[0], capture[3] - capture[1]);
     gl.useProgram(grass.surface);
     gl.uniform3fv(surfaceU.uCamPos, camPos);
     for (let next: IteratorResult<GrassSurface> = first; !next.done; next = surfaces.next()) {
@@ -1370,6 +1378,7 @@ export class Renderer {
       }
     }
 
+    gl.disable(gl.SCISSOR_TEST);
     const scale = this.msaa ? 2 : 1;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.viewport(0, 0, this.width * scale, this.height * scale);
@@ -1402,7 +1411,8 @@ export class Renderer {
       const instances = count * GRASS_PATCH_INSTANCES;
       gl.uniform1i(u.uNear, near ? 1 : 0);
       gl.vertexAttribIPointer(0, 2, gl.INT, 0, firstPatch * 2 * Int32Array.BYTES_PER_ELEMENT);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, vertices, instances);
+      if (near) gl.drawElementsInstanced(gl.TRIANGLES, grass.indexCount, gl.UNSIGNED_SHORT, 0, count);
+      else gl.drawArraysInstanced(gl.TRIANGLES, 0, vertices * GRASS_PATCH_INSTANCES, count);
       this.trianglesDrawn += (vertices - 2) * instances;
       firstPatch += count;
     }

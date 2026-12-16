@@ -22,9 +22,25 @@ export function vegetationBlend(heightAboveGround: number): number {
 }
 
 export const GRASS_DRAWS = [
-  { near: false, range: GRASS_RANGE_M, spacing: 0.34, fadeFrom: 26, vertices: 3 },
+  { near: false, range: GRASS_RANGE_M, spacing: 0.31, fadeFrom: 18, vertices: 3 },
   { near: true, range: 20, spacing: 0.14, fadeFrom: 8, vertices: 7 },
 ] as const;
+
+/** One indexed patch of curved stems. Each pair of triangles shares a provoking vertex. */
+export function grassPatchIndices(): Uint16Array {
+  const vertices = GRASS_DRAWS[1].vertices;
+  const indices = new Uint16Array(GRASS_PATCH_INSTANCES * (vertices - 2) * 3);
+  let at = 0;
+  for (let blade = 0; blade < GRASS_PATCH_INSTANCES; blade++) {
+    for (let i = 0; i < vertices - 2; i++) {
+      const first = blade * vertices + i;
+      indices[at++] = first;
+      indices[at++] = first + 1 + (i & 1);
+      indices[at++] = first + 2 - (i & 1);
+    }
+  }
+  return indices;
+}
 
 export const GRASS_PATCH_CAPACITY = GRASS_DRAWS.reduce((total, { range, spacing }) =>
   total + (Math.ceil(2 * range / (GRASS_PATCH_SIDE * spacing)) + 1) ** 2, 0);
@@ -36,6 +52,7 @@ export const GRASS_PATCH_CAPACITY = GRASS_DRAWS.reduce((total, { range, spacing 
 export function writeGrassPatches(
   out: Int32Array, firstPatch: number, planes: readonly Float32Array[],
   eyeX: number, eyeZ: number, range: number, spacing: number,
+  capture?: Int32Array,
 ): number {
   const size = GRASS_PATCH_SIDE * spacing;
   const minX = Math.floor((eyeX - range) / size), maxX = Math.floor((eyeX + range) / size);
@@ -55,17 +72,27 @@ export function writeGrassPatches(
       // Expand it for the buried blade root and curvature, and allow the tip to bend past the patch.
       const y = Math.sqrt(y2);
       const reach = GRASS_BLADE_REACH_M;
-      let outside = false;
+      // All frustum planes must admit the same height somewhere in the expanded patch.
+      let lo = -y - 0.06, hi = y + GRASS_MAX_HEIGHT_M;
       for (const p of planes) {
         const px = p[0] * (p[0] >= 0 ? x1 + reach : x0 - reach);
-        const py = p[1] * (p[1] >= 0 ? y + GRASS_MAX_HEIGHT_M : -y - 0.06);
         const pz = p[2] * (p[2] >= 0 ? z1 + reach : z0 - reach);
-        if (px + py + pz + p[3] < -0.02) {
-          outside = true;
-          break;
-        }
+        const limit = -0.02 - px - pz - p[3];
+        if (p[1] > 0) lo = Math.max(lo, limit / p[1]);
+        else if (p[1] < 0) hi = Math.min(hi, limit / p[1]);
+        else if (limit > 0) lo = Infinity;
+        if (lo > hi) break;
       }
-      if (outside) continue;
+      if (lo > hi) continue;
+      if (capture) {
+        // The surface map need only contain roots read by the surviving patches.
+        // Keep a texel of padding for the camera snap and float rounding.
+        const scale = GRASS_MAP_SIZE / (2 * GRASS_RANGE_M), mid = GRASS_MAP_SIZE / 2;
+        capture[0] = Math.min(capture[0], Math.floor(x0 * scale + mid) - 1);
+        capture[1] = Math.min(capture[1], Math.floor(z0 * scale + mid) - 1);
+        capture[2] = Math.max(capture[2], Math.ceil(x1 * scale + mid) + 1);
+        capture[3] = Math.max(capture[3], Math.ceil(z1 * scale + mid) + 1);
+      }
       out[count * 2] = x * GRASS_PATCH_SIDE;
       out[count * 2 + 1] = z * GRASS_PATCH_SIDE;
       count++;
