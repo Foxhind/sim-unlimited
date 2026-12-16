@@ -34,7 +34,7 @@ import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
-import { surfaceMaterial } from './surface-materials';
+import { isPaving, pavingRamp, pavingSegment, surfaceMaterial } from './surface-materials';
 
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
@@ -1533,7 +1533,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const p0: P2 = [t[k], t[k + 1]], p1: P2 = [t[k + 2], t[k + 3]], p2: P2 = [t[k + 4], t[k + 5]];
         const triRamp = checkGlacier && cover.locate((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3, (i) => cover.shapes[i].kind !== 'glacier') >= 0
           ? glacierRamp : ramp;
-        onFaces([p0, p1, p2], triRamp, 0, part, colour, undefined, undefined, over);
+        const paving = shape.pavingAt?.((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3);
+        onFaces([p0, p1, p2], pavingRamp(triRamp, paving), 0, part, colour, undefined, undefined, over);
       }
       if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si), plants: vegetationCover(shape) });
     }
@@ -1707,7 +1708,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    */
   const ribbon = (c: P2[], half: number | number[], ramp: number, bias: number, out: Out, segs?: VertexAttr[], ends: RibbonEnds = ROUND_ENDS, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
     const { tris, triSeg } = ribbonGeom(c, half, ends, latticePerMetre);
-    for (let k = 0; k < triSeg.length; k++) onFaces([tris[3 * k], tris[3 * k + 1], tris[3 * k + 2]], ramp, bias, out, undefined, segs?.[triSeg[k]], lift, over, floor);
+    const colours = isPaving(ramp) ? c.slice(1).map((b, i) => pavingRamp(ramp, pavingSegment(c[i], b))) : undefined;
+    for (let k = 0; k < triSeg.length; k++) {
+      const i = triSeg[k];
+      onFaces([tris[3 * k], tris[3 * k + 1], tris[3 * k + 2]], colours?.[i] ?? ramp, bias, out, undefined, segs?.[i], lift, over, floor);
+    }
   };
 
   /** this tile's share of a line: its lamps and far lines (the TIN ribbon is buildRibbon's) */
@@ -2520,8 +2525,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       let ramp = rampOf.get(si);
       // these kinds take no imagery colour
       if (ramp === undefined) rampOf.set(si, ramp = coverRamp(shape, styles, undefined));
-      const attr = shape.attr && shape.attr.segs[shape.attr.segAt((tin.vx[t.a] + tin.vx[t.b] + tin.vx[t.c]) / 3, (tin.vy[t.a] + tin.vy[t.b] + tin.vy[t.c]) / 3)];
-      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), ramp, out, attr);
+      const x = (tin.vx[t.a] + tin.vx[t.b] + tin.vx[t.c]) / 3, y = (tin.vy[t.a] + tin.vy[t.b] + tin.vy[t.c]) / 3;
+      const attr = shape.attr && shape.attr.segs[shape.attr.segAt(x, y)];
+      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), pavingRamp(ramp, shape.pavingAt?.(x, y)), out, attr);
     });
   };
 

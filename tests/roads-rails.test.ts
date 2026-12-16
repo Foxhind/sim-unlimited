@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, withGlow } from '../src/engine/palette';
+import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, withGlow, withoutPavingDirection } from '../src/engine/palette';
 import { surfaceMaterial } from '../src/world/surface-materials';
 import { WORLD_FS } from '../src/engine/shaders';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
@@ -37,7 +37,7 @@ function meshOf(tags: Record<string, string>) {
 function band(m: { vertices: Float32Array; ramps: Uint32Array; vertexCount: number }, ramp: number) {
   let lo = Infinity, hi = -Infinity, y = NaN, n = 0;
   for (let i = 0; i < m.vertexCount; i++) {
-    if (withGlow(m.ramps[i], 0) !== withGlow(ramp, 0)) continue; // the night glow level aside
+    if (withGlow(withoutPavingDirection(m.ramps[i]), 0) !== withGlow(ramp, 0)) continue;
     lo = Math.min(lo, m.vertices[i * 6 + 2]);
     hi = Math.max(hi, m.vertices[i * 6 + 2]);
     y = m.vertices[i * 6 + 1] - GROUND;
@@ -108,6 +108,20 @@ describe('road kinds', () => {
       expect(band(terrain, ramp).n, surface).toBeGreaterThan(0);
       expect(band(ribbons.roads, ramp).n, surface).toBeGreaterThan(0);
       if (highway !== 'footway') expect(band(near.roads, ramp).n, surface).toBeGreaterThan(0);
+    }
+  });
+
+  it('carries each paving direction through terrain and both road mesh paths', () => {
+    const lines = [road({ highway: 'tertiary', surface: 'paving_stones' }, [[8, 20], [32, 20], [52, 40]])];
+    const flat = () => GROUND;
+    const { opts, cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+    const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+    const paving = surfaceMaterial('paving_stones', false);
+    for (const { ramps } of [terrain, buildOsmMesh({ ...opts, cover }).roads, buildOsmMesh(opts).roads]) {
+      const directions = new Set(Array.from(ramps)
+        .filter((ramp) => (ramp & PAVING_DIRECTION_MASK) !== 0 && withGlow(withoutPavingDirection(ramp), 0) === paving)
+        .map((ramp) => ((ramp & PAVING_DIRECTION_MASK) >>> PAVING_DIRECTION_SHIFT) - 1));
+      expect([...directions].sort((a, b) => a - b)).toEqual([0, Math.round((PAVING_DIRECTION_STEPS - 1) / 4)]);
     }
   });
 

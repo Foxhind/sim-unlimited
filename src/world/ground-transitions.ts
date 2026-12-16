@@ -4,6 +4,7 @@ import type { Tri } from './contours';
 import { clipSegment } from './clip';
 import type { CoverKind, GroundCover } from './ground-cover';
 import type { P2 } from './ribbon-shapes';
+import { isPaving, type PavingSegment } from './surface-materials';
 
 export const GROUND_EDGE_GRID = 48;
 export const GROUND_EDGE_SUBGRID = 8;
@@ -12,6 +13,8 @@ export const GROUND_BLEND_REACH = 1.50;
 // A reference stores the addressed texel in 24 bits and the band width in centimetres.
 export const GROUND_EDGE_INDEX_MASK = 0x00ffffff;
 export const GROUND_EDGE_WIDTH_SHIFT = 24;
+/** Reserved reference width, in centimetres. It bounds the paving joint's antialiasing band. */
+export const PAVING_EDGE_REF_CM = 8;
 export const TAGGED_ASPHALT_ID = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('asphalt');
 
 export interface GroundEdgeSurface {
@@ -20,6 +23,7 @@ export interface GroundEdgeSurface {
   kind?: CoverKind;
   water: boolean;
   plants: number;
+  paving?: PavingSegment;
 }
 
 export const GROUND_EDGE_IGNORED_FLAGS = (GLOW_LEVEL_MASK << GLOW_SHIFT) >>> 0;
@@ -35,7 +39,7 @@ function asphalt(ramp: number): boolean {
 }
 
 function blendWidth(a: GroundEdgeSurface, b: GroundEdgeSurface): number {
-  if (a.water || b.water || asphalt(a.ramp) || asphalt(b.ramp) || colourKey(a.ramp) === colourKey(b.ramp)) return 0;
+  if (a.water || b.water || colourKey(a.ramp) === colourKey(b.ramp) || asphalt(a.ramp) || asphalt(b.ramp)) return 0;
   if (a.shape === b.shape && (a.shape >= 0 || (a.ramp & b.ramp & MATERIAL_FLAG) === 0)) return 0;
   if (a.kind === 'zebra' || b.kind === 'zebra' || a.kind === 'pitchPaint' || b.kind === 'pitchPaint') return 0;
   if (a.kind === 'pool' || b.kind === 'pool') return 0;
@@ -51,10 +55,10 @@ interface DrapeEdge {
   b: P2;
   left: GroundEdgeSurface;
   right: GroundEdgeSurface;
-  inside: 1 | 2;
+  inside: 1 | 2 | 3;
 }
 
-/** Loose covers are drawn on top of the terrain, so their blend fades in from the existing outline. */
+/** Loose covers use their outlines and any paving cuts directly. */
 export function* drapeEdges(cover: GroundCover, indices: readonly number[], grid: number, tileMetres: number,
   project: (x: number, y: number) => P2, surfaceAt: (x: number, y: number, shape: number) => GroundEdgeSurface | undefined,
 ): IterableIterator<DrapeEdge> {
@@ -77,11 +81,11 @@ export function* drapeEdges(cover: GroundCover, indices: readonly number[], grid
           const t = span[0] + i * step, mid = t + step * 0.5;
           const mx = a[0] + dx * mid, my = a[1] + dy * mid;
           const leftShape = cover.locate(mx + ox, my + oy), rightShape = cover.locate(mx - ox, my - oy);
-          if (leftShape === rightShape || (leftShape !== index && rightShape !== index)) continue;
+          if ((leftShape !== index && rightShape !== index) || (leftShape === rightShape && !shape.pavingAt)) continue;
           const left = surfaceAt(mx + ox, my + oy, leftShape), right = surfaceAt(mx - ox, my - oy, rightShape);
           if (left && right) yield {
             a: project(a[0] + t * dx, a[1] + t * dy), b: project(a[0] + (t + step) * dx, a[1] + (t + step) * dy),
-            left, right, inside: leftShape === index ? 1 : 2,
+            left, right, inside: leftShape === rightShape ? 3 : leftShape === index ? 1 : 2,
           };
         }
       }
@@ -110,10 +114,12 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
   const masks = new Uint32Array(cells.length * 2);
   const cellAt = (v: number) => Math.max(0, Math.min(subGrid - 1, Math.floor((v + halfSide) / subSize)));
   const awaiting = new Map<number, number>();
-  const lines: number[] = [], ramps: number[] = [];
+  const lines: number[] = [], sides: number[] = [], widths: number[] = [];
   let entries = 0;
   const add = (ax: number, az: number, bx: number, bz: number, left: GroundEdgeSurface, right: GroundEdgeSurface, inside = 0) => {
-    const width = blendWidth(left, right);
+    const paving = left.shape !== right.shape || left.paving !== right.paving
+      ? Number(isPaving(left.ramp)) | (Number(isPaving(right.ramp)) << 1) : 0;
+    const width = paving ? PAVING_EDGE_REF_CM / 100 : blendWidth(left, right);
     if (!width) return;
     const dx = bx - ax, dz = bz - az, squared = dx * dx + dz * dz;
     if (squared < 1e-8) return;
@@ -123,7 +129,8 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
     const minZ = cellAt(Math.min(az, bz) - reach), maxZ = cellAt(Math.max(az, bz) + reach);
     const index = lines.length / 4;
     lines.push(ax, az, bx, bz);
-    ramps.push(left.ramp, right.ramp, width, inside | (left.plants << 2) | (right.plants << 4));
+    sides.push(left.ramp, right.ramp, inside | (left.plants << 2) | (right.plants << 4), paving);
+    widths.push(Math.round(width * 100));
     for (let j = minZ; j <= maxZ; j++) {
       for (let i = minX; i <= maxX; i++) {
         const px = (i + 0.5) * subSize - halfSide - ax, pz = (j + 0.5) * subSize - halfSide - az;
@@ -169,9 +176,7 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
   for (let i = 0; i < lines.length / 4; i++) {
     const at = (firstEdge + i * 2) * 4;
     for (let j = 0; j < 4; j++) floats[at + j] = lines[i * 4 + j];
-    data[at + 4] = ramps[i * 4];
-    data[at + 5] = ramps[i * 4 + 1];
-    data[at + 6] = ramps[i * 4 + 3];
+    for (let j = 0; j < 4; j++) data[at + 4 + j] = sides[i * 4 + j];
   }
   let ref = 0;
   cells.forEach((indices, cell) => {
@@ -179,8 +184,7 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
     const header = (cell + 1) * 4;
     data[header] = ref;
     for (const i of indices) {
-      const width = Math.round(ramps[i * 4 + 2] * 100);
-      data[firstRef * 4 + ref++] = (width << GROUND_EDGE_WIDTH_SHIFT) | (firstEdge + i * 2);
+      data[firstRef * 4 + ref++] = (widths[i] << GROUND_EDGE_WIDTH_SHIFT) | (firstEdge + i * 2);
     }
     data[header + 1] = ref;
     data[header + 2] = masks[cell * 2];

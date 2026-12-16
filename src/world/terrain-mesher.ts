@@ -14,6 +14,7 @@ import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from '
 import { DETAIL_Z } from './chunks';
 import { VEGETATION, type Vegetation } from '../engine/grass';
 import { drapeEdges, groundEdges, type GroundEdgeSurface } from './ground-transitions';
+import { isPaving, pavingRamp } from './surface-materials';
 import { landZone, TOWN_ZONES } from './way-styles';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
@@ -360,7 +361,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
   const grassDetail = tile.z === DETAIL_Z;
   const plantCovers = grassDetail ? opts.cover?.shapes.map(vegetationCover) : undefined;
-  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number; plants: Vegetation; kind?: CoverShape['kind']; water: boolean }[] = [];
+  const faces: (GroundEdgeSurface & { n: [number, number, number]; group: number; crop?: CropRows; plants: Vegetation })[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
@@ -391,9 +392,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
+    const coverShape = opts.cover?.shapes[shape];
     const info = {
       n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
-      kind: opts.cover?.shapes[shape]?.kind,
+      kind: coverShape?.kind,
+      paving: coverShape?.pavingAt && isPaving(ramp) ? coverShape.pavingAt((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3) : undefined,
       water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
     };
     faces.push(info);
@@ -409,9 +412,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       if (f.group !== group) continue;
       if (grassDetail && (f.plants !== VEGETATION.none || f.crop)) grassCorners.push(ri);
       const t = tris[ti];
+      const ramp = pavingRamp(f.ramp, f.paving);
       for (const k of [t.a, t.b, t.c]) {
         if (group !== WATER) shadowCorner[k] = ri;
-        pushV(wx[k], vyH[k], wz[k], f.n, f.ramp, k, f.crop, f.plants);
+        pushV(wx[k], vyH[k], wz[k], f.n, ramp, k, f.crop, f.plants);
       }
     }
   };
@@ -498,7 +502,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let q = 0; q < thin.from.length; q++) {
       const t: Tri = { a: thin.faces[3 * q], b: thin.faces[3 * q + 1], c: thin.faces[3 * q + 2] };
       const n = faceNormal(wx, vyH, wz, t), f = faces[land[thin.from[q]]];
-      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, f.ramp, k, f.crop, f.plants);
+      const ramp = pavingRamp(f.ramp, f.paving);
+      for (const k of [t.a, t.b, t.c]) pushV(wx[k], vyH[k], wz[k], n, ramp, k, f.crop, f.plants);
     }
     pushSkirts();
   }
@@ -513,10 +518,12 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const at = locate(x, y)?.tri;
       if (at === undefined) return;
       const face = faces[at];
-      if (face.water || shape < 0 || face.shape === shape) return face;
+      if (face.water || shape < 0) return face;
       const coverShape = cover.shapes[shape];
+      const paving = coverShape.pavingAt?.(x, y);
+      if (face.shape === shape) return paving ? { ...face, paving } : face;
       const ramp = coverRamp(coverShape, styles, imageryOf(tris[at]));
-      return { shape, kind: coverShape.kind, ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants };
+      return { shape, kind: coverShape.kind, ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants, paving };
     };
     drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt);
   }

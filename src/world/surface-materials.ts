@@ -1,4 +1,5 @@
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, material, snowy } from '../engine/palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, material, snowy, withoutPavingDirection } from '../engine/palette';
+import type { P2 } from './ribbon-shapes';
 
 const ALIASES = { paved: 'asphalt', unpaved: 'gravel', ground: 'earth', dirt: 'earth' } as const;
 export const SURFACE_PATTERN = `^(${[...GROUND_SURFACE_NAMES, ...Object.keys(ALIASES)].join('|')})$`;
@@ -10,4 +11,31 @@ export function surfaceMaterial(surface: string | undefined, collectsSnow = true
   if (id < 0) return undefined;
   const ramp = material(GROUND_SURFACE_START + id);
   return collectsSnow ? snowy(ramp) : ramp;
+}
+
+export function isPaving(ramp: number): boolean {
+  return (withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG))) === material(PAVING_STONES_ID);
+}
+
+/** A patch of laid stones, with its travel direction modulo a half turn. */
+export interface PavingSegment { direction: number }
+
+export function pavingSegment(a: P2, b: P2): PavingSegment {
+  const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) / Math.PI;
+  const bins = PAVING_DIRECTION_STEPS - 1;
+  return { direction: 1 + ((Math.round(angle * bins) % bins) + bins) % bins };
+}
+
+export function pavingSegments(points: P2[], original: ReadonlySet<P2>): PavingSegment[] {
+  let segment: PavingSegment | undefined;
+  return points.slice(1).map((b, i) => {
+    const a = points[i];
+    // Paint can insert extra vertices along the same stretch.
+    if (!segment || original.has(a)) segment = pavingSegment(a, b);
+    return segment;
+  });
+}
+
+export function pavingRamp(ramp: number, segment: PavingSegment | undefined): number {
+  return segment && isPaving(ramp) ? (withoutPavingDirection(ramp) | (segment.direction << PAVING_DIRECTION_SHIFT)) >>> 0 : ramp;
 }

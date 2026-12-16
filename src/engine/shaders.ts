@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG } from './palette';
+import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
@@ -15,7 +15,7 @@ import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAW
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
-import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
+import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -1857,6 +1857,9 @@ bool groundIsAsphalt(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u & ~${PAVED_PARKING_FLAG}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
 }
+bool groundIsPaving(uint ramp) {
+  return (ramp & ${MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG)}u) == ${MATERIAL_FLAG | PAVING_STONES_ID}u;
+}
 bool groundCanSnow(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
   bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
@@ -2027,6 +2030,8 @@ ${GRASS_LIGHT_VS}
 #endif
 void main() {
   uint ramp = aRamp;
+  uint pavingDirection = (ramp & ${MATERIAL_FLAG}u) != 0u ? ramp & ${PAVING_DIRECTION_MASK}u : 0u;
+  ramp &= ~pavingDirection;
 #ifdef LIVE_AREA_COLOURS
   ramp = liveAreaRamp(ramp);
 #endif
@@ -2099,7 +2104,7 @@ void main() {
   }
   uint id = ramp & ${PAYLOAD_MASK}u;
   vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
-    && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id : 0u;
+    && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
     || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
@@ -2238,10 +2243,7 @@ uint groundRampKey(uint ramp) {
   if ((ramp & ${MATERIAL_FLAG}u) != 0u) ramp &= ~${PAVED_PARKING_FLAG}u;
   return ramp & ~${GROUND_EDGE_IGNORED_FLAGS}u;
 }
-float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, out uint other, out uint otherPlants) {
-  other = 0u;
-  otherPlants = 0u;
-  if (!uGroundBlend || footprint >= 4.0 || groundIsAsphalt(ramp)) return 0.0;
+uvec3 groundEdgeCandidates(vec2 local) {
   uvec4 info = groundEdgeTexel(0u);
   float halfSide = uintBitsToFloat(info.x);
   const int grid = ${GROUND_EDGE_GRID};
@@ -2251,20 +2253,28 @@ float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, out uint othe
   const uint subGrid = ${GROUND_EDGE_SUBGRID}u;
   uvec2 sub = uvec2(fract(gridPos) * float(subGrid));
   uint bit = sub.y * subGrid + sub.x;
-  if ((header[2u + (bit >> 5u)] & (1u << (bit & 31u))) == 0u) return 0.0;
+  if ((header[2u + (bit >> 5u)] & (1u << (bit & 31u))) == 0u) return uvec3(0u);
 
   if (header.y == 0u) {
     uint start = header.x + bit;
     header.xy = uvec2(groundReference(info.y, start), groundReference(info.y, start + 1u));
   }
+  return uvec3(header.xy, info.y);
+}
+float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, out uint other, out uint otherPlants) {
+  other = 0u;
+  otherPlants = 0u;
+  if (!uGroundBlend || footprint >= 4.0 || groundIsAsphalt(ramp) || groundIsPaving(ramp)) return 0.0;
+  uvec3 candidates = groundEdgeCandidates(local);
   float best = ${GROUND_BLEND_REACH.toFixed(2)};
   float signedDistance = 0.0;
   float bandWidth = 0.0;
   bool positive = false;
   bool oneSided = false;
   uint current = groundRampKey(ramp);
-  for (uint i = header.x; i < header.y; ++i) {
-    uint ref = groundReference(info.y, i);
+  for (uint i = candidates.x; i < candidates.y; ++i) {
+    uint ref = groundReference(candidates.z, i);
+    if ((ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) == ${PAVING_EDGE_REF_CM}u) continue;
     uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
     float width = float(ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) * 0.01;
     vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
@@ -2457,7 +2467,7 @@ void main() {
   vHeight = rel.y;
   vGroundWorld = rel.xz + uCamPos.xz;
   vGroundTemperature = climateTemp(uCamPos + rel);
-  vRamp = aRamp;
+  vRamp = (aRamp & ${MATERIAL_FLAG}u) != 0u ? aRamp & ~${PAVING_DIRECTION_MASK}u : aRamp;
   vVegetation = aVegetation;
   vCropUV = aCropRows.xy;
   vCropXZ = aPos.xz;
@@ -2822,6 +2832,7 @@ in vec2 vWinUV;
 in vec2 vForkSize;
 flat in vec3 vWinEdge;
 flat in highp uint vGroundMaterial;
+uniform vec4 uOffset;
 #ifndef NO_WET
 uniform vec2 uWetness;
 flat in float vWet;
@@ -3041,8 +3052,39 @@ bool inPuddle(vec2 p, float rain, float footprint) {
   return level < mix(-0.45, 0.06, rain);
 }
 #endif
+float pavingGrout(float distance, float pixelWidth) {
+  const float halfWidth = ${PAVING_JOINT.halfWidthM};
+  float halfPixel = max(0.0005, 0.5 * pixelWidth);
+  return clamp((halfPixel + halfWidth - distance) / (2.0 * halfPixel), 0.0, 1.0)
+    - clamp((halfPixel - halfWidth - distance) / (2.0 * halfPixel), 0.0, 1.0);
+}
 #ifdef GROUND_TRANSITIONS
 ${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}
+float pavingEdgeGrout(vec2 local, vec4 jac) {
+  if (!uGroundBlend) return 0.0;
+  uvec3 candidates = groundEdgeCandidates(local);
+  float grout = 0.0;
+  for (uint i = candidates.x; i < candidates.y; ++i) {
+    uint ref = groundReference(candidates.z, i);
+    if ((ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) != ${PAVING_EDGE_REF_CM}u) continue;
+    uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
+    vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
+    vec2 along = line.zw - line.xy, from = local - line.xy;
+    vec2 normal = normalize(vec2(-along.y, along.x));
+    uint side = dot(normal, from) > 0.0 ? 1u : 2u;
+    uvec4 sides = groundEdgeTexel(edge + 1u);
+    if ((sides.w & side) == 0u) continue;
+    uint drape = sides.z & 3u;
+    if (drape != 0u && (!uGroundDrape || (drape & side) == 0u)) continue;
+    float t = clamp(dot(from, along) / dot(along, along), 0.0, 1.0);
+    float distance = length(from - t * along);
+    float pixelWidth = abs(dot(jac.xy, normal)) + abs(dot(jac.zw, normal));
+    // Two paving patches each contribute half a joint. An outer edge has the full joint inside.
+    float scale = sides.w == 3u ? 1.0 : 0.5;
+    grout = max(grout, pavingGrout(distance * scale, pixelWidth * scale));
+  }
+  return grout;
+}
 vec3 groundShade(uint ramp, float temperature, float visibility) {
   vec4 lit = vGroundLight, dim = vGroundShade;
   vec3 inSun, inShade;
@@ -3202,6 +3244,9 @@ void main() {
   gWinRef += vBuildingLight;
 #endif
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
+#ifdef GROUND_TRANSITIONS
+  vec4 groundJac = vec4(dFdx(vGroundXZ), dFdy(vGroundXZ));
+#endif
 #ifdef VEGETATION_TEXTURE
   vec3 toCamera = -gWinD;
   float horizontal = length(toCamera.xz);
@@ -3238,10 +3283,12 @@ void main() {
     c *= 1.0 + snowFree * groundOriginal * bed.rgb * (1.0 - fogAt(vRay, uCamPos.y));
   }
 #endif
-  if (vGroundMaterial != 0u) {
+  uint groundMaterial = vGroundMaterial & ~${PAVING_DIRECTION_MASK}u;
+  if (groundMaterial != 0u) {
     vec2 size = vec2(0.24);
     bool laid = false;
-    switch (vGroundMaterial - ${GROUND_SURFACE_START}u) {
+    bool paving = groundMaterial == ${PAVING_STONES_ID}u;
+    switch (groundMaterial - ${GROUND_SURFACE_START}u) {
       case ${GROUND_SURFACE_NAMES.indexOf('concrete:plates')}u: size = vec2(5.0, 3.0); laid = true; break;
       case ${GROUND_SURFACE_NAMES.indexOf('paving_stones')}u: size = vec2(0.4, 0.22); laid = true; break;
       case ${GROUND_SURFACE_NAMES.indexOf('sett')}u: size = vec2(0.25, 0.16); laid = true; break;
@@ -3256,15 +3303,31 @@ void main() {
     }
     bool deckPlanks = (vWinEdge.z == ${TIMBER_DECK_UV}.0 && vWinEdge.xy == vec2(0.0))
       || (vElevated > 0.5 && vWinEdge.x < ${TRACK_EDGE + 0.5}
-        && vGroundMaterial == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('wood')}u);
+        && groundMaterial == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('wood')}u);
     // Each deck board spans the width of the deck, with seams only along the way.
-    vec2 uv = deckPlanks ? vec2(0.5, vWinUV.x / size.y) : wxz / size;
+    vec2 metres = wxz, pixelWidth = fw;
+    uint direction = vGroundMaterial >> ${PAVING_DIRECTION_SHIFT}u;
+    if (direction != 0u) {
+      float angle = float(direction - 1u) * ${Math.PI / (PAVING_DIRECTION_STEPS - 1)} + uOffset.w;
+      vec2 along = vec2(cos(angle), sin(angle)), across = vec2(-along.y, along.x);
+      mat2 axes = mat2(across, along);
+      metres = wxz * axes;
+      pixelWidth = abs(jac.xy * axes) + abs(jac.zw * axes);
+    }
+    vec2 uv = deckPlanks ? vec2(0.5, vWinUV.x / size.y) : metres / size;
     if (laid && size.x < 1.0) uv.x += 0.5 * mod(floor(uv.y), 2.0);
-    vec2 sampleWidth = (deckPlanks ? vec2(0.0, fwidth(vWinUV.x)) : fw) / size;
+    vec2 sampleWidth = (deckPlanks ? vec2(0.0, fwidth(vWinUV.x)) : pixelWidth) / size;
     float detail = 1.0 - smoothstep(0.18, 0.55, max(sampleWidth.x, sampleWidth.y));
     vec2 joint = min(fract(uv), 1.0 - fract(uv));
     float shade = 0.09 * (glitterHash(floor(uv)) - 0.5);
-    if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
+    if (paving) {
+      vec2 distance = joint * size;
+      float grout = max(pavingGrout(distance.x, pixelWidth.x), pavingGrout(distance.y, pixelWidth.y));
+#ifdef GROUND_TRANSITIONS
+      if (detail > 0.0 && vElevated < 0.5) grout = max(grout, pavingEdgeGrout(vGroundXZ, groundJac));
+#endif
+      shade = mix(shade, -${PAVING_JOINT.shade}, grout);
+    } else if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
     c *= 1.0 + snowFree * groundOriginal * detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
   }
 #ifdef VEGETATION_TEXTURE

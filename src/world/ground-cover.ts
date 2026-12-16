@@ -9,7 +9,7 @@
  * run over it; a bridge the levels leave on the ground is a cover like any way. A way ends square
  * where it meets a lifted one at a joint (liftedJoints).
  */
-import { surfaceMaterial } from './surface-materials';
+import { isPaving, pavingSegment, pavingSegments, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
 import { ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -54,7 +54,7 @@ export interface CoverShape {
   tris: Float64Array;
   /**
    * its edge as polylines (lattice): a ribbon's sides and ends (ribbonGeom), with its cuts across at
-   * each inner vertex for a carriageway, ballast or runway; an area's rings, closed
+   * selected vertices for a carriageway, ballast, runway or paved path; an area's rings, closed
    */
   outline: P2[][];
   /**
@@ -63,6 +63,8 @@ export interface CoverShape {
    * where none holds it)
    */
   attr?: { segs: VertexAttr[]; segAt(x: number, y: number): number };
+  /** The paving patch under a lattice point. Each patch has a single direction. */
+  pavingAt?: (x: number, y: number) => PavingSegment;
   /** a junction's surface or its shoulders (junctions.ts), not a way's ribbon: the same token for both */
   junction?: object;
   /**
@@ -1019,21 +1021,24 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
    * A ribbon's shape; its triangles' segments offset by `first` (it is a stretch of a longer centre
    * line). A carriageway, ballast or runway is cut across at an inner vertex of it but where its
    * paint stays linear past it (cutNeeded), or `breaks` has it (its index in the longer line), or a
-   * lifted run ends there (liftedEnds).
+   * lifted run ends there (liftedEnds). Paving also needs a cut wherever its patch changes.
    */
-  const ribbon = (kind: CoverKind, line: OsmLine, c: P2[], half: number | number[], ends: RibbonEnds, prio: number, tie: number, segs?: VertexAttr[], first = 0, breaks?: ReadonlySet<number>): RibbonGeom | undefined => {
+  const ribbon = (kind: CoverKind, line: OsmLine, c: P2[], half: number | number[], ends: RibbonEnds, prio: number, tie: number, segs?: VertexAttr[], first = 0, breaks?: ReadonlySet<number>, paving?: PavingSegment[]): RibbonGeom | undefined => {
     if (c.length < 2) return undefined;
     const g = ribbonGeom(c, half, ends, latticePerMetre, CAP_TOL_M);
     const keep = new Set<P2>(), cuts: P2[][] = [];
-    if (kind === 'carriageway' || kind === 'ballast' || kind === 'runway') {
+    if (paving || kind === 'carriageway' || kind === 'ballast' || kind === 'runway') {
       g.cuts.forEach((cut, k) => {
         const i = g.cutAt[k];
-        if (!breaks?.has(first + i) && !liftedEnds.has(latticeKey(c[i])) && !cutNeeded(c, half, i, latticePerMetre)) return;
+        const at = first + i;
+        if (paving?.[at - 1] === paving?.[at] && !breaks?.has(at) && !liftedEnds.has(latticeKey(c[i])) && !cutNeeded(c, half, i, latticePerMetre)) return;
         cuts.push(cut);
         for (const p of cut) keep.add(p);
       });
     }
-    const draft = add(kind, line, prio, flat(g.tris), g.outline, tie, segs, segs ? Int32Array.from(g.triSeg, (s) => s + first) : undefined, keep, cuts);
+    const triSeg = segs || paving ? Int32Array.from(g.triSeg, (s) => s + first) : undefined;
+    const draft = add(kind, line, prio, flat(g.tris), g.outline, tie, segs, triSeg, keep, cuts);
+    if (draft && paving) draft.shape.pavingAt = (x, y) => paving[segAt(draft, x, y)];
     if (draft && kind === 'railZone') draft.shape.overlay = true;
     return g;
   };
@@ -1067,10 +1072,11 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
      */
     const along = (kind: CoverKind, cl: P2[], w: number | number[], ways: RibbonEnds, prio = 0, segs?: VertexAttr[], breaks?: ReadonlySet<number>): void => {
       const cum = cumulative(cl), ends = joints(line, ways);
+      const paving = (kind === 'path' || kind === 'carriageway') && isPaving(style.ramp) ? pavingSegments(cl, new Set(c)) : undefined;
       // a road's shoulders run on under its junctions (the junior of every carriageway): round a kerb's fillet they are its ground
       for (const [d0, d1] of kind === 'shoulder' ? shoulderRuns : runs) {
         const part = runPart(cl, cum, w, ends, d0, d1, len);
-        const g = ribbon(kind, line, part.c, part.half, part.ends, prio, tie, segs, part.first, breaks);
+        const g = ribbon(kind, line, part.c, part.half, part.ends, prio, tie, segs, part.first, breaks, paving);
         if (!g || kind !== 'carriageway') continue;
         // its square ends at a junction's trim: the junction's outline takes their corners as they are
         const ends2 = g.outline.slice(-2);
@@ -1296,7 +1302,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const outside = branches.filter((i) => corners[i].some((c) => distance(c) > 1e-9));
       if (outside.length !== 1 || corners[outside[0]].some((c) => distance(c) < -1e-9)) continue;
       const line = j.arms[outside[0]].line;
-      if (classifyLine(line.tags)!.ramp !== ramp) seams.push({ line, distance });
+      if (classifyLine(line.tags)!.ramp !== ramp || isPaving(ramp)) seams.push({ line, distance });
     }
     return { main, seams };
   };
@@ -1369,11 +1375,22 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       branches.push({ line: seam.line, part: surface(outside) });
     }
     const source = branches.length && materials ? materials.main : lead;
-    const draft = add('carriageway', source, prio, main.tris, main.outline, tie);
-    if (draft) draft.shape.junction = token;
+    const addJunction = (line: OsmLine, part: ReturnType<typeof surface>): Draft | undefined => {
+      const draft = add('carriageway', line, prio, part.tris, part.outline, tie);
+      if (!draft) return;
+      draft.shape.junction = token;
+      if (isPaving(classifyLine(line.tags)!.ramp)) {
+        const c = j.arms.find((a) => a.line === line)?.arm.c ?? j.inner.find((w) => w.line === line)?.c;
+        if (c && c.length >= 2) {
+          const segment = pavingSegment(c[0], c[1]);
+          draft.shape.pavingAt = () => segment;
+        }
+      }
+      return draft;
+    };
+    const draft = addJunction(source, main);
     for (const { line, part } of branches) {
-      const branch = add('carriageway', line, prio, part.tris, part.outline, tie);
-      if (branch) branch.shape.junction = token;
+      addJunction(line, part);
     }
     if (road.filled) {
       const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];

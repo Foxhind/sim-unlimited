@@ -177,7 +177,7 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
 
 /**
  * Face colour of a mesh vertex, a packed uint32 (Uint32Array per vertex, `aRamp` in the shaders):
- *   bits 0..23   RGB colour 0xRRGGBB, or with MATERIAL_FLAG a material id and PAVED_PARKING_FLAG;
+ *   bits 0..23   RGB colour 0xRRGGBB, or with MATERIAL_FLAG a material id, paving direction and PAVED_PARKING_FLAG;
  *   bits 24..26  night glow level (GLOW_SHIFT);
  *   bit 27       SNOW_FLAG;
  *   bit 28       MATERIAL_FLAG;
@@ -191,6 +191,10 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
 export const PAYLOAD_MASK = 0xffffff;
 /** Bit 23 of a material payload distinguishes paved parking from other ground of the same colour. */
 export const PAVED_PARKING_FLAG = 1 << 23;
+/** Bits 8–22 of a material carry a paving heading. Zero selects the default mapping. */
+export const PAVING_DIRECTION_SHIFT = 8;
+export const PAVING_DIRECTION_STEPS = 1 << (23 - PAVING_DIRECTION_SHIFT);
+export const PAVING_DIRECTION_MASK = (PAVING_DIRECTION_STEPS - 1) << PAVING_DIRECTION_SHIFT;
 export const GLOW_SHIFT = 24;
 export const GLOW_LEVEL_MASK = 7;
 export const SNOW_FLAG = 1 << 27;
@@ -282,6 +286,10 @@ export function isMaterial(packed: number): boolean {
   return (packed & MATERIAL_FLAG) !== 0;
 }
 
+export function withoutPavingDirection(ramp: number): number {
+  return isMaterial(ramp) ? (ramp & ~PAVING_DIRECTION_MASK) >>> 0 : ramp;
+}
+
 /** the RGB of a face colour that is not a material (glow and snow bits ignored) */
 export function rgbOf(packed: number): RGB {
   return [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
@@ -337,6 +345,8 @@ export const GROUND_SURFACE_RGB = {
 export const GROUND_SURFACE_START = MAT.TRAIL + 1;
 export const GROUND_SURFACE_NAMES = Object.keys(GROUND_SURFACE_RGB) as (keyof typeof GROUND_SURFACE_RGB)[];
 export const PAVED_GROUND_SURFACES = ['asphalt', 'concrete', 'concrete:plates', 'paving_stones', 'sett', 'cobblestone'] as const;
+export const PAVING_STONES_ID = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('paving_stones');
+export const PAVING_JOINT = { halfWidthM: 0.009, shade: 0.15 } as const;
 export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
 export const RAMP_STEPS = 16;
 /** Explicit ice geometry is a crossing. Water uses the ice ramp only as a shader result. */
@@ -1514,7 +1524,7 @@ export function frameLighting(p: PaletteParams, sunElevationDeg: number, sunny: 
 
 /** LUT index of a material ramp (MAT id, or its face colour RAMP.*) at a step */
 export function rampIndex(ramp: number, step: number): number {
-  return (ramp & PAYLOAD_MASK & ~PAVED_PARKING_FLAG) * RAMP_STEPS + Math.max(0, Math.min(RAMP_STEPS - 1, step));
+  return (ramp & PAYLOAD_MASK & ~(PAVED_PARKING_FLAG | PAVING_DIRECTION_MASK)) * RAMP_STEPS + Math.max(0, Math.min(RAMP_STEPS - 1, step));
 }
 
 /** RGB point colours (pointValue) are shaded at this lighting step, like a lit face */

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { material, RAMP, snowy, withGlow } from '../src/engine/palette';
+import { material, PAVING_STONES_ID, RAMP, snowy, withGlow } from '../src/engine/palette';
 import { VEGETATION } from '../src/engine/grass';
-import { GROUND_EDGE_GRID, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_WIDTH_SHIFT, TAGGED_ASPHALT_ID, groundEdges, type GroundEdgeSurface } from '../src/world/ground-transitions';
+import { GROUND_EDGE_GRID, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID, groundEdges, type GroundEdgeSurface } from '../src/world/ground-transitions';
+import { pavingSegment } from '../src/world/surface-materials';
 
 const triangles = [{ a: 0, b: 1, c: 2 }, { a: 1, b: 0, c: 3 }];
 const x = [-4, 4, 0, 0];
@@ -38,6 +39,21 @@ describe('ground cover transitions', () => {
     for (const ramp of [RAMP.ASPHALT, withGlow(snowy(material(TAGGED_ASPHALT_ID)), 2)]) {
       const road = { ...grass, kind: 'carriageway' as const, ramp };
       expect(groundEdges(triangles, [road, shoulder], x, z, 24)).toBeUndefined();
+    }
+  });
+
+  it('records one shared paving joint and a one-sided perimeter, with no blend or triangulation seams', () => {
+    const paving: GroundEdgeSurface = {
+      ...grass, kind: 'path', ramp: material(PAVING_STONES_ID), paving: pavingSegment([0, 0], [1, 0]),
+    };
+    expect(groundEdges(triangles, [paving, paving], x, z, 24)).toBeUndefined();
+    const bend = { ...paving, paving: pavingSegment([0, 0], [1, 1]) };
+    const edge = 1 + GROUND_EDGE_GRID ** 2;
+    for (const [other, sides] of [[bend, 3], [field, 2]] as const) {
+      const data = groundEdges(triangles, [paving, other], x, z, 24)!;
+      expect(data[1]).toBe(edge + 2);
+      expect(data[4 * (edge + 1) + 3]).toBe(sides);
+      expect(data[data[1] * 4] >>> GROUND_EDGE_WIDTH_SHIFT).toBe(PAVING_EDGE_REF_CM);
     }
   });
 });
