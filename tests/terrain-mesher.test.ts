@@ -301,6 +301,42 @@ describe('buildTerrainMesh (faces by their cover)', () => {
     );
   });
 
+  it('keeps grass on green ground in the transition belt of a residential zone', () => {
+    const residential = areaOf({ landuse: 'residential' }, square(26, 32, 8));
+    const street = road({ highway: 'primary', surface: 'asphalt' }, [[34.6, 18], [34.6, 46]]);
+    const model = townMesh(osmData([street], [residential]), relief);
+    const green = buildTerrainMesh({ ...model.opts, surface: model.tin, faceColor: () => colourOf([60, 66, 54]) });
+    const dry = buildTerrainMesh({ ...model.opts, surface: model.tin, faceColor: () => colourOf([126, 114, 84]) });
+
+    for (const kind of ['belt', 'zone', 'shoulder', 'carriageway']) {
+      const face = model.tin.cover!.findIndex((i) => model.cover.shapes[i]?.kind === kind);
+      expect(face).toBeGreaterThanOrEqual(0);
+      const corner = vertexOfFace(green, model.tin, face);
+      expect(corner).toBeGreaterThanOrEqual(0);
+      expect(green.vegetation?.[corner]).toBe(kind === 'belt' ? VEGETATION.grass : VEGETATION.none);
+      const dryCorner = vertexOfFace(dry, model.tin, face);
+      expect(dry.grassCorners).not.toContain(dryCorner);
+    }
+  });
+
+  it('grows grass on a wetland shore up to the mapped water', () => {
+    const shore = areaOf({ natural: 'wetland' }, square(32, 32, 12));
+    const water = pond();
+    const paved = areaOf({ natural: 'wetland', surface: 'asphalt' }, square(51, 32, 4));
+    const model = townMesh(osmData([], [shore, water, paved]), relief);
+    const mesh = buildTerrainMesh({ ...model.opts, surface: model.tin });
+    const grass = new Set(mesh.grassCorners);
+
+    for (const [area, kind, planted] of [[shore, 'area', true], [water, 'water', false], [paved, 'area', false]] as const) {
+      const face = model.tin.cover!.findIndex((i) => model.cover.shapes[i]?.source === area && model.cover.shapes[i].kind === kind);
+      expect(face).toBeGreaterThanOrEqual(0);
+      const corner = vertexOfFace(mesh, model.tin, face);
+      expect(corner).toBeGreaterThanOrEqual(0);
+      expect(grass.has(corner)).toBe(planted);
+      expect(mesh.vegetation?.[corner]).toBe(planted ? VEGETATION.grass : VEGETATION.none);
+    }
+  });
+
   it('packs field and woodland materials into both vegetation representations', () => {
     const field = areaOf({ landuse: 'farmland' }, square(17, 22, 8));
     const wood = areaOf({ natural: 'wood' }, square(44, 22, 8));

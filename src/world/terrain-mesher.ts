@@ -13,6 +13,7 @@ import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { DETAIL_Z } from './chunks';
 import { VEGETATION, type Vegetation } from '../engine/grass';
+import { landZone, TOWN_ZONES } from './way-styles';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
 const SHADOW_TERRAIN_MAX_EDGE_M = 160;
@@ -121,19 +122,24 @@ function growsGrass(shape: CoverShape): boolean {
   if (kind === 'pitch' || kind === 'aeroArea') return tags.surface === 'grass';
   if (kind !== 'area' && kind !== 'belt' && kind !== 'zone') return false;
   if (tags.surface !== undefined) return tags.surface === 'grass';
-  return tags.natural === 'grassland' || tags.natural === 'heath' ||
+  return tags.natural === 'grassland' || tags.natural === 'heath' || tags.natural === 'wetland' ||
     tags.landuse === 'meadow' || tags.landuse === 'grass' || tags.landuse === 'village_green' ||
     tags.landuse === 'recreation_ground' || tags.leisure === 'park' || tags.leisure === 'garden' ||
     tags.leisure === 'golf_course';
 }
 
-function vegetationCover(shape: CoverShape): Vegetation {
+/** Undefined lets the underlying terrain determine the vegetation. */
+function vegetationCover(shape: CoverShape): Vegetation | undefined {
   if (growsGrass(shape)) return VEGETATION.grass;
   const { kind, source: { tags } } = shape;
   if (kind !== 'area' && kind !== 'belt' && kind !== 'zone') return VEGETATION.none;
   if (tags.surface !== undefined && tags.surface !== 'ground' && tags.surface !== 'grass') return VEGETATION.none;
   if (tags.landuse === 'farmland' || tags.landuse === 'allotments' || tags.landuse === 'vineyard') return VEGETATION.crop;
   if (tags.landuse === 'forest' || tags.landuse === 'orchard' || tags.natural === 'wood' || tags.natural === 'scrub') return VEGETATION.woodland;
+  if (kind === 'belt') {
+    const zone = landZone(tags);
+    if (zone && TOWN_ZONES.has(zone)) return undefined;
+  }
   return VEGETATION.none;
 }
 
@@ -347,7 +353,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
-    let ramp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
+    const groundRamp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
+    let ramp = groundRamp;
     let group = GROUND;
     let crop: CropRows | undefined;
     const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
@@ -366,11 +373,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
         if (!surface.standingWater?.[ti]) crop = s.cropRows;
       }
     }
-    const surfaceShape = surface.cover?.[ti] ?? -1;
     let plants: Vegetation = VEGETATION.none;
     if (grassDetail && group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
-      plants = surfaceShape >= 0 ? plantCovers?.[surfaceShape] ?? VEGETATION.none :
-        greenGround(ramp) ? VEGETATION.grass : VEGETATION.none;
+      const coverPlants = plantCovers?.[surface.cover?.[ti] ?? -1];
+      plants = coverPlants ?? (greenGround(groundRamp) ? VEGETATION.grass : VEGETATION.none);
       if (plants === VEGETATION.grass && ay < 0.82) plants = VEGETATION.none;
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
