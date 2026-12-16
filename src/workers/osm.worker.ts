@@ -130,7 +130,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 207: keep crop rows clear of the road and water outlines.
 // 208: index crop edges through the full width of the border.
 // 209: keep crop rows clear of ground-level building footprints.
-export const OSM_MESH_SCHEMA = 209;
+// 213: vegetation on ground polygons clipped to terrain faces.
+export const OSM_MESH_SCHEMA = 213;
 
 export interface OsmRequest {
   type: 'osm';
@@ -152,6 +153,7 @@ export interface OsmMeshResponse {
   /** drape: areas, roads, points */
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
+  vegetation?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
   /**
@@ -312,6 +314,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bWindowLight, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
+      ...(res.vegetation ? [res.vegetation] : []),
       res.trafficWays, res.trafficCars, ...(res.cropRows ? [res.cropRows] : []), ...(res.cropEdges ? [res.cropEdges] : []),
     ]);
   };
@@ -333,7 +336,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
           .catch((err) => console.warn(`[osm] ${cached.key} surface LOD not cached: ${err}`));
       }
       send({
-        vertices: cached.vertices, ramps: cached.ramps, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
+        vertices: cached.vertices, ramps: cached.ramps, vegetation: cached.vegetation, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
         index: cached.index ?? empty(), bIndex: cached.bIndex ?? empty(), gIndex: cached.gIndex ?? empty(), rIndex: cached.rIndex ?? empty(), wIndex: cached.wIndex ?? empty(),
         midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
@@ -567,9 +570,11 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       const w = weld(ramps.length, [{ data: vertices, size: 6, normal: true }, { data: ramps, size: 1 }, ...more.map(([data, size]) => ({ data, size }))]);
       return { index: w.index.buffer as ArrayBuffer, streams: w.streams.map((a) => (a.buffer === vertices.buffer || more.some(([m]) => m === a) ? a.slice().buffer : a.buffer) as ArrayBuffer) };
     };
-    const ground = mesh.cropRows
-      ? welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1], [mesh.cropRows, CROP_ROWS_SIZE])
-      : welded(mesh.vertices, mesh.ramps, [mesh.depthLevels, 1]);
+    const attributes: [Float32Array | Uint32Array, number][] = [[mesh.depthLevels, 1]];
+    if (mesh.cropRows) attributes.push([mesh.cropRows, CROP_ROWS_SIZE]);
+    if (mesh.vegetation) attributes.push([mesh.vegetation, 1]);
+    const ground = welded(mesh.vertices, mesh.ramps, ...attributes);
+    const vegetation = mesh.vegetation && Uint8Array.from(new Uint32Array(ground.streams[mesh.cropRows ? 4 : 3])).buffer;
     const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1], [bmesh.windowLight, 1]);
@@ -578,7 +583,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const rMidIndex = detail === 'full'
       ? surfaceLod(tile, ribbons.streams[0], ribbons.index, ribbons.streams[1], ribbons.streams[3], ribbons.streams[2]) : empty();
     const out = {
-      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index, cropRows: ground.streams[3], cropEdges: mesh.cropEdges?.buffer,
+      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index, vegetation,
+      cropRows: mesh.cropRows && ground.streams[3], cropEdges: mesh.cropEdges?.buffer,
       midIndex, rMidIndex,
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],
       bVertices: solids.streams[0], bRamps: solids.streams[1], bWindows: solids.streams[2], bIndex: solids.index,

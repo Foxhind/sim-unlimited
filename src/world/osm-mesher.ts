@@ -17,7 +17,8 @@ import { TrafficBuilder, trafficFlow, trafficLanes, waySeed } from './traffic';
 export { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
 import type { LonLat, OsmArea, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import type { HeightSampler } from './terrain-source';
-import { latticeToWorld, type TerrainMeshData } from './terrain-mesher';
+import { VEGETATION, type Vegetation } from '../engine/grass';
+import { faceVegetation, latticeToWorld, terrainFaceRamp, vegetationCover, type TerrainMeshData } from './terrain-mesher';
 import type { SurfaceTin } from './surface-tin';
 import { isSeaFace, latticeLocator } from './terrain-tin';
 import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
@@ -1401,8 +1402,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    * its cover's: a dropped area's or water's pieces; a
    * dropped shape's its cover's rank and a share of its index, shapeRank)
    */
-  const loose: { item?: LevelItem; rank?: number; out: Out; part: PackedMesh; faceOf: Int32Array; cropRows?: Float32Array }[] = [];
-  const keepLoose = (out: Out, part: Out, order: { item: LevelItem } | { rank: number }): void => {
+  const loose: { item?: LevelItem; rank?: number; plants?: Vegetation; out: Out; part: PackedMesh; faceOf: Int32Array; cropRows?: Float32Array }[] = [];
+  const keepLoose = (out: Out, part: Out, order: { item: LevelItem } | { rank: number; plants: Vegetation | undefined }): void => {
     loose.push({ out, part: packMesh(part), faceOf: new Int32Array(part.faceOf!), cropRows: part.crop && new Float32Array(part.crop.coords), ...order });
   };
   /**
@@ -1534,11 +1535,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           ? glacierRamp : ramp;
         onFaces([p0, p1, p2], triRamp, 0, part, colour, undefined, undefined, over);
       }
-      if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si) });
+      if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si), plants: vegetationCover(shape) });
     }
   };
   // Preserve the draw order: regular faces already emitted, loose pieces, then portals and lines.
-  const prefixes = new Map<Out, { parts: PackedMesh[]; levels: Float32Array; length: number; cropRows?: Float32Array }>();
+  const prefixes = new Map<Out, { parts: PackedMesh[]; levels: Float32Array; length: number; cropRows?: Float32Array; vegetation?: Uint32Array }>();
   /**
    * What lies on the faces into its mesh, each vertex with its depth level. On a face, the ground's
    * pieces first, the junior cover lowest (level 1 and up, by the ranks of those on that face: pieces
@@ -1570,7 +1571,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       if (out.attrs) out.attrs.length = 0;
     }
     let ri = 0;
-    for (const { item, rank, out, part, faceOf, cropRows } of loose) {
+    for (const { item, rank, plants, out, part, faceOf, cropRows } of loose) {
       const own = item ? levels[ri++] : 0;
       const prefix = prefixes.get(out)!;
       prefix.parts.push(part);
@@ -1578,12 +1579,23 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         prefix.cropRows ??= new Float32Array(prefix.levels.length * CROP_ROWS_SIZE);
         prefix.cropRows.set(cropRows, prefix.length * CROP_ROWS_SIZE);
       }
-      let face = -1, level = 0;
+      let face = -1, level = 0, planting: Vegetation = VEGETATION.none;
       for (let v = 0; v < part.ramps.length; v++) {
         if (faceOf[v] !== face) {
           face = faceOf[v];
           const of = ranks.get(face);
           level = rank === undefined ? own + (of?.length ?? 0) : of!.indexOf(rank) + 1;
+          // Only clipped ground polygons have a cover rank. The base terrain may be
+          // residential even when the visible polygon is a small park.
+          if (out === main && rank !== undefined && plants !== VEGETATION.none && tin && !tin.standingWater?.[face]) {
+            const ny = part.vertices[v * 6 + 4];
+            const base = plants === undefined ? terrainFaceRamp(tin, face, ny, opts.faceColor) : 0;
+            planting = faceVegetation(plants, ny, base);
+          } else planting = VEGETATION.none;
+        }
+        if (planting) {
+          prefix.vegetation ??= new Uint32Array(prefix.levels.length);
+          prefix.vegetation[prefix.length + v] = planting;
         }
         prefix.levels[prefix.length + v] = level;
       }
@@ -2691,13 +2703,20 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       padded.set(cropRows);
       cropRows = padded;
     }
-    return { ...mesh, levels, cropRows, vertexCount: mesh.ramps.length };
+    let vegetation = prefix?.vegetation;
+    if (vegetation && vegetation.length < mesh.ramps.length) {
+      const padded = new Uint32Array(mesh.ramps.length);
+      padded.set(vegetation);
+      vegetation = padded;
+    }
+    return { ...mesh, levels, cropRows, vegetation, vertexCount: mesh.ramps.length };
   };
   const ground = finish(main, buildings), ribbons = finish(roads), lakes = finish(water);
   return {
     vertices: ground.vertices,
     ramps: ground.ramps,
     cropRows: ground.cropRows,
+    vegetation: ground.vegetation,
     cropEdges: ground.cropRows && cover && tin && cropEdges(tile, tin.grid, cover),
     vertexCount: ground.vertexCount,
     railGround: new Float32Array(railGround.verts),

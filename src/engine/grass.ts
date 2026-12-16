@@ -9,7 +9,7 @@ export const GRASS_PATCH_INSTANCES = GRASS_PATCH_SIDE ** 2;
 export const VEGETATION_ATTR = 11;
 export const VEGETATION = { none: 0, grass: 1, crop: 2, woodland: 3 } as const;
 export type Vegetation = typeof VEGETATION[keyof typeof VEGETATION];
-export const GRASS_CAPTURE = { terrain: 0, crops: 1, mask: 2 } as const;
+export const GRASS_CAPTURE = { terrain: 0, drape: 1, mask: 2 } as const;
 
 const VEGETATION_FADE_START_M = 7;
 const VEGETATION_FADE_END_M = 24;

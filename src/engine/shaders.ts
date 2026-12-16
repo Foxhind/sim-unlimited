@@ -2189,6 +2189,8 @@ precision highp float;
 layout(location=0) in vec3 aPos;
 layout(location=2) in uint aRamp;
 layout(location=5) in vec2 aMorph;
+layout(location=6) in float aDepthLevel;
+uniform highp int uCapture;
 layout(location=${CROP_ROWS_ATTR}) in vec4 aCropRows;
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
 uniform vec4 uOffset;
@@ -2211,7 +2213,14 @@ void main() {
   vCropUV = aCropRows.xy;
   vCropXZ = aPos.xz;
   vCrop = aCropRows.zw;
-  gl_Position = vec4((wp.xz - grassMapOrigin()) / ${GRASS_RANGE_M}.0, 0.5, 1.0);
+  // Only clipped covers have positive levels. Skip the unrelated props in the same VAO.
+  // A higher level also wins over grass when the topmost cover is paved.
+  float depth = 1.0 / (2.0 + aDepthLevel);
+#ifdef REVERSED_Z
+  depth = 1.0 - depth;
+#endif
+  if (uCapture == ${GRASS_CAPTURE.drape} && aDepthLevel == 0.0) depth = 2.0;
+  gl_Position = vec4((wp.xz - grassMapOrigin()) / ${GRASS_RANGE_M}.0, depth, 1.0);
 }
 `;
 
@@ -2234,7 +2243,6 @@ void main() {
     return;
   }
   bool crops = vCrop.x > 0.0;
-  if (uCapture == ${GRASS_CAPTURE.crops} && !crops) discard;
   uint plants = crops ? ${VEGETATION.crop}u : uint(vVegetation);
   float coverage = crops ? cropBed(cropWidth, cropAA, 0.0).a : 1.0;
   if (plants == 0u || coverage <= 0.0) {

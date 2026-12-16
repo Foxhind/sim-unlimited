@@ -130,6 +130,7 @@ const grassMode = new URLSearchParams(window.location.search).get('grass');
 chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
 renderer.vegetationEnabled = chunks.grassEnabled;
 const osm = new OsmManager(gl, start.latLon);
+osm.grassEnabled = chunks.grassEnabled;
 let rotorSpeed = 0;
 function turbineStep(previous: vec3, attitude: quat, dt: number): void {
   const turn = rotorSpeed * dt;

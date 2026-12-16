@@ -177,6 +177,7 @@ let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
+osm.grassEnabled = chunks.grassEnabled;
 /** the far ring round the simulator camera, as in flight: building silhouettes by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
 osm.onTileReady = (tile, runways, coast, roads) => {

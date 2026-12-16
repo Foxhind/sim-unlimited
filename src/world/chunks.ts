@@ -553,13 +553,13 @@ export class ChunkManager {
     renderer.speckle = false;
   }
 
-  *grassSurfaces(eye: vec3, drapedCrops?: Iterable<GrassSurface>): IterableIterator<GrassSurface> {
+  *grassSurfaces(eye: vec3, drapedCovers?: Iterable<GrassSurface>): IterableIterator<GrassSurface> {
     for (const c of this.shownList) {
       if (c.grass?.bounds.intersects(this.planes, c.offset, eye, undefined, GRASS_RANGE_M)) {
         yield { mesh: c.grass.mesh, offset: c.offset, coarse: this.stitch ? c.coarse : 0 };
       }
     }
-    if (drapedCrops) yield* drapedCrops;
+    if (drapedCovers) yield* drapedCovers;
   }
 
   /**

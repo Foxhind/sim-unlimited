@@ -111,7 +111,7 @@ export interface CachedMesh {
   /** Terrain and OSM drape: field-local metres, crop type and area index. */
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
-  /** One terrain vegetation class per welded vertex. */
+  /** One vegetation class per welded terrain or OSM ground vertex. */
   vegetation?: ArrayBuffer;
   /** Terrain tiles: the grass faces before the shadow run at the end of the index. */
   grassCount?: number;

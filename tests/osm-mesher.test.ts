@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { VEGETATION } from '../src/engine/grass';
 import { colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, SHOULDER_RAMP } from '../src/world/osm-mesher';
@@ -815,6 +816,24 @@ describe('roads and water as the terrain’s own faces', () => {
     expect(own).toBeGreaterThan(10000);
     expect(planArea(park)).toBeGreaterThan(10000);
     expect(planArea(park) + own).toBeCloseTo(planArea(ribbon), 0);
+  });
+
+  it('keeps vegetation on small clipped parks and woods but leaves paving bare', () => {
+    const park = areaOf({ leisure: 'park' }, polygon(30, 21, 1.3, 9, 0.2));
+    const wood = areaOf({ natural: 'wood' }, polygon(38, 21, 1.1, 7, 0.4));
+    const paved = areaOf({ amenity: 'parking', surface: 'asphalt' }, polygon(30, 21, 0.5, 6, 0));
+    const { opts, tin, cover } = osmMeshOf({ lines: [], areas: [park, wood, paved], points: [] }, flat, 0, false);
+    const mesh = buildOsmMesh({ ...opts, faceColor: undefined, cover });
+    expect(mesh.cropRows).toBeUndefined();
+    expect(mesh.vegetation).toHaveLength(mesh.vertexCount);
+    for (const [area, plants] of [[park, VEGETATION.grass], [wood, VEGETATION.woodland], [paved, VEGETATION.none]] as const) {
+      const index = cover.shapes.findIndex((s) => s.source === area);
+      expect(tin.looseShapes).toContain(index);
+      const ramp = coverRamp(cover.shapes[index], DEFAULT_AREA_STYLES, undefined);
+      const vertices = mesh.vegetation!.filter((_, v) => mesh.ramps[v] === ramp);
+      expect(vertices.length).toBeGreaterThan(0);
+      expect(new Set(vertices)).toEqual(new Set([plants]));
+    }
   });
 
   it('a lawn in a park, both dropped: each shape a depth level of its own on a face, every piece on it lit by the face', () => {

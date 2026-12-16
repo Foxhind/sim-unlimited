@@ -15,7 +15,7 @@ import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
 import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/shaders';
-import { GRASS_RANGE_M } from '../engine/grass';
+import { GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { uploadBuildingSilhouettes } from './building-silhouettes';
@@ -91,7 +91,7 @@ interface LensSet {
 }
 
 interface SurfaceMesh extends Mesh {
-  hasCropRows?: boolean;
+  hasGroundCovers?: boolean;
   medium?: Mesh;
 }
 
@@ -182,6 +182,7 @@ interface OsmChunk {
 interface MeshPayload {
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
+  vegetation?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
   /** triangle lists into the welded vertices (weld.ts) of the drape, buildings, glass, roads, water; empty: the vertices are the list */
@@ -330,6 +331,7 @@ export class OsmManager {
   grade: ColourGrade = NEUTRAL_GRADE;
   /** Keep editable area colours for the editor's shader. */
   liveAreaColours = false;
+  grassEnabled = false;
   /** scattered trees in woods, forests and parks × the game's density (invalidate() to rebuild) */
   treeDensity = 1;
   /** Multiplier for the simulated demand on each road. */
@@ -484,7 +486,7 @@ export class OsmManager {
     const msg = await slot.request({ type: 'osm', tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
     return {
-      vertices: buf(msg.vertices), ramps: buf(msg.ramps), cropRows: msg.cropRows, cropEdges: msg.cropEdges,
+      vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
       index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
@@ -509,7 +511,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer, vegetation?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -545,6 +547,7 @@ export class OsmManager {
     }
     for (const [location, data, label, stride] of [
       [6, levels, 'depth levels', 4], [7, textures, 'surface textures', 4], [8, eaveShade, 'eave shade', 4],
+      [VEGETATION_ATTR, vegetation, 'ground vegetation', 1],
       [9, windowLight, 'window spill', 4], [CROP_ROWS_ATTR, cropRows, 'crop rows', CROP_ROWS_SIZE * 4],
     ] as const) {
       if (data?.byteLength !== vertexCount * stride) continue;
@@ -552,7 +555,8 @@ export class OsmManager {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(location);
-      if (location === 9) gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 4, 0);
+      if (location === VEGETATION_ATTR) gl.vertexAttribPointer(location, 1, gl.UNSIGNED_BYTE, false, 1, 0);
+      else if (location === 9) gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 4, 0);
       else gl.vertexAttribPointer(location, stride / 4, gl.FLOAT, false, stride, 0);
       chunk.buffers.push(buffer);
     }
@@ -570,7 +574,7 @@ export class OsmManager {
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
     chunk.vaos.push(vao);
-    return { vao, vertexCount: count, medium, hasCropRows: !!cropRows?.byteLength };
+    return { vao, vertexCount: count, medium, hasGroundCovers: !!levels?.byteLength };
   }
 
   private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
@@ -749,7 +753,7 @@ export class OsmManager {
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
     let turbines: TurbineCollider[] | undefined;
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined);
     if (chunk.mesh && data.cropEdges) {
       const edges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
       chunk.mesh.cropEdges = edges;
@@ -1032,11 +1036,11 @@ export class OsmManager {
     }
   }
 
-  /** Crop beds left out of the terrain triangulation are drawn as OSM overlays. */
+  /** Clipped areas can plant grass or mask the terrain under a paved surface. */
   *grassDrapes(eye: vec3): IterableIterator<GrassSurface> {
     if (!this.layers.areas) return;
     for (const c of this.nearbyGrassChunks(eye)) {
-      if (c.mesh?.hasCropRows) yield { mesh: c.mesh, offset: c.offset, drapedCrops: true };
+      if (c.mesh?.hasGroundCovers) yield { mesh: { ...c.mesh, groundDrape: true }, offset: c.offset };
     }
   }
 

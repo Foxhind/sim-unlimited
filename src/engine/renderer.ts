@@ -25,6 +25,7 @@ export interface Mesh {
   vao: WebGLVertexArrayObject;
   lampLens?: true;
   cropEdges?: WebGLTexture;
+  groundDrape?: true;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
@@ -35,7 +36,6 @@ export interface GrassSurface {
   mesh: Mesh;
   offset: vec4;
   coarse?: number;
-  drapedCrops?: true;
 }
 
 
@@ -586,7 +586,7 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.depthMask(true);
-    gl.clearBufferfv(gl.DEPTH, 0, new Float32Array([this.reversedZ ? 0 : 1]));
+    gl.clearBufferfv(gl.DEPTH, 0, this.reversedZ ? CLEAR_DEPTH_ZERO : CLEAR_DEPTH_ONE);
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     // casters' faces from both sides (thin plates, open meshes), pushed back by their slope
@@ -1283,7 +1283,7 @@ export class Renderer {
     const gl = this.gl;
     const depth = (src: string) => this.reversedZ ? src.replace('#version 300 es\n', '#version 300 es\n#define REVERSED_Z 1\n') : src;
     const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
-    const surface = createProgram(gl, GRASS_SURFACE_VS, GRASS_SURFACE_FS);
+    const surface = createProgram(gl, depth(GRASS_SURFACE_VS), GRASS_SURFACE_FS);
     const u = uniformMap(gl, blades, [
       'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend',
       'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
@@ -1306,6 +1306,12 @@ export class Renderer {
     const fbo = must(gl.createFramebuffer(), 'grass surface framebuffer');
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    // Clipped covers overlap. Resolve their existing ground levels independently of draw order.
+    const levels = must(gl.createRenderbuffer(), 'grass cover levels');
+    gl.bindRenderbuffer(gl.RENDERBUFFER, levels);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, GRASS_MAP_SIZE, GRASS_MAP_SIZE);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, levels);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Grass surface framebuffer is incomplete');
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
 
@@ -1355,21 +1361,24 @@ export class Renderer {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, grass.fbo);
     gl.viewport(0, 0, GRASS_MAP_SIZE, GRASS_MAP_SIZE);
-    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.clearBufferfv(gl.DEPTH, 0, this.reversedZ ? CLEAR_DEPTH_ZERO : CLEAR_DEPTH_ONE);
     gl.clearBufferuiv(gl.COLOR, 0, CLEAR_GRASS_SURFACE);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(capture[0], capture[1], capture[2] - capture[0], capture[3] - capture[1]);
     gl.useProgram(grass.surface);
     gl.uniform3fv(surfaceU.uCamPos, camPos);
     for (let next: IteratorResult<GrassSurface> = first; !next.done; next = surfaces.next()) {
-      const { mesh, offset, coarse, drapedCrops } = next.value;
-      gl.uniform1i(surfaceU.uCapture, drapedCrops ? GRASS_CAPTURE.crops : GRASS_CAPTURE.terrain);
+      const { mesh, offset, coarse } = next.value;
+      gl.uniform1i(surfaceU.uCapture, mesh.groundDrape ? GRASS_CAPTURE.drape : GRASS_CAPTURE.terrain);
       setPlacement(gl, surfaceU.uOffset, offset);
       gl.uniform1i(surfaceU.uCoarse, coarse ?? 0);
       this.bindCropEdges(mesh.cropEdges);
       this.drawMesh(mesh, false);
     }
     if (masks) {
+      gl.disable(gl.DEPTH_TEST);
       gl.uniform1i(surfaceU.uCapture, GRASS_CAPTURE.mask);
       gl.uniform1i(surfaceU.uCoarse, 0);
       for (const { mesh, offset } of masks) {
@@ -1904,6 +1913,8 @@ const STREET_UNIT = 7;
 const CROP_EDGES_UNIT = 8;
 const GRASS_UNIT = 9;
 const VEGETATION_UNIT = 10;
+const CLEAR_DEPTH_ZERO = new Float32Array([0]);
+const CLEAR_DEPTH_ONE = new Float32Array([1]);
 const CLEAR_GRASS_SURFACE = new Uint32Array(4);
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
 const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];

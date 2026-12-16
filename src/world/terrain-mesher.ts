@@ -129,7 +129,7 @@ function growsGrass(shape: CoverShape): boolean {
 }
 
 /** Undefined lets the underlying terrain determine the vegetation. */
-function vegetationCover(shape: CoverShape): Vegetation | undefined {
+export function vegetationCover(shape: CoverShape): Vegetation | undefined {
   if (growsGrass(shape)) return VEGETATION.grass;
   const { kind, source: { tags } } = shape;
   if (kind !== 'area' && kind !== 'belt' && kind !== 'zone') return VEGETATION.none;
@@ -141,6 +141,12 @@ function vegetationCover(shape: CoverShape): Vegetation | undefined {
     if (zone && TOWN_ZONES.has(zone)) return undefined;
   }
   return VEGETATION.none;
+}
+
+/** The same planting rules apply to a whole terrain face and a cover clipped to part of it. */
+export function faceVegetation(cover: Vegetation | undefined, ny: number, groundRamp: number): Vegetation {
+  const plants = cover ?? (greenGround(groundRamp) ? VEGETATION.grass : VEGETATION.none);
+  return plants === VEGETATION.grass && ny < 0.82 ? VEGETATION.none : plants;
 }
 
 function greenGround(ramp: number): boolean {
@@ -215,7 +221,7 @@ function faceNormal(wx: number[], wy: number[], wz: number[], t: Tri): [number, 
 }
 
 /** colour of a TIN face: sea, imagery colour, or height/slope rules; land (not water) takes snow */
-function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceColor?: FaceColor): number {
+export function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceColor?: FaceColor): number {
   const { vx, vy, vh } = tin;
   const t = tin.tris[ti];
   if (isSeaFace(tin, ti)) return RAMP.SEA;
@@ -376,8 +382,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     let plants: Vegetation = VEGETATION.none;
     if (grassDetail && group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
       const coverPlants = plantCovers?.[surface.cover?.[ti] ?? -1];
-      plants = coverPlants ?? (greenGround(groundRamp) ? VEGETATION.grass : VEGETATION.none);
-      if (plants === VEGETATION.grass && ay < 0.82) plants = VEGETATION.none;
+      plants = faceVegetation(coverPlants, ay, groundRamp);
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
