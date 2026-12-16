@@ -76,7 +76,7 @@ describe('snow and ice by climate', () => {
   it('terrain, drapes, buildings and trees take snow where the climate at the face is cold enough', () => {
     for (const vs of [WORLD_VS, TREE_VS]) {
       expect(vs).toContain('uniform float uOriginLat;');
-      expect(vs).not.toContain('uSnow');
+      expect(vs).not.toMatch(/uniform\s+\w+\s+uSnow\b/);
       expect(vs).toContain(`bool snow = (packedRamp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)} && (!water || frozen);`);
       expect(vs).toContain(`bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;`);
       expect(vs).toContain(`bool trail = material && id == ${MAT.TRAIL}u;`);

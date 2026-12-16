@@ -1,6 +1,8 @@
 import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
-import type { Tile } from '../world/geodesy';
+import { partitionIndex, type DrawCells } from '../world/draw-cells';
+import { groundEdgeTexture } from '../world/ground-transitions';
+import { tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
 import { coarsePadInputs, osmRawKey, terrainMeshKey } from '../world/osm-source';
 import { loadTerrainInputs } from '../world/terrain-inputs';
@@ -17,9 +19,11 @@ export interface TileRequest {
   /** the area filters (area styles editor); not the defaults: the mesh is neither read from nor written to the cache */
   areaStyles?: AreaStyles;
   liveAreaColours?: boolean;
+  drawLayout?: boolean;
 }
 
 export interface MeshResponse extends TerrainTileBuffers {
+  cells?: DrawCells;
   type: 'mesh';
   id: number;
 }
@@ -56,20 +60,28 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     // face (a cached mesh of the old one left holes and overlaps along the roads and the water)
     const key = terrainMeshKey(tile, osmRaw) + (coarsePads?.cacheSuffix ?? '') + (liveAreaColours && osmRaw ? LIVE_AREA_COLOUR_CACHE_SUFFIX : '');
     const cached = useCache ? await getCachedMesh(key) : undefined;
+    let res: MeshResponse;
     if (cached) {
-      const { vertices, ramps, index, morph, cropRows, cropEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
-      const res: MeshResponse = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
-      ctx.postMessage(res, [vertices, ramps, ...(index ? [index] : []), ...(morph ? [morph] : []), ...(cropRows ? [cropRows] : []), ...(cropEdges ? [cropEdges] : []), ...(vegetation ? [vegetation] : [])]);
-      return;
+      const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
+      res = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
+    } else {
+      const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
+      const mesh = buildTerrainMesh({ ...inputs, areaStyles, liveAreaColours });
+      const buffers = terrainMeshBuffers(mesh, inputs.cover !== undefined);
+      // A cache that cannot take it (the quota) fails no tile.
+      if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
+      res = { type: 'mesh', id, ...buffers };
     }
-    const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
-    const mesh = buildTerrainMesh({ ...inputs, areaStyles, liveAreaColours });
-    const buffers = terrainMeshBuffers(mesh, inputs.cover !== undefined);
-    // a cache that cannot take it (the quota) fails no tile: it is built again next time
-    if (useCache) await putCachedMesh({ key, ts: Date.now(), ...buffers }).catch((err) => console.warn(`[terrain] ${key} not cached: ${err}`));
-    const res: MeshResponse = { type: 'mesh', id, ...buffers };
-    const { vertices, ramps, index, morph, cropRows, cropEdges, vegetation } = buffers;
-    ctx.postMessage(res, [vertices, ramps, index, ...(morph ? [morph] : []), ...(cropRows ? [cropRows] : []), ...(cropEdges ? [cropEdges] : []), ...(vegetation ? [vegetation] : [])]);
+    if (e.data.drawLayout) {
+      if (res.groundEdges) res.groundEdges = groundEdgeTexture(res.groundEdges);
+      if (res.index) {
+        const shadow = res.index.byteLength / 4 - (res.shadowCount ?? 0);
+        const cuts = [res.nearCount ?? 0, res.farCount ?? 0, res.lodFirst ?? 0, shadow - (res.grassCount ?? 0), shadow];
+        res.cells = partitionIndex(res.vertices, res.index, tileSizeMeters(tile), cuts, res.morph);
+      }
+    }
+    const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, cells } = res;
+    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, cells?.buffer].filter((b) => b !== undefined)]);
   } catch (err) {
     const res: ErrorResponse = {
       type: 'error',

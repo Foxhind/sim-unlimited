@@ -1,7 +1,7 @@
 /**
- * How far the world is built and drawn in detail. A desktop draws the full profile; a phone the
- * shorter one: over a big city (central Moscow) the detailed tiles' OSM — the buildings, the road
- * ribbons, the drape — is most of the frame, and the area grows with the square of the radius.
+ * How far the world is built and drawn in detail. Auto selects a desktop or phone profile
+ * and switches to shorter distances in dense cities. The area covered by detailed
+ * buildings, road ribbons and terrain overlays grows with the square of the radius.
  *
  * Read at run time (chunks.ts, osm-manager.ts, far-osm.ts), so a change takes effect on the next
  * frame: the tiles that fall out of the radius are swapped for their coarse variants.
@@ -19,7 +19,7 @@ export interface DetailProfile {
   wireRadiusM: number;
   /** the small props' (air conditioners, lamp posts, signals) radii times this */
   propScale: number;
-  /** the far ring (buildings as dots, roads as lines) out to this slant, m */
+  /** the far ring (daytime building volumes, night lights, roads as lines) out to this slant, m */
   farOsmRadiusM: number;
   /** trees drawn within this horizontal distance of a tile's nearest part, m */
   treeRadiusM: number;
@@ -80,11 +80,44 @@ export function setDetail(p: Readonly<DetailProfile>): void {
 }
 
 /**
- * The profile for a setting: 'auto' is the phone's on a device whose only pointer is a finger
- * (phones, tablets without a trackpad), the full one elsewhere.
+ * The baseline profile before the automatic density adjustment.
  */
 export function detailFor(mode: DetailMode, touchOnly: boolean): Readonly<DetailProfile> {
   if (mode === 'full') return FULL_DETAIL;
   if (mode === 'phone') return PHONE_DETAIL;
   return touchOnly ? PHONE_DETAIL : FULL_DETAIL;
+}
+
+/** In dense cities each additional ring of full buildings costs millions of vertices.
+ * Keep the high-resolution terrain under the flight path and use oriented boxes
+ * and road lines beyond it. Explicit detail settings always take precedence. */
+export const CITY_DETAIL: Readonly<DetailProfile> = {
+  ...PHONE_DETAIL,
+  detailRadiusM: 1400,
+  houseRadiusM: 1200,
+  drapeRadiusM: 1350,
+  buildingDetailM: 350,
+  wireRadiusM: 1000,
+  treeRadiusM: 900,
+  propScale: 0.45,
+  lineRadiusM: 1000,
+};
+
+/** Distance to tile centres must cover at least the corners of the current
+ * tile plus a margin, including at low latitudes where tiles are wider. */
+export function cityRoadRadius(tileWidth: number, altitude: number): number {
+  return Math.max(CITY_DETAIL.houseRadiusM, Math.hypot(tileWidth * Math.SQRT1_2 + 130, altitude));
+}
+
+/** Keep the footprint and courtyards of the first blocks beyond the road ribbons. */
+export const CITY_CORE_RADIUS_M = 1700;
+
+export class CityDetail {
+  private active = false;
+
+  select(mode: DetailMode, touchOnly: boolean, nearbyIndices: number): Readonly<DetailProfile> {
+    // Hysteresis around a city boundary. Only count nearby tiles common to both profiles.
+    this.active = mode === 'auto' && nearbyIndices >= (this.active ? 140_000 : 280_000);
+    return this.active ? CITY_DETAIL : detailFor(mode, touchOnly);
+  }
 }

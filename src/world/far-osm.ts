@@ -17,7 +17,7 @@ import { classifyLine, isIceRoad, isTunnel } from './way-styles';
 export const FAR_OSM_RADIUS_M = FULL_DETAIL.farOsmRadiusM;
 export const FAR_OSM_Z = 14;
 /** bump when what a far tile is built from or into changes (cached far tiles are rebuilt) */
-export const FAR_OSM_SCHEMA = 9;
+export const FAR_OSM_SCHEMA = 11;
 /** far window dots here cover larger facade cells than on the detailed tiles (palette.ts FAR_WINDOWS) */
 export const FAR_RING_CELL_M = FAR_WINDOWS.CELL_M * FAR_WINDOWS.FAR_RING_SCALE;
 
@@ -66,14 +66,25 @@ export function mvtBuildings(layer: MvtLayer | undefined, tile: Tile): OsmBuildi
     if (f.props.render_height !== undefined) tags.height = String(f.props.render_height);
     if (f.props.render_min_height) tags.min_height = String(f.props.render_min_height);
     if (typeof f.props.colour === 'string') tags['building:colour'] = f.props.colour;
+    // MVT interior rings follow their exterior. Keep the holes with the
+    // same owner, including when the preceding exterior belongs to a neighbour.
+    let owner: OsmBuilding | undefined;
     for (const ring of f.parts) {
-      if (ring.length < 4 || ringArea(ring) <= 0) continue;
+      if (ring.length < 4) continue;
+      const area = ringArea(ring);
+      if (area < 0) {
+        owner?.rings.push(ring.map(ll));
+        continue;
+      }
+      owner = undefined;
+      if (!area) continue;
       let cx = 0, cy = 0;
       for (let i = 0; i < ring.length - 1; i++) { cx += ring[i][0]; cy += ring[i][1]; }
       cx /= ring.length - 1;
       cy /= ring.length - 1;
       if (cx < 0 || cy < 0 || cx >= layer.extent || cy >= layer.extent) continue;
-      out.push({ rings: [ring.map(ll)], tags });
+      owner = { rings: [ring.map(ll)], tags };
+      out.push(owner);
     }
   }
   return out;

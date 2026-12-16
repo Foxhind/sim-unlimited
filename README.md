@@ -192,8 +192,21 @@ A phone also builds and draws less of the world in detail (`src/world/detail.ts`
 within 4 km instead of 7, buildings and roads within 2.5 km instead of 3.5, the far dots out to
 14 km instead of 21; half the trees, out to 1.5 km instead of 2; lamp posts, traffic lights, masts
 and power pylons as 1 px lines instead of their models. Over central Moscow that halves the detailed
-tiles and the far ones and the OSM's GPU time. Settings › Detail range: auto (the phone profile where a finger is the
-only pointer), full, phone.
+tiles and the far ones and the OSM's GPU time.
+
+**Settings › Detail range.** Auto starts with the phone range on touch-only devices and full
+range elsewhere. Dense urban meshes nearby trigger shorter ranges with hysteresis. In flight
+above 120 m AGL this also simplifies ground shading and small props, skips the extra offscreen
+reflection pass and reuses nearby shadow maps for up to 32 ms. Full and Phone keep their
+respective ranges regardless of density.
+
+The daytime city view keeps actual roof outlines and courtyards through the first blocks.
+It then draws oriented volumes with pitched or flat roofs. Large irregular footprints can
+use up to six sections to keep courtyards and gaps between wings open. Procedural windows
+use the facade's occupied floors, spacing and glass tint. The shader filters rows and columns
+separately as they shrink below a pixel. Only distant tiles (at least 3.6 km) can switch to
+vertical facades near the horizon or horizontal roofs viewed steeply from above. Both planes
+retain lighting from the building's orientation.
 
 **Gamepads and joysticks.** A gamepad the browser knows (Xbox, PlayStation): left stick pitch and
 roll (pull back to climb), right stick rudder, RT/LT throttle, A brakes, B speed brake, X gear,
@@ -201,6 +214,29 @@ Y flaps, LB/RB rudder, Back map size, Start pause, L3 autopilot, R3 HUD mode, D-
 cockpit / autoland / NAV-HDG. A joystick or HOTAS flies on its X/Y axes at once; its twist and
 throttle lever are assigned in Settings › Gamepad (tap the axis, move it); every axis can be
 reversed and every button rebound there.
+
+## Measuring rendering in flight
+
+Run `npm run dev` and open [central Moscow](http://localhost:5173/#55.746,37.62,340,0,c150,2026-06-21T10:00:00Z,,,clear)
+with Auto detail at 1440 × 813 drawing buffer pixels. To keep the aircraft at the start,
+run the first command in the browser console while loading. Wait for flight and the nearby
+scenery to load before running the benchmarks.
+
+```js
+const { rimLab } = await import('/src/engine/rim.ts')
+rimLab.frozen = true
+
+const { benchmark } = await import('/tools/render-benchmark.mjs')
+await benchmark({ moving: false })
+await benchmark()
+rimLab.frozen = false
+```
+
+The benchmark levels the view north and counts frames submitted by the renderer over five
+seconds after a one-second warm-up. The moving run advances 51 m/s with a slow yaw sweep.
+It restores the flight state afterward. Compare mean and p95 intervals against 8.33 ms for
+120 FPS. Browser refresh limits apply. These counts measure rendering throughput and do
+not measure physical display presentation or tile generation time.
 
 ## Repository layout
 

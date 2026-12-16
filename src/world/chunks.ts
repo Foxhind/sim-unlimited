@@ -1,14 +1,14 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
+import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { GRASS_BLADE_REACH_M, GRASS_MAX_HEIGHT_M, GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
-import type { TerrainTileBuffers } from './terrain-mesher';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
-import type { TileRequest } from '../workers/terrain.worker';
+import { uploadGroundEdges } from './ground-transitions';
+import type { MeshResponse, TileRequest } from '../workers/terrain.worker';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
 import { frustumPlanes, GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
@@ -275,7 +275,7 @@ export class ChunkManager {
   shownDetail = new Set<string>();
   /** two tiles in flight per worker */
   private queue: RequestQueue;
-  private workers: TileWorker<TileRequest, TerrainTileBuffers>[] = [];
+  private workers: TileWorker<TileRequest, MeshResponse>[] = [];
   private rr = 0;
   private vp = mat4.create();
   private planes: Float32Array[] = [];
@@ -287,6 +287,10 @@ export class ChunkManager {
     for (let i = 0; i < workerCount; i++) {
       this.workers.push(new TileWorker(() => new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), { type: 'module' })));
     }
+  }
+
+  set uploads(queue: UploadQueue) {
+    this.queue.uploads = queue;
   }
 
   get stats(): { chunks: number; pending: number; drawCalls: number; gpuBuffers: number } {
@@ -432,8 +436,7 @@ export class ChunkManager {
   private request(chunk: Chunk): void {
     chunk.lastAttempt = performance.now();
     void this.queue
-      .submit(chunk.key, tilePriority(chunk.centerEnu, this.requestFrom), () => this.buildInWorker(chunk))
-      .then((data) => this.upload(chunk, data))
+      .submit(chunk.key, tilePriority(chunk.centerEnu, this.requestFrom), () => this.buildInWorker(chunk), (data) => this.upload(chunk, data))
       .catch((err: unknown) => {
         if (this.chunks.get(chunk.key) !== chunk) return;
         if (err instanceof QueueEvictedError) {
@@ -445,12 +448,12 @@ export class ChunkManager {
       });
   }
 
-  private buildInWorker(chunk: Chunk): Promise<TerrainTileBuffers> {
+  private buildInWorker(chunk: Chunk): Promise<MeshResponse> {
     const slot = this.workers[this.rr++ % this.workers.length];
-    return slot.request({ type: 'tile', tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
+    return slot.request({ type: 'tile', drawLayout: true, tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
   }
 
-  private upload(chunk: Chunk, data: TerrainTileBuffers): void {
+  private upload(chunk: Chunk, data: MeshResponse): void {
     if (this.chunks.get(chunk.key) !== chunk) return; // unloaded (or replaced) while in flight
     const gl = this.gl;
     const vao = must(gl.createVertexArray(), 'chunk VAO');
@@ -501,9 +504,10 @@ export class ChunkManager {
     const grassCount = data.grassCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
     const grassFirst = shadowFirst - grassCount;
-    chunk.mesh = { vao, vertexCount: data.lodFirst ?? grassFirst };
+    chunk.mesh = { vao, citySurface: !chunk.water || data.nearCount !== undefined, cells: data.cells, vertexCount: data.lodFirst ?? grassFirst };
     if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
-    chunk.shadowMesh = shadowCount > 0 ? { vao, first: shadowFirst, vertexCount: shadowCount } : undefined;
+    if (data.groundEdges) chunk.mesh.groundEdges = uploadGroundEdges(gl, new Uint32Array(data.groundEdges));
+    chunk.shadowMesh = shadowCount > 0 ? { vao, cells: data.cells, first: shadowFirst, vertexCount: shadowCount } : undefined;
     if (this.grassEnabled && grassCount && data.index) {
       const v = new Float32Array(data.vertices);
       const indices = new Uint32Array(data.index, grassFirst * 4, grassCount);
@@ -514,7 +518,7 @@ export class ChunkManager {
         const dy = morph?.[j * 2] ?? 0;
         bounds.include(v[k], v[k + 1], v[k + 2], GRASS_BLADE_REACH_M, 0.05 + Math.max(0, -dy), GRASS_MAX_HEIGHT_M + Math.max(0, dy));
       }
-      chunk.grass = { mesh: { vao, first: grassFirst, vertexCount: grassCount, cropEdges: chunk.mesh.cropEdges }, bounds };
+      chunk.grass = { mesh: { vao, cells: data.cells, first: grassFirst, vertexCount: grassCount, cropEdges: chunk.mesh.cropEdges, groundEdges: chunk.mesh.groundEdges }, bounds };
     }
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
@@ -528,6 +532,7 @@ export class ChunkManager {
     for (const b of chunk.buffers) gl.deleteBuffer(b);
     if (chunk.vao) gl.deleteVertexArray(chunk.vao);
     if (chunk.mesh?.cropEdges) gl.deleteTexture(chunk.mesh.cropEdges);
+    if (chunk.mesh?.groundEdges) gl.deleteTexture(chunk.mesh.groundEdges);
     chunk.buffers = [];
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;
@@ -573,7 +578,7 @@ export class ChunkManager {
       const drop = curvatureDrop(c, camPos);
       if (renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius, c.yMin - SHADOW_HEIGHT_PAD_M - drop, c.yMax + SHADOW_HEIGHT_PAD_M)) {
         const mesh = (simplify ? c.shadowMesh : undefined)
-          ?? (c.farCount === undefined ? c.mesh : { vao: c.mesh.vao, vertexCount: c.farCount });
+          ?? (c.farCount === undefined ? c.mesh : { vao: c.mesh.vao, cells: c.mesh.cells, vertexCount: c.farCount });
         renderer.shadowMesh(mesh, c.offset, this.stitch ? c.coarse : 0);
       }
     }
@@ -620,8 +625,7 @@ export class ChunkManager {
     const qkey = `${key}${REBUILD_SUFFIX}`;
     this.queue.cancel(qkey);
     void this.queue
-      .submit(qkey, tilePriority(c.centerEnu, this.requestFrom), () => this.buildInWorker(c))
-      .then((data) => {
+      .submit(qkey, tilePriority(c.centerEnu, this.requestFrom), () => this.buildInWorker(c), (data) => {
         if (this.chunks.get(key) !== c || c.stale !== gen) return; // unloaded or rebuilt again meanwhile
         this.dispose(c);
         this.upload(c, data);

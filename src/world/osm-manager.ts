@@ -1,15 +1,16 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { detail, FULL_DETAIL } from './detail';
+import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL } from './detail';
 import type { LampSet } from './street-light';
-import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, TRACK_EDGE } from '../engine/palette';
-import { QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
+import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex } from '../engine/palette';
+import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
+import type { OsmDrawLayout } from './draw-cells';
 import type { OsmRequest } from '../workers/osm.worker';
 import { TileWorker } from './tile-worker';
 import { osmSourceMode } from './osm-source';
 import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
-import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld } from './chunks';
+import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
 import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
@@ -18,7 +19,7 @@ import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/sh
 import { GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
-import { uploadBuildingSilhouettes } from './building-silhouettes';
+import { buildingLod, uploadBuildingSilhouettes } from './building-silhouettes';
 import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
@@ -180,6 +181,7 @@ interface OsmChunk {
 }
 
 interface MeshPayload {
+  layout?: OsmDrawLayout;
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
   vegetation?: ArrayBuffer;
@@ -316,6 +318,18 @@ export class OsmManager {
   readonly turbineTiles = new Map<string, TurbineTile>();
   renderList: OsmChunk[] = [];
 
+  /** Use the densest nearby building core, independent of camera yaw and draw LOD. */
+  nearbyBuildingIndices(eye: vec3): number {
+    let peak = 0;
+    for (const c of this.chunks.values()) {
+      if (!c.bcore || c.bcore.vertexCount <= peak) continue;
+      const dx = Math.max(0, Math.abs(eye[0] - c.offset[0]) - c.radius * 0.5);
+      const dz = Math.max(0, Math.abs(eye[2] - c.offset[2]) - c.radius * 0.5);
+      if (dx * dx + dz * dz + eye[1] * eye[1] < 1250 ** 2) peak = c.bcore.vertexCount;
+    }
+    return peak;
+  }
+
   /** the lamps of the tiles shown, for the street light map (street-light.ts) */
   lampSets(): LampSet[] {
     const out: LampSet[] = [];
@@ -372,6 +386,10 @@ export class OsmManager {
     for (let i = 0; i < workerCount; i++) {
       this.workers.push(new TileWorker(() => new Worker(new URL('../workers/osm.worker.ts', import.meta.url), { type: 'module' })));
     }
+  }
+
+  set uploads(queue: UploadQueue) {
+    this.queue.uploads = queue;
   }
 
   get stats(): { chunks: number; pending: number; drawCalls: number; errors: number } {
@@ -467,8 +485,7 @@ export class OsmManager {
 
   private request(chunk: OsmChunk, cam: CameraWorld): void {
     void this.queue
-      .submit(chunk.key, tilePriority(chunk.centerEnu, cam.pos), () => this.buildInWorker(chunk))
-      .then((data) => this.upload(chunk, data))
+      .submit(chunk.key, tilePriority(chunk.centerEnu, cam.pos), () => this.buildInWorker(chunk), (data) => this.upload(chunk, data))
       .catch((err: unknown) => {
         if (this.chunks.get(chunk.key) !== chunk) return;
         if (err instanceof QueueEvictedError) {
@@ -483,10 +500,10 @@ export class OsmManager {
   private async buildInWorker(chunk: OsmChunk): Promise<MeshPayload> {
     // The queue admits one request per worker. A dense tile can outlive several neighbours.
     const slot = this.workers.find((w) => w.pendingCount === 0)!;
-    const msg = await slot.request({ type: 'osm', tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
+    const msg = await slot.request({ type: 'osm', drawLayout: true, tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
     return {
-      vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
+      layout: msg.layout, vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
       index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
@@ -578,48 +595,19 @@ export class OsmManager {
   }
 
   private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
-    const attrs = new Float32Array(data.rAttrs);
-    const passOf = (v: number): number => {
-      const a = v * WINDOW_ATTR_FLOATS;
-      if (attrs[a + 2] !== TRACK_EDGE) return 0;
-      if (attrs[a + 3] === 1) return 2;
-      return attrs[a + 4] === 1 ? 1 : 0;
-    };
-    let hasTrackOverlay = false;
-    for (let v = 0; v < attrs.length / WINDOW_ATTR_FLOATS && !hasTrackOverlay; v++) hasTrackOverlay = passOf(v) !== 0;
-    if (!hasTrackOverlay) {
-      chunk.rmesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
-      return;
-    }
-    // Keep the three passes in the same index buffer and preserve mesh order within each pass.
-    const ordered = (indices: ArrayBuffer, count: number) => {
-      const source = new Uint32Array(indices);
-      const index = new Uint32Array(count);
-      const lengths = [0, 0, 0];
-      for (let i = 0; i < count; i += 3) lengths[passOf(source[i] ?? i)] += 3;
-      const starts = [0, lengths[0], lengths[0] + lengths[1]];
-      const next = starts.slice();
-      for (let i = 0; i < count; i += 3) {
-        const a = source[i] ?? i;
-        const pass = passOf(a);
-        const start = next[pass];
-        next[pass] += 3;
-        index[start] = a;
-        index[start + 1] = source[i + 1] ?? i + 1;
-        index[start + 2] = source[i + 2] ?? i + 2;
-      }
-      return { index: index.buffer, starts, lengths };
-    };
-    const full = ordered(data.rIndex, (data.rIndex.byteLength || data.rRamps.byteLength) / 4);
-    const medium = ordered(data.rMidIndex, data.rMidIndex.byteLength / 4);
-    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, full.index, medium.index);
+    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
     if (!mesh) return;
+    if (!data.layout) { chunk.rmesh = mesh; return; }
+    const { roads, midRoads } = data.layout;
     const range = (pass: number): SurfaceMesh | undefined => {
-      if (!full.lengths[pass]) return undefined;
+      const first = roads.starts[pass], vertexCount = roads.starts[pass + 1] - first;
+      if (!vertexCount) return;
+      const base = mesh.medium?.first ?? 0;
       return {
-        vao: mesh.vao, first: full.starts[pass], vertexCount: full.lengths[pass],
-        medium: mesh.medium ? {
-          vao: mesh.vao, first: (mesh.medium.first ?? 0) + medium.starts[pass], vertexCount: medium.lengths[pass],
+        vao: mesh.vao, first, vertexCount, cells: pass === 0 ? roads.cells : undefined,
+        medium: mesh.medium && midRoads ? {
+          vao: mesh.vao, first: base + midRoads.starts[pass], vertexCount: midRoads.starts[pass + 1] - midRoads.starts[pass],
+          cells: pass === 0 ? midRoads.cells : undefined, cellBase: base,
         } : undefined,
       };
     };
@@ -754,6 +742,13 @@ export class OsmManager {
     const inst = new Float32Array(data.trees);
     let turbines: TurbineCollider[] | undefined;
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined);
+    if (chunk.mesh && data.layout) {
+      chunk.mesh.cells = data.layout.ground;
+      if (chunk.mesh.medium) {
+        chunk.mesh.medium.cells = data.layout.medium;
+        chunk.mesh.medium.cellBase = chunk.mesh.medium.first;
+      }
+    }
     if (chunk.mesh && data.cropEdges) {
       const edges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
       chunk.mesh.cropEdges = edges;
@@ -786,8 +781,9 @@ export class OsmManager {
       chunk.yMax = lo <= hi ? hi : undefined;
     }
     chunk.bmesh = this.worldMesh(chunk, data.bVertices, data.bRamps, data.bWindows, undefined, data.bIndex, undefined, data.bTextures, data.bEaveShade, data.bWindowLight);
+    if (chunk.bmesh) chunk.bmesh.cells = data.layout?.buildings;
     chunk.gmesh = this.worldMesh(chunk, data.gVertices, data.gRamps, undefined, undefined, data.gIndex);
-    chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
+    chunk.bcore = chunk.bmesh && { vao: chunk.bmesh.vao, cells: chunk.bmesh.cells, vertexCount: Math.min(data.bCore, chunk.bmesh.vertexCount) };
     chunk.bKinds = new Uint32Array(data.bKinds);
     chunk.bParts = undefined;
     const silhouettes = uploadBuildingSilhouettes(gl, data.silhouettes, bounds);
@@ -1003,17 +999,18 @@ export class OsmManager {
   }
 
   /** a tile's buildings (near: with their small parts; far: the core) cut to the shown structure kinds */
-  private houseParts(c: OsmChunk, near: boolean): Mesh[] {
+  private houseParts(c: OsmChunk, near: boolean, airborne = false): Mesh[] {
     const mesh = near ? c.bmesh : c.bcore;
     if (!mesh) return [];
     // simple props (detail.ts): the masts and the power supports are drawn as lines instead
     let mask = detail.simpleProps ? this.structures & ~((1 << STRUCTURE.MAST) | (1 << STRUCTURE.POWER)) : this.structures;
     if (!this.layers.roads) mask &= ~(1 << STRUCTURE.RAIL_INFRASTRUCTURE);
     if (!this.layers.props) mask &= ~((1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER) | (1 << STRUCTURE.BUS_SHELTER));
+    if (airborne) mask &= ~((1 << STRUCTURE.WALL) | (1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER) | (1 << STRUCTURE.BUS_SHELTER));
     if (mask === ALL_STRUCTURES) return [mesh];
     if (c.bParts?.mask !== mask) {
       const cut = (m: Mesh | undefined): Mesh[] =>
-        m ? shownRanges(c.bKinds ?? [], m.vertexCount, mask).map(([first, vertexCount]) => ({ vao: m.vao, first, vertexCount })) : [];
+        m ? shownRanges(c.bKinds ?? [], m.vertexCount, mask).map(([first, vertexCount]) => ({ vao: m.vao, cells: m.cells, first, vertexCount })) : [];
       c.bParts = { mask, near: cut(c.bmesh), far: cut(c.bcore) };
     }
     return near ? c.bParts.near : c.bParts.far;
@@ -1037,10 +1034,13 @@ export class OsmManager {
   }
 
   /** Clipped areas can plant grass or mask the terrain under a paved surface. */
-  *grassDrapes(eye: vec3): IterableIterator<GrassSurface> {
+  *grassDrapes(eye: vec3, terrain?: ChunkManager): IterableIterator<GrassSurface> {
     if (!this.layers.areas) return;
     for (const c of this.nearbyGrassChunks(eye)) {
-      if (c.mesh?.hasGroundCovers) yield { mesh: { ...c.mesh, groundDrape: true }, offset: c.offset };
+      if (c.mesh?.hasGroundCovers) {
+        const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
+        yield { mesh: { ...c.mesh, groundEdges, groundDrape: true }, offset: c.offset };
+      }
     }
   }
 
@@ -1066,6 +1066,7 @@ export class OsmManager {
     dayWindows = false,
     /** and of the far ones too: the dusk and the dawn (palette.ts windowsOn), as lit facades as by night */
     farDayWindows = false,
+    terrain?: ChunkManager,
   ): void {
     const L = this.layers;
     const lights = lightsOn && L.lights;
@@ -1091,7 +1092,11 @@ export class OsmManager {
       // the pixels changed, by the horizon
       if (slantTo(c, camPos) >= detail.drapeRadiusM) continue;
       renderer.speckle = true;
-      if (c.mesh) renderer.drawWorld((c.mediumSurfaces && c.mesh.medium) || c.mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      if (c.mesh) {
+        const mesh = ((renderer.cityFlight || c.mediumSurfaces) && c.mesh.medium) || c.mesh;
+        const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
+        renderer.drawWorld({ ...mesh, groundEdges, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      }
       // the road signs near the camera
       if (c.signs && L.props) {
         this.placeSigns(c, camPos);
@@ -1118,7 +1123,7 @@ export class OsmManager {
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     // The main frustum may miss buildings and lamp lenses whose reflections are still in view.
-    if (renderer.waterInView) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (vp, draw) => {
+    if (renderer.waterInView && !renderer.cityFlight) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (vp, draw) => {
       const planes = frustumPlanes(vp);
       renderer.rimWeight = houseRim;
       for (const c of this.shownList) {
@@ -1142,24 +1147,29 @@ export class OsmManager {
       const dx = camPos[0] - c.centerEnu[0];
       const dz = camPos[2] - c.centerEnu[2];
       const slant = slantTo(c, camPos);
-      const housesDrawn = slant < detail.houseRadiusM;
+      const ribbons = slant < detail.houseRadiusM;
+      // Keep the true roof outlines of the next city blocks. In particular a
+      // bounding box over a courtyard would fill the entire courtyard.
+      const housesDrawn = ribbons || (renderer.cityFlight && !lightsOn && slant < CITY_CORE_RADIUS_M);
       if (housesDrawn) {
-        if (c.rmesh && L.roads) {
+        if (ribbons && c.rmesh && L.roads) {
           renderer.roads = true; // the season on their ramps (renderer.roadShift)
-          renderer.drawWorld((c.mediumSurfaces && c.rmesh.medium) || c.rmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          const mesh = ((renderer.cityFlight || c.mediumSurfaces) && c.rmesh.medium) || c.rmesh;
+          const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
+          renderer.drawWorld({ ...mesh, groundEdges, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
           renderer.roads = false;
         }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them
-        if (c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', PITCH_LINE_PULL);
-        const near = slant - c.radius * 0.71 < detail.buildingDetailM;
-        const houses = this.houseParts(c, near);
+        if (ribbons && c.pitchLines && L.roads) renderer.drawLights(c.pitchLines.vao, c.pitchLines.count, c.offset, view, proj, camPos, 1, true, 'lines', PITCH_LINE_PULL);
+        const near = !renderer.cityFlight && slant - c.radius * 0.71 < detail.buildingDetailM;
+        const houses = this.houseParts(c, near, renderer.cityFlight);
         if (houses.length) {
           // windows on the facades: glass by day, about a third of them lit at night (no window points near)
           renderer.windows = lightsOn || dayWindows ? 'lit' : 'glass';
           renderer.rimWeight = houseRim;
           renderer.outlined = true;
           renderer.eaveShading = near;
-          for (const h of houses) renderer.drawWorld(h, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          for (const h of houses) renderer.drawWorld(ribbons ? h : { ...h, citySurface: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
           renderer.outlined = false;
           renderer.eaveShading = false;
           renderer.rimWeight = 0;
@@ -1195,7 +1205,9 @@ export class OsmManager {
         // Far buildings use silhouettes by day and lit facade cells by night. At dusk and dawn,
         // both passes can be visible as the windows come on or go off.
         if (!lightsOn && c.silhouettes && buildingsOn) {
-          renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd);
+          const above = camPos[1] - ((c.yMin ?? 0) + (c.yMax ?? 0)) * 0.5;
+          const lod = buildingLod(Math.hypot(dx, dz), c.radius * 0.71, above, renderer.orthoFar > 0);
+          renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd, undefined, lod);
         }
         if ((lightsOn ? lights : farDayWindows) && c.nightDots && buildingsOn) {
           renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, farLightSize(pointSize), true, 'points', undefined, buildingLights);
@@ -1233,9 +1245,10 @@ export class OsmManager {
         const nearProps = Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71;
         for (const t of c.trees) {
           if (!nearProps && t.type !== INSTANCE.TURBINE) continue;
+          if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
-          renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, thinRun(t));
+          renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t));
         }
       }
       if (c.lights && lights) {
@@ -1311,11 +1324,12 @@ export class OsmManager {
       // what stands in the tile, from its lowest foot to its highest top
       if (c.yMin === undefined || c.yMax === undefined) continue;
       if (!renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius * 0.71, c.yMin - curvatureDrop(c, camPos), c.yMax)) continue;
-      for (const h of this.houseParts(c, !c.bcore)) renderer.shadowMesh(h, c.offset);
+      for (const h of this.houseParts(c, !c.bcore, renderer.cityFlight)) renderer.shadowMesh(h, c.offset);
       if (!c.trees) continue;
       const slant = slantTo(c, camPos) - c.radius * 0.71;
       for (const t of c.trees) {
         if (!trees && t.type !== INSTANCE.TURBINE) continue;
+        if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
         if (slant > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
         const n = thinned(t, c, camPos);
         renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t));

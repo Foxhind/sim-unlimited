@@ -7,12 +7,13 @@ import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-sty
 import { coverRamp, type CoverShape, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
 import type { TileBorders } from './terrain-source';
-import { isSeaFace, type TerrainTin, type TinOptions } from './terrain-tin';
+import { isSeaFace, latticeLocator, type TerrainTin, type TinOptions } from './terrain-tin';
 import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-tin';
 import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { DETAIL_Z } from './chunks';
 import { VEGETATION, type Vegetation } from '../engine/grass';
+import { drapeEdges, groundEdges, type GroundEdgeSurface } from './ground-transitions';
 import { landZone, TOWN_ZONES } from './way-styles';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
@@ -27,6 +28,7 @@ export interface TerrainMeshData {
   morph?: Float32Array;
   cropRows?: Float32Array;
   cropEdges?: Float32Array<ArrayBuffer>;
+  groundEdges?: Uint32Array<ArrayBuffer>;
   vegetation?: Uint32Array;
   /** First corner of each ground triangle that supports detailed vegetation. */
   grassCorners?: number[];
@@ -58,6 +60,7 @@ export interface TerrainTileBuffers {
   morph?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
+  groundEdges?: ArrayBuffer;
   vegetation?: ArrayBuffer;
   /** Index run after the visible terrain and before the optional shadow faces. */
   grassCount?: number;
@@ -189,7 +192,7 @@ export function latticeToWorld(tile: Tile, grid: number): (gx: number, gy: numbe
 }
 
 /** lattice coords → tile-centre world x/z of every TIN vertex (latticeToWorld) */
-export function tinToWorld(tile: Tile, grid: number, vx: number[], vy: number[]): { wx: number[]; wz: number[] } {
+export function tinToWorld(tile: Tile, grid: number, vx: number[], vy: number[]) {
   const world = latticeToWorld(tile, grid);
   const wx: number[] = [];
   const wz: number[] = [];
@@ -198,7 +201,7 @@ export function tinToWorld(tile: Tile, grid: number, vx: number[], vy: number[])
     wx.push(x);
     wz.push(z);
   }
-  return { wx, wz };
+  return { wx, wz, world };
 }
 
 /** upward unit normal of a TIN triangle */
@@ -271,6 +274,7 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
     cropRows: mesh.cropRows ? (w.streams[mesh.morph ? 3 : 2].buffer as ArrayBuffer) : undefined,
     cropEdges: mesh.cropEdges?.buffer,
+    groundEdges: mesh.groundEdges?.buffer,
     vegetation: mesh.vegetation ? Uint8Array.from(w.streams[vegetationStream]).buffer : undefined,
     grassCount: grassCount || undefined,
     nearCount: covered ? mesh.nearCount : undefined,
@@ -289,17 +293,18 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const surface = opts.surface ?? buildSurfaceTin(tile, grid, heights, { step: opts.step, eps: opts.epsCells, borders: opts.borders, colourLines: opts.colourLines, coast: opts.coast, pads: opts.pads, roads: opts.roads, cover: opts.cover });
   const { vx, vy, vh, tris, coarse, sea } = surface;
 
-  const { wx, wz } = tinToWorld(tile, grid, vx, vy);
+  const { wx, wz, world } = tinToWorld(tile, grid, vx, vy);
   const vyH = vh.map((h) => Math.max(h, 0));
 
   const landTris = tris.length;
   // skirts: one quad per consecutive border-vertex pair
   const borders: number[][] = [[], [], [], []];
+  const borderMask = new Uint8Array(vx.length);
   for (let k = 0; k < vx.length; k++) {
-    if (vy[k] === 0) borders[0].push(k);
-    if (vy[k] === grid) borders[1].push(k);
-    if (vx[k] === 0) borders[2].push(k);
-    if (vx[k] === grid) borders[3].push(k);
+    if (vy[k] === 0) { borders[0].push(k); borderMask[k] |= 1; }
+    if (vy[k] === grid) { borders[1].push(k); borderMask[k] |= 2; }
+    if (vx[k] === 0) { borders[2].push(k); borderMask[k] |= 4; }
+    if (vx[k] === grid) { borders[3].push(k); borderMask[k] |= 8; }
   }
   borders[0].sort((a, b) => vx[a] - vx[b]);
   borders[1].sort((a, b) => vx[a] - vx[b]);
@@ -355,7 +360,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
   const grassDetail = tile.z === DETAIL_Z;
   const plantCovers = grassDetail ? opts.cover?.shapes.map(vegetationCover) : undefined;
-  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number; plants: Vegetation }[] = [];
+  const faces: { n: [number, number, number]; ramp: number; group: number; crop?: CropRows; shape: number; plants: Vegetation; kind?: CoverShape['kind']; water: boolean }[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
@@ -386,11 +391,15 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
     if (opts.faceRamps) opts.faceRamps[ti] = ramp;
-    const info = { n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants };
+    const info = {
+      n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
+      kind: opts.cover?.shapes[shape]?.kind,
+      water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
+    };
     faces.push(info);
-    edgeInfo.set(ekey(t.a, t.b), info);
-    edgeInfo.set(ekey(t.b, t.c), info);
-    edgeInfo.set(ekey(t.c, t.a), info);
+    if (borderMask[t.a] & borderMask[t.b]) edgeInfo.set(ekey(t.a, t.b), info);
+    if (borderMask[t.b] & borderMask[t.c]) edgeInfo.set(ekey(t.b, t.c), info);
+    if (borderMask[t.c] & borderMask[t.a]) edgeInfo.set(ekey(t.c, t.a), info);
   }
   const shadowCorner = new Uint32Array(vx.length);
   const grassCorners: number[] = [];
@@ -457,7 +466,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let i = skirtFirst; i < nearCount; i++) shadowCorners[shadow.length + i - skirtFirst] = i;
   }
 
-  if (!opts.cover) return { vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri) };
+  if (!opts.cover) return {
+    vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri,
+    morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
+    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2) : undefined,
+  };
 
   // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
   // night glow level is its patch (the glow goes face by face; each face left keeps its own); the
@@ -490,9 +503,27 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     pushSkirts();
   }
 
+  const cover = opts.cover;
+  let drapes: ReturnType<typeof drapeEdges> | undefined;
+  if (!opts.liveAreaColours && (surface.loose?.size || surface.looseShapes?.length)) {
+    const loose = new Set(surface.looseShapes);
+    const indices = cover.shapes.flatMap(({ source }, i) => loose.has(i) || ('points' in source && surface.loose?.has(source)) ? [i] : []);
+    const locate = latticeLocator(surface, grid);
+    const surfaceAt = (x: number, y: number, shape: number): GroundEdgeSurface | undefined => {
+      const at = locate(x, y)?.tri;
+      if (at === undefined) return;
+      const face = faces[at];
+      if (face.water || shape < 0 || face.shape === shape) return face;
+      const coverShape = cover.shapes[shape];
+      const ramp = coverRamp(coverShape, styles, imageryOf(tris[at]));
+      return { shape, kind: coverShape.kind, ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants };
+    };
+    drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt);
+  }
   return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
+    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2, drapes) : undefined,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
   };
 }

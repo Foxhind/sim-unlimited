@@ -1,15 +1,15 @@
 /**
  * Frames that would show nothing new are not drawn, or a laptop heats up over a still picture.
  *
- * capped(): above 60 Hz (a 120 Hz ProMotion display) only every n-th vsync is drawn,
- * n = floor(refresh / 60): half the GPU's work at 120 Hz, 90 Hz drawn in full.
+ * capped(): draw every vsync through 120 Hz, including ProMotion. At twice the target
+ * refresh rate or higher draw every n-th vsync to keep a regular cadence.
  *
  * still(): the caller names what its picture depends on in a key (the screen, the canvas size, an
  * input counter, the view); while the key holds, the frame is drawn only once a second (tiles still
  * arriving, the HDR state settling), and for a moment after every change of it (a click handled in a
  * frame shows its result in the next).
  */
-export const FRAME_CAP_HZ = 60;
+export const FRAME_CAP_HZ = 120;
 
 export class FramePacer {
   private vsyncMs = 1000 / 60;

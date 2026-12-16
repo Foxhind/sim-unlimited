@@ -1,3 +1,4 @@
+import { UploadQueue } from './engine/queue';
 import { FramePacer } from './engine/frame-pace';
 import { vegetationBlend } from './engine/grass';
 import { mat4, vec3, type quat } from 'gl-matrix';
@@ -11,12 +12,12 @@ import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
-import { ChunkManager, type CameraWorld } from './world/chunks';
+import { ChunkManager, DETAIL_Z, type CameraWorld } from './world/chunks';
 import { OsmManager } from './world/osm-manager';
-import { detail, detailFor, setDetail } from './world/detail';
+import { CITY_DETAIL, CityDetail, cityRoadRadius, detail, setDetail } from './world/detail';
 import { FarOsmManager } from './world/far-osm-manager';
 import { farOsmTiles, OPENFREEMAP_ATTRIBUTION } from './world/far-osm';
-import { enuToLatLon, latLonToEnu, tileCenter, tileForLatLon, type LatLon, type Tile } from './world/geodesy';
+import { enuToLatLon, latLonToEnu, tileCenter, tileForLatLon, tileSizeMeters, type LatLon, type Tile } from './world/geodesy';
 import { runwayStart } from './world/runway';
 import { getOsmRaw } from './world/tile-cache';
 import { osmRawKey } from './world/osm-source';
@@ -126,9 +127,12 @@ rig.groundAt = (x, z) => {
 };
 const aircraftRenderer = new AircraftRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
-const grassMode = new URLSearchParams(window.location.search).get('grass');
+const renderQuery = new URLSearchParams(window.location.search);
+renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
+const grassMode = renderQuery.get('grass');
 chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
 renderer.vegetationEnabled = chunks.grassEnabled;
+renderer.foliageEnabled = renderQuery.get('foliage') === '1';
 const osm = new OsmManager(gl, start.latLon);
 osm.grassEnabled = chunks.grassEnabled;
 let rotorSpeed = 0;
@@ -140,6 +144,8 @@ function turbineStep(previous: vec3, attitude: quat, dt: number): void {
   renderer.turbineAngle = (renderer.turbineAngle + turn) % (2 * Math.PI);
 }
 const farOsm = new FarOsmManager(gl, start.latLon);
+const uploads = new UploadQueue();
+chunks.uploads = osm.uploads = farOsm.uploads = uploads;
 const clouds = new CloudField(gl, start.latLon);
 const ground = new GroundProbe(() => chunks.origin);
 const cloudGroundAt = (lon: number, lat: number) => ground.heightAt(lon, lat);
@@ -641,7 +647,7 @@ let lastNavFeed = 0;
 /** the approach condition last frame: the HUD switches to APP when it first becomes true */
 let prevApproach = false;
 let hudNav: HudNav | undefined;
-let fpsAvg = 60;
+let meanFrameMs = 1000 / 60;
 let lastUrlUpdate = 0;
 let prevGear = true;
 let prevFlaps = false;
@@ -789,6 +795,7 @@ function updateNav(now: number): HudNav {
 }
 
 const pacer = new FramePacer();
+const cityDetail = new CityDetail();
 let idleSkipped = false;
 
 /** paused with nothing new to show (frame-pace.ts): this frame need not be drawn */
@@ -807,15 +814,18 @@ function frame(now: number): void {
   if (pacer.capped(now)) return;
   if (stillPicture(now)) {
     last = now; // the sim stands still meanwhile: no long step after it
+    uploads.drain(2);
     idleSkipped = true;
     return;
   }
   profiler.frameStart(now);
   profiler.stage('управление и физика');
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const frameMs = now - last;
+  const dt = Math.min(0.05, frameMs / 1000);
   last = now;
-  // the drawn frames' rate: not the vsync after a skipped still one
-  if (dt > 0 && !idleSkipped) fpsAvg += (1 / dt - fpsAvg) * 0.05;
+  // Average actual frame durations. Averaging reciprocals exaggerates short frames.
+  if (frameMs > 0 && !idleSkipped) meanFrameMs += (frameMs - meanFrameMs) * 0.05;
+  const fpsAvg = 1000 / meanFrameMs;
   idleSkipped = false;
 
   renderer.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio || 1);
@@ -843,7 +853,6 @@ function frame(now: number): void {
   }
 
   presetNow = state === 'menu' ? menu.config.weather : start.weather;
-  setDetail(detailFor(settings.detail, touchOnly));
   input.pollPads();
   const fingers = touchOn ? touch.update(input.touches, controls.throttle) : undefined;
   let flight: FlightControls = controls.update(dt, input, settings, canvas.clientWidth, canvas.clientHeight, fingers);
@@ -1044,6 +1053,15 @@ function frame(now: number): void {
   }
 
   profiler.stage('тайлы: выбор и загрузка');
+  const density = settings.detail === 'auto' ? osm.nearbyBuildingIndices(camWorld.pos) : 0;
+  const profile = cityDetail.select(settings.detail, touchOnly, density);
+  setDetail(profile);
+  if (profile === CITY_DETAIL) {
+    const { lat, lon } = camWorld.latLon;
+    detail.houseRadiusM = cityRoadRadius(tileSizeMeters(tileForLatLon(lat, lon, DETAIL_Z)), camWorld.alt);
+    detail.drapeRadiusM = Math.max(detail.drapeRadiusM, detail.houseRadiusM);
+    detail.detailRadiusM = Math.max(detail.detailRadiusM, detail.houseRadiusM);
+  }
   // a detailed (z14) tile is shown only once its OSM is ready; until then its coarse parent stands in
   // the menu's backdrop has no land: no tiles are asked for it
   const land = state !== 'menu';
@@ -1051,7 +1069,7 @@ function frame(now: number): void {
     chunks.update(camWorld, view, proj, now, (key) => osm.ready(key) || forcedDetail.has(key), camPos);
     osm.update(camWorld, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, 3 * u, camPos);
     const detailKeys = new Set(chunks.detailTiles.map((t) => `${t.z}/${t.x}/${t.y}`));
-    farOsm.update(camWorld, view, proj, now, chunks.origin, farOsmTiles(camWorld.latLon, camWorld.alt, detailKeys), chunks.shownDetail);
+    farOsm.update(camWorld, view, proj, now, chunks.origin, farOsmTiles(camWorld.latLon, camWorld.alt, detailKeys), chunks.shownDetail, camPos, 3 * u);
   }
 
   profiler.stage('облака: тайлы');
@@ -1134,7 +1152,9 @@ function frame(now: number): void {
   }
   const flashing = state === 'crashed' && now - crashTime < 150;
   profiler.stage('тени');
-  if (renderer.beginShadows(camPos, baseGround(camPos[1]).y, view, sunDir)) {
+  const shadowBase = baseGround(camPos[1]).y;
+  renderer.cityFlight = profile === CITY_DETAIL && camPos[1] - shadowBase > (renderer.cityFlight ? 95 : 120);
+  if (renderer.beginShadows(camPos, shadowBase, view, sunDir)) {
     if (land) {
       chunks.drawShadows(renderer, camPos);
       osm.drawShadows(renderer, camPos);
@@ -1209,14 +1229,14 @@ function frame(now: number): void {
   if (land) chunks.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, detail.houseRadiusM);
   if (land && chunks.grassEnabled && renderer.vegetationBlend < 1) {
     profiler.stage('трава');
-    renderer.drawGrass(chunks.grassSurfaces(camPos, osm.grassDrapes(camPos)), osm.grassMasks(camPos), view, proj, camPos,
+    renderer.drawGrass(chunks.grassSurfaces(camPos, osm.grassDrapes(camPos, chunks)), osm.grassMasks(camPos), view, proj, camPos,
       fogStartM, fogEndM, wx?.windFromDeg, wx?.windMs);
   }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   profiler.stage('OSM: здания, дороги, вода, деревья, огни');
   if (land) {
-    osm.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, lightsOn, 3 * u, stormDay || duskWindows, duskWindows);
+    osm.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, lightsOn, 3 * u, stormDay || duskWindows, duskWindows, chunks);
     farOsm.draw(renderer, view, proj, camPos, lightsOn, 3 * u, fogStartM, fogEndM, duskWindows);
     profiler.stage('облака');
     clouds.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM);
@@ -1384,6 +1404,9 @@ function frame(now: number): void {
       `#${ll.lat.toFixed(5)},${ll.lon.toFixed(5)},${model.onGround ? 0 : Math.round(model.pos[1])},${Math.round(model.headingDeg)},${cfg.id},${Math.floor(simTime.getTime() / 1000)},${cfg.insigniaId ?? ''},${cfg.loadoutId ?? ''},${start.weather === 'real' ? '' : start.weather}`,
     );
   }
+  // Submit the picture before spending any of this frame's spare time on streaming.
+  profiler.stage('загрузка буферов');
+  uploads.drain(state === 'flying' ? 0.8 : 3);
   profiler.frameEnd();
 }
 

@@ -170,9 +170,12 @@ const canvas = $<HTMLCanvasElement>('screen');
 const marks = $<HTMLCanvasElement>('marks');
 const renderer = new Renderer(canvas);
 const chunks = new ChunkManager(renderer.gl, state.centre);
-const grassMode = new URLSearchParams(location.search).get('grass');
+const renderQuery = new URLSearchParams(location.search);
+renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
+const grassMode = renderQuery.get('grass');
 chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
 renderer.vegetationEnabled = chunks.grassEnabled;
+renderer.foliageEnabled = renderQuery.get('foliage') === '1';
 let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
@@ -515,7 +518,7 @@ function frame(now: number): void {
   if (osmOn) {
     osm.update(cam, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, POINT_SIZE * dpr);
     const detailKeys = new Set(chunks.detailTiles.map((t) => `${t.z}/${t.x}/${t.y}`));
-    farOsm.update(cam, view, proj, now, chunks.origin, farOsmTiles(cam.latLon, cam.alt, detailKeys), chunks.shownDetail);
+    farOsm.update(cam, view, proj, now, chunks.origin, farOsmTiles(cam.latLon, cam.alt, detailKeys), chunks.shownDetail, cam.pos, POINT_SIZE * dpr);
   }
 
   // Match the simulator's dusk ramp and daytime storm lighting in automatic mode.
@@ -576,13 +579,13 @@ function frame(now: number): void {
     : 0;
   chunks.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, osmOn ? HOUSE_RADIUS_M : undefined);
   if (fly.on && chunks.grassEnabled && renderer.vegetationBlend < 1) {
-    renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
+    renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos, chunks) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
       view, proj, cam.pos, fogStart, fogEnd, activeWeather?.windFromDeg, activeWeather?.windMs);
   }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   if (osmOn) {
-    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows);
+    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows, chunks);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
   if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
@@ -1141,8 +1144,11 @@ function init(): void {
     const heading = ((Math.round(yaw) % 360) + 360) % 360;
     // The manual sun has no clock of its own, so keep the selected solar date and time.
     const when = Math.floor(sunInstant().getTime() / 1000);
-    const grassQuery = chunks.grassEnabled ? '?grass=1' : '';
-    window.open(`index.html${grassQuery}#${lat},${lon},${alt},${heading},,${when},,,${state.weather}`, '_blank', 'noopener');
+    const url = new URL('index.html', location.href);
+    if (chunks.grassEnabled) url.searchParams.set('grass', '1');
+    if (renderer.foliageEnabled) url.searchParams.set('foliage', '1');
+    url.hash = `${lat},${lon},${alt},${heading},,${when},,,${state.weather}`;
+    window.open(url, '_blank', 'noopener');
   };
   $('openTile').onclick = () => selected && openTileInspector(selected);
   $('dropTile').onclick = () => selected && void dropCache([selected]);

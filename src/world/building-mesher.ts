@@ -1681,7 +1681,9 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       let top = wallTop;
       for (let i = roofStart + 1; i < verts.length; i += 6) top = Math.max(top, verts[i]);
       const bottom = hasPlinth ? low - PLINTH_SINK_M : wallBase;
-      pushBuildingSilhouette(silhouettes, frame, bottom, top, canopy ? bottom : wallTop, wRamp, rRamp);
+      const code = windowed ? edgeCode(outer[0], winBase, frame.halfU * 2, balconies, uniformSeed) + flags : FACADE_BLIND;
+      pushBuildingSilhouette(silhouettes, frame, bottom, top, canopy ? bottom : wallTop, wRamp, rRamp, rings,
+        { code, base: winBase, height: winH });
     }
     if (!glassy) markTexture(coreTextures, core.count + roofStart / 6, core.count + core.ramps.length, roofTexture);
 
@@ -2536,20 +2538,29 @@ export function buildingSilhouettes(buildings: OsmBuilding[], tile: Tile, sample
   for (const b of buildings) {
     const ring = b.rings[0];
     if (!ring || ring.length < 3) continue;
-    const outer = dedupe(ring.map(([lon, lat]) => {
+    const project = (points: LonLat[]) => dedupe(points.map(([lon, lat]) => {
       const [e, n] = latLonToEnu(center, lat, lon, 0);
       return [e, -n] as XZ;
     }));
+    const outer = project(ring);
     if (outer.length < 3) continue;
     const tags = buildingTags(b);
-    const h = buildingHeights(b);
+    const { h, band } = heightsOf(b);
     const { base, low } = standingOf(tags, ring, sampleHeight);
     const canopy = isCanopy(tags);
     const bottom = !canopy && h.min < 0.5 && base - low > 0.05 ? low - PLINTH_SINK_M : base + h.min;
     const wallTop = base + h.min + h.wall;
     const seed = styleSeed(b);
-    pushBuildingSilhouette(out, roofFrame(outer, tags), bottom, wallTop + h.roof, canopy ? bottom : wallTop,
-      wallRamp(tags, seed), roofRamp(tags, seed, ring[0][1]));
+    const frame = roofFrame(outer, tags);
+    const winBase = base + h.min + (h.min < 0.5 && !isCarPark(tags) ? FACADE_ZONES.PLINTH_M : 0);
+    const winH = Math.round((wallTop - winBase - band) * 1024) / 1024;
+    const code = hasFacadeZones(tags) && !canopy && winH >= WINDOWS.MIN_WALL_M
+      ? edgeCode(outer[0], winBase, frame.halfU * 2, hasBalconies(tags, winH))
+        + (hasPanoramicWindows(tags, seed) ? FACADE_PANORAMIC : 0)
+      : FACADE_BLIND;
+    pushBuildingSilhouette(out, frame, bottom, wallTop + h.roof, canopy ? bottom : wallTop,
+      wallRamp(tags, seed), roofRamp(tags, seed, ring[0][1]), [outer, ...b.rings.slice(1).map(project)],
+      { code, base: winBase, height: winH });
   }
   return new Float32Array(out);
 }

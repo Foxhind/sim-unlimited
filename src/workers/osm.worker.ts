@@ -5,7 +5,8 @@ import { CROP_ROWS_SIZE } from '../world/crop-rows';
 import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
 import { SCHEMA_VERSION, getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
-import { tileKey, tileLattice, type Tile } from '../world/geodesy';
+import { partitionIndex, roadPasses, type OsmDrawLayout } from '../world/draw-cells';
+import { tileKey, tileLattice, tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
 import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
@@ -130,10 +131,13 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 207: keep crop rows clear of the road and water outlines.
 // 208: index crop edges through the full width of the border.
 // 209: keep crop rows clear of ground-level building footprints.
-// 213: vegetation on ground polygons clipped to terrain faces.
-export const OSM_MESH_SCHEMA = 213;
+// 210: building wings, including the facade code in the instance stream.
+// 211: preserve the window base and height of each facade.
+// 212: vegetation on ground polygons clipped to terrain faces.
+export const OSM_MESH_SCHEMA = 212;
 
 export interface OsmRequest {
+  drawLayout?: boolean;
   type: 'osm';
   id: number;
   tile: Tile;
@@ -148,6 +152,7 @@ export interface OsmRequest {
 }
 
 export interface OsmMeshResponse {
+  layout?: OsmDrawLayout;
   type: 'mesh';
   id: number;
   /** drape: areas, roads, points */
@@ -310,8 +315,29 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const rawNow = () => (detail === 'full' ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : Promise.resolve(undefined));
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
+    const transfers: ArrayBuffer[] = [];
+    if (e.data.drawLayout) {
+      const width = tileSizeMeters(tile);
+      const attrs = new Float32Array(res.rAttrs);
+      const { index, ...roads } = roadPasses(res.rVertices, attrs, res.rIndex, width);
+      res.rIndex = index;
+      const layout: OsmDrawLayout = res.layout = { roads };
+      if (res.rMidIndex.byteLength) {
+        const { index, ...midRoads } = roadPasses(res.rVertices, attrs, res.rMidIndex, width);
+        res.rMidIndex = index;
+        layout.midRoads = midRoads;
+      }
+      const cuts = [res.bCore], kinds = new Uint32Array(res.bKinds);
+      for (let i = 0; i < kinds.length; i += 2) cuts.push(kinds[i]);
+      layout.buildings = partitionIndex(res.bVertices, res.bIndex, width, cuts.sort((a, b) => a - b));
+      layout.ground = partitionIndex(res.vertices, res.index, width);
+      layout.medium = partitionIndex(res.vertices, res.midIndex, width);
+      for (const cells of [layout.buildings, layout.ground, layout.medium, roads.cells, layout.midRoads?.cells]) {
+        if (cells) transfers.push(cells.buffer);
+      }
+    }
     ctx.postMessage(res, [
-      res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bWindowLight, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
+      ...transfers, res.vertices, res.ramps, res.index, res.bIndex, res.gIndex, res.rIndex, res.midIndex, res.rMidIndex, res.wIndex, res.levels, res.rLevels, res.wLevels, res.bVertices, res.bRamps, res.bWindows, res.bTextures, res.bEaveShade, res.bWindowLight, res.bKinds, res.gVertices, res.gRamps, res.silhouettes, res.trees, res.lights,
       res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
       ...(res.vegetation ? [res.vegetation] : []),

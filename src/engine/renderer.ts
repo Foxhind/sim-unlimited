@@ -16,15 +16,29 @@ import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 import { CROP_EDGE_TEXTURE_WIDTH, uploadCropEdges } from '../world/crop-edges';
-import { GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
-import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, grassPatchIndices, writeGrassPatches } from './grass';
-import { frustumPlanes } from '../world/geometry-bounds';
+import { CITY_SURFACE_FS, GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
+import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, GRASS_RANGE_M, grassPatchIndices, writeGrassPatches } from './grass';
+import { BUILDING_LOD, BUILDING_BOX_INDEX } from '../world/building-silhouettes';
+import { CellBatch } from './cell-batch';
+import type { DrawCells } from '../world/draw-cells';
+import { frustumPlanes, WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
+import { FOLIAGE_TEXTURE_LAYERS, FOLIAGE_TEXTURE_SIZE, foliageTexturePixels } from './foliage-texture';
+import { EDGE_NOISE_SIZE, edgeNoisePixels } from './ground-edge-texture';
+import { TREE } from '../world/props-mesher';
+
+// Beyond this range the terrain itself carries the ground covers.
+const CITY_DRAPE_M = 440;
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
+  cells?: DrawCells;
+  citySurface?: boolean;
+  /** Index of the first cell in a shared element buffer. */
+  cellBase?: number;
   lampLens?: true;
   cropEdges?: WebGLTexture;
+  groundEdges?: WebGLTexture;
   groundDrape?: true;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
@@ -64,10 +78,17 @@ export class Renderer {
   width = 0;
   height = 0;
   msaa = false;
+  cityFlight = false;
   grassInView = false;
   vegetationBlend = 0;
   vegetationEnabled = false;
+  foliageEnabled = false;
+  groundTransitions = true;
+  snowTransitions = true;
+  texturedEdgeNoise = false;
+  private edgeNoiseTexture?: WebGLTexture;
   private vegetationTexture?: WebGLTexture;
+  private foliageTexture?: WebGLTexture;
   private grass?: ReturnType<Renderer['createGrass']>;
 
   private fbo: WebGLFramebuffer;
@@ -85,7 +106,14 @@ export class Renderer {
   private lutTex: WebGLTexture;
   private readonly emptyCropEdges: WebGLTexture;
   private boundCropEdges?: WebGLTexture;
+  private boundGroundEdges?: WebGLTexture;
   private uploadedLut?: Uint8Array;
+  private readonly batch: CellBatch;
+  private readonly cellVP = mat4.create();
+  private mainPlanes?: Float32Array[];
+  private skylinePlanes?: Float32Array[];
+  private shadowPlanes: Float32Array[] = [];
+  private shadowEye = vec3.create();
   private triVao: WebGLVertexArrayObject;
 
   /** the world shader's variants (WorldVariant), each a program and its uniforms */
@@ -97,6 +125,7 @@ export class Renderer {
   private carU: Uniforms;
   private pointsProg: WebGLProgram;
   private pointsU: Uniforms;
+  private readonly boxIndex: WebGLBuffer;
   private buildingSilhouette: { prog: WebGLProgram; u: Uniforms };
   private wiresProg: WebGLProgram;
   private wiresU: Uniforms;
@@ -142,9 +171,9 @@ export class Renderer {
   /** At grazing incidence depth is measured along the sun, not by world height. */
   private horizonShadows = false;
   private shadowDepthScale = 0;
-  private horizonDrawnAt = -Infinity;
-  private horizonSun = vec3.create();
-  private horizonCentre = vec3.create();
+  private shadowDrawnAt = -Infinity;
+  private shadowSun = vec3.create();
+  private lastShadowGround = vec3.create();
   /** the shadow box's centre on the ground this frame (world, m): casters tested against it take its height */
   readonly shadowGround = vec3.create();
   /** the shadow map holds this frame's casters: the world passes take shadows */
@@ -292,6 +321,7 @@ export class Renderer {
     // a uniform set again to the value it holds is skipped: most of a frame's WebGL calls were such
     installUniformCache(gl);
     this.gl = gl;
+    this.batch = new CellBatch(gl);
     const hdrGl = gl as HdrGl;
     // drawingBufferToneMapping is optional: Chrome (156) has none on WebGL, yet shows an RGBA16F
     // drawing buffer above SDR white on an XDR display
@@ -347,21 +377,24 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
-      const defs = v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
+      const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
+      if (!liveAreaColours && (v === 'full' || v === 'ground')) defs.push('GROUND_TRANSITIONS');
       if (v === 'ground') defs.push('VEGETATION_TEXTURE');
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
-      const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
+      const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(v === 'citySurface' ? CITY_SURFACE_FS : WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
     if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
-    this.world = { full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
+    this.world = { citySurface: worldVariant('citySurface'), full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
     this.emptyCropEdges = uploadCropEdges(gl, new Float32Array(CROP_EDGE_TEXTURE_WIDTH * 4));
     for (const { prog, u } of [this.world.full, this.world.ground]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
+      gl.uniform1i(u.uGroundEdges, GROUND_EDGE_UNIT);
+      gl.uniform1i(u.uEdgeNoise, EDGE_NOISE_UNIT);
     }
     gl.uniform1i(this.world.ground.u.uVegetationTexture, VEGETATION_UNIT);
     gl.activeTexture(gl.TEXTURE0 + VEGETATION_UNIT);
@@ -372,12 +405,13 @@ export class Renderer {
       prog: railGroundProg,
       u: uniformMap(gl, railGroundProg, ['uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uFogStart', 'uFogEnd', 'uHazeK']),
     };
-    // trees have none of the surface effects
-    this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
+    this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, [...WORLD_VARIANTS.bare, 'CROWN_FOLIAGE']));
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
+    gl.useProgram(this.treeProg);
+    gl.uniform1i(this.treeU.uFoliage, FOLIAGE_UNIT);
     // cars on the roads: placed by their own vertex shader, shaded like the trees
     this.carProg = createProgram(gl, depthed(CAR_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.carU = uniformMap(gl, this.carProg, [
@@ -392,11 +426,16 @@ export class Renderer {
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', 'uOriginLat', 'uSeason', ...SUNLIGHT_UNIFORMS,
     ]);
+    this.boxIndex = must(gl.createBuffer(), 'building box index');
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.boxIndex);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, BUILDING_BOX_INDEX, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     const silhouetteProg = createProgram(gl, depthed(BUILDING_SILHOUETTE_VS), depthed(BUILDING_SILHOUETTE_FS));
     this.buildingSilhouette = {
       prog: silhouetteProg,
       u: uniformMap(gl, silhouetteProg, [
-        'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
+        'uBuildingLod', 'uOriginLat', 'uSeason', 'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
         'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS,
       ]),
     };
@@ -535,7 +574,8 @@ export class Renderer {
    * can briefly reuse a nearby horizon map, including its original receiver transform.
    */
   beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3, staticScene = false): boolean {
-    const reuse = staticScene && this.shadowsOn && this.horizonShadows;
+    const horizon = sunDir[1] < HORIZON_SUN_Y;
+    const reuse = this.shadowsOn && horizon === this.horizonShadows;
     this.shadowsOn = false;
     if (!this.shadows || this.orthoFar > 0) return false;
     const gl = this.gl;
@@ -550,19 +590,22 @@ export class Renderer {
     const fl = Math.hypot(fx, fz);
     const ahead = fl > 1e-3 ? (SHADOW_AHEAD * r) / fl : 0;
     const ground = vec3.set(this.shadowGround, camPos[0] + fx * ahead, groundY, camPos[2] + fz * ahead);
-    this.horizonShadows = sunDir[1] < HORIZON_SUN_Y;
-    if (this.horizonShadows) {
-      const now = performance.now();
-      // Limit the delay for arriving tiles and moving clouds. A sun or view change that
-      // would move the coverage appreciably always refreshes the map immediately.
-      if (reuse && r === this.shadowR && now - this.horizonDrawnAt < 100 &&
-        vec3.exactEquals(this.horizonSun, sunDir) && vec3.distance(ground, this.horizonCentre) < r * 0.04) {
-        this.shadowsOn = true;
-        return false;
-      }
-      this.horizonDrawnAt = now;
-      vec3.copy(this.horizonSun, sunDir);
-      vec3.copy(this.horizonCentre, ground);
+    const now = performance.now();
+    // At altitude the aircraft shadow is small. Refresh at least every 32 ms
+    // and immediately on a rebase, turn, scale change or change in lighting.
+    const age = now - this.shadowDrawnAt;
+    const reuseCity = this.cityFlight && age < 32 && vec3.squaredDistance(this.shadowSun, sunDir) < 1e-8;
+    const reuseInspector = staticScene && horizon && age < 100 && vec3.exactEquals(this.shadowSun, sunDir);
+    if (reuse && r === this.shadowR && (reuseCity || reuseInspector)
+      && vec3.distance(ground, this.lastShadowGround) < r * (reuseCity ? 0.01 : 0.04)) {
+      this.shadowsOn = true;
+      return false;
+    }
+    this.horizonShadows = horizon;
+    this.shadowDrawnAt = now;
+    vec3.copy(this.shadowSun, sunDir);
+    vec3.copy(this.lastShadowGround, ground);
+    if (horizon) {
       horizonShadowMatrix(this.shadowMat, ground, sunDir, r);
       this.shadowDepthScale = 1 / (2 * r * HORIZON_DEPTH);
     } else {
@@ -583,6 +626,8 @@ export class Renderer {
     }
 
     this.shadowR = r;
+    this.shadowPlanes = frustumPlanes(this.shadowMat);
+    vec3.copy(this.shadowEye, camPos);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.depthMask(true);
@@ -628,11 +673,12 @@ export class Renderer {
     gl.useProgram(this.shadowProg);
     setPlacement(gl, this.shadowU.uOffset, offset);
     gl.uniform1i(this.shadowU.uCoarse, coarse);
-    this.drawMesh(mesh, false);
+    this.drawMesh(mesh, false, offset, this.shadowEye, this.shadowPlanes);
   }
 
   /** a mesh's triangles: by its index on an indexed VAO, as a list otherwise (`wire`: a list always, unwelded) */
-  private drawMesh(mesh: Mesh, wire: boolean): void {
+  private drawMesh(mesh: Mesh, wire: boolean, offset?: vec3 | vec4, eye?: vec3, planes?: Float32Array[],
+    range?: number, exclude?: Float32Array[]): number {
     const gl = this.gl;
     if (!isIndexed(mesh.vao)) {
       gl.bindVertexArray(mesh.vao);
@@ -643,8 +689,12 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, mesh.first ?? 0, mesh.vertexCount);
     } else {
       gl.bindVertexArray(mesh.vao);
+      if (mesh.cells && offset?.length === 4 && eye && planes) {
+        return this.batch.draw(mesh.cells, mesh.cellBase ?? 0, mesh.first ?? 0, mesh.vertexCount, offset as vec4, eye, planes, range, exclude);
+      }
       gl.drawElements(gl.TRIANGLES, mesh.vertexCount, gl.UNSIGNED_INT, (mesh.first ?? 0) * 4);
     }
+    return mesh.vertexCount;
   }
 
   /** indexed VAOs unwelded for the wireframe (relief inspector), dropped when it is off */
@@ -968,6 +1018,7 @@ export class Renderer {
     this.waterInView = false;
     this.grassInView = false;
     this.skylineDrawn = false;
+    this.mainPlanes = this.skylinePlanes = undefined;
     vec3.zero(this.wetReflection);
     this.trianglesDrawn = 0;
     this.updateLut(lut);
@@ -1137,7 +1188,8 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(depthWrite);
     // the lightest variant that has what these faces need
-    const { prog, u } = this.world[this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
+    const citySurface = this.cityFlight && mesh.citySurface && !this.wire && !this.wetness && !this.streetGain[0] && this.windows !== 'lit';
+    const { prog, u } = this.world[citySurface ? 'citySurface' : this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
     gl.useProgram(prog);
     if (u.uVegetationBlend) {
       const enabled = this.vegetationEnabled && !this.wire;
@@ -1145,7 +1197,12 @@ export class Renderer {
       gl.uniform1f(u.uVegetationBlend, this.vegetationBlend);
       gl.uniform1i(u.uVegetationEnabled, enabled ? 1 : 0);
     }
-    if (u.uCropEdges) this.bindCropEdges(mesh.cropEdges);
+    if (u.uCropEdges) {
+      this.bindCropEdges(mesh.cropEdges);
+      gl.uniform1i(u.uGroundPatterns, this.groundTransitions ? 1 : 0);
+      this.bindEdgeNoise(u);
+    }
+    if (u.uGroundBlend) this.bindGroundEdges(u, mesh, this.snowTransitions && !this.wire && (this.speckle || this.roads));
     if (this.bare && !this.cloudGlowUploaded) {
       this.setCloudGlow(u);
       this.cloudGlowUploaded = true;
@@ -1197,8 +1254,12 @@ export class Renderer {
     this.setShadow(u, !this.selfLit && !this.additive);
     this.setWire(u);
     if (!this.wire && this.unweldedVaos.size) this.dropUnwelded();
-    this.drawMesh(mesh, this.wire !== undefined);
-    this.trianglesDrawn += mesh.vertexCount / 3;
+    const skyline = view === this.skyline.view;
+    if (mesh.cells && !skyline) this.mainPlanes ??= frustumPlanes(mat4.multiply(this.cellVP, proj, view));
+    const range = skyline ? 2 * WATER_REFLECTION_M
+      : this.cityFlight && mesh.groundDrape && this.speckle ? CITY_DRAPE_M : undefined;
+    this.trianglesDrawn += this.drawMesh(mesh, this.wire !== undefined, offset, camPos,
+      skyline ? this.skylinePlanes : this.mainPlanes, range, skyline ? this.mainPlanes : undefined) / 3;
     if (blend) gl.disable(gl.BLEND);
     if (!depthWrite || blend) gl.depthMask(true);
   }
@@ -1270,6 +1331,21 @@ export class Renderer {
     return texture;
   }
 
+  private createFoliageTexture(): WebGLTexture {
+    const gl = this.gl;
+    const texture = must(gl.createTexture(), 'crown foliage texture');
+    const target = gl.TEXTURE_2D_ARRAY;
+    gl.activeTexture(gl.TEXTURE0 + FOLIAGE_UNIT);
+    gl.bindTexture(target, texture);
+    const size = FOLIAGE_TEXTURE_SIZE;
+    gl.texImage3D(target, 0, gl.RG8, size, size, FOLIAGE_TEXTURE_LAYERS, 0, gl.RG, gl.UNSIGNED_BYTE, foliageTexturePixels());
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(target);
+    gl.activeTexture(gl.TEXTURE0);
+    return texture;
+  }
+
   private bindCropEdges(edges = this.emptyCropEdges): void {
     if (edges === this.boundCropEdges) return;
     const gl = this.gl;
@@ -1279,22 +1355,57 @@ export class Renderer {
     this.boundCropEdges = edges;
   }
 
+  private bindEdgeNoise(u: Uniforms): void {
+    const gl = this.gl;
+    gl.uniform1i(u.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
+    if (!this.texturedEdgeNoise || this.edgeNoiseTexture) return;
+    const tex = must(gl.createTexture(), 'ground edge noise');
+    gl.activeTexture(gl.TEXTURE0 + EDGE_NOISE_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const size = EDGE_NOISE_SIZE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, size, size, 0, gl.RG, gl.UNSIGNED_BYTE, edgeNoisePixels());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE0);
+    this.edgeNoiseTexture = tex;
+  }
+
+  private bindGroundEdges(u: Uniforms, mesh: Mesh, snow: boolean): void {
+    const gl = this.gl;
+    const edges = this.wire || !this.groundTransitions ? undefined : mesh.groundEdges;
+    gl.uniform1i(u.uGroundBlend, edges ? 1 : 0);
+    gl.uniform1i(u.uSnowEdge, snow ? 1 : 0);
+    if (edges || snow) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
+    if (!edges) return;
+    gl.uniform1i(u.uGroundDrape, mesh.groundDrape ? 1 : 0);
+    if (edges === this.boundGroundEdges) return;
+    gl.activeTexture(gl.TEXTURE0 + GROUND_EDGE_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, edges);
+    gl.activeTexture(gl.TEXTURE0);
+    this.boundGroundEdges = edges;
+  }
+
   private createGrass() {
     const gl = this.gl;
     const depth = (src: string) => this.reversedZ ? src.replace('#version 300 es\n', '#version 300 es\n#define REVERSED_Z 1\n') : src;
     const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
     const surface = createProgram(gl, depth(GRASS_SURFACE_VS), GRASS_SURFACE_FS);
     const u = uniformMap(gl, blades, [
-      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend',
+      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend', 'uSnowEdge',
       'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(blades);
     gl.uniform1i(u.uSurface, GRASS_UNIT);
     gl.uniform1i(u.uLut, LUT_UNIT);
     gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
-    const surfaceU = uniformMap(gl, surface, ['uOffset', 'uCoarse', 'uCamPos', 'uCapture', 'uCropEdges']);
+    const surfaceU = uniformMap(gl, surface, ['uOffset', 'uCoarse', 'uCamPos', 'uCapture', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uOriginLat', 'uSeason', 'uPuddleFrame']);
     gl.useProgram(surface);
     gl.uniform1i(surfaceU.uCropEdges, CROP_EDGES_UNIT);
+    gl.uniform1i(surfaceU.uGroundEdges, GROUND_EDGE_UNIT);
+    gl.uniform1i(surfaceU.uEdgeNoise, EDGE_NOISE_UNIT);
 
     const tex = must(gl.createTexture(), 'grass surface texture');
     gl.activeTexture(gl.TEXTURE0 + GRASS_UNIT);
@@ -1369,13 +1480,18 @@ export class Renderer {
     gl.scissor(capture[0], capture[1], capture[2] - capture[0], capture[3] - capture[1]);
     gl.useProgram(grass.surface);
     gl.uniform3fv(surfaceU.uCamPos, camPos);
+    gl.uniform1f(surfaceU.uOriginLat, this.originLat);
+    gl.uniform1f(surfaceU.uSeason, this.season);
+    gl.uniform1i(surfaceU.uGroundPatterns, this.groundTransitions ? 1 : 0);
+    this.bindEdgeNoise(surfaceU);
     for (let next: IteratorResult<GrassSurface> = first; !next.done; next = surfaces.next()) {
       const { mesh, offset, coarse } = next.value;
       gl.uniform1i(surfaceU.uCapture, mesh.groundDrape ? GRASS_CAPTURE.drape : GRASS_CAPTURE.terrain);
       setPlacement(gl, surfaceU.uOffset, offset);
       gl.uniform1i(surfaceU.uCoarse, coarse ?? 0);
       this.bindCropEdges(mesh.cropEdges);
-      this.drawMesh(mesh, false);
+      this.bindGroundEdges(surfaceU, mesh, this.snowTransitions);
+      this.drawMesh(mesh, false, offset, camPos, [], Math.sqrt(3) * GRASS_RANGE_M);
     }
     if (masks) {
       gl.disable(gl.DEPTH_TEST);
@@ -1400,6 +1516,7 @@ export class Renderer {
     gl.uniform3fv(u.uCamPos, camPos);
     gl.uniform1f(u.uTime, this.time);
     gl.uniform1f(u.uVegetationBlend, this.vegetationBlend);
+    gl.uniform1i(u.uSnowEdge, this.snowTransitions ? 1 : 0);
     const wind = windFromDeg * Math.PI / 180;
     gl.uniform3f(u.uWind, -Math.sin(wind), Math.cos(wind), windMs);
     gl.uniform1f(u.uOriginLat, this.originLat);
@@ -1442,6 +1559,7 @@ export class Renderer {
     sunDir: vec3,
     fogStart: number,
     fogEnd: number,
+    type: number,
     /** the instances of the whole run, of which `count` are the first: far trees thinned (TREE_THIN); 0: all drawn as they are */
     thinCount = 0,
   ): void {
@@ -1449,6 +1567,9 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.useProgram(this.treeProg);
+    const foliageLayer = this.foliageEnabled && !this.wire ? (FOLIAGE_LAYER[type] ?? -1) : -1;
+    if (foliageLayer >= 0 && !this.foliageTexture) this.foliageTexture = this.createFoliageTexture();
+    gl.uniform1i(this.treeU.uFoliageLayer, foliageLayer);
     gl.uniform1f(this.treeU.uThinCount, thinCount);
     gl.uniform2f(this.treeU.uTurbine, this.turbineAngle, this.turbineYaw);
     gl.uniform1f(this.treeU.uOrthoFar, this.orthoFar);
@@ -1527,6 +1648,7 @@ export class Renderer {
   drawBuildingSilhouettes(
     instances: { vao: WebGLVertexArrayObject; count: number }, offset: vec4, view: mat4, proj: mat4, camPos: vec3,
     fogStart: number, fogEnd: number, pull: readonly [number, number] = [0, 0],
+    lod: number = BUILDING_LOD.BOX,
   ): void {
     const gl = this.gl, { prog, u } = this.buildingSilhouette;
     gl.enable(gl.DEPTH_TEST);
@@ -1542,9 +1664,19 @@ export class Renderer {
     gl.uniform1f(u.uFogEnd, fogEnd);
     gl.uniform1f(u.uHazeK, this.hazeK());
     this.setLight(u);
+    gl.uniform1i(u.uBuildingLod, lod);
+    gl.uniform1f(u.uOriginLat, this.originLat);
+    gl.uniform1f(u.uSeason, this.season);
     gl.bindVertexArray(instances.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.count);
-    this.trianglesDrawn += instances.count * 2;
+    if (lod === BUILDING_LOD.BOX) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.boxIndex);
+      gl.drawElementsInstanced(gl.TRIANGLES, BUILDING_BOX_INDEX.length, gl.UNSIGNED_SHORT, 0, instances.count);
+      this.trianglesDrawn += instances.count * (BUILDING_BOX_INDEX.length / 3);
+    } else {
+      const count = lod === BUILDING_LOD.ROOF ? 6 : 4;
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, count, instances.count);
+      this.trianglesDrawn += instances.count * (count - 2);
+    }
   }
 
   /** Conductors as thin antialiased strokes with interpolated world fog. */
@@ -1669,6 +1801,7 @@ export class Renderer {
     if (!this.waterInView || !this.reflecting || this.orthoFar > 0) return;
     const gl = this.gl, camera = this.skyline;
     camera.update(view, eye);
+    this.skylinePlanes = frustumPlanes(camera.viewProj);
     const triangles = this.trianglesDrawn;
     draw(camera.viewProj, (mesh, offset) => {
       if (!this.skylineDrawn) {
@@ -1881,8 +2014,9 @@ type HdrGl = WebGL2RenderingContext & {
  * the OSM areas (water and dots); houses: the buildings (windows); bare: no surface effects (clouds,
  * trees); full: the rest (roads, OSM water, aircraft).
  */
-type WorldVariant = 'full' | 'ground' | 'houses' | 'bare';
+type WorldVariant = 'citySurface' | 'full' | 'ground' | 'houses' | 'bare';
 const WORLD_VARIANTS: Record<WorldVariant, readonly string[]> = {
+  citySurface: [],
   full: [],
   ground: ['NO_ROADS', 'NO_WINDOWS'],
   houses: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS'],
@@ -1913,6 +2047,16 @@ const STREET_UNIT = 7;
 const CROP_EDGES_UNIT = 8;
 const GRASS_UNIT = 9;
 const VEGETATION_UNIT = 10;
+const FOLIAGE_UNIT = 11;
+const GROUND_EDGE_UNIT = 12;
+const EDGE_NOISE_UNIT = 13;
+const FOLIAGE_LAYER: Partial<Record<number, number>> = {
+  [TREE.BROADLEAF]: 0,
+  [TREE.SPRUCE]: 1,
+  [TREE.PINE]: 1,
+  [TREE.CYPRESS]: 1,
+  [TREE.PALM]: 2,
+};
 const CLEAR_DEPTH_ZERO = new Float32Array([0]);
 const CLEAR_DEPTH_ONE = new Float32Array([1]);
 const CLEAR_GRASS_SURFACE = new Uint32Array(4);

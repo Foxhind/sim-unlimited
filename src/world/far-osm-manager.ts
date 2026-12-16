@@ -1,14 +1,15 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { must } from '../engine/gl';
-import { QueueEvictedError, RequestQueue } from '../engine/queue';
+import { type UploadQueue, QueueEvictedError, RequestQueue } from '../engine/queue';
 import type { FarOsmRequest } from '../workers/far-osm.worker';
 import { TileWorker } from './tile-worker';
 import type { Renderer } from '../engine/renderer';
-import { frustumPlanes, sphereInFrustum, tilePriority, type CameraWorld } from './chunks';
+import { frustumPlanes, tilePriority, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { farLightSize } from './osm-manager';
 import { FAR_WINDOWS } from '../engine/palette';
-import { uploadBuildingSilhouettes } from './building-silhouettes';
+import { GeometryBounds } from './geometry-bounds';
+import { buildingLod, uploadBuildingSilhouettes } from './building-silhouettes';
 
 const UNLOAD_DELAY_MS = 15000;
 const RETRY_DELAY_MS = 10000;
@@ -36,6 +37,7 @@ interface FarChunk {
   offset: vec4;
   centerEnu: vec3;
   radius: number;
+  bounds?: GeometryBounds;
   lastUsed: number;
   lastAttempt: number;
 }
@@ -66,6 +68,10 @@ export class FarOsmManager {
     }
   }
 
+  set uploads(queue: UploadQueue) {
+    this.queue.uploads = queue;
+  }
+
   get stats(): { chunks: number; ready: number; pending: number; errors: number } {
     let ready = 0, pending = 0, errors = 0;
     for (const c of this.chunks.values()) {
@@ -88,7 +94,7 @@ export class FarOsmManager {
   }
 
   /** `tiles`: the ring this frame (far-osm.ts farOsmTiles); `shownDetail`: detailed tiles drawn this frame */
-  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shownDetail: Set<string>): void {
+  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shownDetail: Set<string>, eye: vec3 = cam.pos, pointSize = 3): void {
     if (origin !== this.origin) {
       this.origin = origin;
       for (const c of this.chunks.values()) this.refreshOffset(c);
@@ -116,12 +122,14 @@ export class FarOsmManager {
     });
 
     mat4.multiply(this.vp, proj, view);
-    const planes = frustumPlanes(this.vp);
+    // Stacked window lights can move up by one point diameter in screen space.
+    const planes = frustumPlanes(this.vp, 2 * farLightSize(pointSize) / Math.max(1, this.gl.drawingBufferHeight));
+    const orthoPull = proj[15] === 1 ? FAR_PULL : undefined;
     this.renderList = [];
     for (const [key, c] of this.chunks) {
       // a tile that turned detailed keeps its far silhouettes until its detailed OSM is drawn
       if (c.status === 'ready' && !shownDetail.has(key) && now - c.lastUsed <= UNLOAD_DELAY_MS &&
-        sphereInFrustum(planes, c.centerEnu, c.radius + 2000)) {
+        c.bounds?.intersects(planes, c.offset, eye, orthoPull)) {
         this.renderList.push(c);
       }
       if (now - c.lastUsed > UNLOAD_DELAY_MS) {
@@ -134,8 +142,7 @@ export class FarOsmManager {
 
   private request(c: FarChunk, cam: CameraWorld): void {
     void this.queue
-      .submit(c.key, tilePriority(c.centerEnu, cam.pos), () => this.build(c.tile))
-      .then((p) => this.upload(c, p))
+      .submit(c.key, tilePriority(c.centerEnu, cam.pos), () => this.build(c.tile), (p) => this.upload(c, p))
       .catch((err: unknown) => {
         if (this.chunks.get(c.key) !== c) return;
         if (err instanceof QueueEvictedError) {
@@ -175,7 +182,10 @@ export class FarOsmManager {
   private upload(c: FarChunk, p: Payload): void {
     if (this.chunks.get(c.key) !== c) return; // unloaded while in flight
     this.dispose(c);
-    const silhouettes = uploadBuildingSilhouettes(this.gl, p.silhouettes);
+    const bounds = c.bounds = new GeometryBounds();
+    bounds.includeVertices(p.roadLines, 4);
+    bounds.includeVertices(p.nightDots, 4);
+    const silhouettes = uploadBuildingSilhouettes(this.gl, p.silhouettes, bounds);
     if (silhouettes) {
       c.buffers.push(silhouettes.buffer);
       c.vaos.push(silhouettes.vao);
@@ -209,7 +219,12 @@ export class FarOsmManager {
     for (const c of this.renderList) {
       if (!lightsOn) {
         if (c.roadLines) renderer.drawLights(c.roadLines.vao, c.roadLines.count, c.offset, view, proj, camPos, 1, true, 'lines', FAR_PULL);
-        if (c.silhouettes) renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd, FAR_PULL);
+        if (c.silhouettes && c.bounds) {
+          const run = Math.hypot(camPos[0] - c.offset[0], camPos[2] - c.offset[2]);
+          const above = camPos[1] - (c.bounds.minY + c.bounds.maxY) * 0.5;
+          const lod = buildingLod(run, c.radius * 0.71, above, renderer.orthoFar > 0);
+          renderer.drawBuildingSilhouettes(c.silhouettes, c.offset, view, proj, camPos, fogStart, fogEnd, FAR_PULL, lod);
+        }
       }
       if ((lightsOn || dayWindows) && c.nightDots) {
         renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, px, true, 'points', FAR_PULL, lighting);

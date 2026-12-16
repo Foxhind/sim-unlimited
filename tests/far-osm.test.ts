@@ -71,6 +71,17 @@ describe('MVT reader', () => {
 });
 
 describe('far OSM ring data', () => {
+  it('attaches holes only to their own exterior, skipping those of a neighbouring tile', () => {
+    const [l] = decodeMvt(mvt(layer('building', [
+      { type: 3, props: {}, parts: [
+        square(100, 100, 80), square(110, 110, 40).reverse(),
+        square(4080, 100, 80), square(4090, 110, 40).reverse(),
+        square(300, 300, 40),
+      ] },
+    ])));
+    expect(mvtBuildings(l, TILE).map(b => b.rings.length)).toEqual([2, 1]);
+  });
+
   it('one building per exterior ring with its centroid in the tile; outlines of part-drawn buildings left out', () => {
     const [l] = decodeMvt(mvt(layer('building', [
       { type: 3, props: { render_height: 9, colour: 'white' }, parts: [square(100, 100, 40), square(300, 300, 40)] },

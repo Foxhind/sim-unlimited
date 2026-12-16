@@ -6,12 +6,16 @@
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
 import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG } from './palette';
+import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
+import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
+import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
+import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -400,8 +404,7 @@ float climateTemp(vec3 p) {
 }
 float iceThaw(float tempC) { return tempC - (${CLIMATE.ICE_C.toFixed(1)}); }
 `;
-const GLOW_VS = `
-uniform int uGlow;
+const HAZE_VS = `
 ${CLIMATE_GLSL}
 ${COLOUR_GLSL}${SUNLIGHT_GLSL}${SUN_DISC_GLSL}${SKY_COLOUR_GLSL}
 // skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
@@ -440,6 +443,9 @@ vec3 hazeAt(vec3 dir) {
   haze = mix(haze, ${AUREOLE.RGB}, ${AUREOLE.HAZE.toFixed(2)} * aureole);
   return uWinterSun > 0.0 ? mix(haze, winterHaze, uWinterSun) : haze;
 }
+`;
+const FACE_COLOUR_GLSL = `
+uniform int uGlow;
 // tint: the colour of the light on the face (sceneLight), faded out with the fog; street-lit faces
 // keep their own light; haze: the haze along the ray (hazeAt)
 // water frozen at this temperature
@@ -510,6 +516,7 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   vec3 lb = ramped ? litRamp(ramp, sb) * (1.0 + uRampShift) : imageryShade(rgb, sb, lvl);
   b = min(mix(lb, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintB, vec3(1.0), f)), 1.0);
 }`;
+const GLOW_VS = HAZE_VS + FACE_COLOUR_GLSL;
 
 /**
  * Rim light (rim.ts): the edges of faces seen edge-on, turned toward a sun the eye looks into,
@@ -646,15 +653,15 @@ uint waterHash(uvec3 v) {
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
   return v.x ^ v.y ^ v.z;
 }
+float waterRand(vec2 cell, float salt) {
+  return float(waterHash(uvec3(ivec3(ivec2(cell), int(salt)))) & 0xffffu) / 65535.0;
+}
 `;
 
 const WATER_DOTS_GLSL = `
 // one dot pixel in device pixels: the device pixel ratio (rounded), × 2 with supersampling (worldDot)
 uniform float uDotPx;
 ${WATER_HASH_GLSL}
-float waterRand(vec2 cell, float salt) {
-  return float(waterHash(uvec3(ivec3(ivec2(cell), int(salt)))) & 0xffffu) / 65535.0;
-}
 // a light integer hash (a few multiplies) of a cell and a salt (worldDot)
 uint dotHash(ivec2 cell, int salt) {
   uvec2 q = uvec2(cell);
@@ -895,6 +902,23 @@ float depthZ(vec4 clip) {
 `;
 
 const glslRgb = (c: RGB) => `vec3(${c.map((v) => (v / 255).toFixed(3)).join(', ')})`;
+const WIN_HASH = `
+uint winHash(uint x) {
+  x ^= x >> 16u; x *= 0x7feb352du;
+  x ^= x >> 15u; x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+`;
+const GLASS_TINT = `
+// an edge's glass tint: cool blue, neutral grey, green, bronze or dark
+vec3 glassTint(uint seed) {
+  uint t = winHash(seed * 17u + 9u) % 5u;
+  return t == 0u ? vec3(0.38, 0.44, 0.56) : t == 1u ? vec3(0.42, 0.44, 0.47) : t == 2u ? vec3(0.37, 0.46, 0.45)
+    : t == 3u ? vec3(0.46, 0.41, 0.36) : vec3(0.3, 0.33, 0.38);
+}
+`;
+
 /**
  * Lit window colours and their dimming with distance (palette.ts WINDOW_LIGHT, windowLightColour,
  * windowFade), for the near facades (WORLD_FS) and the far building dots (POINTS_VS).
@@ -902,12 +926,7 @@ const glslRgb = (c: RGB) => `vec3(${c.map((v) => (v / 255).toFixed(3)).join(', '
 const WINDOW_LIGHT_GLSL = `
 const vec3 FIXED_WINDOW_LIGHT = ${glslRgb(WINDOW_LIGHT.FIXED)};
 const float FIXED_WINDOW_INTENSITIES[${WINDOW_LIGHT.FIXED_INTENSITIES.length}] = float[${WINDOW_LIGHT.FIXED_INTENSITIES.length}](${WINDOW_LIGHT.FIXED_INTENSITIES.map((gain) => gain.toFixed(2)).join(', ')});
-uint winHash(uint x) {
-  x ^= x >> 16u; x *= 0x7feb352du;
-  x ^= x >> 15u; x *= 0x846ca68bu;
-  x ^= x >> 16u;
-  return x;
-}
+${WIN_HASH}
 float winRand(uint x) { return float(winHash(x)) / 4294967296.0; }
 float fixedWindowIntensity(uint seed) {
   return FIXED_WINDOW_INTENSITIES[winHash(seed ^ 0xa511e9b3u) % ${WINDOW_LIGHT.FIXED_INTENSITIES.length}u];
@@ -974,12 +993,7 @@ vec3 gWinD;
 vec3 gWinN;
 vec3 gWinRef;
 float gWinSun;
-// an edge's glass tint: cool blue, neutral grey, green, bronze or dark
-vec3 glassTint(uint seed) {
-  uint t = winHash(seed * 17u + 9u) % 5u;
-  return t == 0u ? vec3(0.38, 0.44, 0.56) : t == 1u ? vec3(0.42, 0.44, 0.47) : t == 2u ? vec3(0.37, 0.46, 0.45)
-    : t == 3u ? vec3(0.46, 0.41, 0.36) : vec3(0.3, 0.33, 0.38);
-}
+${GLASS_TINT}
 // glass mirrors: the haze at a grazing look, and by day the sun as a stepped glint. Each pane leans a
 // little its own way (by r), so a facade flashes window by window, not all at once
 vec3 glassShine(vec3 g, float r, float fog) {
@@ -1491,17 +1505,18 @@ float sunLit() {
   return 0.25 * (texture(uShadowMap, vec3(vShadow.xy + a, ref)) + texture(uShadowMap, vec3(vShadow.xy - a, ref))
     + texture(uShadowMap, vec3(vShadow.xy + b, ref)) + texture(uShadowMap, vec3(vShadow.xy - b, ref)));
 }
-vec3 sunShaded(float f) {
-  if (f > ${SHADOW_PENUMBRA_CUT.LIT.toFixed(2)}) return vColor;
-  if (f < ${SHADOW_PENUMBRA_CUT.SHADE.toFixed(2)}) return vShade;
-  vec3 p = mix(vShade, vColor, uPenumbra.a);
+vec3 shadowColour(vec3 lit, vec3 dim, float f) {
+  if (f > ${SHADOW_PENUMBRA_CUT.LIT.toFixed(2)}) return lit;
+  if (f < ${SHADOW_PENUMBRA_CUT.SHADE.toFixed(2)}) return dim;
+  vec3 p = mix(dim, lit, uPenumbra.a);
   // the tint as strong as the sun's own contrast here: none where the haze has taken both
-  float sun = dot(vColor, vec3(1.0)), shade = dot(vShade, vec3(1.0));
+  float sun = dot(lit, vec3(1.0)), shade = dot(dim, vec3(1.0));
   float k = clamp(2.0 * (sun - shade) / max(sun, 1e-3), 0.0, 1.0);
   // painted, not measured: the band more saturated than either side, its hue pushed by the tint
   vec3 sat = max(mix(vec3(dot(p, vec3(0.2126, 0.7152, 0.0722))), p, uPenumbraSat), 0.0);
   return min(mix(p, sat * uPenumbra.rgb, k), 1.0);
 }
+vec3 sunShaded(float f) { return shadowColour(vColor, vShade, f); }
 `;
 /** a caster in the shadow map: the world's faces (terrain with its stitched edges, objects, clouds) */
 /** Coordinates in metres along the original fence segment and above its base. */
@@ -1837,6 +1852,18 @@ float depthPullM(vec3 wp, vec3 n) {
   return aDepthLevel * unit / max(abs(dot(n, e / max(length(e), 1e-6))), ${DEPTH_PULL.SIN_MIN.toFixed(3)});
 }
 `;
+const GROUND_MATERIAL_GLSL = `
+bool groundIsAsphalt(uint ramp) {
+  uint id = ramp & ${PAYLOAD_MASK}u & ~${PAVED_PARKING_FLAG}u;
+  return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
+}
+bool groundCanSnow(uint ramp) {
+  uint id = ramp & ${PAYLOAD_MASK}u;
+  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  return (ramp & ${SNOW_FLAG}u) != 0u && !water && !groundIsAsphalt(ramp);
+}
+`;
+
 const WORLD_PROJECT_GLSL = `
   // Move along the view ray in perspective, or adjust the clip depth in orthographic views.
   float pull = depthPullM(wp, n);
@@ -1845,6 +1872,24 @@ const WORLD_PROJECT_GLSL = `
   if (uOrthoFar > 0.0) gl_Position.z -= 2.0 * pull / uOrthoFar;
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
+`;
+
+const PUDDLE_AXES_GLSL = `
+uniform vec4 uPuddleFrame;
+mat2 puddleAxes() {
+  return mat2(uPuddleFrame.zw, -uPuddleFrame.w, uPuddleFrame.z);
+}
+`;
+
+const EDGE_NOISE_UV_GLSL = `
+uniform bool uEdgeNoiseTextured;
+out vec2 vEdgeNoiseUV;
+${PUDDLE_AXES_GLSL}
+vec2 edgeNoiseUV(vec2 wxz) {
+  // Use the generated vertex positions for both terrain and drapes. The frame's wrap
+  // shifts both scales by whole repeats, so interpolation and origin rebases preserve the mask.
+  return mat2(4, 3, -3, 4) * (puddleAxes() * wxz + uPuddleFrame.xy) / ${EDGE_NOISE_UV_SPAN}.0;
+}
 `;
 
 const [GRASS_FAR, GRASS_NEAR] = GRASS_DRAWS;
@@ -1909,6 +1954,17 @@ out vec2 vCropUV;
 out vec2 vCropXZ;
 flat out vec2 vCrop;
 #endif
+#ifdef GROUND_TRANSITIONS
+out vec2 vGroundXZ;
+flat out highp uint vGroundRamp;
+out float vGroundTemperature;
+flat out float vGroundSnow;
+flat out vec4 vGroundLight;
+flat out vec4 vGroundShade;
+uniform bool uSnowEdge;
+${GROUND_MATERIAL_GLSL}
+${EDGE_NOISE_UV_GLSL}
+#endif
 #ifdef BUILDING_SPILL
 // Baked diffuse bounce from ordinary windows and windows that stay on all night.
 layout(location=9) in vec2 aBuildingLight;
@@ -1926,6 +1982,9 @@ uniform vec3 uSunDir;
 uniform float uFogStart;
 uniform float uFogEnd;
 ${FOG_GLSL}uniform int uTwoSided;
+#ifdef CITY_SURFACE
+flat out float vCityFog;
+#endif
 flat out vec3 vColor;
 out float vLogW;
 // water (WATER, SEA material ramps, not snowed over) and the ray from the eye: the glitter path
@@ -1974,6 +2033,10 @@ void main() {
   // Strip the parking marker before any palette lookup. RGB ramps use all 24 bits.
   bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
   if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
+#ifdef GROUND_TRANSITIONS
+  vGroundXZ = aPos.xz;
+  vGroundRamp = ramp;
+#endif
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
@@ -1986,6 +2049,9 @@ void main() {
   vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vElevated = (ramp & ${ELEVATED_SURFACE_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
+#ifdef GROUND_TRANSITIONS
+  vEdgeNoiseUV = uEdgeNoiseTextured ? edgeNoiseUV(wp.xz) : vec2(0.0);
+#endif
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
@@ -1999,20 +2065,29 @@ void main() {
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
   vec4 light = sceneLight(n, height);
   float fog = fogAt(rel, uCamPos.y);
+#ifdef CITY_SURFACE
+  vCityFog = fog;
+#endif
   // the climate at the foot of the face: a building's face without windows (aWinEdge 0) carries its
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
   vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
+  bool surfaceSnow = false;
+#ifdef GROUND_TRANSITIONS
+  vGroundTemperature = tempC;
+  vGroundSnow = snowCover ? 1.0 : 0.0;
+  surfaceSnow = uSnowEdge && vElevated <= 0.5 && groundCanSnow(ramp);
+#endif
 #ifdef VEGETATION_TEXTURE
   float crops = aCropRows.z > 0.0 ? ${VEGETATION.crop}.0 : 0.0;
-  vVegetation = tempC > ${CLIMATE.SNOW_C.toFixed(1)} ? max(aVegetation, crops) : 0.0;
+  vVegetation = surfaceSnow || tempC > ${CLIMATE.SNOW_C.toFixed(1)} ? max(aVegetation, crops) : 0.0;
 #endif
 #ifdef CROP_ROWS
   vCropUV = aCropRows.xy;
   vCropXZ = aPos.xz;
-  vCrop = vec2(snowCover ? 0.0 : aCropRows.z, aCropRows.w);
+  vCrop = vec2(snowCover && !surfaceSnow ? 0.0 : aCropRows.z, aCropRows.w);
 #endif
   vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
@@ -2023,7 +2098,7 @@ void main() {
     vSurfaceUV = vec2(dot(aPos, eave), dot(aPos, cross(eave, aNormal)));
   }
   uint id = ramp & ${PAYLOAD_MASK}u;
-  vGroundMaterial = !snowCover && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
+  vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id : 0u;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
@@ -2032,7 +2107,7 @@ void main() {
   // Untextured roofs carry the height above the building foot just as tiled roofs do.
   bool roof = aWinEdge == vec3(0.0) && aWinUV.y > 0.0 && n.y > 0.0;
   vWet = 0.0;
-  if (!snowCover) {
+  if (!snowCover || surfaceSnow) {
     if (uWindows > 0) vWet = roof ? uWetness.x : 0.0;
     else if (uSpeckle == 1 ? parking : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
   }
@@ -2051,6 +2126,10 @@ void main() {
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
+#ifdef GROUND_TRANSITIONS
+  vGroundLight = light;
+  vGroundShade = shaded ? shade : light;
+#endif
   vec3 lit, dim;
   shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
 #ifdef BUILDING_SPILL
@@ -2089,12 +2168,164 @@ const GRASS_HEIGHT_BITS = 19;
 const GRASS_HEIGHT_MASK = (1 << GRASS_HEIGHT_BITS) - 1;
 const GRASS_COVERAGE_SHIFT = GRASS_HEIGHT_BITS + 2;
 
+const PUDDLE_NOISE_GLSL = `
+// The base rotation has length 5, giving a 3.2 m noise cell.
+const float puddleGrid = 16.0;
+float puddleCell(vec2 cell, float period) {
+  return waterRand(mod(cell + 0.5 * period, period) - 0.5 * period, 67.0);
+}
+float periodicPuddleNoise(vec2 p, float period) {
+  vec2 cell = floor(p);
+  vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+  float a = mix(puddleCell(cell, period), puddleCell(cell + vec2(1, 0), period), f.x);
+  float b = mix(puddleCell(cell + vec2(0, 1), period), puddleCell(cell + vec2(1, 1), period), f.x);
+  return mix(a, b, f.y);
+}
+float puddleNoise(vec2 p) { return periodicPuddleNoise(p, ${PUDDLE_PERIOD_M}.0 / puddleGrid); }
+`;
+
+const EDGE_NOISE_SAMPLE_GLSL = `
+uniform bool uEdgeNoiseTextured;
+uniform highp sampler2D uEdgeNoise;
+vec2 edgeNoiseAt(vec2 uv, float footprint) {
+  // The edge tests diverge within a fragment quad. Use the footprint measured before them.
+  const float texelsPerMetre = ${(5 * EDGE_NOISE_SIZE / EDGE_NOISE_UV_SPAN).toFixed(6)};
+  float mip = log2(max(1.0, footprint * texelsPerMetre));
+  return textureLod(uEdgeNoise, uv, mip).rg - 0.5;
+}
+`;
+
+const GROUND_SNOW_GLSL = `
+in vec2 vEdgeNoiseUV;
+uniform bool uSnowEdge;
+float groundSnowMask(vec2 wxz, float temperature, float footprint) {
+  float delta = ${CLIMATE.SNOW_C.toFixed(1)} - temperature;
+  // The two noise octaves can only affect a narrow climate band. Leave most land pixels cheap.
+  if (abs(delta) >= 0.23) return step(0.0, delta);
+  // A 12.8 m cell with a smaller 4.5 m octave, both coarser than the puddles and verge detail.
+  const float scale = 4.0 * puddleGrid;
+  const float period = ${PUDDLE_PERIOD_M}.0 / scale;
+  float noise;
+  if (uEdgeNoiseTextured) {
+    noise = 0.355 * edgeNoiseAt(vEdgeNoiseUV * 0.25, footprint * 0.25).g;
+  } else {
+    vec2 p = mat2(4, 3, -3, 4) * (puddleAxes() * wxz + uPuddleFrame.xy) / scale;
+    noise = 0.28 * (periodicPuddleNoise(p, period) - 0.5);
+    if (footprint < 4.5) {
+      noise += 0.075 * (1.0 - smoothstep(1.3, 4.5, footprint)) * (periodicPuddleNoise(mat2(2, 2, -2, 2) * p, period) - 0.5);
+    }
+  }
+  float feather = mix(0.015, 0.035, smoothstep(0.4, 4.0, footprint));
+  return smoothstep(-feather, feather, delta + noise);
+}
+`;
+
+const GROUND_MASK_GLSL = `
+uniform bool uGroundBlend;
+uniform bool uGroundDrape;
+uniform highp usampler2D uGroundEdges;
+vec3 groundRGB(uint ramp) {
+  return vec3(uvec3(ramp >> 16u, ramp >> 8u, ramp) & 255u) / 255.0;
+}
+uvec4 groundEdgeTexel(uint i) {
+  const uint width = ${EDGE_TEXTURE_WIDTH}u;
+  return texelFetch(uGroundEdges, ivec2(i % width, i / width), 0);
+}
+uint groundReference(uint base, uint i) {
+  return groundEdgeTexel(base + (i >> 2u))[int(i & 3u)];
+}
+uint groundRampKey(uint ramp) {
+  if ((ramp & ${MATERIAL_FLAG}u) != 0u) ramp &= ~${PAVED_PARKING_FLAG}u;
+  return ramp & ~${GROUND_EDGE_IGNORED_FLAGS}u;
+}
+float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, out uint other, out uint otherPlants) {
+  other = 0u;
+  otherPlants = 0u;
+  if (!uGroundBlend || footprint >= 4.0 || groundIsAsphalt(ramp)) return 0.0;
+  uvec4 info = groundEdgeTexel(0u);
+  float halfSide = uintBitsToFloat(info.x);
+  const int grid = ${GROUND_EDGE_GRID};
+  vec2 gridPos = clamp((local / halfSide + 1.0) * (0.5 * float(grid)), 0.0, float(grid) - 0.0001);
+  ivec2 cell = ivec2(gridPos);
+  uvec4 header = groundEdgeTexel(uint(1 + cell.y * grid + cell.x));
+  const uint subGrid = ${GROUND_EDGE_SUBGRID}u;
+  uvec2 sub = uvec2(fract(gridPos) * float(subGrid));
+  uint bit = sub.y * subGrid + sub.x;
+  if ((header[2u + (bit >> 5u)] & (1u << (bit & 31u))) == 0u) return 0.0;
+
+  if (header.y == 0u) {
+    uint start = header.x + bit;
+    header.xy = uvec2(groundReference(info.y, start), groundReference(info.y, start + 1u));
+  }
+  float best = ${GROUND_BLEND_REACH.toFixed(2)};
+  float signedDistance = 0.0;
+  float bandWidth = 0.0;
+  bool positive = false;
+  bool oneSided = false;
+  uint current = groundRampKey(ramp);
+  for (uint i = header.x; i < header.y; ++i) {
+    uint ref = groundReference(info.y, i);
+    uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
+    float width = float(ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) * 0.01;
+    vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
+    vec2 along = line.zw - line.xy;
+    vec2 from = local - line.xy;
+    float t = clamp(dot(from, along) / dot(along, along), 0.0, 1.0);
+    float distance = length(from - along * t);
+    float rank = distance / width;
+    if (rank >= best) continue;
+    uvec3 sides = groundEdgeTexel(edge + 1u).xyz;
+    bool left = along.x * from.y > along.y * from.x;
+    uint drapeSide = sides.z & 3u;
+    if (drapeSide != 0u && (!uGroundDrape || drapeSide != (left ? 1u : 2u))) continue;
+    uint source = groundRampKey(left ? sides.x : sides.y);
+    // The imagery filter may vary across triangles on the same side of the edge.
+    if (source != current) {
+      if (((source | current) & ${MATERIAL_FLAG}u) != 0u || length(groundRGB(source) - groundRGB(current)) > 0.12) continue;
+      rank += 0.16;
+      if (rank >= best) continue;
+    }
+    best = rank;
+    positive = left;
+    oneSided = drapeSide != 0u;
+    signedDistance = left ? distance : -distance;
+    bandWidth = width;
+    other = left ? sides.y : sides.x;
+    otherPlants = (sides.z >> (left ? 4u : 2u)) & 3u;
+  }
+  if (bandWidth <= 0.0) return 0.0;
+
+  // Both sides use the same world-space contour. Shorter waves fit narrow road verges,
+  // while the broad and fine octaves roughen field boundaries at different scales.
+  float density = bandWidth < 0.55 ? 8.0 : bandWidth < 1.2 ? 4.0 : 1.0;
+  float noise;
+  if (uEdgeNoiseTextured) {
+    noise = 2.14 * edgeNoiseAt(vEdgeNoiseUV * density, footprint * density).r;
+  } else {
+    vec2 p = mat2(4, 3, -3, 4) * (puddleAxes() * wxz + uPuddleFrame.xy) * (density / puddleGrid);
+    noise = 1.52 * (puddleNoise(p) - 0.5);
+    float fine = 1.0 - smoothstep(0.12, 0.60, footprint * density);
+    if (fine > 0.0) noise += 0.62 * fine * (puddleNoise(mat2(2, 2, -2, 2) * p) - 0.5);
+  }
+  float aa = clamp(0.25 * footprint / bandWidth, 0.0, 0.42);
+  float side = smoothstep(-0.35 - aa, 0.35 + aa, signedDistance / bandWidth + noise);
+  float influence = (1.0 - smoothstep(1.0, ${GROUND_BLEND_REACH.toFixed(2)}, abs(signedDistance) / bandWidth))
+    * (1.0 - smoothstep(2.7, 4.0, footprint));
+  float edgeDistance = abs(signedDistance) / bandWidth;
+  float drapeDistance = edgeDistance + noise * smoothstep(0.0, 0.40, edgeDistance) * 0.62;
+  float blend = (oneSided ? 1.0 - smoothstep(0.03, 0.80 + aa, drapeDistance) : positive ? 1.0 - side : side) * influence;
+  if ((other & ${MATERIAL_FLAG}u) != 0u) other &= ~${PAVED_PARKING_FLAG}u;
+  return blend;
+}
+`;
+
 /** The same planting footprint is used by the crop colour and the nearby blade placement. */
 const CROP_BED_GLSL = `
 in vec2 vCropUV;
 in vec2 vCropXZ;
 flat in vec2 vCrop;
 uniform highp sampler2D uCropEdges;
+uniform bool uGroundPatterns;
 
 vec4 cropEdgeTexel(int i) {
   int width = textureSize(uCropEdges, 0).x;
@@ -2127,8 +2358,19 @@ vec4 cropBed(vec2 cropWidth, float cropAA, float rowReach) {
   float rowWidth = cropWidth.y / pitch;
   float rowDetail = 1.0 - smoothstep(0.18, 0.55, rowWidth);
   float fill = allotment ? ${CROP_ROW_STYLE.allotments.fill} : ${CROP_ROW_STYLE.farmland.fill};
-  float rowAA = max(0.0001, 0.5 * rowWidth);
-  float ridge = 1.0 - smoothstep(fill * 0.5 - rowAA, fill * 0.5 + rowAA, abs(fract(row + 0.5) - 0.5));
+  float grain = 0.0;
+  if (uGroundPatterns) {
+    vec2 p = mat2(4, 3, -3, 4) * vCropUV;
+    if (uEdgeNoiseTextured) {
+      grain = edgeNoiseAt(p * (3.0 / ${EDGE_NOISE_UV_SPAN}.0), max(cropWidth.x, cropWidth.y) * 3.0).r;
+    } else {
+      vec2 seed = p * (3.0 / puddleGrid);
+      grain = 0.75 * (puddleNoise(seed) - 0.5) + 0.25 * (puddleNoise(mat2(2, 2, -2, 2) * seed) - 0.5);
+    }
+  }
+  float rowAA = max(uGroundPatterns ? 0.14 / pitch : 0.0001, 0.5 * rowWidth);
+  float edgeOfRow = abs(fract(row + 0.5) - 0.5) - grain * (0.68 / pitch) * rowDetail;
+  float ridge = 1.0 - smoothstep(fill * 0.5 - rowAA, fill * 0.5 + rowAA, edgeOfRow);
   float plantingCoverage = mix(fill, ridge, rowDetail);
 #ifdef VEGETATION_TEXTURE
   // Integrate the periodic planted strips along the ray. Stems in front of the
@@ -2153,8 +2395,8 @@ vec4 cropBed(vec2 cropWidth, float cropAA, float rowReach) {
     float along = vCropUV.x / plotSize.x + 0.45 * mod(band, 2.0);
     vec2 plot = vec2(along, row / 4.0);
     vec2 width = cropWidth / plotSize;
-    vec2 edge = min(fract(plot), 1.0 - fract(plot)) * plotSize;
-    vec2 plotAA = max(vec2(0.0001), 0.5 * cropWidth);
+    vec2 edge = min(fract(plot), 1.0 - fract(plot)) * plotSize + grain * 0.32;
+    vec2 plotAA = max(vec2(uGroundPatterns ? 0.095 : 0.0001), 0.5 * cropWidth);
     vec2 inside = smoothstep(vec2(pathWidth * 0.5) - plotAA, vec2(pathWidth * 0.5) + plotAA, edge);
     float plotDetail = 1.0 - smoothstep(0.16, 0.46, max(width.x, width.y));
     float planting = glitterHash(floor(plot));
@@ -2167,9 +2409,11 @@ vec4 cropBed(vec2 cropWidth, float cropAA, float rowReach) {
   }
   float setback = allotment ? ${CROP_SETBACK_M.allotments}.0 : ${CROP_SETBACK_M.farmland}.0;
   float innerBorder = setback + borderWidth;
-  float edgeDistance = cropEdgeDistance(vCropXZ, vCrop.y, innerBorder + cropAA);
-  float cultivated = smoothstep(setback - cropAA, setback + cropAA, edgeDistance);
-  float rows = smoothstep(innerBorder - cropAA, innerBorder + cropAA, edgeDistance);
+  float edgeAA = uGroundPatterns ? max(0.20, cropAA) : cropAA;
+  float roughness = uGroundPatterns ? min(0.56, 2.0 * (${CROP_EDGE_AA_M} - edgeAA)) : 0.0;
+  float edgeDistance = cropEdgeDistance(vCropXZ, vCrop.y, innerBorder + edgeAA + 0.5 * roughness) + grain * roughness;
+  float cultivated = smoothstep(setback - edgeAA, setback + edgeAA, edgeDistance);
+  float rows = smoothstep(innerBorder - edgeAA, innerBorder + edgeAA, edgeDistance);
   plantingCoverage *= cultivated * rows;
   return vec4(mix(borderTint, relief, rows) * cultivated, plantingCoverage);
 }
@@ -2198,16 +2442,21 @@ uniform vec3 uCamPos;
 uniform int uCoarse;
 flat out uint vRamp;
 flat out float vVegetation;
+out vec2 vGroundWorld;
+out float vGroundTemperature;
 out float vHeight;
 out vec2 vCropUV;
 out vec2 vCropXZ;
 flat out vec2 vCrop;
-${PLACE_VS}${GRASS_MAP_VS}
+${PLACE_VS}${CLIMATE_GLSL}${EDGE_NOISE_UV_GLSL}${GRASS_MAP_VS}
 void main() {
   vec3 wp = toWorld(aPos);
   vec3 rel = wp - uCamPos;
+  vEdgeNoiseUV = uEdgeNoiseTextured ? edgeNoiseUV(wp.xz) : vec2(0.0);
   if ((int(aMorph.y) & uCoarse) != 0) rel.y += aMorph.x;
   vHeight = rel.y;
+  vGroundWorld = rel.xz + uCamPos.xz;
+  vGroundTemperature = climateTemp(uCamPos + rel);
   vRamp = aRamp;
   vVegetation = aVegetation;
   vCropUV = aCropRows.xy;
@@ -2229,10 +2478,12 @@ precision highp float;
 precision highp int;
 flat in uint vRamp;
 flat in float vVegetation;
+in vec2 vGroundWorld;
+in float vGroundTemperature;
 in float vHeight;
 uniform int uCapture;
 out uvec2 oSurface;
-${GLITTER_GLSL}${CROP_BED_GLSL}
+${GLITTER_GLSL}${WATER_HASH_GLSL}${PUDDLE_NOISE_GLSL}${PUDDLE_AXES_GLSL}${EDGE_NOISE_SAMPLE_GLSL}${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}${CROP_BED_GLSL}
 void main() {
   vec2 cropWidth = fwidth(vCropUV);
   float cropAA = clamp(0.5 * length(fwidth(vCropXZ)), 0.0001, ${CROP_EDGE_AA_M});
@@ -2245,6 +2496,13 @@ void main() {
   bool crops = vCrop.x > 0.0;
   uint plants = crops ? ${VEGETATION.crop}u : uint(vVegetation);
   float coverage = crops ? cropBed(cropWidth, cropAA, 0.0).a : 1.0;
+  if (plants != 0u && coverage > 0.0) {
+    uint other, otherPlants;
+    const float footprint = 2.0 * ${GRASS_RANGE_M}.0 / ${GRASS_MAP_SIZE}.0;
+    float border = groundMask(vCropXZ, vGroundWorld, vRamp, footprint, other, otherPlants);
+    if (otherPlants == 0u) coverage *= 1.0 - border;
+    if (uSnowEdge) coverage *= 1.0 - groundSnowMask(vGroundWorld, vGroundTemperature, footprint);
+  }
   if (plants == 0u || coverage <= 0.0) {
     oSurface = uvec2(0u);
     return;
@@ -2265,6 +2523,7 @@ uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec3 uCamPos;
 uniform bool uNear;
+uniform bool uSnowEdge;
 uniform float uVegetationBlend;
 uniform float uTime;
 // Horizontal direction toward which the wind blows, followed by its speed.
@@ -2276,7 +2535,7 @@ flat out float vCoverage;
 flat out float vDitherOffset;
 out float vLogW;
 out float vBlade;
-${ORTHO_VS}${FOG_GLSL}${GLOW_VS}${SHADOW_RECEIVE_VS}
+${ORTHO_VS}${FOG_GLSL}${HAZE_VS}${SHADOW_RECEIVE_VS}
 ${GRASS_MAP_VS}${GRASS_LIGHT_VS}${GRASS_FADE_GLSL}
 uint grassHash(uint seed) {
   seed ^= seed >> 16u;
@@ -2327,7 +2586,7 @@ void main() {
 
   vec3 root = vec3(xz.x, uCamPos.y + y, xz.y);
   float temp = climateTemp(root);
-  if (temp <= ${CLIMATE.SNOW_C.toFixed(1)}) return;
+  if (!uSnowEdge && temp <= ${CLIMATE.SNOW_C.toFixed(1)}) return;
   root.y -= dot(relXZ, relXZ) / ${(2 * EARTH_R).toFixed(1)};
   vec4 clip = uProj * uView * vec4(root, 1.0);
   const float reach = ${GRASS_BLADE_REACH_M.toFixed(2)};
@@ -2363,6 +2622,77 @@ void main() {
   if (vertex < 2 || (vertex & 1) != 0) return;
   vec3 rel = root - uCamPos;
   grassColours(surface.g, crop, wood, variation, root.y, fogAt(rel, uCamPos.y), hazeAt(rel), vColor, vShade);
+}
+`;
+
+// Filter the two axes separately. A grazing wall can lose its columns
+// while retaining distinct floors. Below a pixel, use the mean glass coverage.
+const FACADE_PANES = `
+${WIN_HASH}${GLASS_TINT}
+vec3 facadePanes(vec3 colour, vec3 white, vec2 metres, vec3 edge, float fog) {
+  vec2 footprint = max(fwidth(metres), vec2(0.001));
+  uint code = uint(int(edge.z));
+  float wall = mod(edge.y, ${FACADE_PROFILE_M.toFixed(1)});
+  if (wall < ${WINDOWS.MIN_WALL_M} || edge.x < ${WINDOWS.MIN_EDGE_M} || (code & ${FACADE_BLIND}u) != 0u) return colour;
+  vec2 span = vec2(edge.x, wall);
+  vec2 cells = max(floor(span / vec2(${WINDOWS.SPACING_M.toFixed(1)}, ${WINDOWS.FLOOR_M.toFixed(1)})), 1.0);
+  vec2 pitch = span / cells;
+  vec2 uv = metres / pitch;
+  vec2 fw = footprint / pitch;
+  uint seed = code & ${(1 << FACADE_SEED_BITS) - 1}u;
+  uint style = (code >> ${FACADE_SEED_BITS}u) & 3u;
+  bool pano = (code & ${FACADE_PANORAMIC}u) != 0u;
+  bool shop = (code & ${FACADE_SHOPS}u) != 0u && uv.y < 1.0;
+  bool balcony = style > 0u && uv.y >= 1.0 && (winHash(seed * 31u + uint(abs(uv.x)) * 0x9e3779b9u) & 7u) < 5u;
+  vec2 opening = min(vec2(1.4, 1.5) / pitch, vec2(0.60, 0.54));
+  if (pano || shop) opening = vec2(0.78, 0.80);
+  else if (style == ${FACADE.OPEN_DECKS}u) opening = vec2(1.0, 0.62);
+  else if (balcony) opening = vec2(0.74, 0.64);
+  // Match the near shader's minimum apparent pane size while a floor is resolved.
+  vec2 size = max(opening, min(vec2(0.90, 0.80), fw * 1.2));
+  vec2 d = abs(fract(uv) - vec2(0.5, 0.55));
+  vec2 pane = 1.0 - smoothstep(0.5 * size - fw * 0.14, 0.5 * size + fw * 0.14, d);
+  // Average the last resolvable pattern before it aliases at the horizon.
+  vec2 mean = max(opening, vec2(0.62, 0.60));
+  pane = mix(pane, mean, smoothstep(0.52, 1.05, fw));
+  float visible = 1.0 - fog;
+  float inside = step(0.0, metres.y) * step(metres.y, wall);
+  // The cornice and recessed window band under the eaves.
+  float eave = 1.0 - smoothstep(0.05, 0.65 + footprint.y, abs(wall - metres.y));
+  colour *= 1.0 - visible * eave * 0.20 / max(1.0, footprint.y);
+  // Keep the tint stable as individual neighbouring panes merge.
+  uvec2 slot = uvec2(abs(uv));
+  float variation = float(winHash(seed ^ slot.x ^ (slot.y * 7919u)) & 255u) / 255.0 - 0.5;
+  vec3 glass = white * glassTint(seed) * (1.0 + variation * 0.16 * (1.0 - smoothstep(0.35, 0.8, max(fw.x, fw.y))));
+  if (balcony && style == ${FACADE.GLAZED_BALCONIES}u) glass = mix(glass, colour, 0.38);
+  return mix(colour, glass, pane.x * pane.y * visible * inside);
+}
+`;
+
+/** At altitude the terrain colour, seasonal lighting and fog are already in the vertices. */
+export const CITY_SURFACE_FS = `#version 300 es
+precision highp int;
+precision highp float;
+flat in vec3 vColor;
+in float vIceThaw;
+in float vDirectSun;
+in vec2 vWinUV;
+flat in vec3 vWinEdge;
+flat in vec3 vRef;
+flat in float vCityFog;
+out vec4 oColor;
+uniform float uOutlined;
+${LOG_DEPTH_FS}${SHADOW_RECEIVE_FS}${FACADE_PANES}
+void main() {
+  if (vIceThaw > 0.0) discard;
+  writeLogDepth();
+  float visibility = sunLit();
+  vec3 colour = sunShaded(visibility);
+  if (uOutlined > 0.0) {
+    vec3 white = visibility < 1.0 ? vRef * colour / max(vColor, vec3(0.001)) : vRef;
+    colour = facadePanes(colour, white, vWinUV, vWinEdge, vCityFog);
+  }
+  oColor = vec4(colour, visibility * vDirectSun * uOutlined);
 }
 `;
 
@@ -2432,11 +2762,7 @@ const LAMP_LENS_ALPHA = 121;
 const WATER_ALPHA = 253;
 
 /** Shared rain-film normals and reflection weights for the world and post passes. */
-const WET_FILM_GLSL = `
-uniform vec4 uPuddleFrame;
-mat2 puddleAxes() {
-  return mat2(uPuddleFrame.zw, -uPuddleFrame.w, uPuddleFrame.z);
-}
+const WET_FILM_GLSL = `${PUDDLE_AXES_GLSL}
 // Each half-metre cell has its own clock. A wave dies before it travels half a
 // cell, so only the four cells around the nearest corner can contribute.
 vec2 rainSlope(vec2 p, float rain, float footprint, float distanceSq) {
@@ -2488,7 +2814,7 @@ precision highp int;
 flat in vec3 vColor;
 flat in float vWater;
 in float vIceThaw;
-#ifndef NO_WATER
+#if !defined(NO_WATER) || defined(GROUND_TRANSITIONS)
 in vec3 vHaze;
 #endif
 in vec3 vRay;
@@ -2515,6 +2841,20 @@ flat in float vElevated;
 flat in vec3 vStreetNormal;
 flat in vec3 vRef;
 flat in float vCloudSun;
+#ifdef GROUND_TRANSITIONS
+in vec2 vGroundXZ;
+flat in highp uint vGroundRamp;
+in float vGroundTemperature;
+flat in float vGroundSnow;
+flat in vec4 vGroundLight;
+flat in vec4 vGroundShade;
+#endif
+#ifdef CROWN_FOLIAGE
+in vec3 vCrownPos;
+flat in float vLeafFace;
+uniform int uFoliageLayer;
+uniform highp sampler2DArray uFoliage;
+#endif
 #ifdef VEGETATION_TEXTURE
 flat in float vVegetation;
 flat in vec3 vGrassLit;
@@ -2564,17 +2904,65 @@ uniform vec3 uCamPos;
 uniform mat4 uView;
 uniform float uFogStart;
 uniform float uFogEnd;
-${FOG_GLSL}uniform vec3 uHaze;
+${FOG_GLSL}
 uniform vec3 uMoon;
 uniform vec4 uDirect;
+#ifdef GROUND_TRANSITIONS
+${COLOUR_GLSL}${CLIMATE_GLSL}${FACE_COLOUR_GLSL}
+#else
+uniform vec3 uHaze;
 uniform sampler2D uLut;
 vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u)), 0).rgb; }
+${EMIT_GLSL}
+#endif
 // XY is the grid corner in world XZ. Z is the reciprocal grid width in metres.
 uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
 uniform bool uLampLens;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${EMIT_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}${CLOUD_SUN_GLSL}
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}
+${CLOUD_SUN_GLSL}
+#ifdef CROWN_FOLIAGE
+vec2 crownLeaves(vec3 p, vec3 dx, vec3 dy, vec3 weights) {
+  float layer = float(uFoliageLayer);
+  vec2 leaves = vec2(0.0);
+  // Project onto the three axes so the crown can be viewed from above or from the side.
+  if (weights.x > 0.0) leaves += weights.x * textureGrad(uFoliage, vec3(p.zy, layer), dx.zy, dy.zy).rg;
+  if (weights.y > 0.0) leaves += weights.y * textureGrad(uFoliage, vec3(p.xz, layer), dx.xz, dy.xz).rg;
+  if (weights.z > 0.0) leaves += weights.z * textureGrad(uFoliage, vec3(p.xy, layer), dx.xy, dy.xy).rg;
+  return leaves;
+}
+
+float crownDetail(vec3 p, vec3 dx, vec3 dy, vec3 eye, float sun) {
+  const float period = ${FOLIAGE_TEXTURE_PERIOD_M}.0;
+  float footprint = max(length(dx), length(dy));
+  float detail = 1.0 - smoothstep(0.38, 0.90, footprint);
+  if (detail <= 0.0) return 0.0;
+  vec3 n = dot(vStreetNormal, eye) >= 0.0 ? vStreetNormal : -vStreetNormal;
+  vec3 weight = max(n * n - 0.06, 0.0);
+  weight /= weight.x + weight.y + weight.z;
+  vec2 leaf = crownLeaves(p / period, dx / period, dy / period, weight);
+
+  // Shift the shallower leaf layers more at glancing angles. Explicit gradients keep the
+  // mip level tied to the crown's projected size as the view ray moves through the relief.
+  float facing = clamp(dot(n, eye), 0.0, 1.0);
+  float relief = (1.0 - smoothstep(0.08, 0.26, footprint)) * (1.0 - smoothstep(0.85, 0.98, facing));
+  if (relief > 0.0) {
+    vec3 slide = (eye - n * facing) * (relief * 0.13 * (1.0 - leaf.r) / max(facing, 0.42));
+    p += slide;
+    leaf = crownLeaves(p / period, dx / period, dy / period, weight);
+  }
+
+  float shadow = 0.0;
+  if (sun > 0.0) {
+    float facingSun = dot(n, uSun);
+    vec3 sunStep = (uSun - n * facingSun) * (0.11 / max(facingSun, 0.48));
+    float caster = crownLeaves((p + sunStep) / period, dx / period, dy / period, weight).r;
+    shadow = max(0.0, caster - leaf.r) * sun;
+  }
+  return detail * (1.02 * leaf.g + 0.12 * leaf.r - 0.34 - 0.42 * shadow);
+}
+#endif
 #ifdef VEGETATION_TEXTURE
 ${GRASS_FADE_GLSL}
 // Intersect the eye ray with vertical sheets fixed to the field. In each sheet
@@ -2625,24 +3013,19 @@ float projectedGrassBlades(vec2 xz, vec2 along, float rise, vec4 jac, float heig
   return resolved * mix(z, x, smoothstep(0.16, 0.84, along.x * along.x));
 }
 #endif
+#if defined(CROP_ROWS) || !defined(NO_WET) || defined(GROUND_TRANSITIONS)
+${PUDDLE_NOISE_GLSL}
+#endif
+#if defined(CROP_ROWS) || defined(GROUND_TRANSITIONS)
+${EDGE_NOISE_SAMPLE_GLSL}
+#endif
 #ifdef CROP_ROWS
 ${CROP_BED_GLSL}
 #endif
 #ifndef NO_WET
 ${WET_FILM_GLSL}
-// The base rotation has length 5, giving a 3.2 m noise cell.
-const float puddleGrid = 16.0;
-float puddleCell(vec2 cell) {
-  const float period = ${PUDDLE_PERIOD_M}.0 / puddleGrid;
-  return waterRand(mod(cell + 0.5 * period, period) - 0.5 * period, 67.0);
-}
-float puddleNoise(vec2 p) {
-  vec2 cell = floor(p);
-  vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(p));
-  float a = mix(puddleCell(cell), puddleCell(cell + vec2(1, 0)), f.x);
-  float b = mix(puddleCell(cell + vec2(0, 1)), puddleCell(cell + vec2(1, 1)), f.x);
-  return mix(a, b, f.y);
-}
+#endif
+#ifndef NO_WET
 // Fill the same shallow depressions as rain intensifies. Only the contour is
 // procedural: all reflections use a single binary mask, including across paint.
 bool inPuddle(vec2 p, float rain, float footprint) {
@@ -2656,6 +3039,46 @@ bool inPuddle(vec2 p, float rain, float footprint) {
   if (footprint < 0.90) level += 0.22 * (puddleNoise(p) - 0.5) * (1.0 - smoothstep(0.20, 0.90, footprint));
   if (footprint < 0.24) level += 0.09 * (puddleNoise(turn * p) - 0.5) * (1.0 - smoothstep(0.06, 0.24, footprint));
   return level < mix(-0.45, 0.06, rain);
+}
+#endif
+#ifdef GROUND_TRANSITIONS
+${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}
+vec3 groundShade(uint ramp, float temperature, float visibility) {
+  vec4 lit = vGroundLight, dim = vGroundShade;
+  vec3 inSun, inShade;
+  shadeColours(ramp, lit.a * 11.0, lit.rgb, dim.a * 11.0, dim.rgb, visibility < 1.0 && lit.a > dim.a,
+    fogAt(vRay, uCamPos.y), vHaze, temperature, inSun, inShade);
+  return shadowColour(inSun, inShade, visibility);
+}
+
+vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float visibility, out float original, out float snowFree) {
+  original = 1.0;
+  snowFree = 1.0;
+  if (vWater > 0.5 || vSelfLit > 0.5 || vElevated > 0.5 || groundIsAsphalt(vGroundRamp)) return colour;
+  const float snowTemp = ${CLIMATE.SNOW_C.toFixed(1)};
+  const float bareTemp = ${CLIMATE.SNOW_C.toFixed(1)} + 0.1;
+  float snow = -1.0;
+  if (uSnowEdge && groundCanSnow(vGroundRamp)) {
+    snow = groundSnowMask(wxz, vGroundTemperature, footprint);
+    snowFree = 1.0 - snow;
+    // Reuse the lit face colour unless the sample disagrees with its provoking vertex.
+    float snowBlend = abs(snow - vGroundSnow);
+    if (snowBlend > 0.0) colour = mix(colour, groundShade(vGroundRamp, vGroundSnow > 0.0 ? bareTemp : snowTemp, visibility), snowBlend);
+  }
+
+  uint other, otherPlants;
+  float blend = groundMask(vGroundXZ, wxz, vGroundRamp, footprint, other, otherPlants);
+  if (blend <= 0.0) return colour;
+  original -= blend;
+  if (uSnowEdge && groundCanSnow(other)) {
+    if (snow < 0.0) snow = groundSnowMask(wxz, vGroundTemperature, footprint);
+    if (snow > 0.0 && snow < 1.0) {
+      vec3 dry = groundShade(other, bareTemp, visibility);
+      return mix(colour, mix(dry, groundShade(other, snowTemp, visibility), snow), blend);
+    }
+    return mix(colour, groundShade(other, snow == 1.0 ? snowTemp : bareTemp, visibility), blend);
+  }
+  return mix(colour, groundShade(other, vGroundTemperature, visibility), blend);
 }
 #endif
 vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
@@ -2731,20 +3154,34 @@ void main() {
 #endif
   vec3 eye = toEye(uCamPos + vRay);
   gWinD = -eye / max(length(eye), 1e-4);
+#ifdef CROWN_FOLIAGE
+  if (uFoliageLayer >= 0) {
+    vec3 crownDx = dFdx(vCrownPos), crownDy = dFdy(vCrownPos);
+    if (vLeafFace > 0.0) {
+      float foliage = crownDetail(vCrownPos, crownDx, crownDy, -gWinD, visibility * vDirectSun);
+      c *= 1.0 + foliage * (1.0 - fogAt(vRay, uCamPos.y));
+    }
+  }
+#endif
   // Derivatives must be taken outside non-uniform control flow.
   vec2 fw = fwidth(wxz);
+  float groundOriginal = 1.0;
+  float snowFree = 1.0;
+#ifdef GROUND_TRANSITIONS
+  c = coverTransition(c, wxz, max(fw.x, fw.y), visibility, groundOriginal, snowFree);
+#endif
   float wet = 0.0;
   vec3 filmNormal = vStreetNormal;
 #ifndef NO_WET
   vec2 puddlePos = puddleAxes() * wxz + uPuddleFrame.xy;
   vec2 ripple = vec2(0.0);
-  if (vWet > 0.0 && dot(vStreetNormal, gWinD) < 0.0) {
+  if (vWet * snowFree > 0.0 && dot(vStreetNormal, gWinD) < 0.0) {
     // Rain coats pitched roofs continuously. Only flat roofs and roads collect puddles.
     bool pitchedRoof = uWindows > 0 && vStreetNormal.y < 0.99999;
     float footprint = max(fw.x, fw.y);
     if (pitchedRoof) wet = uWetness.x;
-    else if (inPuddle(puddlePos, vWet, footprint)) {
-      wet = uWetness.x;
+    else if (inPuddle(puddlePos, vWet * snowFree, footprint)) {
+      wet = uWetness.x * snowFree;
       ripple = rainSlope(puddlePos, wet, footprint, dot(vRay, vRay));
       if (ripple != vec2(0.0)) filmNormal = normalize(vStreetNormal - vec3(ripple.x, 0.0, ripple.y));
     }
@@ -2776,7 +3213,7 @@ void main() {
   float vegetationWeight = 0.0;
   if (uVegetationEnabled && vVegetation > 0.0) {
     fade = grassFade(length(vRay));
-    if (fade.x > 0.0) vegetationWeight = 1.0;
+    if (fade.x > 0.0) vegetationWeight = snowFree * groundOriginal;
   }
 #endif
 #ifdef CROP_ROWS
@@ -2798,7 +3235,7 @@ void main() {
 #ifdef VEGETATION_TEXTURE
     planting = bed.a;
 #endif
-    c *= 1.0 + bed.rgb * (1.0 - fogAt(vRay, uCamPos.y));
+    c *= 1.0 + snowFree * groundOriginal * bed.rgb * (1.0 - fogAt(vRay, uCamPos.y));
   }
 #endif
   if (vGroundMaterial != 0u) {
@@ -2828,7 +3265,7 @@ void main() {
     vec2 joint = min(fract(uv), 1.0 - fract(uv));
     float shade = 0.09 * (glitterHash(floor(uv)) - 0.5);
     if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
-    c *= 1.0 + detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
+    c *= 1.0 + snowFree * groundOriginal * detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
   }
 #ifdef VEGETATION_TEXTURE
   if (vegetationWeight > 0.0 && planting > 0.0) {
@@ -3016,6 +3453,7 @@ layout(location=5) in float aInstFlags;
 // yaw: the mesh's +x turns towards (cos, sin) in x, z
 layout(location=6) in float aInstYaw;
 layout(location=7) in float aInstWidthLimit;
+uniform int uFoliageLayer;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec4 uOffset;
@@ -3042,6 +3480,8 @@ flat out vec3 vRef;
 flat out float vCloudSun;
 out float vDirectSun;
 out vec3 vBary;
+out vec3 vCrownPos;
+flat out float vLeafFace;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
 out float vIceThaw;
 void main() {
@@ -3063,6 +3503,9 @@ void main() {
   vElevated = 0.0;
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
+  // Anchor the material to the instance, even when the world origin moves.
+  vLeafFace = uFoliageLayer >= 0 && aPart == 0.0 ? 1.0 : 0.0;
+  vCrownPos = vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
   // widened more than raised: the normal by the inverse
   vec3 ln = propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
@@ -3402,12 +3845,13 @@ void main() {
 }
 `;
 
-/** One upright rectangle per building or part, with the footprint's width from the current view. */
+/** Instanced oriented boxes and the two limiting views of a distant box. */
 export const BUILDING_SILHOUETTE_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec4 aSpan; // centre x, bottom, centre z, top
 layout(location=1) in vec4 aFootprint; // long axis xz and two half-extents
-layout(location=2) in vec3 aRoofAndColours; // roof base, facade colour, roof colour
+layout(location=2) in vec4 aRoofAndColours; // roof base, facade colour, roof colour, facade code
+layout(location=3) in vec2 aWindowRange; // base and height of window rows
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec4 uOffset;
@@ -3415,18 +3859,14 @@ uniform vec3 uCamPos;
 uniform vec2 uPull;
 uniform float uFogStart;
 uniform float uFogEnd;
-${PLACE_VS}${ORTHO_VS}${FOG_GLSL}${COLOUR_GLSL}${SUNLIGHT_GLSL}${EYE_GLSL}
-flat out vec3 vWall;
-flat out vec3 vRoof;
-out float vAboveRoofBase;
+${PLACE_VS}${ORTHO_VS}${FOG_GLSL}${HAZE_VS}${EYE_GLSL}
+uniform int uBuildingLod;
+flat out vec3 vColour;
+flat out vec3 vEdge;
+flat out vec4 vWhiteFog;
+flat out float vOutline;
+out vec2 vFacade;
 out float vLogW;
-
-vec3 faceColour(float value, vec3 normal, float height, float fog) {
-  vec4 light = sceneLight(normal, height);
-  float s = light.a * 11.0;
-  vec3 colour = value >= 0.0 ? litRamp(uint(value) / 16u * 16u, s) : imageryShade(rgbOf(uint(-value - 1.0)), s, 0u);
-  return min(hazeMix(colour, uHaze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
-}
 
 void main() {
   vec3 centre = toWorld(vec3(aSpan.x, 0.5 * (aSpan.y + aSpan.w), aSpan.z));
@@ -3434,16 +3874,64 @@ void main() {
   float drop = dot(rel.xz, rel.xz) / ${(2 * EARTH_R).toFixed(1)};
   centre.y -= drop;
   vec2 axis = toWorldDir(vec3(aFootprint.x, 0.0, aFootprint.y)).xz;
-  vec2 eye = toEye(centre).xz;
-  float run = length(eye);
-  vec2 right = run > 1e-4 ? vec2(eye.y, -eye.x) / run : normalize(vec2(uView[0][0], uView[2][0]));
-  float halfWidth = dot(abs(vec2(dot(right, axis), dot(right, vec2(-axis.y, axis.x)))), aFootprint.zw);
-  float side = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
-  float height = gl_VertexID < 2 ? aSpan.y : aSpan.w;
-  vec3 wp = toWorld(vec3(aSpan.x, height, aSpan.z));
-  wp.xz += right * (side * halfWidth);
-  wp.y -= drop;
-
+  vec2 across = vec2(-axis.y, axis.x);
+  vec3 eye = toEye(centre);
+  int i = gl_VertexID;
+  vec2 corner;
+  vec3 normal;
+  float height, along = 0.0, width = 0.0;
+  float rise = clamp(aSpan.w - aRoofAndColours.x, 0.0, aSpan.w - aSpan.y);
+  bool canopy = aRoofAndColours.x <= aSpan.y;
+  if (canopy) rise = 0.0;
+  float eaves = aSpan.w - rise;
+  bool roof;
+  if (uBuildingLod == ${BUILDING_LOD.BOX}) {
+    // See BUILDING_BOX_INDEX. U runs along the ridge and V down the near slope.
+    // Each face takes its normal and facade dimensions from the last index.
+    vec2 u = dot(eye.xz, axis) < 0.0 ? -axis : axis;
+    vec2 v = dot(eye.xz, across) < 0.0 ? -across : across;
+    bool left = i <= 1;
+    bool right = i == 4 || i == 5;
+    bool ridge = i >= 7;
+    float x = left || i == 6 || i == 8 ? -aFootprint.z : aFootprint.z;
+    float z = right || i == 6 ? -aFootprint.w : ridge ? 0.0 : aFootprint.w;
+    corner = u * x + v * z;
+    height = ridge || canopy ? aSpan.w : (i == 0 || i == 2 || i == 4) ? aSpan.y : eaves;
+    along = left ? -2.0 * aFootprint.z : right ? 2.0 * aFootprint.w : 0.0;
+    roof = i == 1 || i == 6 || canopy;
+    vec2 n = i == 2 ? v : u;
+    normal = vec3(n.x, 0.0, n.y);
+    if (roof) {
+      vec2 slope = v * (i == 6 ? -rise : rise);
+      normal = normalize(vec3(slope.x, max(aFootprint.w, 0.01), slope.y));
+    } else if (i != 5) {
+      width = 2.0 * (i == 2 ? aFootprint.z : aFootprint.w);
+    }
+  } else {
+    float x = (i & 1) == 0 ? -1.0 : 1.0;
+    roof = uBuildingLod == ${BUILDING_LOD.ROOF};
+    if (roof) {
+      // One horizontal strip, with the light of each slope on its half.
+      float y = float(i / 2) - 1.0;
+      corner = axis * (x * aFootprint.z) + across * (y * aFootprint.w);
+      height = aSpan.w;
+      vec2 slope = across * (i < 4 ? -rise : rise);
+      normal = normalize(vec3(slope.x, max(aFootprint.w, 0.01), slope.y));
+    } else {
+      vec2 right = length(eye.xz) > 0.001 ? normalize(vec2(eye.z, -eye.x)) : axis;
+      vec2 projected = vec2(dot(right, axis), dot(right, across)) * aFootprint.zw;
+      float halfWidth = abs(projected.x) + abs(projected.y);
+      width = 2.0 * halfWidth;
+      along = (x + 1.0) * halfWidth;
+      corner = right * (x * halfWidth);
+      height = i < 2 ? aSpan.y : aSpan.w;
+      // Weight the two wall normals by their projected widths. A long
+      // facade keeps its orientation as the camera turns past it.
+      vec2 n = across * projected.x - axis * projected.y;
+      normal = normalize(vec3(n.x, 0.0, n.y));
+    }
+  }
+  vec3 wp = vec3(centre.x + corner.x, height + uOffset.y - drop, centre.z + corner.y);
   // The far ring's DEM can lie below the simplified terrain. Apply its existing depth pull.
   if (uPull.x + uPull.y > 0.0) {
     vec3 ray = wp - uCamPos;
@@ -3453,9 +3941,19 @@ void main() {
       : uCamPos + ray * max(0.0, 1.0 - (uPull.x + uPull.y * len) / max(len, 1.0));
   }
   float fog = fogAt(rel, uCamPos.y);
-  vWall = faceColour(aRoofAndColours.y, vec3(-right.y, 0.0, right.x), centre.y + drop, fog);
-  vRoof = faceColour(aRoofAndColours.z, vec3(0.0, 1.0, 0.0), aSpan.w + uOffset.y, fog);
-  vAboveRoofBase = height - aRoofAndColours.x;
+  vec3 haze = hazeAt(rel);
+  float faceHeight = (roof ? aSpan.w : 0.5 * (aSpan.y + aSpan.w)) + uOffset.y;
+  vec4 light = sceneLight(normal, faceHeight);
+  float s = light.a * 11.0;
+  float value = roof ? aRoofAndColours.z : aRoofAndColours.y;
+  if (roof && rise == 0.0 && climateTemp(vec3(centre.x, aSpan.y + uOffset.y, centre.z)) <= ${CLIMATE.SNOW_C.toFixed(1)}) value = ${MAT.SNOW * 16}.0;
+  vec3 colour = value >= 0.0 ? litRamp(uint(value) / 16u * 16u, s) : imageryShade(rgbOf(uint(-value - 1.0)), s, 0u);
+  vec3 tint = mix(light.rgb, vec3(1.0), fog);
+  vColour = min(hazeMix(colour, haze, fog) * tint, 1.0);
+  vWhiteFog = vec4(min(hazeMix(imageryShade(vec3(0.94), s, 0u), haze, fog) * tint, 1.0), fog);
+  vOutline = directSunAt(faceHeight);
+  vEdge = vec3(width, aWindowRange.y, aRoofAndColours.w);
+  vFacade = vec2(along, height - aWindowRange.x);
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
@@ -3463,15 +3961,20 @@ void main() {
 `;
 
 export const BUILDING_SILHOUETTE_FS = `#version 300 es
+precision highp int;
 precision highp float;
-flat in vec3 vWall;
-flat in vec3 vRoof;
-in float vAboveRoofBase;
+flat in vec3 vColour;
+flat in vec3 vEdge;
+flat in vec4 vWhiteFog;
+flat in float vOutline;
+in vec2 vFacade;
+${FACADE_PANES}
 out vec4 oColor;
 ${LOG_DEPTH_FS}
 void main() {
   writeLogDepth();
-  oColor = vec4(vAboveRoofBase > 0.0 ? vRoof : vWall, 0.0);
+  vec3 colour = facadePanes(vColour, vWhiteFog.rgb, vFacade, vEdge, vWhiteFog.a);
+  oColor = vec4(colour, vOutline);
 }
 `;
 

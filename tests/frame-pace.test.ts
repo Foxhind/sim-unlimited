@@ -13,12 +13,12 @@ function drawnAt(hz: number): number {
 }
 
 describe('frame pacing', () => {
-  it('caps a fast display near 60 fps and leaves 60 to 90 Hz in full', () => {
+  it('keeps 120 Hz displays at native cadence and skips alternate 240 Hz vsyncs', () => {
     expect(drawnAt(60)).toBeCloseTo(60, 0);
     expect(drawnAt(90)).toBeCloseTo(90, 0);
-    expect(drawnAt(120)).toBeCloseTo(60, 0);
-    expect(drawnAt(144)).toBeCloseTo(72, 0);
-    expect(drawnAt(240)).toBeCloseTo(60, 0);
+    expect(drawnAt(120)).toBeCloseTo(120, 0);
+    expect(drawnAt(144)).toBeCloseTo(144, 0);
+    expect(drawnAt(240)).toBeCloseTo(120, 0);
   });
 
   it('draws a still picture once a second, and for a moment after every change', () => {

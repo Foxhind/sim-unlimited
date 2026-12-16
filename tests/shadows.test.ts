@@ -41,7 +41,8 @@ describe('sun shadows', () => {
     expect(WORLD_FS).toContain('float visibility = sunLit();');
     expect(WORLD_FS).toContain('vec3 c = sunShaded(visibility);');
     expect(WORLD_FS).toContain('gWinSun = visibility * vDirectSun;');
-    expect(WORLD_FS).toContain('return vShade;');
+    expect(WORLD_FS).toContain('return shadowColour(vColor, vShade, f);');
+    expect(WORLD_FS).toMatch(/if \(f < [\d.]+\) return dim;/);
   });
 
   it('casters drop with the curvature as the world pass does, so a face never shadows itself', () => {

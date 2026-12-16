@@ -68,7 +68,7 @@ export class GeometryBounds {
   }
 
   /** Test the rotated box against the side planes. Depth is set by the shaders and their bias. */
-  intersects(planes: readonly Float32Array[], offset: vec4, eye: vec3, orthoPull?: readonly [number, number], range?: number): boolean {
+  intersects(planes: readonly Float32Array[], offset: vec4, eye: vec3, orthoPull?: readonly [number, number], range?: number, fullyInside = false): boolean {
     if (this.minX > this.maxX) return false;
     const cos = Math.cos(offset[3]), sin = Math.sin(offset[3]);
     const dx = eye[0] - offset[0], dz = eye[2] - offset[2];
@@ -88,12 +88,13 @@ export class GeometryBounds {
       Math.max(Math.abs(loY + offset[1] - eye[1]), Math.abs(hiY + offset[1] - eye[1]))) : 0;
     // Allow for Float32 rounding of the CPU and GPU transforms, including after an origin rebase.
     const tolerance = 0.01 + 1e-6 * Math.max(Math.abs(offset[0]), Math.abs(offset[1]), Math.abs(offset[2]), farX, farZ, Math.abs(loY), Math.abs(hiY));
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 4 && i < planes.length; i++) {
       const p = planes[i];
       const px = p[0] * cos + p[2] * sin, pz = p[2] * cos - p[0] * sin;
+      // For complete containment test the corner nearest the outside of each plane.
       const distance = p[0] * offset[0] + p[1] * offset[1] + p[2] * offset[2] + p[3]
-        + px * (px < 0 ? this.minX : this.maxX) + p[1] * (p[1] < 0 ? loY : hiY) + pz * (pz < 0 ? this.minZ : this.maxZ);
-      if (distance < -pull - tolerance) return false;
+        + px * ((px < 0) !== fullyInside ? this.minX : this.maxX) + p[1] * ((p[1] < 0) !== fullyInside ? loY : hiY) + pz * ((pz < 0) !== fullyInside ? this.minZ : this.maxZ);
+      if (distance < (fullyInside ? pull + tolerance + 1 : -pull - tolerance)) return false;
     }
     return true;
   }

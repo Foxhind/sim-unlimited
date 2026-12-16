@@ -16,6 +16,7 @@ interface Entry<T> {
   key: string;
   priority: number;
   run: () => Promise<T>;
+  upload?: (data: T) => void;
   resolve: (v: T) => void;
   reject: (e: unknown) => void;
   promise: Promise<T>;
@@ -35,6 +36,7 @@ export function tileWorkerCount(cores: number | undefined = globalThis.navigator
  * for RetryableError (429/504). Lower priority number runs first.
  */
 export class RequestQueue {
+  uploads?: UploadQueue;
   private entries = new Map<string, Entry<unknown>>();
   private waiting = new Set<Entry<unknown>>();
   private maxWaiting = Infinity;
@@ -84,7 +86,7 @@ export class RequestQueue {
     return this.entries.has(key);
   }
 
-  submit<T>(key: string, priority: number, run: () => Promise<T>): Promise<T> {
+  submit<T>(key: string, priority: number, run: () => Promise<T>, upload?: (data: T) => void): Promise<T> {
     const existing = this.entries.get(key);
     if (existing) {
       existing.priority = Math.min(existing.priority, priority);
@@ -104,7 +106,7 @@ export class RequestQueue {
       resolve = res;
       reject = rej;
     });
-    const entry: Entry<T> = { key, priority, run, resolve, reject, promise, attempts: 0, running: false };
+    const entry: Entry<T> = { key, priority, run, upload, resolve, reject, promise, attempts: 0, running: false };
     const queued = entry as Entry<unknown>;
     this.entries.set(key, queued);
     this.waiting.add(queued);
@@ -146,6 +148,15 @@ export class RequestQueue {
     try {
       const result = await e.run();
       if (this.entries.get(e.key) !== e) return;
+      if (e.upload) {
+        if (this.uploads) {
+          // Hold the concurrency slot until upload. Worker replies cannot accumulate unboundedly.
+          await this.uploads.enqueue(() => {
+            if (this.entries.get(e.key) === e) e.upload!(result);
+          });
+          if (this.entries.get(e.key) !== e) return;
+        } else e.upload(result);
+      }
       this.entries.delete(e.key);
       e.resolve(result);
     } catch (err) {
@@ -168,5 +179,26 @@ export class RequestQueue {
       this.active--;
       this.pump();
     }
+  }
+}
+
+/** A shared post-render time budget. One indivisible upload always makes progress. */
+export class UploadQueue {
+  private jobs: (() => void)[] = [];
+
+  enqueue(upload: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.jobs.push(() => {
+        try { upload(); resolve(); } catch (err) { reject(err); }
+      });
+    });
+  }
+
+  drain(budgetMs: number): void {
+    if (!this.jobs.length) return;
+    const deadline = performance.now() + budgetMs;
+    do {
+      this.jobs.shift()!();
+    } while (this.jobs.length && performance.now() < deadline);
   }
 }
