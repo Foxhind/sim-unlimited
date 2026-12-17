@@ -134,7 +134,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 210: building wings, including the facade code in the instance stream.
 // 211: preserve the window base and height of each facade.
 // 212: vegetation on ground polygons clipped to terrain faces.
-export const OSM_MESH_SCHEMA = 212;
+// 216: preserve the road and crossing grades at bridge landings over tunnel cuts.
+export const OSM_MESH_SCHEMA = 216;
 
 export interface OsmRequest {
   drawLayout?: boolean;

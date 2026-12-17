@@ -7,8 +7,9 @@
  */
 import { padAdjust, type Pad } from './aerodrome';
 import { EARTH_R } from './geodesy';
-import type { RoadNet } from './road-net';
+import { isCarriageway, isUrbanPath, type RoadNet } from './road-net';
 import { demHeights } from './terrain-source';
+import { isBridge, roadLayer } from './way-styles';
 
 /** path distance over which the DEM is averaged, metres */
 export const ROAD_WINDOW_M = 90;
@@ -131,4 +132,52 @@ export async function fetchRoadDem(net: RoadNet, pads: ReadonlyArray<Pad>): Prom
     if (Number.isFinite(dem[i])) dem[i] = padAdjust(pads, s.lon, s.lat, dem[i]);
   });
   return dem;
+}
+
+/** Keep a crossing and its kerb connections at the grade of the carriageways it joins. */
+export function gradeRaisedCrossings(net: RoadNet, heights: Float64Array, lift: Float64Array): Set<number> | undefined {
+  if (!lift.some(h => h > 0.5)) return;
+  const { ways, samples, next } = net;
+  const path = ways.map(w => !w.tunnel && w.line.tags.highway !== 'steps' && isUrbanPath(w.line.tags) && !isBridge(w.line.tags));
+  const queue: number[] = [];
+  for (const [wi, { line, first, count }] of ways.entries()) {
+    const { tags } = line;
+    if (!path[wi] || (tags.footway !== 'crossing' && tags.cycleway !== 'crossing')) continue;
+    const pins: Array<{ d: number; h: number }> = [];
+    let raised = false;
+    for (let i = first; i < first + count; i++) {
+      let h = -Infinity;
+      for (const [j, distance] of next[i]) {
+        if (distance !== 0 || !Number.isFinite(heights[j])) continue;
+        const w = ways[samples[j].way];
+        if (w.tunnel || w.bridge || !isCarriageway(w.line.tags) || roadLayer(w.line.tags) !== roadLayer(tags)) continue;
+        h = Math.max(h, heights[j]);
+        raised ||= lift[j] > 0.5 && heights[j] > heights[i] + 0.5;
+      }
+      if (h > -Infinity) pins.push({ d: samples[i].d, h });
+    }
+    if (!raised) continue;
+    let p = 0;
+    for (let i = first; i < first + count; i++) {
+      const d = samples[i].d;
+      while (p + 1 < pins.length && pins[p + 1].d <= d) p++;
+      const a = pins[p], b = pins[p + 1];
+      const h = b && d > a.d ? a.h + (b.h - a.h) * (d - a.d) / (b.d - a.d) : a.h;
+      if (!(h > heights[i])) continue;
+      heights[i] = h;
+      queue.push(i);
+    }
+  }
+  // Carry the landing grade along connected sidewalks, tapering it to their original heights.
+  const maxGrade = 0.12;
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i];
+    for (const [j, distance] of next[current]) {
+      const h = heights[current] - maxGrade * distance;
+      if (!path[samples[j].way] || !(h > heights[j] + 0.01)) continue;
+      heights[j] = h;
+      queue.push(j);
+    }
+  }
+  return queue.length ? new Set(queue) : undefined;
 }

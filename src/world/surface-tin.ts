@@ -13,7 +13,7 @@ import { EARTH_R, tileBounds, tileCenter, tileSizeMeters, type Tile } from './ge
 import { COVER_RANK, isRailGround, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
-import { fetchRoadDem, roadWindow, solveRoadHeights } from './road-heights';
+import { fetchRoadDem, gradeRaisedCrossings, roadWindow, solveRoadHeights } from './road-heights';
 import { signedOutlineDistance } from './level-outline';
 import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
 import { bridgeOutlineAtEnds } from './bridge-outlines';
@@ -606,7 +606,8 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const b = tileBounds(tile);
   const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north, data.areas);
   const tunnels = lowerTunnelApproaches(net, z, dem);
-  return { net, z, dem, ...(gorge && { gorge: gorge.surface }), over: bridgeCrossings(net, data.lines), lift, deckGroups, ...(tunnels ? { tunnels } : {}) };
+  const gradedPaths = gradeRaisedCrossings(net, z, lift);
+  return { net, z, dem, ...(gorge && { gorge: gorge.surface }), over: bridgeCrossings(net, data.lines), lift, deckGroups, gradedPaths, ...(tunnels ? { tunnels } : {}) };
 }
 
 /**

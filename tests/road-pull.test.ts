@@ -197,6 +197,40 @@ it('follows each track’s own grade across parallel bridge landings', () => {
   expect(pull.surface(32 - M, 32, 100)).toBeCloseTo(102.95, 2);
   expect(pull.surface(32 - M, 32 + 5 * M, 100)).toBeCloseTo(103.95, 2);
 });
+it('joins both arms and the zebra to a bridge over a lower road at a roundabout', () => {
+  const point = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+  const street = { highway: 'unclassified', lanes: '2' };
+  const arm = { ...street, lanes: '1', oneway: 'yes' };
+  const span = { bridge: 'yes', layer: '1' };
+  const sidewalk = { highway: 'footway', footway: 'sidewalk' };
+  const lines = [
+    road({ ...street, ...span }, [point(0, 0), point(-60, 0)]),
+    road(arm, [point(0, 0), point(5, 1), point(14, 4)]),
+    road(arm, [point(12, -12), point(5, -3), point(0, 0)]),
+    road({ ...street, junction: 'roundabout' }, [point(12, -12), point(11, -5), point(14, 4)]),
+    road({ highway: 'tertiary', lanes: '1', oneway: 'yes' }, [point(-5, 40), point(-5, -40)]),
+    road({ ...sidewalk, ...span }, [point(-60, 4.5), point(0, 4.5)]),
+    road(sidewalk, [point(0, 4.5), point(5, 4.5), point(16, 12)]),
+    road({ highway: 'footway', footway: 'crossing' }, [point(5, -9), point(5, -3), point(5, 1), point(5, 4.5)]),
+  ];
+  const data = { lines, areas: [], points: [], buildings: [] };
+  const net = buildRoadNet(lines);
+  const roads = roadSurfaceOf(TILE, data, net, new Float64Array(net.samples.length).fill(100));
+  const cover = buildGroundCover(TILE, GRID, data, roads);
+  const pull = buildRoadPull(TILE, GRID, roads, true);
+  const sample = tinLatticeSampler(buildSurfaceTin(TILE, GRID, lattice(() => 100), { roads, cover }));
+  const h = roads.z[net.ways[0].first];
+  expect(h).toBeGreaterThan(104);
+  for (const y of [-3, -1, 1, 3]) {
+    expect(cover.shapes[cover.locate(...point(0.2, y))]?.kind).toBe('carriageway');
+    expect(sample(...point(0.2, y))).toBeCloseTo(h, 1);
+    expect(sample(...point(-5, y))).toBeCloseTo(100, 1);
+  }
+  for (const k of [6, 7]) expect(pull.decks.get(k) ?? []).toEqual([]);
+  for (let y = -7; y <= 4; y++) {
+    expect(Math.abs(sample(...point(5, y)) - (h - 0.4))).toBeLessThan(0.2);
+  }
+});
 it('keeps the lower rails level beside an oblique bridge landing', () => {
   const point = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
   const tags = { railway: 'rail' };

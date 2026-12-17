@@ -496,8 +496,16 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     if (!roads || roads.length < 3) return undefined;
     const id = key + '|' + layer, cached = forks.get(id);
     if (cached) return cached;
-    const here = roads.filter((o) => o.layer === layer);
+    let here = roads.filter((o) => o.layer === layer);
     if (!here.length) return undefined;
+    // A two-way bridge can split directly into two ground-level one-way approaches.
+    // The shared end node is the seam even though the span has a different layer.
+    if (here.length < 3 && roads.length === 3 && roads.every(o => o.end)) {
+      const span = roads.find(o => isBridge(o.line.tags));
+      const arms = roads.filter(o => !isBridge(o.line.tags));
+      if (span && !isOnewayRoad(span.line.tags) && arms.length === 2 && arms[0].layer === arms[1].layer
+        && arms.every(o => isOnewayRoad(o.line.tags))) here = roads;
+    }
     // roads below this neither count nor spoil the fork
     const floor = Math.min(Math.max(...here.map((o) => o.rank)), LINK_RANK);
     const big = here.filter((o) => o.rank >= floor);
@@ -553,7 +561,7 @@ export function lineNetwork(lines: ReadonlyArray<OsmLine>, enu: (lon: number, la
     const paired = twoWay.length === 1 && branches.length === 2
       && entersNode(branches[0].line, at) !== entersNode(branches[1].line, at)
       && branches.every((b) => Math.abs(b.half * 4 - width) < 0.01)
-      && big.every((o) => !isBridge(o.line.tags) && classifyLine(o.line.tags)?.marks);
+      && big.every((o) => (o === trunk || !isBridge(o.line.tags)) && classifyLine(o.line.tags)?.marks);
     const fork = { sharedMouth, paired, exit, at, width, trunk: trunk.line, branches };
     if (!sharedMouth && !exit && !big.some((o) => isBridge(o.line.tags))) {
       // Test the mapped directions before shifting the branches. A junction keeps their widths

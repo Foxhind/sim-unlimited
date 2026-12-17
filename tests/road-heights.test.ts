@@ -1,10 +1,26 @@
 import { expect, it } from 'vitest';
 import { padAdjust } from '../src/world/aerodrome';
 import { buildRoadNet, type NetSample } from '../src/world/road-net';
-import { ROAD_WINDOW_M, roadWindow, solveRoadHeights } from '../src/world/road-heights';
-import { demOf, padAround, road, SIZE } from './roads-helpers';
+import { gradeRaisedCrossings, ROAD_WINDOW_M, roadWindow, solveRoadHeights } from '../src/world/road-heights';
+import { demOf, M, padAround, road, SIZE } from './roads-helpers';
 
 const flatThenStep = (x: number) => 500 + (x > SIZE / 2 ? 10 : 0);
+
+it('continues a raised road grade across a zebra and into its sidewalk', () => {
+  const street = road({ highway: 'unclassified' }, [[30, 29], [32, 29], [34, 29]]);
+  const crossing = road({ highway: 'footway', footway: 'crossing' }, [[32, 29 - 4 * M], [32, 29], [32, 29 + 4 * M]]);
+  const walk = road({ highway: 'footway', footway: 'sidewalk' }, [[32, 29 + 4 * M], [32, 29 + 10 * M], [32, 31]]);
+  const net = buildRoadNet([street, crossing, walk]);
+  const heights = Float64Array.from(net.samples, s => s.way === 0 ? 105 : 100);
+  const lift = Float64Array.from(net.samples, s => s.way === 0 ? 5 : 0);
+  gradeRaisedCrossings(net, heights, lift);
+  const [, zebra, sidewalk] = net.ways;
+  expect([...heights.slice(zebra.first, zebra.first + zebra.count)]).toEqual([105, 105, 105]);
+  expect(heights[sidewalk.first]).toBe(105);
+  expect(heights[sidewalk.first + 1]).toBeCloseTo(104.28, 2);
+  expect(heights[sidewalk.first + sidewalk.count - 1]).toBe(100);
+});
+
 it('smooths a step in the DEM over the window', () => {
   const net = buildRoadNet([road({ highway: 'primary' }, [[4, 32], [60, 32]])]);
   const h = solveRoadHeights(net, demOf(net, flatThenStep));

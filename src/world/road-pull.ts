@@ -13,13 +13,14 @@
  * Everything is a function of the point and the network round it, in metres at the point's own
  * latitude: two tiles that see the same roads give the same F on their shared border.
  */
+import { LIFT_GRADE } from './road-levels';
 import type { GorgeSurface } from './gorges';
 import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
 import { isCarriageway, isUrbanPath, NET_STEP_M, projectedStations, type NetWay, type RoadNet } from './road-net';
-import { classifyLine, isBridge, isTunnel } from './way-styles';
+import { classifyLine, isBridge, isOnewayRoad, isTunnel } from './way-styles';
 import type { TunnelApproaches } from './road-tunnels';
 
 /** the roads of a tile with the height of each network sample: H and the lift */
@@ -32,6 +33,8 @@ export interface RoadSurface {
   dem?: ArrayLike<number>;
   /** per way (its index), a bridge's stretches over a mapped way it crosses (bridgeCrossings), the network's metres along it */
   over?: ReadonlyArray<ReadonlyArray<[number, number]>>;
+  /** Path samples graded onto a raised crossing, carried by the road embankment. */
+  gradedPaths?: ReadonlySet<number>;
   /** bridge ways sharing one deck, keyed to the line that supplies its axis */
   deckGroups?: ReadonlyMap<OsmLine, OsmLine>;
   /**
@@ -178,8 +181,11 @@ export const LANDING_BLEND_M = 2;
 /** Half width of the rails and sleepers, including room for snapping the TIN vertices. */
 const RAIL_CORE_M = 1.5;
 const RAIL_LANDING_STEP_M = 0.5;
+/** Grade the first half of a fork together and ease back to the individual road beds over the second. */
+const FORK_REACH_M = 22;
 interface Landing {
   x: number; y: number; dx: number; dy: number; half: number; h: number;
+  fork?: boolean;
   railBridge?: boolean;
   /** Local rail grades on the deck and on the embankment, measured out of the bridge. */
   railGrades?: readonly [number, number];
@@ -638,6 +644,19 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     for (const s of nearby) {
       const m = mpc(s.y), ex = (x - s.x) * m, ey = (y - s.y) * m;
       const along = ex * s.dx + ey * s.dy, across = Math.abs(ex * s.dy - ey * s.dx);
+      // Both arms, their crossing and the island between them share one falling grade.
+      // Keep the steep bank behind the end of the deck and leave lower roads alone.
+      if (s.fork && along >= -END_SLACK_M) {
+        const d = Math.hypot(Math.max(0, along), Math.max(0, across - s.half));
+        const grade = s.h - LIFT_GRADE * d;
+        const sameLevel = d <= END_SLACK_M ? 1 : smoothStep(3 - Math.abs(h - grade));
+        const blend = sameLevel * smoothStep(2 * (1 - d / FORK_REACH_M));
+        if (blend > amount) {
+          amount = blend;
+          target = grade;
+        }
+        continue;
+      }
       const longitudinal = along < 0 ? 1 + (along + END_SLACK_M) / BANK_M : 1 - (along - END_SLACK_M) / LANDING_BLEND_M;
       const side = s.railGrades ? LANDING_BLEND_M : BANK_M;
       const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / side);
@@ -726,9 +745,25 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
           }
         }
       }
-      const m = mpc(y), reach = (half + LANDING_BLEND_M + BANK_M) / m;
+      // The two one-way arms are cut square to the trunk by lineNetwork.
+      let fork = false;
+      if (!rail && !path && grounds.length === 2 && (roads.lift?.[end] ?? 0) >= DECK_CLEAR_M && !isOnewayRoad(w.line.tags)) {
+        const cuts = grounds.map(([arm]) => {
+          const wi = net.samples[arm].way;
+          return isOnewayRoad(ways[wi].line.tags) && structureEnds[wi].find(c => c.e === arm);
+        });
+        if (cuts.every((c): c is BedEnd => !!c && c.dx * dx + c.dy * dy < -0.5)) {
+          fork = true;
+          for (const cut of cuts) {
+            cut.dx = -dx;
+            cut.dy = -dy;
+            cut.landing = true;
+          }
+        }
+      }
+      const m = mpc(y), reach = (half + (fork ? FORK_REACH_M : LANDING_BLEND_M) + BANK_M) / m;
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
-      const section: Landing = { x, y, dx, dy, half, h: z[end] };
+      const section: Landing = { x, y, dx, dy, half, h: z[end], fork };
       if (rail) {
         section.railBridge = true;
         const gradeIn = (z[end] - z[inside]) / (l * m);
@@ -1187,6 +1222,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         // a footbridge's approach: only where the bridge's lift holds it up, DECK_CLEAR_M or more (a
         // long pavement's height lies over the raw DEM here and there by itself: the window along
         // it, a slope; there the ground is pulled up to it, as under any way)
+        if (w.approach && (roads.gradedPaths?.has(i) || roads.gradedPaths?.has(i + 1))) return false;
         if (w.approach && !(lift && lift[i] + (lift[i + 1] - lift[i]) * t >= approachClear)) return false;
         return z[i] + (z[i + 1] - z[i]) * t - (dem[i] + (dem[i + 1] - dem[i]) * t) >= DECK_CLEAR_M;
       };
