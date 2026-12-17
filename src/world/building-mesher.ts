@@ -861,7 +861,7 @@ const rgbRamp = (c: RGB) => colourOf(c);
 
 /** a colour tag written as a CSS name ("red", "light grey"), not as an exact hex or rgb() value */
 function isNamedColor(v: string): boolean {
-  return CSS_COLORS[v.split(';')[0].trim().toLowerCase().replace(/[\s_-]+/g, '')] !== undefined;
+  return CSS_COLORS[colourName(v)] !== undefined;
 }
 
 /** hue in degrees, saturation and value 0..1 */
@@ -900,41 +900,89 @@ export function mutedColour(c: RGB): RGB {
   return s <= MUTED_MAX_SATURATION ? t : fromHsv(h, MUTED_MAX_SATURATION - 0.005, v);
 }
 
-function mutedRamp(c: RGB): number {
-  return colourOf(mutedColour(c));
-}
-
-/** a tagged colour with more saturation than this is toned down (pastelColour) */
-const TAGGED_MAX_SATURATION = 0.5;
-/** a loud colour this bright (HSV value) or brighter becomes a pastel; darker ones only lose saturation */
-const PASTEL_MIN_VALUE = 0.6;
-const PASTEL_SATURATION = 0.3;
-const PASTEL_VALUE = 0.88;
-
 /**
- * A too saturated colour as a building shade, hue kept: a bright one (#ff0000, #00ff00) → a pastel of
- * it (saturation 0.3, light), a dark one (#800000) → its saturation capped at 0.5. Others as they are.
+ * What a colour name in OSM means on a building: a category, not a swatch. Mappers tag "red" for red
+ * brick, "yellow" for ochre plaster, "green" for a painted metal roof (OSM, Moscow and Fethiye: almost
+ * every building:colour / roof:colour is a CSS name), so a name gives the real-world shade it stands
+ * for. An exact hex or rgb() value is someone's measurement and stays as tagged (a red #D2242B shop).
+ * Keys: the CSS name normalised as in parseColor. Names not listed: mutedColour of the CSS value.
  */
-export function pastelColour(c: RGB): RGB {
-  const [h, s, v] = hsv(c);
-  if (s <= TAGGED_MAX_SATURATION) return c;
-  if (v >= PASTEL_MIN_VALUE) return fromHsv(h, PASTEL_SATURATION, Math.max(v, PASTEL_VALUE));
-  // a little under the cap, so rounding to 8 bits per channel stays within it
-  return fromHsv(h, TAGGED_MAX_SATURATION - 0.005, v);
+const NAMED_WALL_RGB: Record<string, RGB> = {
+  white: [232, 230, 224], snow: [232, 230, 224], ivory: [232, 230, 220], whitesmoke: [226, 226, 222],
+  lightgrey: [196, 196, 192], lightgray: [196, 196, 192], gainsboro: [200, 200, 196], silver: [186, 188, 188],
+  grey: [150, 150, 148], gray: [150, 150, 148], darkgrey: [122, 122, 120], darkgray: [122, 122, 120],
+  dimgrey: [104, 104, 104], dimgray: [104, 104, 104], black: [62, 62, 64],
+  beige: [218, 204, 174], tan: [196, 172, 136], wheat: [222, 204, 164],
+  // ochre plaster, the "yellow" of Moscow's and Istanbul's old houses
+  yellow: [222, 194, 122], lightyellow: [234, 222, 176], gold: [214, 180, 102], khaki: [196, 184, 136],
+  // orange brick and terracotta plaster
+  orange: [206, 136, 88], darkorange: [192, 118, 72], coral: [212, 140, 112], salmon: [214, 156, 132],
+  // red brick
+  red: [152, 76, 58], darkred: [120, 58, 48], firebrick: [140, 66, 52], crimson: [150, 64, 60],
+  indianred: [168, 92, 78], maroon: [112, 58, 50], brown: [122, 88, 66], saddlebrown: [112, 76, 52],
+  sienna: [140, 90, 64], chocolate: [150, 96, 64], peru: [176, 124, 82],
+  pink: [222, 178, 166], lightpink: [228, 190, 180], hotpink: [212, 150, 150],
+  green: [124, 150, 114], lightgreen: [180, 202, 162], darkgreen: [70, 98, 72], olive: [128, 128, 92],
+  blue: [98, 126, 162], lightblue: [172, 196, 214], darkblue: [70, 86, 120], navy: [64, 78, 110],
+  skyblue: [160, 192, 216], turquoise: [118, 176, 170], teal: [80, 128, 126], cyan: [150, 196, 200],
+  violet: [168, 140, 168], purple: [122, 92, 122], lavender: [200, 196, 214], magenta: [168, 108, 148],
+};
+/** a roof's own reading of the names that differ from a wall's: painted sheet metal, tiles, felt */
+const NAMED_ROOF_RGB: Record<string, RGB> = {
+  red: [146, 70, 54], green: [74, 110, 82], lightgreen: [118, 150, 112], blue: [78, 102, 132],
+  lightblue: [128, 152, 172], brown: [104, 74, 58], yellow: [196, 170, 110], orange: [176, 108, 74],
+};
+
+const colourName = (v: string): string => v.split(';')[0].trim().toLowerCase().replace(/[\s_-]+/g, '');
+
+/**
+ * The 16 CGA RGBI colours (#AA0000, #FFFF55, ...) plus unadjusted dark yellow (#AAAA00) and the 14
+ * remaining basic 16-colour VGA/CSS1 swatches (#FF0000, #008000, #C0C0C0, ...) as the names they
+ * stand for: a mapper picking one of a stock palette's swatches meant a category ("red", "yellow"),
+ * not a measured shade, so these exact values read like CSS names (namedBuildingColour). Keys: `r,g,b`.
+ */
+const CGA_NAMES: Record<string, string> = {
+  // 16 IBM CGA RGBI colours (plus unadjusted 170,170,0 dark yellow)
+  '0,0,0': 'black', '0,0,170': 'blue', '0,170,0': 'green', '0,170,170': 'teal',
+  '170,0,0': 'red', '170,0,170': 'magenta', '170,85,0': 'brown', '170,170,0': 'olive',
+  '170,170,170': 'lightgrey', '85,85,85': 'darkgrey', '85,85,255': 'lightblue',
+  '85,255,85': 'lightgreen', '85,255,255': 'cyan', '255,85,85': 'indianred',
+  '255,85,255': 'violet', '255,255,85': 'yellow', '255,255,255': 'white',
+  // 14 remaining basic 16-colour VGA/CSS1 swatches (black and white shared above)
+  '128,0,0': 'maroon', '0,128,0': 'green', '128,128,0': 'olive', '0,0,128': 'navy',
+  '128,0,128': 'purple', '0,128,128': 'teal', '192,192,192': 'silver', '128,128,128': 'grey',
+  '255,0,0': 'red', '0,255,0': 'lime', '255,255,0': 'yellow', '0,0,255': 'blue',
+  '255,0,255': 'magenta', '0,255,255': 'cyan',
+};
+
+/** the colour name a tag value stands for: a CSS name as written, a CGA/VGA swatch's name, else undefined */
+function categoryName(v: string, c: RGB): string | undefined {
+  return isNamedColor(v) ? v : CGA_NAMES[c.join(',')];
+}
+
+/** the shade a CSS colour name stands for on a wall or a roof (NAMED_WALL_RGB), else mutedColour */
+export function namedBuildingColour(name: string, roof: boolean, css: RGB): RGB {
+  const n = colourName(name);
+  if (roof && Object.hasOwn(NAMED_ROOF_RGB, n)) return NAMED_ROOF_RGB[n];
+  return Object.hasOwn(NAMED_WALL_RGB, n) ? NAMED_WALL_RGB[n] : mutedColour(css);
 }
 
 /**
- * Ramp of the first usable colour among the colour tags (a CSS name muted, a hex or rgb() value
- * as tagged unless too saturated: pastelColour), else of the material's colour.
+ * Ramp of the first usable colour among the colour tags (a CSS name or a CGA / basic 16-colour
+ * swatch: the shade it stands for, namedBuildingColour; any other hex or rgb() value as tagged),
+ * else of the material's colour. The colour keys of a roof begin with roof:colour.
  */
 export function taggedMaterialRamp(tags: Record<string, string>, colourKeys: readonly string[], material: string | undefined, t: number): number | undefined {
   const mat = materialValue(material);
   const wood = Object.hasOwn(WOOD_SHADES, mat) ? WOOD_SHADES[mat] : undefined;
   // boards whatever the colour: a painted wooden house is still boards
   const boards = (ramp: number) => (wood ? (ramp | WOOD_FLAG) >>> 0 : ramp);
+  const roof = colourKeys[0]?.startsWith('roof:') ?? false;
   for (const k of colourKeys) {
     const c = parseColor(tags[k]);
-    if (c) return boards(isNamedColor(tags[k]) ? mutedRamp(c) : rgbRamp(pastelColour(c)));
+    if (!c) continue;
+    const name = categoryName(tags[k], c);
+    return boards(rgbRamp(name !== undefined ? namedBuildingColour(name, roof, c) : c));
   }
   if (wood) return boards(rgbRamp(wood[Math.min(wood.length - 1, Math.floor(t * wood.length))]));
   if (GLAZING_MATERIALS.has(mat)) return rgbRamp(GLAZING_RGB);
@@ -944,8 +992,8 @@ export function taggedMaterialRamp(tags: Record<string, string>, colourKeys: rea
 /**
  * Wall colour from OSM (Simple 3D Buildings: building:colour, then building:material), else one of
  * its architectural style's colours (arch-styles), else of the type's palette (wallPalette),
- * deterministic by the building seed. A hex or rgb() value is taken
- * as tagged unless too saturated (pastelColour); a CSS colour name as a muted shade of it.
+ * deterministic by the building seed. CSS colour names and CGA / basic 16-colour codes are read as
+ * the building shade they stand for (namedBuildingColour); other hex or rgb() values stay as tagged.
  */
 export function wallRamp(tags: Record<string, string>, seed = 0.5): number {
   const t = (seed * 104729 + 0.5) % 1; // a draw decorrelated from the roof's (roofRamp)

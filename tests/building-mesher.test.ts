@@ -30,7 +30,6 @@ import {
   parseColor,
   parseLength,
   PLINTH_MAX_M,
-  pastelColour,
   roofRamp,
   wallRamp,
   isCarPark,
@@ -762,7 +761,8 @@ describe('colors', () => {
 
   it('takes OSM wall colours, materials and type defaults as exact RGB colours', () => {
     expect(wallRamp({ 'building:colour': '#646464' })).toBe(colour(100, 100, 100));
-    expect(wallRamp({ 'building:colour': '#ffffff', 'building:material': 'brick' })).toBe(colour(255, 255, 255));
+    expect(wallRamp({ 'building:colour': '#f4f2ec', 'building:material': 'brick' })).toBe(colour(0xf4, 0xf2, 0xec));
+    expect(wallRamp({ 'building:colour': '#ffffff', 'building:material': 'brick' })).toBe(wallRamp({ 'building:colour': 'white' }));
     expect(wallRamp({ building: 'yes', 'building:material': 'brick' })).toBe(colour(156, 88, 64));
     expect(wallRamp({ 'building:colour': '#7a5c3d' })).toBe(colour(0x7a, 0x5c, 0x3d)); // no palette snap
     expect(isRgb(wallRamp({ building: 'garage' }))).toBe(true);
@@ -776,31 +776,46 @@ describe('colors', () => {
     expect(roofRamp({ ...gabled, 'roof:colour': 'red', 'roof:material': 'slate' })).toBe(roofRamp({ ...gabled, 'roof:colour': 'red' }));
   });
 
-  it('mutes a CSS colour name but keeps its hue; an exact hex value stays as tagged', () => {
+  it('reads a CSS colour name or a CGA / basic 16-colour code as the shade it stands for on a building; measured hex stays as tagged', () => {
     const hue = (ramp: number) => {
       const [r, g, b] = rgb(ramp);
-      return r > g && r > b ? 'r' : g > r && g > b ? 'g' : b > r && b > g ? 'b' : r === g && g > b ? 'y' : '?';
+      return r > g && r > b ? 'r' : g > r && g > b ? 'g' : b > r && b > g ? 'b' : '?';
     };
-    for (const [name, h] of [['red', 'r'], ['green', 'g'], ['lime', 'g'], ['blue', 'b'], ['yellow', 'y'], ['maroon', 'r']] as const) {
+    for (const [name, h] of [['red', 'r'], ['green', 'g'], ['lime', 'g'], ['blue', 'b'], ['yellow', 'r'], ['orange', 'r'], ['maroon', 'r']] as const) {
       for (const ramp of [roofRamp({ 'roof:colour': name }), wallRamp({ 'building:colour': name })]) {
-        expect(sat(ramp)).toBeLessThanOrEqual(0.45);
+        expect(sat(ramp)).toBeLessThanOrEqual(0.65); // brick-red at most, never a swatch
         expect(hue(ramp)).toBe(h);
       }
     }
+    // red: red brick, not a swatch; a red roof its own shade
+    expect(rgb(wallRamp({ 'building:colour': 'red' }))).toEqual([152, 76, 58]);
+    expect(roofRamp({ 'roof:colour': 'red' })).not.toBe(wallRamp({ 'building:colour': 'red' }));
+    // a list: its first colour; spaces and case as in parseColor
+    expect(wallRamp({ 'building:colour': 'Light Grey;grey' })).toBe(wallRamp({ 'building:colour': 'lightgrey' }));
     // no pure white or black from a name
     expect(rgb(wallRamp({ 'building:colour': 'white' }))[0]).toBeLessThan(255);
     expect(rgb(wallRamp({ 'building:colour': 'black' }))[0]).toBeGreaterThan(0);
-    expect(rgb(wallRamp({ 'building:colour': 'white' }))[0]).toBeGreaterThan(rgb(wallRamp({ 'building:colour': 'black' }))[0]);
-    // a loud bright hex becomes a light pastel of its hue; a loud dark one only loses saturation
-    for (const hex of ['#ff0000', '#00ff00', '#0000ff', '#ffff00']) {
-      const r = rgb(wallRamp({ 'building:colour': hex }));
-      expect(sat(wallRamp({ 'building:colour': hex }))).toBeLessThanOrEqual(0.31);
-      expect(Math.max(...r)).toBeGreaterThanOrEqual(224);
-    }
-    expect(hue(wallRamp({ 'building:colour': '#00ff00' }))).toBe('g');
-    expect(pastelColour([128, 0, 0])[0]).toBe(128);
-    expect(sat(colour(...pastelColour([128, 0, 0])))).toBeLessThanOrEqual(0.5);
-    expect(pastelColour([0x7a, 0x5c, 0x3d])).toEqual([0x7a, 0x5c, 0x3d]);
+    // CGA 16-colour swatches read like the colour names they stand for (hex, 3-digit hex, rgb())
+    expect(wallRamp({ 'building:colour': '#aa0000' })).toBe(wallRamp({ 'building:colour': 'red' }));
+    expect(wallRamp({ 'building:colour': '#a00' })).toBe(wallRamp({ 'building:colour': 'red' }));
+    expect(wallRamp({ 'building:colour': 'rgb(170, 0, 0)' })).toBe(wallRamp({ 'building:colour': 'red' }));
+    expect(wallRamp({ 'building:colour': '#ffff55' })).toBe(wallRamp({ 'building:colour': 'yellow' }));
+    expect(wallRamp({ 'building:colour': '#aa5500' })).toBe(wallRamp({ 'building:colour': 'brown' }));
+    expect(wallRamp({ 'building:colour': '#00aa00' })).toBe(wallRamp({ 'building:colour': 'green' }));
+    expect(wallRamp({ 'building:colour': '#ffffff' })).toBe(wallRamp({ 'building:colour': 'white' }));
+    expect(wallRamp({ 'building:colour': '#000000' })).toBe(wallRamp({ 'building:colour': 'black' }));
+    expect(roofRamp({ 'roof:colour': '#aa0000' })).toBe(roofRamp({ 'roof:colour': 'red' }));
+    // basic 16-colour VGA / CSS1 swatches also read as named building shades
+    expect(wallRamp({ 'building:colour': '#ff0000' })).toBe(wallRamp({ 'building:colour': 'red' }));
+    expect(roofRamp({ 'roof:colour': '#ff0000' })).toBe(roofRamp({ 'roof:colour': 'red' }));
+    expect(wallRamp({ 'building:colour': '#ffff00' })).toBe(wallRamp({ 'building:colour': 'yellow' }));
+    expect(wallRamp({ 'building:colour': '#008000' })).toBe(wallRamp({ 'building:colour': 'green' }));
+    expect(wallRamp({ 'building:colour': 'rgb(0,255,0)' })).toBe(wallRamp({ 'building:colour': 'lime' }));
+    expect(wallRamp({ 'building:colour': '#0000ff' })).toBe(wallRamp({ 'building:colour': 'blue' }));
+    // an exact non-palette value is a measurement: as tagged, however loud
+    expect(wallRamp({ 'building:colour': '#D2242B' })).toBe(colour(0xd2, 0x24, 0x2b));
+    expect(roofRamp({ 'roof:colour': '#A44C32' })).toBe(colour(0xa4, 0x4c, 0x32));
+    expect(wallRamp({ 'building:colour': '#ff1234' })).toBe(colour(0xff, 0x12, 0x34));
   });
 
   it('untagged walls: a palette per building type, picked by seed', () => {

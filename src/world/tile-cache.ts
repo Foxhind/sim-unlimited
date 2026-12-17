@@ -59,7 +59,10 @@
 // 220: align the river bank with the road bed at skew bridge landings.
 // 221: keep promenade decks closed and leave side paths open at their landings.
 // 222: orient paving to its way and store paving joints with the ground edges.
-export const SCHEMA_VERSION = 222;
+// 223: take tagged building and roof colours as tagged (building-mesher TONE_DOWN_TAGGED_COLOURS off).
+// 224: a colour name as the shade it stands for on a wall or roof, a hex as tagged (building-mesher namedBuildingColour).
+// 225: treat CGA and basic 16-colour hex/rgb codes as named building colours (building-mesher).
+export const SCHEMA_VERSION = 225;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

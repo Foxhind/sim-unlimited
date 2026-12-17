@@ -122,7 +122,7 @@ describe('architectural styles', () => {
       const c = rgbOf(wallRamp({ building: 'church', 'building:architecture': 'pseudo-russian' }, seed));
       expect(russian.walls.map(([w]) => w.join())).toContain(c.join());
     }
-    expect(rgbOf(wallRamp({ building: 'yes', 'building:architecture': 'pseudo-russian', 'building:colour': '#ffffff' }))).toEqual([255, 255, 255]);
+    expect(rgbOf(wallRamp({ building: 'yes', 'building:architecture': 'pseudo-russian', 'building:colour': '#f2f0ea' }))).toEqual([0xf2, 0xf0, 0xea]);
   });
 
   it('parts take the style of their building outline', () => {
