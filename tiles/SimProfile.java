@@ -139,6 +139,7 @@ public class SimProfile implements Profile {
     "shelter", "shelter_type", "public_transport", "bus", "bench", "obelisk:height", "obelisk:material",
     "piste:type", "piste:difficulty", "piste:grooming", "piste:lit",
     "generator:source", "generator:type", "height:hub", "rotor:diameter",
+    "telescope:type", "telescope:diameter", "telescope:construction",
     // the year a building was built (building-mesher hasPanoramicWindows, arch-styles inferArchitecture;
     // amenity=place_of_worship there too)
     "start_date");
@@ -168,9 +169,17 @@ public class SimProfile implements Profile {
     return v != null && p.matcher(v).find();
   }
 
+  static boolean isDishAntenna(SourceFeature f) {
+    if ("dish".equals(s(f, "tower:construction"))) return true;
+    if (!"telescope".equals(s(f, "man_made"))) return false;
+    String construction = s(f, "telescope:construction");
+    if ("dish".equals(construction)) return true;
+    return "radio".equals(s(f, "telescope:type")) && construction == null;
+  }
+
   static boolean isBuilding(SourceFeature f) {
     String b = s(f, "building");
-    return (b != null && !b.equals("no") && !"obelisk".equals(s(f, "man_made"))) || f.hasTag("building:part");
+    return (b != null && !b.equals("no") && !"obelisk".equals(s(f, "man_made")) && !isDishAntenna(f)) || f.hasTag("building:part");
   }
 
   /** overpass.ts isAreaTags */
@@ -180,7 +189,7 @@ public class SimProfile implements Profile {
     return isRailSite(f) || isCarPark(f) || isGraveYard(f) || isRefugeeSite(f) || "fuel".equals(s(f, "amenity")) ||
       isSurfaceArea(f, relation) || "block".equals(s(f, "barrier")) ||
       ("hedge".equals(s(f, "barrier")) && (relation || "yes".equals(s(f, "area")))) ||
-      find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made")) ||
+      find(PIER, s(f, "man_made")) || find(MAN_MADE_AREA, s(f, "man_made")) || isDishAntenna(f) ||
       (find(PISTE_TYPE, s(f, "piste:type")) && (relation || "yes".equals(s(f, "area")) || "snow_park".equals(s(f, "piste:type")) || "playground".equals(s(f, "piste:type"))));
   }
 
@@ -225,7 +234,7 @@ public class SimProfile implements Profile {
       find(WATERWAY, s(f, "waterway")) ||
       find(LEISURE, s(f, "leisure")) || "marina".equals(s(f, "leisure")) ||
       find(PIER, s(f, "man_made")) ||
-      find(MAN_MADE_AREA, s(f, "man_made")) || "cutline".equals(s(f, "man_made")) ||
+      find(MAN_MADE_AREA, s(f, "man_made")) || isDishAntenna(f) || "cutline".equals(s(f, "man_made")) ||
       ("pipeline".equals(s(f, "man_made")) && find(SURFACE_PIPE, s(f, "location"))) ||
       find(PISTE_TYPE, s(f, "piste:type")) ||
       "line".equals(s(f, "power")) || "minor_line".equals(s(f, "power")) ||
@@ -246,7 +255,7 @@ public class SimProfile implements Profile {
       find(PISTE_TYPE, s(f, "piste:type")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
       isLandZone(f) || isGraveYard(f) || isRefugeeSite(f) || "park".equals(s(f, "leisure")) ||
-      isCarPark(f) || "dock".equals(s(f, "waterway")) || "block".equals(s(f, "barrier")) || "hedge".equals(s(f, "barrier")) || find(MAN_MADE_AREA, s(f, "man_made"));
+      isCarPark(f) || "dock".equals(s(f, "waterway")) || "block".equals(s(f, "barrier")) || "hedge".equals(s(f, "barrier")) || find(MAN_MADE_AREA, s(f, "man_made")) || isDishAntenna(f);
   }
 
   static boolean isMast(SourceFeature f) {
@@ -260,7 +269,7 @@ public class SimProfile implements Profile {
       find(NATURAL_POINT, s(f, "natural")) || find(POWER_SUPPORT, s(f, "power")) || find(BUILDING_AMENITY_POINT, s(f, "amenity")) ||
       "gate".equals(s(f, "barrier")) || "entrance".equals(s(f, "barrier")) || find(POINT_BARRIER, s(f, "barrier")) || "loading_dock".equals(s(f, "amenity")) ||
       "toll_booth".equals(s(f, "barrier")) || "toll_booth".equals(s(f, "highway")) ||
-      find(MAN_MADE_POINT, s(f, "man_made")) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
+      find(MAN_MADE_POINT, s(f, "man_made")) || isDishAntenna(f) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
@@ -369,7 +378,7 @@ public class SimProfile implements Profile {
       }
       else if ("water".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) || find(NATURAL_POINT, s(f, "natural")) ||
         "fuel".equals(s(f, "amenity")) || find(ORCHARD, s(f, "landuse")) || "allotments".equals(s(f, "landuse")) ||
-        find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made")) || "hedge".equals(s(f, "barrier"))) feat.setBufferPixels(REACH_BUFFER_PX);
+        find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made")) || isDishAntenna(f) || "hedge".equals(s(f, "barrier"))) feat.setBufferPixels(REACH_BUFFER_PX);
       else if (find(GROUND, s(f, "leisure")) || isRailSite(f)) feat.setBufferPixels(GROUND_BUFFER_PX);
     } else if (!relation) {
       withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);

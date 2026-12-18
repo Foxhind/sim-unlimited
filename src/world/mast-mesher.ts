@@ -1,11 +1,13 @@
 import { LIGHT, RAMP, rampIndex } from '../engine/palette';
 import { parseLength } from './building-mesher';
 import { latLonToEnu, tileCenter, type Tile } from './geodesy';
+import { isDishAntenna } from './man-made-tags';
 import type { OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 
 /** a point object that stands for an antenna mast: mast, antenna, communication tower */
 export function isAntenna(tags: Record<string, string>): boolean {
+  if (isDishAntenna(tags)) return false;
   const mm = tags.man_made;
   return mm === 'mast' || mm === 'antenna' || (mm === 'tower' && tags['tower:type'] === 'communication');
 }

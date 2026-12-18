@@ -5,7 +5,7 @@ import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJso
 import type { SurfaceTin } from '../src/world/surface-tin';
 import { INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { tileBounds, tileCenter } from '../src/world/geodesy';
-import { STRUCTURE } from '../src/world/structure-kinds';
+import { shownRanges, STRUCTURE } from '../src/world/structure-kinds';
 import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
 import { unweld } from '../src/world/weld';
 
@@ -131,6 +131,25 @@ describe('the OSM worker with the covers', () => {
     expect(kinds).toContain(STRUCTURE.MAN_MADE);
     expect(res.wires.byteLength).toBeGreaterThan(0);
     expect(res.bCore).toBeGreaterThan(0);
+  });
+
+  it('emits radio telescope dishes in bCore under STRUCTURE.MAN_MADE with no mast vertices', async () => {
+    const dishRing = road({}, [[28, 28], [34, 28], [34, 34], [28, 34]]);
+    const nodes = dishRing.points.map(([lon, lat], i) => ({ type: 'node', id: i + 1, lon, lat }));
+    const telescope = {
+      type: 'way',
+      id: 4908046,
+      nodes: [1, 2, 3, 4, 1],
+      tags: { area: 'yes', man_made: 'telescope', 'telescope:type': 'radio', 'telescope:diameter': '76', 'tower:construction': 'dish' },
+    };
+    osmJson = JSON.stringify({ elements: [...nodes, telescope] });
+    const { res } = await osmReply();
+    const kinds = new Uint32Array(res.bKinds);
+    const vertexCount = new Uint32Array(res.bIndex).length || new Uint32Array(res.bRamps).length;
+    expect(shownRanges(kinds, vertexCount, 1 << STRUCTURE.MAN_MADE)).toEqual([[0, vertexCount]]);
+    expect(shownRanges(kinds, vertexCount, 1 << STRUCTURE.MAST)).toEqual([]);
+    expect(res.bCore).toBe(vertexCount);
+    expect(res.mastLines.byteLength).toBe(0);
   });
 
   it('preserves building textures, eave shading and window spill through welding and the mesh cache', async () => {

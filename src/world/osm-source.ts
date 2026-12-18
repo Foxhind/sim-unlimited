@@ -29,7 +29,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 58: hedges and their mapped openings.
 // 59: toll booths and pedestrian wicket gates.
 // 60: fetch every supported linear barrier around tile seams for entrance cuts.
-export const OSM_SCHEMA_VERSION = 61;
+// 62: radio telescopes and tower:construction=dish antennas.
+export const OSM_SCHEMA_VERSION = 62;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

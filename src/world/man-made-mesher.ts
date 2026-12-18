@@ -5,7 +5,8 @@ import { buildingAnchor, clipSegment } from './clip';
 import { SolidMesh } from './crane-mesher';
 import { latLonToEnu, tileBounds, tileCenter, type Tile } from './geodesy';
 import { signedOutlineDistance } from './level-outline';
-import { isSurfacePipeline, manMadeKind, type ManMadeStructure } from './man-made-tags';
+import { pushDishAntenna } from './dish-mesher';
+import { isDishAntenna, isSurfacePipeline, manMadeKind, type ManMadeStructure } from './man-made-tags';
 import type { LonLat, OsmTileData } from './osm-types';
 import { parseLength } from './osm-length';
 import { taggedMaterialRamp } from './building-mesher';
@@ -258,18 +259,23 @@ export function buildManMade(tile: Tile, data: OsmTileData, sampleHeight: Height
   const aboveGround = (tags: Tags) => !['underground', 'underwater', 'indoor'].includes(tags.location) && tags.indoor !== 'yes' &&
     !(Number(tags.layer) < 0) && (!tags.tunnel || tags.tunnel === 'no');
   const kindOf = (tags: Tags) => manMadeKind(tags.man_made) ?? manMadeKind(tags['building:part']) ?? manMadeKind(tags.building);
+  type ModelKind = ManMadeStructure | 'dish';
+  const modelKindOf = (tags: Tags): ModelKind | undefined => isDishAntenna(tags) ? 'dish' : manMadeKind(tags.man_made);
+  const buildingKindOf = (tags: Tags): ModelKind | undefined => isDishAntenna(tags) ? 'dish' : kindOf(tags);
+  const structureKindOf = (kind: ModelKind, tags: Tags): StructureKind =>
+    kind === 'dish' ? (tags.man_made === 'tower' ? STRUCTURE.TOWER : STRUCTURE.MAN_MADE) : KIND[kind];
   const specialized = (tags: Tags) => isAntenna(tags) || tags['tower:type'] === 'minaret';
-  const footprints = new Map<ManMadeStructure, XZ[][][]>();
-  const remember = (kind: ManMadeStructure, plan: XZ[][]) => {
+  const footprints = new Map<ModelKind, XZ[][][]>();
+  const remember = (kind: ModelKind, plan: XZ[][]) => {
     const found = footprints.get(kind);
     if (found) found.push(plan); else footprints.set(kind, [plan]);
   };
   for (const b of data.buildings) {
-    const kind = kindOf(b.tags);
+    const kind = buildingKindOf(b.tags);
     if (kind && aboveGround(b.tags)) remember(kind, b.rings.map((r) => r.map(project)));
   }
   for (const a of data.areas) {
-    const kind = manMadeKind(a.tags.man_made);
+    const kind = modelKindOf(a.tags);
     if (!kind || !aboveGround(a.tags) || specialized(a.tags) || !a.rings[0]?.length) continue;
     const at = buildingAnchor(a.rings[0]), plan = outlinePlan(a.rings, project);
     if (!plan.length) continue;
@@ -277,12 +283,17 @@ export function buildManMade(tile: Tile, data: OsmTileData, sampleHeight: Height
     const duplicate = footprints.get(kind)?.some((rings) => signedOutlineDistance(rings, ...p) <= 0);
     remember(kind, a.rings.map((r) => r.map(project)));
     if (!owns(at) || duplicate) continue;
-    let high = -Infinity, low = Infinity;
+    let high = kind === 'dish' ? ground(at) : -Infinity, low = kind === 'dish' ? ground(at) : Infinity;
     for (const vertex of a.rings[0]) {
       const y = ground(vertex);
       high = Math.max(high, y); low = Math.min(low, y);
     }
-    model(meshOf(KIND[kind]), kind, a.tags, p, high, plan, low);
+    if (kind === 'dish') {
+      const radius = plan[0].reduce((r, [px, pz]) => Math.max(r, Math.hypot(px - p[0], pz - p[1])), 0);
+      pushDishAntenna(meshOf(structureKindOf(kind, a.tags)), a.tags, at, p, high, radius ? radius * 2 : undefined, low);
+    } else {
+      model(meshOf(KIND[kind]), kind, a.tags, p, high, plan, low);
+    }
   }
 
   const powerNodes = new Map<string, XZ[]>();
@@ -297,7 +308,7 @@ export function buildManMade(tile: Tile, data: OsmTileData, sampleHeight: Height
   }
   const lines: number[] = [];
   for (const { at, tags } of data.points) {
-    const kind = manMadeKind(tags.man_made);
+    const kind = modelKindOf(tags);
     if (!kind || !owns(at) || !aboveGround(tags) || specialized(tags)) continue;
     const p = project(at);
     if (footprints.get(kind)?.some((rings) => signedOutlineDistance(rings, ...p) <= 0.6)) continue;
@@ -309,7 +320,11 @@ export function buildManMade(tile: Tile, data: OsmTileData, sampleHeight: Height
       }
       if ([...nearby].some((cell) => cell.some(([x, z]) => Math.hypot(x - p[0], z - p[1]) <= 1))) continue;
     }
-    model(meshOf(KIND[kind]), kind, tags, p, ground(at));
+    if (kind === 'dish') {
+      pushDishAntenna(meshOf(structureKindOf(kind, tags)), tags, at, p, ground(at));
+    } else {
+      model(meshOf(KIND[kind]), kind, tags, p, ground(at));
+    }
   }
 
   const pipeLineValue = pointValue(colourOf(STEEL));

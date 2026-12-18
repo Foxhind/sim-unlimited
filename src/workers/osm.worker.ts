@@ -137,7 +137,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 216: preserve the road and crossing grades at bridge landings over tunnel cuts.
 // 217: store smooth per-vertex DEM slope aspect on ground drapes and roads.
 // 218: store smooth per-vertex DEM slope aspect on tree instances.
-export const OSM_MESH_SCHEMA = 218;
+// 219: radio telescopes and tower:construction=dish antennas.
+export const OSM_MESH_SCHEMA = 219;
 
 export interface OsmRequest {
   drawLayout?: boolean;

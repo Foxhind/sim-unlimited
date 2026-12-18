@@ -11,3 +11,16 @@ export function isSurfacePipeline(tags: Record<string, string>): boolean {
   return tags.man_made === 'pipeline' && (tags.location === 'overground' || tags.location === 'overhead' || tags.location === 'surface') &&
     !(Number(tags.layer) < 0) && (!tags.tunnel || tags.tunnel === 'no');
 }
+
+export const DISH_SELECTORS = [
+  '["tower:construction"="dish"]',
+  '["man_made"="telescope"]["telescope:type"="radio"]',
+  '["man_made"="telescope"]["telescope:construction"="dish"]',
+] as const;
+
+export function isDishAntenna(tags: Record<string, string>): boolean {
+  if (tags['tower:construction'] === 'dish') return true;
+  if (tags.man_made !== 'telescope') return false;
+  const construction = tags['telescope:construction'];
+  return construction === 'dish' || (tags['telescope:type'] === 'radio' && !construction);
+}
