@@ -34,6 +34,15 @@ import { WeatherService, type Weather } from '../world/weather';
 import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-preset';
 import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
 import { SOURCE } from './presets';
+import { AirTrafficManager } from '../flight/air-traffic';
+import { AirTrafficRenderer } from '../flight/air-traffic-renderer';
+import { NavDb } from '../flight/navaids';
+import { AIRFIELDS } from '../ui/minimap';
+import { featureName, MapFeatureSource } from '../world/map-features';
+import { PmtilesOsm } from '../world/osm-pmtiles';
+import { osmRawKey } from '../world/osm-source';
+import { parseOverpass, type OverpassJson } from '../world/overpass';
+import { getOsmRaw } from '../world/tile-cache';
 
 const DEFAULT_WEATHER: WeatherPreset = 'clear';
 const CLOUD: [number, number, number] = [(CLOUD_RGB >> 16) & 255, (CLOUD_RGB >> 8) & 255, CLOUD_RGB & 255];
@@ -122,6 +131,7 @@ function flyTo(ll: LatLon, alt: number, heading: number, pitch: number): void {
   setFly(true);
   state.centre = fly.latLon = ll;
   cloudOriginNeedsReset = true;
+  airTrafficLast = 0;
   fly.alt = Math.max(1, Math.min(FLY_ALT_MAX_M, alt));
   fly.yaw = heading * D2R;
   fly.pitch = Math.max(-89, Math.min(89, pitch)) * D2R;
@@ -181,9 +191,34 @@ const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
 osm.grassEnabled = chunks.grassEnabled;
+const airTraffic = new AirTrafficManager();
+const airTrafficRenderer = new AirTrafficRenderer(renderer.gl);
+const navDb = new NavDb();
+for (const af of AIRFIELDS) {
+  navDb.addIls({ name: af.icao, lat: af.rwyLat, lon: af.rwyLon, course: af.hdg, lenM: 2000 });
+  navDb.addAirfield({ kind: 'airport', code: af.icao, lat: af.lat, lon: af.lon });
+}
+airTraffic.airports.syncAirfields(AIRFIELDS.map((af) => ({ kind: 'airport', code: af.icao, name: af.name, lat: af.lat, lon: af.lon })));
+airTraffic.airports.syncNavDb(navDb);
+const placeArchives = new PmtilesOsm();
+const mapFeatures = new MapFeatureSource((box) => placeArchives.placesUrls(box));
+const airTrafficForcedOff = renderQuery.get('airTraffic') === '0';
+const airTrafficEnabled = () => !airTrafficForcedOff && checked('airTraffic');
+let airTrafficLast = 0;
+let airTrafficSyncAt = 0;
+let airTrafficAnchor: LatLon = { ...state.centre };
 /** the far ring round the simulator camera, as in flight: building silhouettes by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
 osm.onTileReady = (tile, runways, coast, roads) => {
+  if (runways > 0) {
+    void getOsmRaw(osmRawKey(tile)).then((raw) => {
+      if (!raw) return;
+      for (const l of parseOverpass(JSON.parse(raw.json) as OverpassJson).lines) {
+        if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags);
+      }
+      airTraffic.airports.syncNavDb(navDb);
+    }).catch(() => undefined);
+  }
   // as in the simulator: terrain under a runway, by the coast or under roads is rebuilt once its OSM is known
   if (runways > 0) chunks.invalidateNear(tileCenter(tile), 2500, 12);
   else if (coast || roads) chunks.invalidate(tile); // only this tile changes
@@ -473,6 +508,7 @@ function stillView(now: number, shadowGroundY: number): boolean {
     return false;
   }
   if (checked('osm') && osm.trafficNeedsFrame(now / 1000)) return false;
+  if (airTrafficEnabled()) return false;
   if (fly.on && (renderer.grassInView || renderer.waterInView || cloudsBuilding || cloudsMoving || activeWeather?.thunder ||
     (wetHere > 0 && activeWeather?.precipMmH) || (clouds.current.length > 0 && activeWeather?.windMs))) return false;
   return pacer.still(now, [
@@ -547,11 +583,57 @@ function frame(now: number): void {
   renderer.time = now / 1000;
   osm.simSeconds = renderer.time;
   osm.localHour = state.byTime ? state.minutes / 60 : night ? 2 : 12;
+  const airTrafficOn = airTrafficEnabled();
+  if (airTrafficOn) {
+    const [ae, an] = latLonToEnu(airTrafficAnchor, cam.latLon.lat, cam.latLon.lon, 0);
+    if (Math.hypot(ae, an) > 40000) {
+      airTraffic.reset();
+      airTrafficAnchor = { ...cam.latLon };
+    }
+    if (now - airTrafficSyncAt > 1000) {
+      airTrafficSyncAt = now;
+      const box = {
+        west: cam.latLon.lon - 0.8,
+        south: Math.max(-85, cam.latLon.lat - 0.8),
+        east: cam.latLon.lon + 0.8,
+        north: Math.min(85, cam.latLon.lat + 0.8),
+      };
+      const fields = mapFeatures.features(box, 'local', now)
+        .filter((f) => f.kind === 'airport' || f.kind === 'airfield')
+        .map((f) => ({ kind: f.kind, lat: f.lat, lon: f.lon, code: f.code, name: featureName(f, 'en') || undefined }));
+      if (fields.length > 0) airTraffic.airports.syncAirfields(fields);
+      airTraffic.airports.syncNavDb(navDb);
+    }
+    const trafficDt = airTrafficLast ? Math.min(0.05, Math.max(0, (now - airTrafficLast) / 1000)) : 0.016;
+    airTrafficLast = now;
+    airTraffic.update(trafficDt, {
+      origin: chunks.origin,
+      camPos: cam.pos,
+      player: {
+        lat: cam.latLon.lat,
+        lon: cam.latLon.lon,
+        altM: 20000,
+        headingDeg: fly.on ? fly.yaw / D2R : state.yaw,
+        speedMs: 0,
+        onGround: false,
+      },
+      windFromDeg: activeWeather?.windFromDeg ?? 270,
+      lightsOn: night,
+      groundAt: (ll) => {
+        const h = shadowElevation.heightAt(ll.lon, ll.lat);
+        return h === undefined ? undefined : Math.max(0, h);
+      },
+      simTimeS: now / 1000,
+    });
+  } else {
+    airTrafficLast = 0;
+  }
   // Fit the shadow map to the local ground under the flying camera.
-  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, true)) {
+  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, !airTrafficOn)) {
     chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
     if (fly.on) clouds.drawShadows(renderer);
+    if (airTrafficOn) airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
     renderer.endShadows();
   }
   const flash = fly.on && activeWeather?.thunder ? lightning.flash(now / 1000) : 0;
@@ -589,6 +671,10 @@ function frame(now: number): void {
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
   if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
+  if (airTrafficOn) {
+    renderer.rimWeight = rim.aircraft;
+    airTrafficRenderer.draw(renderer, airTraffic.aircraft, chunks.origin, view, proj, cam.pos, lightDir, fogStart, fogEnd, now / 1000);
+  }
   if (osmOn && night) osm.drawLighthouseLights(renderer, view, proj, cam.pos, POINT_SIZE * dpr, now / 1000);
   if (fly.on) drawFlightWeather(dpr, framePalette);
   renderer.beginOverlay();
@@ -920,13 +1006,14 @@ interface Display {
   treeDensity: number;
   /** Road traffic relative to the usual demand for the road and local hour. */
   trafficDensity: number;
+  airTraffic: boolean;
 }
 
 const TREE_DENSITY_MAX = 8;
 const TRAFFIC_DENSITY_MAX = 4;
 const DEFAULT_DISPLAY: Display = {
   wire: 'off', wireColor: '#4fc3d9', wireFill: '#101318', layers: { ...ALL_OSM_LAYERS }, hiddenStructures: 0,
-  treeDensity: 1, trafficDensity: 1,
+  treeDensity: 1, trafficDensity: 1, airTraffic: true,
 };
 const densityOf = (v: unknown, max: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 1;
@@ -945,6 +1032,7 @@ function loadDisplay(): Display {
       hiddenStructures: Number.isInteger(d?.hiddenStructures) ? d!.hiddenStructures! & ALL_STRUCTURES : 0,
       treeDensity: densityOf(d?.treeDensity, TREE_DENSITY_MAX),
       trafficDensity: densityOf(d?.trafficDensity, TRAFFIC_DENSITY_MAX),
+      airTraffic: typeof d?.airTraffic === 'boolean' ? d.airTraffic : DEFAULT_DISPLAY.airTraffic,
     };
   } catch {
     return { ...DEFAULT_DISPLAY, layers: { ...ALL_OSM_LAYERS } };
@@ -961,6 +1049,7 @@ function initDisplay(): void {
   const wireFill = $<HTMLInputElement>('wireFill');
   const treeDensity = $<HTMLInputElement>('treeDensity');
   const trafficDensity = $<HTMLInputElement>('trafficDensity');
+  const airTrafficBox = $<HTMLInputElement>('airTraffic');
   const layerBoxes = [...document.querySelectorAll<HTMLInputElement>('input[data-layer]')];
   const all = $<HTMLInputElement>('structAll');
   const list = $('structures');
@@ -975,6 +1064,8 @@ function initDisplay(): void {
   osm.treeDensity = d.treeDensity;
   trafficDensity.value = String(d.trafficDensity);
   osm.trafficDensity = d.trafficDensity;
+  airTrafficBox.checked = !airTrafficForcedOff && d.airTraffic;
+  if (airTrafficForcedOff) airTrafficBox.disabled = true;
   for (const b of layerBoxes) b.checked = d.layers[b.dataset.layer as keyof OsmLayers];
   for (const b of kindBoxes) b.checked = (d.hiddenStructures & (1 << +b.dataset.kind!)) === 0;
 
@@ -994,7 +1085,7 @@ function initDisplay(): void {
     try {
       const out: Display = {
         wire: mode, wireColor: wireColor.value, wireFill: wireFill.value, layers, hiddenStructures: ALL_STRUCTURES & ~mask,
-        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity,
+        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity, airTraffic: airTrafficBox.checked,
       };
       localStorage.setItem(DISPLAY_STORAGE, JSON.stringify(out));
     } catch {
@@ -1022,6 +1113,11 @@ function initDisplay(): void {
   for (const el of [wire, wireColor, wireFill, ...layerBoxes, ...kindBoxes]) {
     el.addEventListener(el === wireColor || el === wireFill ? 'input' : 'change', apply);
   }
+  airTrafficBox.addEventListener('change', () => {
+    if (!airTrafficBox.checked) airTrafficLast = 0;
+    apply();
+    pacer.wake();
+  });
   apply();
 }
 
@@ -1042,6 +1138,7 @@ function onPaste(e: ClipboardEvent): void {
   }
   e.preventDefault();
   state.centre = { lat: p.lat, lon: p.lon };
+  airTrafficLast = 0;
   if (fly.on) {
     fly.latLon = state.centre;
     cloudOriginNeedsReset = true;
