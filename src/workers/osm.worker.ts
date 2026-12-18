@@ -14,7 +14,7 @@ import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
 import { applyBuildingFootings, buildBuildingMesh, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
-import { buildProps, turbineInstances } from '../world/props-mesher';
+import { buildProps, TREE_STRIDE, TREE_TYPES, turbineInstances } from '../world/props-mesher';
 import { insertAt } from '../world/bridge-mesher';
 import { buildPiers } from '../world/pier-mesher';
 import { buildRuins } from '../world/ruin-mesher';
@@ -36,7 +36,7 @@ import { buildPower } from '../world/power-mesher';
 import { OsmSource, osmRawKey, osmSourceMode, terrainMeshKey } from '../world/osm-source';
 import { parseOverpass } from '../world/overpass';
 import type { OsmDetail, OsmTileData } from '../world/osm-types';
-import { demHeights, latticeSlopeAspect, loadTileDem, verticesSlopeAspect, type HeightSampler } from '../world/terrain-source';
+import { demHeights, instancesSlopeAspect, latticeSlopeAspect, loadTileDem, verticesSlopeAspect, type HeightSampler } from '../world/terrain-source';
 import { COAST_LEVEL, tinLocator, tinSampler } from '../world/terrain-tin';
 import { buildSurfaceTin, fetchRoadSurface } from '../world/surface-tin';
 import { isCarriageway } from '../world/road-net';
@@ -136,7 +136,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 212: vegetation on ground polygons clipped to terrain faces.
 // 216: preserve the road and crossing grades at bridge landings over tunnel cuts.
 // 217: store smooth per-vertex DEM slope aspect on ground drapes and roads.
-export const OSM_MESH_SCHEMA = 217;
+// 218: store smooth per-vertex DEM slope aspect on tree instances.
+export const OSM_MESH_SCHEMA = 218;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -163,6 +164,7 @@ export interface OsmMeshResponse {
   vegetation?: ArrayBuffer;
   slopeAspect?: ArrayBuffer;
   rSlopeAspect?: ArrayBuffer;
+  treeSlopeAspect?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
   /**
@@ -347,6 +349,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       ...(res.vegetation ? [res.vegetation] : []),
       ...(res.slopeAspect ? [res.slopeAspect] : []),
       ...(res.rSlopeAspect ? [res.rSlopeAspect] : []),
+      ...(res.treeSlopeAspect ? [res.treeSlopeAspect] : []),
       res.trafficWays, res.trafficCars, ...(res.cropRows ? [res.cropRows] : []), ...(res.cropEdges ? [res.cropEdges] : []),
     ]);
   };
@@ -368,7 +371,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
           .catch((err) => console.warn(`[osm] ${cached.key} surface LOD not cached: ${err}`));
       }
       send({
-        vertices: cached.vertices, ramps: cached.ramps, vegetation: cached.vegetation, slopeAspect: cached.slopeAspect, rSlopeAspect: cached.rSlopeAspect, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
+        vertices: cached.vertices, ramps: cached.ramps, vegetation: cached.vegetation, slopeAspect: cached.slopeAspect, rSlopeAspect: cached.rSlopeAspect, treeSlopeAspect: cached.treeSlopeAspect, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
         index: cached.index ?? empty(), bIndex: cached.bIndex ?? empty(), gIndex: cached.gIndex ?? empty(), rIndex: cached.rIndex ?? empty(), wIndex: cached.wIndex ?? empty(),
         midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
@@ -611,6 +614,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const aspectGrid = dem.aspect ?? latticeSlopeAspect(tile, grid, lattice);
     const slopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ground.streams[0]));
     const rSlopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ribbons.streams[0]));
+    const treeSlopeAspect = instancesSlopeAspect(tile, grid, aspectGrid, instances, TREE_STRIDE, TREE_TYPES);
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1], [bmesh.windowLight, 1]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
@@ -632,7 +636,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       gVertices: glass.streams[0], gRamps: glass.streams[1], gIndex: glass.index,
       silhouettes: concatF32(houses.silhouettes, ruins.silhouettes).buffer,
       // instances sorted by type: trees, then air conditioners, then lamp posts (props-mesher INSTANCE)
-      trees: instances.buffer as ArrayBuffer, lights: props.lights.slice().buffer,
+      trees: instances.buffer as ArrayBuffer, treeSlopeAspect, lights: props.lights.slice().buffer,
       roofLights: night.roofLights.slice().buffer, nightDots: night.dots.slice().buffer,
       beacons: concatF32(masts.beacons, cranes.beacons).buffer as ArrayBuffer, mastLines: [masts.lines, minarets.lines, cranes.lines].reduce(concatF32).buffer as ArrayBuffer,
       bridgeBeacons: mesh.bridgeBeacons.slice().buffer,

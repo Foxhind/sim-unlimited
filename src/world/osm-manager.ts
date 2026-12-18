@@ -213,6 +213,7 @@ interface MeshPayload {
   bKinds: ArrayBuffer;
   silhouettes: ArrayBuffer;
   trees: ArrayBuffer;
+  treeSlopeAspect?: ArrayBuffer;
   lights: ArrayBuffer;
   roofLights: ArrayBuffer;
   nightDots: ArrayBuffer;
@@ -513,7 +514,7 @@ export class OsmManager {
       bWindowLight: buf(msg.bWindowLight),
       bCore: msg.bCore ?? (buf(msg.bIndex).byteLength || buf(msg.bRamps).byteLength) / 4, bKinds: buf(msg.bKinds), silhouettes: buf(msg.silhouettes),
       gVertices: buf(msg.gVertices), gRamps: buf(msg.gRamps),
-      trees: buf(msg.trees), lights: buf(msg.lights),
+      trees: buf(msg.trees), treeSlopeAspect: msg.treeSlopeAspect, lights: buf(msg.lights),
       roofLights: buf(msg.roofLights), nightDots: buf(msg.nightDots),
       bridgeBeacons: buf(msg.bridgeBeacons),
       beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
@@ -864,6 +865,13 @@ export class OsmManager {
       gl.bindBuffer(gl.ARRAY_BUFFER, ib);
       gl.bufferData(gl.ARRAY_BUFFER, inst, gl.STATIC_DRAW);
       chunk.buffers.push(ib);
+      let sb: WebGLBuffer | undefined;
+      if (data.treeSlopeAspect?.byteLength === total) {
+        sb = must(gl.createBuffer(), 'tree slope aspect');
+        gl.bindBuffer(gl.ARRAY_BUFFER, sb);
+        gl.bufferData(gl.ARRAY_BUFFER, data.treeSlopeAspect, gl.STATIC_DRAW);
+        chunk.buffers.push(sb);
+      }
       const sets: TreeSet[] = [];
       const vStride = TREE_VERTEX_FLOATS * 4, iStride = TREE_STRIDE * 4;
       for (let start = 0; start < total;) {
@@ -896,6 +904,12 @@ export class OsmManager {
         gl.enableVertexAttribArray(7);
         gl.vertexAttribPointer(7, 1, gl.FLOAT, false, iStride, start * iStride + 32);
         gl.vertexAttribDivisor(7, 1);
+        if (sb) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, sb);
+          gl.enableVertexAttribArray(SLOPE_ASPECT_ATTR);
+          gl.vertexAttribPointer(SLOPE_ASPECT_ATTR, 1, gl.BYTE, true, 1, start);
+          gl.vertexAttribDivisor(SLOPE_ASPECT_ATTR, 1);
+        }
         gl.bindVertexArray(null);
         chunk.vaos.push(vao);
         sets.push({ vao, buffer: ib, type: type | 0, first: mesh.first, count: end - start, vertexCount: mesh.count });

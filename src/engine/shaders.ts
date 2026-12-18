@@ -1656,6 +1656,7 @@ layout(location=3) in vec3 aInstPos;
 layout(location=4) in vec2 aInstSR;
 layout(location=6) in float aInstYaw;
 layout(location=7) in float aInstWidthLimit;
+layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
 ${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
@@ -3524,6 +3525,7 @@ layout(location=5) in float aInstFlags;
 // yaw: the mesh's +x turns towards (cos, sin) in x, z
 layout(location=6) in float aInstYaw;
 layout(location=7) in float aInstWidthLimit;
+layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 uniform int uFoliageLayer;
 uniform mat4 uView;
 uniform mat4 uProj;
@@ -3599,7 +3601,7 @@ void main() {
   if (aPart == 1.0) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
-  float tempC = climateTemp(toWorld(aInstPos));
+  float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;

@@ -320,6 +320,30 @@ export function verticesSlopeAspect(tile: Tile, grid: number, aspect: Float32Arr
   return out.buffer;
 }
 
+/** Sample smooth DEM slope aspect for tree instances (`type < maxType`); non-trees receive `0`. */
+export function instancesSlopeAspect(
+  tile: Tile,
+  grid: number,
+  aspect: Float32Array,
+  instances: Float32Array,
+  stride: number,
+  maxType: number,
+): ArrayBuffer | undefined {
+  const count = Math.floor(instances.length / stride);
+  if (count === 0) return undefined;
+  const center = tileCenter(tile);
+  const toLattice = tileLattice(tile, grid);
+  const out = new Int8Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = i * stride;
+    if (instances[o + 5] >= maxType) continue;
+    const ll = enuToLatLon(center, instances[o], -instances[o + 2], 0);
+    const [gx, gy] = toLattice([ll.lon, ll.lat]);
+    out[i] = encodeSlopeAspect(sampleAspectLattice(aspect, grid, gx, gy));
+  }
+  return out.buffer;
+}
+
 /** decoded DEM tiles, most recent last: a tile is read again as the neighbour of up to eight others */
 const ELEV_CACHE_MAX = 48;
 const elevCache = new Map<string, Promise<Float32Array>>();

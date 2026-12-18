@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { tileSizeMeters, type Tile } from '../src/world/geodesy';
-import { padDem, parentEdges, sampleDem, sampleDemAspect } from '../src/world/terrain-source';
+import { instancesSlopeAspect, padDem, parentEdges, sampleDem, sampleDemAspect } from '../src/world/terrain-source';
 import { buildTerrainMesh, terrainMeshBuffers } from '../src/world/terrain-mesher';
 import { buildTerrainTin, type TerrainTin } from '../src/world/terrain-tin';
+import { INSTANCE, TREE, TREE_STRIDE, TREE_TYPES } from '../src/world/props-mesher';
 
 const SIZE = 64;
 const GRID = 16;
@@ -178,5 +179,19 @@ describe('tile seams', () => {
     for (let v = 0; v < mesh.vertexCount; v++) {
       expect(welded[idx[v]]).toBe(mesh.slopeAspect![v]);
     }
+
+    // Tree instances receive signed DEM slope aspect while non-tree props stay at 0
+    const instances = new Float32Array(3 * TREE_STRIDE);
+    instances[5] = TREE.SPRUCE;         // tree at tile centre on 45° south-facing slope
+    instances[TREE_STRIDE + 5] = TREE.PINE; // tree at tile centre on 45° north-facing slope
+    instances[2 * TREE_STRIDE + 5] = INSTANCE.LAMP; // non-tree prop
+    const southTrees = new Int8Array(instancesSlopeAspect(A, GRID, plane(0, -1), instances, TREE_STRIDE, TREE_TYPES)!);
+    const northTrees = new Int8Array(instancesSlopeAspect(A, GRID, plane(0, 1), instances, TREE_STRIDE, TREE_TYPES)!);
+    expect(southTrees[0]).toBe(127);
+    expect(southTrees[1]).toBe(127);
+    expect(southTrees[2]).toBe(0);
+    expect(northTrees[0]).toBe(-127);
+    expect(northTrees[1]).toBe(-127);
+    expect(northTrees[2]).toBe(0);
   });
 });

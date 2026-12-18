@@ -85,7 +85,8 @@ describe('snow and ice by climate', () => {
       expect(vs).toMatch(/>> 24u\) & 7u/);
     }
     // the climate at the foot: a tree's, a building face's over its ground (building-mesher windows v)
-    expect(TREE_VS).toContain('float tempC = climateTemp(toWorld(aInstPos));');
+    expect(TREE_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
+    expect(TREE_VS).toContain('float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);');
     expect(WORLD_VS).toContain('float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;');
     expect(WORLD_VS).toContain('vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);');
     expect(WORLD_VS).toContain('float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);');
