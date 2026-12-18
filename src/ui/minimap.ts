@@ -8,6 +8,7 @@ import {
 } from '../world/map-features';
 import { PmtilesOsm } from '../world/osm-pmtiles';
 import { offsetLatLon, type Navaid } from '../flight/navaids';
+import type { TrafficMapItem } from '../flight/air-traffic-types';
 
 /** Q22: fixed reference airfields until the M6 global index. */
 /**
@@ -402,6 +403,60 @@ export class Minimap {
       if (on) {
         if (ownP) vec.line(ownP[0], ownP[1], p[0], p[1], lw, HUD_WHITE);
         font.text(n.ident, p[0] + r + 2 * u, p[1] + 2 * u, u, HUD_WHITE);
+      }
+    }
+  }
+
+  /**
+   * AI air traffic symbols on the map: directional chevron with TCAS-style relative altitude tag.
+   * Draw after drawNav().
+   */
+  drawTraffic(
+    vec: VectorRenderer,
+    font: FontRenderer,
+    x: number,
+    y: number,
+    size: number,
+    u: number,
+    items: readonly TrafficMapItem[],
+    ownAltM: number,
+    metric: boolean,
+    showLabels: boolean,
+  ): void {
+    const lw = Math.max(1, u);
+    const r = 3.5 * u;
+    const cx = x + size * 0.5;
+    const cy = y + (size / this.aspect) * 0.5;
+    const proximityR = size * 0.25;
+    for (const item of items) {
+      const p = this.project(item, x, y, size);
+      if (!p) continue;
+      const [px, py] = p;
+      const dAltM = item.altM - ownAltM;
+      const close = Math.abs(dAltM) < 600 && Math.hypot(px - cx, py - cy) < proximityR;
+      const terminal = item.phase !== 'cruise' && item.phase !== 'descent';
+      const color = close ? HUD_AMBER : terminal ? HUD_WHITE : HUD_GREEN;
+      const h = (item.headingDeg * Math.PI) / 180;
+      const fx = Math.sin(h);
+      const fy = -Math.cos(h);
+      const rx = Math.cos(h);
+      const ry = Math.sin(h);
+      vec.polyline(
+        [
+          [px + fx * r, py + fy * r],
+          [px - fx * r * 0.7 - rx * r * 0.7, py - fy * r * 0.7 - ry * r * 0.7],
+          [px - fx * r * 0.35, py - fy * r * 0.35],
+          [px - fx * r * 0.7 + rx * r * 0.7, py - fy * r * 0.7 + ry * r * 0.7],
+        ],
+        lw,
+        color,
+        true,
+      );
+      if (showLabels) {
+        const val = metric ? dAltM : dAltM * 3.28084;
+        const step = Math.round(val / 100);
+        const tag = `${step >= 0 ? '+' : '-'}${String(Math.min(99, Math.abs(step))).padStart(2, '0')}`;
+        font.text(tag, px + 5 * u, py - 4 * u, u, color);
       }
     }
   }

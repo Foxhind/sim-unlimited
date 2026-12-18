@@ -436,6 +436,7 @@ export class Menu {
     toggle('detail', [[t(L, 'auto'), s.detail === 'auto'], [t(L, 'detailFull'), s.detail === 'full'], [t(L, 'detailPhone'), s.detail === 'phone']], (i) => { s.detail = (['auto', 'full', 'phone'] as const)[i]; });
     onOff('mouseJoystick', () => s.mouseJoystick, (v) => { s.mouseJoystick = v; });
     onOff('sound', () => s.sound, (v) => { s.sound = v; });
+    onOff('airTraffic', () => s.airTraffic, (v) => { s.airTraffic = v; });
     onOff('msaa', () => s.msaa, (v) => { s.msaa = v; });
     onOff('hdr', () => s.hdr, (v) => { s.hdr = v; });
     // XDR on, but the frame is SDR: say why (the browser, the screen, or still starting)

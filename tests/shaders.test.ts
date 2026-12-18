@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SLOPE_ASPECT_ATTR, SNOW_FLAG } from '../src/engine/palette';
 import { seaLevelTemperature } from '../src/world/climate-colour';
-import { DEPTH_FAR, DEPTH_PULL, depthPull, GRASS_SURFACE_FS, GRASS_SURFACE_VS, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { AIRCRAFT_VS, DEPTH_FAR, DEPTH_PULL, depthPull, GRASS_SURFACE_FS, GRASS_SURFACE_VS, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 
-it('links the ground-material varying shared by the world and tree programs', () => {
+it('links the ground-material varying shared by the world, tree and aircraft programs', () => {
   expect(WORLD_FS).toContain('flat in highp uint vGroundMaterial;');
-  for (const vertex of [WORLD_VS, TREE_VS]) expect(vertex).toContain('flat out highp uint vGroundMaterial;');
+  for (const vertex of [WORLD_VS, TREE_VS, AIRCRAFT_VS]) expect(vertex).toContain('flat out highp uint vGroundMaterial;');
   expect(TREE_VS).toContain('vGroundMaterial = 0u;');
+  expect(AIRCRAFT_VS).toContain('vGroundMaterial = 0u;');
 });
 
 describe('logarithmic depth', () => {
   it('every world pass writes the same log depth, so drapes do not z-fight the terrain', () => {
-    for (const vs of [WORLD_VS, TREE_VS, POINTS_VS, RAIL_GROUND_VS]) expect(vs).toContain('vLogW = logW(gl_Position);');
+    for (const vs of [WORLD_VS, TREE_VS, AIRCRAFT_VS, POINTS_VS, RAIL_GROUND_VS]) expect(vs).toContain('vLogW = logW(gl_Position);');
     for (const fs of [WORLD_FS, POINTS_FS, RAIL_GROUND_FS]) {
       expect(fs).toContain('log2(vLogW) / log2(200000.0 + 1.0);');
       expect(fs).toMatch(/void main\(\) \{[\s\S]*writeLogDepth\(\);/);

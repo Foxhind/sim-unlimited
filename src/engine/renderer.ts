@@ -1,4 +1,4 @@
-import { mat4, vec3, vec4 } from 'gl-matrix';
+import { type mat3, mat4, vec3, vec4 } from 'gl-matrix';
 import { WaterTarget, WaterView } from './water-view';
 import { installUniformCache } from './uniform-cache';
 import { isIndexed } from './indexed';
@@ -8,7 +8,7 @@ import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
-import { AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { STREET_LIGHT } from '../world/street-light';
@@ -123,6 +123,8 @@ export class Renderer {
   private treeU: Uniforms;
   private carProg: WebGLProgram;
   private carU: Uniforms;
+  private aircraftProg: WebGLProgram;
+  private aircraftU: Uniforms;
   private pointsProg: WebGLProgram;
   private pointsU: Uniforms;
   private readonly boxIndex: WebGLBuffer;
@@ -160,6 +162,8 @@ export class Renderer {
   private shadowU: Uniforms;
   private shadowTreeProg: WebGLProgram;
   private shadowTreeU: Uniforms;
+  private shadowAircraftProg: WebGLProgram;
+  private shadowAircraftU: Uniforms;
   /** world → the shadow map's clip space this frame (SHADOW_CLIP_GLSL) */
   private shadowMat = mat4.create();
   /** the sun's slant this frame: metres along the ground a ray runs per metre it climbs, east and south (sun.xz / sun.y) */
@@ -421,6 +425,14 @@ export class Renderer {
     ]);
     gl.useProgram(this.carProg);
     gl.uniform1i(this.carU.uStreetMap, STREET_UNIT);
+    this.aircraftProg = createProgram(gl, depthed(AIRCRAFT_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
+    this.aircraftU = uniformMap(gl, this.aircraftProg, [
+      'uView', 'uProj', 'uPos', 'uRot', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
+      'uStreetMap', 'uStreetGain', 'uStreet',
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+    ]);
+    gl.useProgram(this.aircraftProg);
+    gl.uniform1i(this.aircraftU.uStreetMap, STREET_UNIT);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
@@ -509,7 +521,7 @@ export class Renderer {
     this.resolveU = uniformMap(gl, this.resolveProg, ['uWorldTex', 'uOverlayTex', 'uColorTex', 'uLut', 'uMsaa']);
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
-      ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.carProg, this.carU], [this.pointsProg, this.pointsU],
+      ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.carProg, this.carU], [this.aircraftProg, this.aircraftU], [this.pointsProg, this.pointsU],
       [this.buildingSilhouette.prog, this.buildingSilhouette.u],
       [this.lighthouseBeam.prog, this.lighthouseBeam.u], [this.wiresProg, this.wiresU],
       [this.skyProg, this.skyU], [this.resolveProg, this.resolveU],
@@ -554,7 +566,9 @@ export class Renderer {
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
     this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_FS));
     this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine']);
-    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }]) {
+    this.shadowAircraftProg = createProgram(gl, depthed(SHADOW_AIRCRAFT_VS), depthed(SHADOW_FS));
+    this.shadowAircraftU = uniformMap(gl, this.shadowAircraftProg, ['uShadowMat', 'uPos', 'uRot', 'uCamPos']);
+    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }, { prog: this.aircraftProg, u: this.aircraftU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
     }
@@ -638,7 +652,7 @@ export class Renderer {
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(this.reversedZ ? -SHADOW_SLOPE : SHADOW_SLOPE, 0);
-    for (const [prog, u] of [[this.shadowProg, this.shadowU], [this.shadowTreeProg, this.shadowTreeU]] as [WebGLProgram, Uniforms][]) {
+    for (const [prog, u] of [[this.shadowProg, this.shadowU], [this.shadowTreeProg, this.shadowTreeU], [this.shadowAircraftProg, this.shadowAircraftU]] as [WebGLProgram, Uniforms][]) {
       gl.useProgram(prog);
       gl.uniformMatrix4fv(u.uShadowMat, false, this.shadowMat);
       gl.uniform3fv(u.uCamPos, camPos);
@@ -674,6 +688,16 @@ export class Renderer {
     setPlacement(gl, this.shadowU.uOffset, offset);
     gl.uniform1i(this.shadowU.uCoarse, coarse);
     this.drawMesh(mesh, false, offset, this.shadowEye, this.shadowPlanes);
+  }
+
+  /** Sun shadows for a static-baked AI aircraft rotated and translated on the GPU. */
+  shadowAircraft(mesh: Mesh, pos: vec3, rot: mat3): void {
+    const gl = this.gl;
+    gl.useProgram(this.shadowAircraftProg);
+    gl.uniform3fv(this.shadowAircraftU.uPos, pos);
+    gl.uniformMatrix3fv(this.shadowAircraftU.uRot, false, rot);
+    gl.bindVertexArray(mesh.vao);
+    gl.drawArrays(gl.TRIANGLES, mesh.first ?? 0, mesh.vertexCount);
   }
 
   /** a mesh's triangles: by its index on an indexed VAO, as a list otherwise (`wire`: a list always, unwelded) */
@@ -1315,6 +1339,48 @@ export class Renderer {
       gl.drawArraysInstanced(gl.POINTS, CAR_LIGHT_POINTS.first, pointSize > 0 ? CAR_LIGHT_POINTS.count : 1, count);
       gl.depthMask(true);
     }
+  }
+
+  /** Draws a static-baked AI aircraft rotated and placed on the GPU. */
+  drawAircraft(
+    mesh: Mesh,
+    pos: vec3,
+    rot: mat3,
+    view: mat4,
+    proj: mat4,
+    camPos: vec3,
+    sunDir: vec3,
+    fogStart: number,
+    fogEnd: number,
+  ): void {
+    const gl = this.gl;
+    const u = this.aircraftU;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.useProgram(this.aircraftProg);
+    gl.uniform1f(u.uOrthoFar, this.orthoFar);
+    gl.uniformMatrix4fv(u.uView, false, view);
+    gl.uniformMatrix4fv(u.uProj, false, proj);
+    gl.uniform3fv(u.uPos, pos);
+    gl.uniformMatrix3fv(u.uRot, false, rot);
+    gl.uniform3fv(u.uCamPos, camPos);
+    gl.uniform3fv(u.uSunDir, sunDir);
+    gl.uniform1f(u.uFogStart, fogStart);
+    gl.uniform1f(u.uFogEnd, fogEnd);
+    gl.uniform1f(u.uHazeK, this.hazeK());
+    gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
+    gl.uniform1f(u.uOriginLat, this.originLat);
+    gl.uniform1f(u.uSeason, this.season);
+    this.setStreet(u, false);
+    this.setLight(u);
+    this.setRim(u, this.rimWeight);
+    gl.uniform1i(u.uTwoSided, 1);
+    gl.uniform1f(u.uOutlined, this.outlined ? 1 : 0);
+    this.setShadow(u, true);
+    this.setWire(u);
+    gl.bindVertexArray(mesh.vao);
+    gl.drawArrays(gl.TRIANGLES, mesh.first ?? 0, mesh.vertexCount);
+    this.trianglesDrawn += mesh.vertexCount / 3;
   }
 
   private createVegetationTexture(): WebGLTexture {

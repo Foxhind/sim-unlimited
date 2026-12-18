@@ -1673,6 +1673,22 @@ void main() {
   gl_Position = shadowClip(wp);
 }
 `;
+
+/** Shadow caster for static-baked AI aircraft rotated and placed via uRot and uPos. */
+export const SHADOW_AIRCRAFT_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+uniform vec3 uPos;
+uniform mat3 uRot;
+uniform vec3 uCamPos;
+${SHADOW_CLIP_GLSL}
+void main() {
+  vec3 wp = uRot * aPos + uPos;
+  vec2 r = wp.xz - uCamPos.xz;
+  wp.y -= dot(r, r) / (2.0 * 6371000.0);
+  gl_Position = shadowClip(wp);
+}
+`;
 /** the shadow map keeps depth only */
 export const SHADOW_FS = `#version 300 es
 precision mediump float;
@@ -3766,6 +3782,75 @@ void main() {
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
   gl_PointSize = abs(uCarPoint);
+}
+`;
+
+/** Static-baked AI aircraft transformed on the GPU via uRot and uPos; pairs with WORLD_FS bare. */
+export const AIRCRAFT_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in uint aRamp;
+uniform mat4 uView;
+uniform mat4 uProj;
+${ORTHO_VS}
+uniform vec3 uPos;
+uniform mat3 uRot;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uFogStart;
+uniform float uFogEnd;
+${FOG_GLSL}uniform int uTwoSided;
+flat out vec3 vColor;
+out float vLogW;
+flat out float vWater;
+out vec3 vRay;
+out vec2 vWinUV;
+flat out vec3 vWinEdge;
+flat out highp uint vGroundMaterial;
+flat out float vSelfLit;
+flat out float vElevated;
+flat out vec3 vStreetNormal;
+flat out float vCloudSun;
+out float vDirectSun;
+out float vIceThaw;
+out vec3 vBary;
+${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}
+void main() {
+  vWinUV = vec2(0.0);
+  vWinEdge = vec3(0.0);
+  vGroundMaterial = 0u;
+  vSelfLit = 0.0;
+  vElevated = 0.0;
+  vCloudSun = 0.0;
+  vIceThaw = 0.0;
+  vWater = 0.0;
+  int corner = gl_VertexID % 3;
+  vBary = vec3(corner == 0, corner == 1, corner == 2);
+  vec3 wp = uRot * aPos + uPos;
+  vec3 rel = wp - uCamPos;
+  float dist = length(rel.xz);
+  float drop = (dist * dist) / (2.0 * 6371000.0);
+  vDirectSun = directSunAt(wp.y);
+  wp.y -= drop;
+  vRay = wp - uCamPos;
+  vec3 n = normalize(uRot * aNormal);
+  if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
+  vStreetNormal = n;
+  vec4 lit = sceneLight(n, wp.y + drop);
+  float fog = fogAt(rel, uCamPos.y);
+  float tempC = climateTemp(vec3(wp.x, wp.y + drop, wp.z));
+  vec4 shade = sceneShade(n, vDirectSun);
+  bool shaded = uShadowOn > 0.5 && lit.a > shade.a;
+  vec3 cLit, cDim;
+  shadeColours(aRamp, lit.a * 11.0, lit.rgb, shade.a * 11.0, shade.rgb, shaded, fog, hazeAt(rel), tempC, cLit, cDim);
+  vColor = min(cLit + rimLight(n, wp, fog), 1.0);
+  vShade = shaded ? cDim : vColor;
+  shadowCoord(wp, n);
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
 }
 `;
 

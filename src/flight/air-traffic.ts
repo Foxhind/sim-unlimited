@@ -1,0 +1,1138 @@
+import { quat, vec3 } from 'gl-matrix';
+import { latLonToEnu, type LatLon } from '../world/geodesy';
+import { AIRCRAFT, type AircraftId } from './aircraft';
+import {
+  AirportRegistry,
+  RunwayController,
+  runwayLocalCoords,
+  type PlayerPresence,
+} from './air-traffic-airports';
+import {
+  CONTRAIL_CAPACITY,
+  CONTRAIL_MAX_AGE_S,
+  CONTRAIL_MIN_ALT_M,
+  CONTRAIL_SAMPLE_INTERVAL_S,
+  type AirportRecord,
+  type GroundRouteState,
+  type PatternLeg,
+  type RunwayEnd,
+  type TrafficAircraft,
+  type TrafficMapItem,
+  type TrafficRole,
+} from './air-traffic-types';
+import { attitudeQuat } from './model';
+import { angDiff, bearingDeg, offsetLatLon } from './navaids';
+
+const D2R = Math.PI / 180;
+const R2D = 180 / Math.PI;
+const G0 = 9.80665;
+const norm360 = (a: number): number => ((a % 360) + 360) % 360;
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function groundDistM(a: LatLon, b: LatLon): number {
+  const [e, n] = latLonToEnu(a, b.lat, b.lon, 0);
+  return Math.hypot(e, n);
+}
+
+export interface TrafficProfile {
+  aircraftId: AircraftId;
+  role: TrafficRole;
+  enrouteWeight: number;
+  terminalWeight: number;
+  cruiseSpeedMs: number;
+  vAppMs: number;
+  vRotMs: number;
+  takeoffAccelMs2: number;
+  rolloutDecelMs2: number;
+  climbRateMs: number;
+  maxBankDeg: number;
+  minRunwayM: number;
+  altMinM: number;
+  altMaxM: number;
+  contrail: boolean;
+  canPattern: boolean;
+}
+
+export const TRAFFIC_PROFILES: readonly TrafficProfile[] = [
+  {
+    aircraftId: 'lj60',
+    role: 'bizjet',
+    enrouteWeight: 0.45,
+    terminalWeight: 0.40,
+    cruiseSpeedMs: AIRCRAFT.lj60.cruiseSpeed,
+    vAppMs: 68,
+    vRotMs: 62,
+    takeoffAccelMs2: 3.4,
+    rolloutDecelMs2: 4.0,
+    climbRateMs: 14,
+    maxBankDeg: 25,
+    minRunwayM: 1200,
+    altMinM: 6000,
+    altMaxM: 10500,
+    contrail: true,
+    canPattern: false,
+  },
+  {
+    aircraftId: 'c150',
+    role: 'ga',
+    enrouteWeight: 0.25,
+    terminalWeight: 0.45,
+    cruiseSpeedMs: 68,
+    vAppMs: 32,
+    vRotMs: 28,
+    takeoffAccelMs2: 2.2,
+    rolloutDecelMs2: 3.0,
+    climbRateMs: 4.2,
+    maxBankDeg: 25,
+    minRunwayM: 450,
+    altMinM: 900,
+    altMaxM: 2400,
+    contrail: false,
+    canPattern: true,
+  },
+  {
+    aircraftId: 'an225',
+    role: 'heavy',
+    enrouteWeight: 0.08,
+    terminalWeight: 0.05,
+    cruiseSpeedMs: 185,
+    vAppMs: 76,
+    vRotMs: 72,
+    takeoffAccelMs2: 2.1,
+    rolloutDecelMs2: 3.2,
+    climbRateMs: 9,
+    maxBankDeg: 22,
+    minRunwayM: 2400,
+    altMinM: 7500,
+    altMaxM: 10500,
+    contrail: true,
+    canPattern: false,
+  },
+  {
+    aircraftId: 'p51',
+    role: 'warbird',
+    enrouteWeight: 0.12,
+    terminalWeight: 0.05,
+    cruiseSpeedMs: AIRCRAFT.p51.cruiseSpeed,
+    vAppMs: 48,
+    vRotMs: 44,
+    takeoffAccelMs2: 3.1,
+    rolloutDecelMs2: 3.5,
+    climbRateMs: 9,
+    maxBankDeg: 30,
+    minRunwayM: 800,
+    altMinM: 1500,
+    altMaxM: 3500,
+    contrail: false,
+    canPattern: true,
+  },
+  {
+    aircraftId: 'f16',
+    role: 'fighter',
+    enrouteWeight: 0.05,
+    terminalWeight: 0.025,
+    cruiseSpeedMs: 220,
+    vAppMs: 82,
+    vRotMs: 75,
+    takeoffAccelMs2: 5.5,
+    rolloutDecelMs2: 4.5,
+    climbRateMs: 22,
+    maxBankDeg: 35,
+    minRunwayM: 1500,
+    altMinM: 6500,
+    altMaxM: 11000,
+    contrail: true,
+    canPattern: false,
+  },
+  {
+    aircraftId: 'su27',
+    role: 'fighter',
+    enrouteWeight: 0.05,
+    terminalWeight: 0.025,
+    cruiseSpeedMs: 225,
+    vAppMs: 82,
+    vRotMs: 75,
+    takeoffAccelMs2: 5.5,
+    rolloutDecelMs2: 4.5,
+    climbRateMs: 22,
+    maxBankDeg: 35,
+    minRunwayM: 1500,
+    altMinM: 6500,
+    altMaxM: 11000,
+    contrail: true,
+    canPattern: false,
+  },
+];
+
+const PROFILE_BY_ID = new Map<AircraftId, TrafficProfile>(
+  TRAFFIC_PROFILES.map((p) => [p.aircraftId, p]),
+);
+
+const DESPAWN_RADIUS_M = 85000;
+const GLIDE_TAN = Math.tan(3 * D2R);
+const AIM_POINT_M = 250;
+
+export interface AirTrafficOptions {
+  seed?: number;
+  maxEnroute?: number;
+  maxTerminal?: number;
+}
+
+export interface AirTrafficUpdateContext {
+  origin: LatLon;
+  camPos: vec3;
+  player: PlayerPresence;
+  windFromDeg: number;
+  lightsOn: boolean;
+  groundAt: (ll: LatLon) => number | undefined;
+  simTimeS: number;
+}
+
+function isTerminalPhase(phase: TrafficAircraft['phase']): boolean {
+  return phase !== 'cruise' && phase !== 'descent';
+}
+
+export class AirTrafficManager {
+  readonly airports = new AirportRegistry();
+  readonly runways = new RunwayController();
+  readonly maxEnroute: number;
+  readonly maxTerminal: number;
+
+  private readonly items: TrafficAircraft[] = [];
+  private readonly rand: () => number;
+  private nextId = 1;
+  private initialized = false;
+  private spawnTimer = 0;
+  private terminalKindIdx = 0;
+
+  constructor(opts: AirTrafficOptions = {}) {
+    this.rand = opts.seed !== undefined ? mulberry32(opts.seed) : Math.random;
+    this.maxEnroute = opts.maxEnroute ?? 14;
+    this.maxTerminal = opts.maxTerminal ?? 8;
+  }
+
+  get aircraft(): readonly TrafficAircraft[] {
+    return this.items;
+  }
+
+  get stats(): { total: number; enroute: number; terminal: number } {
+    let enroute = 0;
+    let terminal = 0;
+    for (const ac of this.items) {
+      if (ac.destroyed) continue;
+      if (isTerminalPhase(ac.phase)) terminal++;
+      else enroute++;
+    }
+    return { total: enroute + terminal, enroute, terminal };
+  }
+
+  reset(): void {
+    this.items.length = 0;
+    this.initialized = false;
+    this.spawnTimer = 0;
+  }
+
+  mapItems(): TrafficMapItem[] {
+    const out: TrafficMapItem[] = [];
+    for (const ac of this.items) {
+      if (ac.destroyed) continue;
+      out.push({
+        id: ac.id,
+        callsign: ac.callsign,
+        lat: ac.lat,
+        lon: ac.lon,
+        altM: ac.altM,
+        headingDeg: ac.headingDeg,
+        role: ac.role,
+        phase: ac.phase,
+      });
+    }
+    return out;
+  }
+
+  update(dt: number, ctx: AirTrafficUpdateContext): void {
+    if (dt <= 0) {
+      this.syncWorld(ctx.origin, ctx.camPos);
+      return;
+    }
+
+    this.airports.resolveElevations(ctx.groundAt, ctx.player, 45000);
+
+    if (!this.initialized) {
+      this.initialized = true;
+      this.seedInitialTraffic(ctx);
+    }
+
+    this.spawnTimer += dt;
+    if (this.spawnTimer >= 2.0) {
+      this.spawnTimer = 0;
+      this.topUpTraffic(ctx);
+    }
+
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const ac = this.items[i];
+      if (ac.destroyed) {
+        this.items.splice(i, 1);
+        continue;
+      }
+      this.stepAircraft(ac, dt, ctx);
+      if (ac.fadeOut !== undefined && ac.fadeOut <= 0) {
+        this.items.splice(i, 1);
+        continue;
+      }
+      if (groundDistM(ctx.player, ac) > DESPAWN_RADIUS_M) {
+        this.items.splice(i, 1);
+        continue;
+      }
+    }
+
+    this.syncWorld(ctx.origin, ctx.camPos);
+  }
+
+  syncWorld(origin: LatLon, camPos: vec3): void {
+    for (const ac of this.items) {
+      const [e, n] = latLonToEnu(origin, ac.lat, ac.lon, 0);
+      vec3.set(ac.pos, e, ac.altM, -n);
+      const hr = ac.headingDeg * D2R;
+      const pr = ac.pitchDeg * D2R;
+      const vh = ac.speedMs * Math.cos(pr);
+      vec3.set(ac.vel, vh * Math.sin(hr), ac.speedMs * Math.sin(pr), -vh * Math.cos(hr));
+      attitudeQuat(ac.quat, ac.pitchDeg, ac.headingDeg, ac.rollDeg);
+      ac.distM = vec3.distance(camPos, ac.pos);
+    }
+  }
+
+  /** Spawns a departure on `rwy` (or at a ground stand if `airport.ground` exists). */
+  spawnDeparture(
+    airport: AirportRecord,
+    rwy: RunwayEnd,
+    profile: TrafficProfile,
+    player?: PlayerPresence,
+    circuit = false,
+  ): TrafficAircraft | null {
+    if (rwy.elevM === undefined) return null;
+    const gearH = AIRCRAFT[profile.aircraftId].gearHeight;
+
+    // Level 3 hook: if airport has a ground taxiway network, spawn parked at an unoccupied stand.
+    if (airport.ground) {
+      const stands = airport.ground.stands();
+      const occupied = new Set(this.items.map((a) => a.standNodeId).filter((s): s is string => !!s));
+      const freeStand = stands.find((s) => !occupied.has(s.id));
+      if (freeStand) {
+        const ac = this.createAircraft(profile, {
+          lat: freeStand.lat,
+          lon: freeStand.lon,
+          altM: rwy.elevM + gearH,
+          headingDeg: freeStand.headingDeg ?? rwy.courseDeg,
+          speedMs: 0,
+          gear: 1,
+          flaps: 0,
+          throttle: 0.05,
+          phase: 'parked',
+          originId: airport.id,
+          runwayEndId: rwy.id,
+          standNodeId: freeStand.id,
+          touchAndGo: circuit,
+          cruiseAltM: this.cruiseAltitude(profile, rwy.courseDeg, rwy.elevM),
+        });
+        this.items.push(ac);
+        return ac;
+      }
+    }
+
+    // Level 2: spawn on runway threshold ready for takeoff roll.
+    if (!this.runways.canStartTakeoff(rwy, this.items, player)) return null;
+    const startPos = offsetLatLon(rwy.threshold, rwy.courseDeg, 45);
+    if (player && groundDistM(player, startPos) < 300) return null;
+
+    const ac = this.createAircraft(profile, {
+      lat: startPos.lat,
+      lon: startPos.lon,
+      altM: rwy.elevM + gearH,
+      headingDeg: rwy.courseDeg,
+      speedMs: 2,
+      gear: 1,
+      flaps: 0.5,
+      throttle: 1,
+      phase: 'takeoff',
+      originId: airport.id,
+      runwayEndId: rwy.id,
+      touchAndGo: circuit,
+      cruiseAltM: this.cruiseAltitude(profile, rwy.courseDeg, rwy.elevM),
+    });
+    this.pickEnrouteDestination(ac, airport.id);
+    this.items.push(ac);
+    return ac;
+  }
+
+  /** Spawns an aircraft established on final approach 9-14 km out on the 3 deg glide slope. */
+  spawnArrival(
+    airport: AirportRecord,
+    rwy: RunwayEnd,
+    profile: TrafficProfile,
+    distFromThrM = 11000,
+    player?: PlayerPresence,
+  ): TrafficAircraft | null {
+    if (rwy.elevM === undefined) return null;
+    const pos = offsetLatLon(rwy.threshold, norm360(rwy.courseDeg + 180), distFromThrM);
+    const gearH = AIRCRAFT[profile.aircraftId].gearHeight;
+    const altM = rwy.elevM + gearH + (distFromThrM + AIM_POINT_M) * GLIDE_TAN;
+    if (player && groundDistM(player, pos) < 600) return null;
+
+    const ac = this.createAircraft(profile, {
+      lat: pos.lat,
+      lon: pos.lon,
+      altM,
+      headingDeg: rwy.courseDeg,
+      pitchDeg: -2.5,
+      speedMs: profile.vAppMs + 15,
+      gear: distFromThrM < 6000 ? 1 : 0,
+      flaps: distFromThrM < 7500 ? 0.7 : 0,
+      throttle: 0.35,
+      phase: 'approach',
+      destId: airport.id,
+      runwayEndId: rwy.id,
+      cruiseAltM: this.cruiseAltitude(profile, rwy.courseDeg, rwy.elevM),
+    });
+    if (!this.runways.canContinueApproach(rwy, ac, this.items, player)) return null;
+    this.items.push(ac);
+    return ac;
+  }
+
+  /** Spawns a light aircraft on a left-hand VFR downwind leg. */
+  spawnPattern(
+    airport: AirportRecord,
+    rwy: RunwayEnd,
+    profile: TrafficProfile,
+    player?: PlayerPresence,
+  ): TrafficAircraft | null {
+    if (rwy.elevM === undefined) return null;
+    const midAlong = rwy.lenM * 0.5;
+    const abeam = offsetLatLon(rwy.threshold, rwy.courseDeg, midAlong);
+    const side: 1 | -1 = -1; // left-hand traffic pattern
+    const pos = offsetLatLon(abeam, norm360(rwy.courseDeg + side * 90), 1800);
+    const altM = rwy.elevM + 350;
+    if (player && groundDistM(player, pos) < 500) return null;
+
+    const ac = this.createAircraft(profile, {
+      lat: pos.lat,
+      lon: pos.lon,
+      altM,
+      headingDeg: norm360(rwy.courseDeg + 180),
+      speedMs: profile.cruiseSpeedMs * 0.8,
+      gear: 1,
+      flaps: 0,
+      throttle: 0.55,
+      phase: 'pattern',
+      patternLeg: 'downwind',
+      patternSide: side,
+      destId: airport.id,
+      runwayEndId: rwy.id,
+      touchAndGo: true,
+      cruiseAltM: altM,
+    });
+    this.items.push(ac);
+    return ac;
+  }
+
+  private seedInitialTraffic(ctx: AirTrafficUpdateContext): void {
+    const initialEnroute = Math.min(this.maxEnroute, 10);
+    for (let i = 0; i < initialEnroute; i++) {
+      this.spawnEnroute(ctx, true);
+    }
+    const initialTerminal = Math.min(this.maxTerminal, 3);
+    for (let i = 0; i < initialTerminal; i++) {
+      this.spawnTerminal(ctx);
+    }
+  }
+
+  private topUpTraffic(ctx: AirTrafficUpdateContext): void {
+    const st = this.stats;
+    if (st.enroute < this.maxEnroute) {
+      this.spawnEnroute(ctx, false);
+    } else if (st.terminal < this.maxTerminal) {
+      this.spawnTerminal(ctx);
+    }
+  }
+
+  private spawnEnroute(ctx: AirTrafficUpdateContext, initialSpread: boolean): TrafficAircraft {
+    const profile = this.pickProfile('enroute');
+    const dist = initialSpread
+      ? 6000 + this.rand() * 56000
+      : 48000 + this.rand() * 26000;
+    const bearing = this.rand() * 360;
+    const pos = offsetLatLon(ctx.player, bearing, dist);
+
+    // Aim roughly across the player's 22 km bubble so traffic naturally traverses the sky.
+    const passPoint = offsetLatLon(ctx.player, this.rand() * 360, this.rand() * 22000);
+    const hdg = bearingDeg(pos, passPoint);
+    const groundH = Math.max(0, ctx.groundAt(pos) ?? 0);
+    const cruiseAlt = this.cruiseAltitude(profile, hdg, groundH);
+
+    const ac = this.createAircraft(profile, {
+      lat: pos.lat,
+      lon: pos.lon,
+      altM: cruiseAlt,
+      headingDeg: hdg,
+      speedMs: profile.cruiseSpeedMs,
+      gear: 0,
+      flaps: 0,
+      throttle: 0.72,
+      phase: 'cruise',
+      cruiseAltM: cruiseAlt,
+    });
+    this.pickEnrouteDestination(ac);
+    if (!ac.targetLat || !ac.targetLon) {
+      const wp = offsetLatLon(pos, hdg, 140000);
+      ac.targetLat = wp.lat;
+      ac.targetLon = wp.lon;
+    }
+    this.items.push(ac);
+    return ac;
+  }
+
+  private spawnTerminal(ctx: AirTrafficUpdateContext): TrafficAircraft | null {
+    const profile = this.pickProfile('terminal');
+    const candidates = this.airports.readyAirportsNear(
+      ctx.player,
+      1000,
+      34000,
+      ctx.windFromDeg,
+      profile.minRunwayM,
+    );
+    if (candidates.length === 0) return null;
+
+    const pick = candidates[Math.floor(this.rand() * candidates.length)];
+    const kind = this.terminalKindIdx++ % 3;
+    if (kind === 0) {
+      return this.spawnDeparture(pick.airport, pick.runway, profile, ctx.player, profile.canPattern && this.rand() < 0.5);
+    }
+    if (kind === 1) {
+      const dist = 9000 + this.rand() * 5000;
+      return this.spawnArrival(pick.airport, pick.runway, profile, dist, ctx.player);
+    }
+    if (profile.canPattern) {
+      return this.spawnPattern(pick.airport, pick.runway, profile, ctx.player);
+    }
+    return this.spawnArrival(pick.airport, pick.runway, profile, 10500, ctx.player);
+  }
+
+  private pickProfile(mode: 'enroute' | 'terminal', minRunwayFilter = 0): TrafficProfile {
+    const pool = TRAFFIC_PROFILES.filter((p) => p.minRunwayM >= minRunwayFilter);
+    const list = pool.length ? pool : TRAFFIC_PROFILES;
+    let total = 0;
+    for (const p of list) total += mode === 'enroute' ? p.enrouteWeight : p.terminalWeight;
+    let r = this.rand() * total;
+    for (const p of list) {
+      r -= mode === 'enroute' ? p.enrouteWeight : p.terminalWeight;
+      if (r <= 0) return p;
+    }
+    return list[0];
+  }
+
+  private cruiseAltitude(profile: TrafficProfile, hdgDeg: number, floorElevM: number): number {
+    const raw = profile.altMinM + this.rand() * (profile.altMaxM - profile.altMinM);
+    // Semi-circular altitude separation: eastbound odd ~300m bands, westbound even ~300m bands.
+    const band = Math.round(raw / 600) * 600 + (norm360(hdgDeg) < 180 ? 300 : 0);
+    return Math.max(band, floorElevM + 650);
+  }
+
+  private pickEnrouteDestination(ac: TrafficAircraft, excludeAirportId?: string): void {
+    const airports = this.airports.all();
+    const candidates = airports.filter((a) => {
+      if (a.id === excludeAirportId) return false;
+      const d = groundDistM(ac, a);
+      return d > 15000 && d < 90000;
+    });
+    if (candidates.length > 0) {
+      const dest = candidates[Math.floor(this.rand() * candidates.length)];
+      ac.destId = dest.id;
+      ac.targetLat = dest.lat;
+      ac.targetLon = dest.lon;
+    }
+  }
+
+  private createAircraft(profile: TrafficProfile, init: Partial<TrafficAircraft> & { lat: number; lon: number; altM: number; headingDeg: number; phase: TrafficAircraft['phase'] }): TrafficAircraft {
+    const id = this.nextId++;
+    const cfg = AIRCRAFT[profile.aircraftId];
+    const insignia = cfg.insignia?.length
+      ? cfg.insignia[Math.floor(this.rand() * cfg.insignia.length)].id
+      : undefined;
+    const callsign = this.makeCallsign(profile.role, id);
+    const contrail: TrafficAircraft['contrail'] = Array.from({ length: CONTRAIL_CAPACITY }, () => ({
+      lat: 0,
+      lon: 0,
+      altM: 0,
+      age: 0,
+    }));
+
+    return {
+      id,
+      callsign,
+      aircraftId: profile.aircraftId,
+      insigniaId: insignia,
+      role: profile.role,
+      lat: init.lat,
+      lon: init.lon,
+      altM: init.altM,
+      headingDeg: norm360(init.headingDeg),
+      pitchDeg: init.pitchDeg ?? 0,
+      rollDeg: init.rollDeg ?? 0,
+      speedMs: init.speedMs ?? profile.cruiseSpeedMs,
+      climbRateMs: init.climbRateMs ?? 0,
+      gear: init.gear ?? 0,
+      flaps: init.flaps ?? 0,
+      throttle: init.throttle ?? 0.65,
+      lights: {
+        nav: true,
+        beacon: true,
+        strobe: init.phase !== 'parked' && init.phase !== 'taxi_out' && init.phase !== 'taxi_in',
+        landing: init.phase === 'takeoff' || init.phase === 'approach' || init.phase === 'flare' || init.phase === 'rollout' || init.phase === 'go_around',
+      },
+      strobePhase: this.rand(),
+      phase: init.phase,
+      phaseTime: 0,
+      originId: init.originId,
+      destId: init.destId,
+      cruiseAltM: init.cruiseAltM ?? init.altM,
+      targetLat: init.targetLat,
+      targetLon: init.targetLon,
+      runwayEndId: init.runwayEndId,
+      patternLeg: init.patternLeg,
+      patternSide: init.patternSide,
+      touchAndGo: init.touchAndGo,
+      groundRoute: init.groundRoute,
+      standNodeId: init.standNodeId,
+      destroyed: false,
+      fadeOut: init.fadeOut,
+      contrail,
+      contrailHead: 0,
+      contrailCount: 0,
+      contrailTimer: 0,
+      pos: vec3.create(),
+      vel: vec3.create(),
+      quat: quat.create(),
+      distM: 0,
+    };
+  }
+
+  private makeCallsign(role: TrafficRole, id: number): string {
+    const n = 100 + ((id * 73 + Math.floor(this.rand() * 899)) % 899);
+    switch (role) {
+      case 'bizjet': return `LJ${n}`;
+      case 'heavy': return `UR${82000 + (id % 99)}`;
+      case 'fighter': return `AF${n}`;
+      case 'warbird': return `NX${n}`;
+      default: return `N${n}C`;
+    }
+  }
+
+  private stepAircraft(ac: TrafficAircraft, dt: number, ctx: AirTrafficUpdateContext): void {
+    const profile = PROFILE_BY_ID.get(ac.aircraftId)!;
+    const gearH = AIRCRAFT[ac.aircraftId].gearHeight;
+    ac.phaseTime += dt;
+
+    if (ac.fadeOut !== undefined) {
+      ac.fadeOut -= dt;
+    }
+
+    const rwy = ac.runwayEndId ? this.airports.runway(ac.runwayEndId) : undefined;
+    const destAirport = ac.destId ? this.airports.get(ac.destId) : undefined;
+    const originAirport = ac.originId ? this.airports.get(ac.originId) : undefined;
+
+    switch (ac.phase) {
+      case 'parked': {
+        ac.speedMs = 0;
+        ac.pitchDeg = 0;
+        ac.rollDeg = 0;
+        ac.lights.strobe = false;
+        ac.lights.landing = false;
+        ac.lights.nav = ctx.lightsOn || ac.phaseTime > 1;
+        if (ac.phaseTime > 4 && originAirport?.ground && rwy && ac.standNodeId) {
+          const hold = originAirport.ground.holdShortFor(rwy.id);
+          const legs = hold ? originAirport.ground.route(ac.standNodeId, hold.id) : null;
+          if (hold && legs && legs.length > 0) {
+            ac.groundRoute = { legs, legIdx: 0, ptIdx: 0, targetNodeId: hold.id };
+            ac.standNodeId = undefined;
+            this.enterPhase(ac, 'taxi_out');
+          } else {
+            this.enterPhase(ac, 'holding_short');
+          }
+        }
+        break;
+      }
+
+      case 'taxi_out': {
+        ac.lights.strobe = false;
+        ac.lights.landing = false;
+        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy?.elevM ?? 0, gearH)) {
+          ac.groundRoute = undefined;
+          this.enterPhase(ac, 'holding_short');
+        }
+        break;
+      }
+
+      case 'holding_short': {
+        ac.speedMs = 0;
+        ac.rollDeg = 0;
+        if (rwy && this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
+          ac.lights.strobe = true;
+          ac.lights.landing = true;
+          this.enterPhase(ac, 'lineup');
+        }
+        break;
+      }
+
+      case 'lineup': {
+        if (!rwy) {
+          this.enterPhase(ac, 'takeoff');
+          break;
+        }
+        const entry = offsetLatLon(rwy.threshold, rwy.courseDeg, 45);
+        const brg = bearingDeg(ac, entry);
+        const dist = groundDistM(ac, entry);
+        if (dist > 14) {
+          this.steerGround(ac, brg, 7, dt, (rwy.elevM ?? 0) + gearH);
+        } else {
+          const diff = angDiff(rwy.courseDeg, ac.headingDeg);
+          ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -35 * dt, 35 * dt));
+          ac.speedMs = 0;
+          ac.altM = (rwy.elevM ?? 0) + gearH;
+          if (Math.abs(diff) < 8) {
+            this.pickEnrouteDestination(ac, rwy.airportId);
+            this.enterPhase(ac, 'takeoff');
+          }
+        }
+        break;
+      }
+
+      case 'takeoff': {
+        const floor = (rwy?.elevM ?? Math.max(0, ctx.groundAt(ac) ?? 0)) + gearH;
+        const hdg = rwy?.courseDeg ?? ac.headingDeg;
+        const hdgErr = angDiff(hdg, ac.headingDeg);
+        ac.headingDeg = norm360(ac.headingDeg + clamp(hdgErr, -20 * dt, 20 * dt));
+        ac.rollDeg = 0;
+        ac.throttle = 1;
+        ac.lights.strobe = true;
+        ac.lights.landing = true;
+        ac.speedMs = Math.min(profile.vRotMs + 14, ac.speedMs + profile.takeoffAccelMs2 * dt);
+
+        if (ac.speedMs >= profile.vRotMs) {
+          ac.pitchDeg = Math.min(11, ac.pitchDeg + 5 * dt);
+          ac.climbRateMs = Math.max(0, (ac.speedMs - profile.vRotMs) * 0.65 + 2.5);
+          ac.altM += ac.climbRateMs * dt;
+        } else {
+          ac.altM = floor;
+          ac.pitchDeg = 0;
+          ac.climbRateMs = 0;
+        }
+        this.integrateGeo(ac, dt);
+        if (ac.altM > floor + 3) {
+          this.enterPhase(ac, 'climb');
+        }
+        break;
+      }
+
+      case 'climb': {
+        const rwyElev = rwy?.elevM ?? 0;
+        const agl = ac.altM - rwyElev;
+        ac.throttle = 0.92;
+        if (agl > 45) ac.gear = Math.max(0, ac.gear - dt / 4);
+        if (agl > 150) ac.flaps = Math.max(0, ac.flaps - dt / 4);
+        if (agl > 500) ac.lights.landing = false;
+
+        let targetHdg = rwy?.courseDeg ?? ac.headingDeg;
+        if (agl > 250 && ac.touchAndGo && rwy && profile.canPattern) {
+          // Enter left-hand VFR circuit from climb-out.
+          ac.patternLeg = 'upwind';
+          ac.patternSide = -1;
+          this.enterPhase(ac, 'pattern');
+          break;
+        }
+        if (agl > 350 && ac.targetLat !== undefined && ac.targetLon !== undefined) {
+          targetHdg = bearingDeg(ac, { lat: ac.targetLat, lon: ac.targetLon });
+        }
+
+        const targetSpeed = agl < 1000 ? Math.min(profile.cruiseSpeedMs, profile.vRotMs * 1.45) : profile.cruiseSpeedMs;
+        ac.speedMs += clamp(targetSpeed - ac.speedMs, -8 * dt, 8 * dt);
+        const climb = Math.min(profile.climbRateMs, Math.max(2, (ac.cruiseAltM - ac.altM) * 0.08));
+        this.stepAirborne(ac, targetHdg, climb, profile.maxBankDeg, dt);
+
+        if (ac.altM >= ac.cruiseAltM - 15) {
+          ac.altM = ac.cruiseAltM;
+          this.enterPhase(ac, 'cruise');
+        }
+        break;
+      }
+
+      case 'cruise':
+      case 'descent': {
+        ac.gear = 0;
+        ac.flaps = 0;
+        ac.throttle = 0.72;
+        ac.lights.landing = false;
+        ac.lights.strobe = true;
+
+        if (ac.targetLat === undefined || ac.targetLon === undefined) {
+          const wp = offsetLatLon(ac, ac.headingDeg, 120000);
+          ac.targetLat = wp.lat;
+          ac.targetLon = wp.lon;
+        }
+
+        const targetPos: LatLon = { lat: ac.targetLat, lon: ac.targetLon };
+        const distToTarget = groundDistM(ac, targetPos);
+        const targetHdg = bearingDeg(ac, targetPos);
+
+        // Check if approaching a ready destination airport that fits this aircraft.
+        if (destAirport && distToTarget < 24000 && this.stats.terminal < this.maxTerminal) {
+          const activeRwy = this.airports.activeRunwayEnd(destAirport, ctx.windFromDeg, profile.minRunwayM);
+          if (activeRwy && activeRwy.elevM !== undefined) {
+            const loc = runwayLocalCoords(activeRwy, ac, ac.altM);
+            if (loc.alongM < -4000 && Math.abs(loc.crossM) < 8000) {
+              ac.runwayEndId = activeRwy.id;
+              this.enterPhase(ac, 'approach');
+              break;
+            }
+            if (ac.phase === 'cruise') {
+              ac.phase = 'descent';
+            }
+          }
+        }
+
+        // If reached non-airport waypoint or passed target, extend leg smoothly.
+        if (distToTarget < 4000) {
+          const next = offsetLatLon(ac, ac.headingDeg + (this.rand() - 0.5) * 40, 120000);
+          ac.targetLat = next.lat;
+          ac.targetLon = next.lon;
+          ac.destId = undefined;
+        }
+
+        const terrainH = Math.max(0, ctx.groundAt(ac) ?? 0);
+        const desiredAlt = ac.phase === 'descent' && destAirport?.runways[0]?.elevM !== undefined
+          ? Math.max(terrainH + 600, destAirport.runways[0].elevM + 1100)
+          : Math.max(ac.cruiseAltM, terrainH + 650);
+        const altErr = desiredAlt - ac.altM;
+        const climb = clamp(altErr * 0.12, -10, profile.climbRateMs * 0.7);
+        ac.speedMs += clamp(profile.cruiseSpeedMs - ac.speedMs, -8 * dt, 8 * dt);
+        this.stepAirborne(ac, targetHdg, climb, profile.maxBankDeg, dt);
+        break;
+      }
+
+      case 'pattern': {
+        if (!rwy || rwy.elevM === undefined) {
+          this.enterPhase(ac, 'cruise');
+          break;
+        }
+        const side = ac.patternSide ?? -1;
+        const leg: PatternLeg = ac.patternLeg ?? 'downwind';
+        const patAlt = rwy.elevM + 350;
+        const patSpeed = Math.max(profile.vAppMs + 8, profile.cruiseSpeedMs * 0.78);
+        ac.speedMs += clamp(patSpeed - ac.speedMs, -6 * dt, 6 * dt);
+        ac.gear = 1;
+        ac.flaps = leg === 'base' ? 0.5 : 0;
+        ac.lights.landing = true;
+
+        const loc = runwayLocalCoords(rwy, ac, ac.altM);
+        let desiredHdg = rwy.courseDeg;
+        const abeamOffset = side * 1800;
+
+        if (leg === 'upwind') {
+          desiredHdg = rwy.courseDeg;
+          if (loc.alongM > rwy.lenM + 1000 && ac.altM >= rwy.elevM + 260) {
+            ac.patternLeg = 'crosswind';
+          }
+        } else if (leg === 'crosswind') {
+          desiredHdg = norm360(rwy.courseDeg + side * 90);
+          if (Math.abs(loc.crossM - abeamOffset) < 450 || side * loc.crossM > 1400) {
+            ac.patternLeg = 'downwind';
+          }
+        } else if (leg === 'downwind') {
+          const crossErr = loc.crossM - abeamOffset;
+          desiredHdg = norm360(rwy.courseDeg + 180 + clamp(side * crossErr * 0.02, -20, 20));
+          if (loc.alongM < -2400) {
+            ac.patternLeg = 'base';
+          }
+        } else {
+          // base leg turning toward 3.5 km final intercept
+          const finalFix = offsetLatLon(rwy.threshold, norm360(rwy.courseDeg + 180), 3200);
+          desiredHdg = bearingDeg(ac, finalFix);
+          if (Math.abs(loc.crossM) < 450 || groundDistM(ac, finalFix) < 600) {
+            this.enterPhase(ac, 'approach');
+            break;
+          }
+        }
+
+        const climb = clamp((patAlt - ac.altM) * 0.25, -4, profile.climbRateMs);
+        this.stepAirborne(ac, desiredHdg, climb, profile.maxBankDeg, dt);
+        break;
+      }
+
+      case 'approach': {
+        if (!rwy || rwy.elevM === undefined) {
+          this.enterPhase(ac, 'cruise');
+          break;
+        }
+        const loc = runwayLocalCoords(rwy, ac, ac.altM);
+        const distToAim = -loc.alongM + AIM_POINT_M;
+        const targetAlt = rwy.elevM + gearH + Math.max(0, distToAim) * GLIDE_TAN;
+
+        if (distToAim < 6500) ac.gear = Math.min(1, ac.gear + dt / 4);
+        if (distToAim < 8000) ac.flaps = Math.min(1, ac.flaps + dt / 4);
+        ac.lights.landing = true;
+        ac.lights.strobe = true;
+        ac.throttle = 0.35;
+
+        // Separation check on final inside 3500 m.
+        if (distToAim < 3500 && distToAim > 150 && !this.runways.canContinueApproach(rwy, ac, this.items, ctx.player)) {
+          this.enterPhase(ac, 'go_around');
+          break;
+        }
+
+        // Missed approach if already past aim point while too high.
+        if (loc.alongM > 600 && loc.aglM > 35) {
+          this.enterPhase(ac, 'go_around');
+          break;
+        }
+
+        const interceptDeg = clamp(-loc.crossM * 0.05, -32, 32);
+        const targetHdg = norm360(rwy.courseDeg + interceptDeg);
+        const targetSpeed = distToAim < 3000 ? profile.vAppMs : profile.vAppMs + 14;
+        ac.speedMs += clamp(targetSpeed - ac.speedMs, -6 * dt, 6 * dt);
+
+        const desiredSink = -ac.speedMs * GLIDE_TAN;
+        const altErr = targetAlt - ac.altM;
+        const climb = clamp(desiredSink + altErr * 0.3, -12, 5);
+        this.stepAirborne(ac, targetHdg, climb, 22, dt);
+
+        if (loc.aglM <= gearH + 16 && distToAim < 650 && loc.alongM > -450) {
+          this.enterPhase(ac, 'flare');
+        }
+        break;
+      }
+
+      case 'flare': {
+        if (!rwy || rwy.elevM === undefined) {
+          this.enterPhase(ac, 'go_around');
+          break;
+        }
+        const floor = rwy.elevM + gearH;
+        const loc = runwayLocalCoords(rwy, ac, ac.altM);
+        const targetHdg = norm360(rwy.courseDeg + clamp(-loc.crossM * 0.04, -12, 12));
+        ac.speedMs = Math.max(profile.vAppMs * 0.85, ac.speedMs - 2.2 * dt);
+        ac.throttle = 0.05;
+        this.stepAirborne(ac, targetHdg, clamp(-0.9, -1.8, 0.2), 10, dt);
+        ac.pitchDeg = clamp(ac.pitchDeg + 3.5 * dt, -1, 4.5);
+
+        if (ac.altM <= floor) {
+          ac.altM = floor;
+          ac.climbRateMs = 0;
+          if (ac.touchAndGo) {
+            this.enterPhase(ac, 'takeoff');
+          } else {
+            this.enterPhase(ac, 'rollout');
+          }
+        }
+        break;
+      }
+
+      case 'rollout': {
+        if (!rwy || rwy.elevM === undefined) {
+          ac.fadeOut = 1;
+          break;
+        }
+        const floor = rwy.elevM + gearH;
+        ac.altM = floor;
+        ac.climbRateMs = 0;
+        ac.rollDeg = 0;
+        ac.pitchDeg = Math.max(0, ac.pitchDeg - 4 * dt);
+        ac.throttle = 0.05;
+        const loc = runwayLocalCoords(rwy, ac, ac.altM);
+        const targetHdg = norm360(rwy.courseDeg + clamp(-loc.crossM * 0.05, -10, 10));
+        const hdgErr = angDiff(targetHdg, ac.headingDeg);
+        ac.headingDeg = norm360(ac.headingDeg + clamp(hdgErr, -18 * dt, 18 * dt));
+        ac.speedMs = Math.max(0, ac.speedMs - profile.rolloutDecelMs2 * dt);
+        this.integrateGeo(ac, dt);
+
+        if (ac.speedMs <= 9) {
+          const airport = this.airports.get(rwy.airportId);
+          // Level 3 hook: if airport has a ground taxiway network, taxi to a stand.
+          if (airport?.ground) {
+            const exit = airport.ground.exitFor(rwy.id, loc.alongM);
+            const stands = airport.ground.stands();
+            const occupied = new Set(this.items.map((a) => a.standNodeId).filter((s): s is string => !!s));
+            const stand = stands.find((s) => !occupied.has(s.id)) ?? stands[0];
+            const legs = exit && stand ? airport.ground.route(exit.id, stand.id) : null;
+            if (exit && stand && legs && legs.length > 0) {
+              ac.groundRoute = { legs, legIdx: 0, ptIdx: 0, targetNodeId: stand.id };
+              ac.standNodeId = stand.id;
+              ac.lights.landing = false;
+              this.enterPhase(ac, 'taxi_in');
+              break;
+            }
+          }
+          // Level 2 fallback: roll clear to stop and fade out cleanly.
+          if (ac.speedMs <= 0.5 && ac.fadeOut === undefined) {
+            ac.lights.landing = false;
+            ac.lights.strobe = false;
+            ac.fadeOut = 4;
+          }
+        }
+        break;
+      }
+
+      case 'taxi_in': {
+        ac.lights.landing = false;
+        ac.lights.strobe = false;
+        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy?.elevM ?? 0, gearH)) {
+          ac.groundRoute = undefined;
+          ac.speedMs = 0;
+          this.enterPhase(ac, 'parked');
+        }
+        break;
+      }
+
+      case 'go_around': {
+        const rwyElev = rwy?.elevM ?? 0;
+        const agl = ac.altM - rwyElev;
+        ac.throttle = 1;
+        ac.lights.landing = true;
+        ac.lights.strobe = true;
+        if (agl > 50) ac.gear = Math.max(0, ac.gear - dt / 4);
+        if (agl > 140) ac.flaps = Math.max(0, ac.flaps - dt / 4);
+        const hdg = rwy?.courseDeg ?? ac.headingDeg;
+        ac.speedMs += clamp(profile.vRotMs * 1.4 - ac.speedMs, -6 * dt, 8 * dt);
+        this.stepAirborne(ac, hdg, profile.climbRateMs, 20, dt);
+
+        if (agl > 400) {
+          if (profile.canPattern && rwy) {
+            ac.patternLeg = 'crosswind';
+            ac.patternSide = -1;
+            this.enterPhase(ac, 'pattern');
+          } else {
+            this.pickEnrouteDestination(ac, rwy?.airportId);
+            this.enterPhase(ac, 'climb');
+          }
+        }
+        break;
+      }
+    }
+
+    this.stepContrail(ac, profile, dt);
+  }
+
+  private enterPhase(ac: TrafficAircraft, phase: TrafficAircraft['phase']): void {
+    ac.phase = phase;
+    ac.phaseTime = 0;
+  }
+
+  private stepAirborne(
+    ac: TrafficAircraft,
+    targetHdg: number,
+    climbRateMs: number,
+    maxBankDeg: number,
+    dt: number,
+  ): void {
+    const hdgDiff = angDiff(targetHdg, ac.headingDeg);
+    const targetRoll = clamp(hdgDiff * 1.4, -maxBankDeg, maxBankDeg);
+    ac.rollDeg += clamp(targetRoll - ac.rollDeg, -22 * dt, 22 * dt);
+
+    const omegaRad = (G0 * Math.tan(ac.rollDeg * D2R)) / Math.max(ac.speedMs, 25);
+    ac.headingDeg = norm360(ac.headingDeg + omegaRad * R2D * dt);
+
+    ac.climbRateMs = climbRateMs;
+    const targetPitch = Math.atan2(climbRateMs, Math.max(ac.speedMs, 25)) * R2D;
+    ac.pitchDeg += clamp(targetPitch - ac.pitchDeg, -10 * dt, 10 * dt);
+    ac.altM += climbRateMs * dt;
+    this.integrateGeo(ac, dt);
+  }
+
+  private integrateGeo(ac: TrafficAircraft, dt: number): void {
+    const vHoriz = ac.speedMs * Math.cos(ac.pitchDeg * D2R);
+    const dn = Math.cos(ac.headingDeg * D2R) * vHoriz * dt;
+    const de = Math.sin(ac.headingDeg * D2R) * vHoriz * dt;
+    ac.lat = clamp(ac.lat + dn / 111320, -85, 85);
+    ac.lon += de / (111320 * Math.max(0.2, Math.cos(ac.lat * D2R)));
+  }
+
+  private steerGround(ac: TrafficAircraft, targetHdg: number, targetSpeed: number, dt: number, altM: number): void {
+    const diff = angDiff(targetHdg, ac.headingDeg);
+    ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -55 * dt, 55 * dt));
+    ac.rollDeg = 0;
+    ac.pitchDeg = 0;
+    ac.climbRateMs = 0;
+    ac.altM = altM;
+    const turnScale = Math.max(0.22, 1 - Math.abs(diff) / 100);
+    ac.speedMs += clamp(targetSpeed * turnScale - ac.speedMs, -4 * dt, 3 * dt);
+    this.integrateGeo(ac, dt);
+  }
+
+  /** Returns true when the ground route is completed. */
+  private followGroundRoute(
+    ac: TrafficAircraft,
+    route: GroundRouteState,
+    dt: number,
+    elevM: number,
+    gearH: number,
+  ): boolean {
+    const captureM = Math.max(8, ac.speedMs * dt * 1.5);
+    while (route.legIdx < route.legs.length) {
+      const leg = route.legs[route.legIdx];
+      if (route.ptIdx >= leg.points.length) {
+        route.legIdx++;
+        route.ptIdx = 0;
+        continue;
+      }
+      const wp = leg.points[route.ptIdx];
+      const dist = groundDistM(ac, wp);
+      if (dist < captureM) {
+        route.ptIdx++;
+        continue;
+      }
+      const brg = bearingDeg(ac, wp);
+      this.steerGround(ac, brg, leg.maxSpeedMs, dt, elevM + gearH);
+      return false;
+    }
+    return true;
+  }
+
+  private stepContrail(ac: TrafficAircraft, profile: TrafficProfile, dt: number): void {
+    for (let i = 0; i < ac.contrailCount; i++) {
+      const idx = (ac.contrailHead - 1 - i + CONTRAIL_CAPACITY) % CONTRAIL_CAPACITY;
+      ac.contrail[idx].age += dt;
+    }
+    while (ac.contrailCount > 0) {
+      const tailIdx = (ac.contrailHead - ac.contrailCount + CONTRAIL_CAPACITY) % CONTRAIL_CAPACITY;
+      if (ac.contrail[tailIdx].age > CONTRAIL_MAX_AGE_S) {
+        ac.contrailCount--;
+      } else {
+        break;
+      }
+    }
+
+    if (!profile.contrail || ac.destroyed || ac.altM < CONTRAIL_MIN_ALT_M || ac.speedMs < 80) {
+      return;
+    }
+
+    ac.contrailTimer += dt;
+    if (ac.contrailTimer >= CONTRAIL_SAMPLE_INTERVAL_S) {
+      ac.contrailTimer -= CONTRAIL_SAMPLE_INTERVAL_S;
+      const slot = ac.contrail[ac.contrailHead];
+      slot.lat = ac.lat;
+      slot.lon = ac.lon;
+      slot.altM = ac.altM;
+      slot.age = 0;
+      ac.contrailHead = (ac.contrailHead + 1) % CONTRAIL_CAPACITY;
+      if (ac.contrailCount < CONTRAIL_CAPACITY) ac.contrailCount++;
+    }
+  }
+}

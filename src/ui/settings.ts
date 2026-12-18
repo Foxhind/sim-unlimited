@@ -28,6 +28,7 @@ export interface Settings {
   padAxes: Partial<Record<'roll' | 'pitch' | 'yaw' | 'throttle', PadAxisSetting | null>>;
   touchControls: TouchMode;
   detail: DetailSetting;
+  airTraffic: boolean;
 }
 
 const KEY = 'sim-unlimited-settings';
@@ -40,7 +41,7 @@ export function defaultLang(): Lang {
 }
 
 export function defaultSettings(): Settings {
-  return { units: 'metric', lang: defaultLang(), mouseJoystick: false, sound: true, msaa: false, hdr: true, bindings: {}, padBindings: {}, padAxes: {}, touchControls: 'auto', detail: 'auto' };
+  return { units: 'metric', lang: defaultLang(), mouseJoystick: false, sound: true, msaa: false, hdr: true, bindings: {}, padBindings: {}, padAxes: {}, touchControls: 'auto', detail: 'auto', airTraffic: true };
 }
 
 export function loadSettings(): Settings {

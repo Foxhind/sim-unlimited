@@ -46,6 +46,9 @@ import { Air } from './flight/air';
 import { Controls, type Action } from './flight/controls';
 import { CameraRig, type CameraMode } from './flight/cameras';
 import { AircraftRenderer } from './flight/aircraft-renderer';
+import { AirTrafficManager } from './flight/air-traffic';
+import { AirTrafficRenderer } from './flight/air-traffic-renderer';
+import { collideWithTraffic } from './flight/collision';
 import { FlightAudio } from './flight/audio';
 import { drawHud, type HudMode, type HudNav } from './flight/hud';
 import { loadSettings, saveSettings } from './ui/settings';
@@ -126,8 +129,12 @@ rig.groundAt = (x, z) => {
   return ground.heightAt(ll.lon, ll.lat);
 };
 const aircraftRenderer = new AircraftRenderer(gl);
+const airTraffic = new AirTrafficManager();
+const airTrafficRenderer = new AirTrafficRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
 const renderQuery = new URLSearchParams(window.location.search);
+const airTrafficForcedOff = renderQuery.get('airTraffic') === '0';
+const isAirTrafficEnabled = (): boolean => settings.airTraffic && !airTrafficForcedOff;
 renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
 const grassMode = renderQuery.get('grass');
 chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
@@ -351,6 +358,8 @@ for (const af of AIRFIELDS) {
   navDb.addIls({ name: af.icao, lat: af.rwyLat, lon: af.rwyLon, course: af.hdg, lenM: 2000 });
   navDb.addAirfield({ kind: 'airport', code: af.icao, lat: af.lat, lon: af.lon });
 }
+airTraffic.airports.syncAirfields(AIRFIELDS.map((af) => ({ kind: 'airport', code: af.icao, name: af.name, lat: af.lat, lon: af.lon })));
+airTraffic.airports.syncNavDb(navDb);
 /** the airfield a runway belongs to: the nearest known one within 5 km of its middle */
 function runwayOwner(pts: [number, number][]): string | undefined {
   const mid = { lat: (pts[0][1] + pts[pts.length - 1][1]) / 2, lon: (pts[0][0] + pts[pts.length - 1][0]) / 2 };
@@ -493,6 +502,7 @@ function spawn(): void {
   camWorld.alt = model.pos[1];
   rig.setMode('cockpit', model);
   aircraftRenderer.startPropeller(model, start.alt !== 0);
+  airTraffic.reset();
   spawned = true;
 }
 
@@ -503,6 +513,7 @@ function respawn(): void {
   controls.throttle = 0;
   model.crashed = false;
   model.crashReason = '';
+  airTraffic.reset();
 }
 
 const menu = new Menu(font, vectors, settings, {
@@ -730,7 +741,10 @@ function updateNav(now: number): HudNav {
   // feed stations from the aerodromes the flight map has loaded, once a second
   if (now - lastNavFeed > 1000) {
     lastNavFeed = now;
-    for (const f of flightMap.airfields()) navDb.addAirfield(f);
+    const fields = flightMap.airfields();
+    for (const f of fields) navDb.addAirfield(f);
+    airTraffic.airports.syncAirfields(fields);
+    airTraffic.airports.syncNavDb(navDb);
     // nothing tuned yet: the nearest ILS close by, else the nearest VOR; the nearest NDB on the ADF
     if (!nav1) {
       const ils = navDb.inRange(own, alt, ['ILS']).find((r) => r.distM < 25000);
@@ -979,6 +993,39 @@ function frame(now: number): void {
     if (model.damage.length > damageBefore) {
       audio.touchdown(true); // the bang of a part letting go
     }
+    if (isAirTrafficEnabled()) {
+      const ownGeo = enuToLatLon(chunks.origin, model.pos[0], -model.pos[2], model.pos[1]);
+      airTraffic.airports.syncNavDb(navDb);
+      airTraffic.update(dt, {
+        origin: chunks.origin,
+        camPos: model.pos,
+        player: {
+          lat: ownGeo.lat,
+          lon: ownGeo.lon,
+          altM: model.pos[1],
+          headingDeg: model.headingDeg,
+          speedMs: model.speed,
+          onGround: model.onGround,
+        },
+        windFromDeg: wNow?.windFromDeg ?? 270,
+        lightsOn: sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG,
+        groundAt: groundAtLatLon,
+        simTimeS: now / 1000,
+      });
+      for (const ac of airTraffic.aircraft) {
+        if (ac.destroyed || ac.distM > 250) continue;
+        const hit = collideWithTraffic(model, {
+          cfg: AIRCRAFT[ac.aircraftId],
+          pos: ac.pos,
+          vel: ac.vel,
+          quat: ac.quat,
+        }, dt);
+        if (hit) {
+          ac.destroyed = true;
+          if (!model.crashed) audio.touchdown(true);
+        }
+      }
+    }
     simTime = new Date(simTime.getTime() + dt * 1000 * menu.config.timeAccel);
     if (flight.gearDown !== prevGear || flight.flaps !== prevFlaps) audio.gear();
     prevGear = flight.gearDown;
@@ -1050,6 +1097,9 @@ function frame(now: number): void {
     rig.update(model, state === 'paused' ? 0 : dt, input, towerPos);
     view = rig.view;
     camPos = rig.pos;
+  }
+  if (state !== 'menu' && spawned && isAirTrafficEnabled()) {
+    airTraffic.syncWorld(chunks.origin, camPos);
   }
 
   profiler.stage('тайлы: выбор и загрузка');
@@ -1161,6 +1211,9 @@ function frame(now: number): void {
       clouds.drawShadows(renderer);
     }
     if (state !== 'crashed' && spawned) aircraftRenderer.drawShadow(renderer, model);
+    if (state !== 'menu' && spawned && isAirTrafficEnabled()) {
+      airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
+    }
     renderer.endShadows();
   }
   profiler.stage('начало кадра: LUT, очистка');
@@ -1252,6 +1305,9 @@ function frame(now: number): void {
     aircraftRenderer.draw(renderer, shownAircraft().model, view, proj, camPos, lightDir, 0, now / 1000);
     renderer.outlined = false;
   }
+  if (state !== 'menu' && spawned && isAirTrafficEnabled()) {
+    airTrafficRenderer.draw(renderer, airTraffic.aircraft, chunks.origin, view, proj, camPos, lightDir, fogStartM, fogEndM, now / 1000);
+  }
 
   if (land && lightsOn) {
     profiler.stage('маяки');
@@ -1328,6 +1384,9 @@ function frame(now: number): void {
         : renderer.height - insets.b - reserve.bottom - 68 * u - mapSize;
       flightMap.draw(vectors, font, mapX, mapY, mapSize, u, own, model.headingDeg);
       flightMap.drawNav(vectors, font, mapX, mapY, mapSize, u, navDb.all(), tuned, own);
+      if (isAirTrafficEnabled()) {
+        flightMap.drawTraffic(vectors, font, mapX, mapY, mapSize, u, airTraffic.mapItems(), model.pos[1], settings.units === 'metric', span <= 40000);
+      }
       font.text(`N  ${span / 1000} KM`, mapX, mapY - 18 * u, u, HUD_GREEN);
     } else {
       // the HUD (when drawn) goes under the map's symbols and labels
@@ -1346,6 +1405,9 @@ function frame(now: number): void {
       if (mapMode === 'full') vectors.fillRect(0, 0, renderer.width, renderer.height, MAP_BACKDROP);
       fullMap.draw(vectors, font, pad + insets.l, mapY, mapW, u, own, model.headingDeg);
       fullMap.drawNav(vectors, font, pad + insets.l, mapY, mapW, u, navDb.all(), tuned, own);
+      if (isAirTrafficEnabled()) {
+        fullMap.drawTraffic(vectors, font, pad + insets.l, mapY, mapW, u, airTraffic.mapItems(), model.pos[1], settings.units === 'metric', true);
+      }
       font.text(`N  ${fullSpan / 1000} KM`, pad + insets.l + 4 * u, mapY + 4 * u, u, HUD_GREEN);
     }
   }

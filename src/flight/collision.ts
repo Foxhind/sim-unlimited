@@ -5,7 +5,7 @@
  *
  * A hit on a part tears that part off its owner; a hit on a fuselage destroys the aircraft.
  */
-import { mat3, vec3 } from 'gl-matrix';
+import { mat3, quat, vec3 } from 'gl-matrix';
 import type { AircraftConfig, PartId } from './aircraft';
 import type { FlightModel } from './model';
 
@@ -118,5 +118,64 @@ export function collideAircraft(a: FlightModel, b: FlightModel, dt: number): Air
   apply(a, seenA, blowA);
   apply(b, seenB, blowB);
   // report the most serious contact: a fuselage hit outranks a part
+  return { a: seenA.has(null) ? null : hit.a, b: seenB.has(null) ? null : hit.b };
+}
+
+export interface CollisionTarget {
+  cfg: AircraftConfig;
+  pos: vec3;
+  vel: vec3;
+  quat: quat;
+  isLost?: (p: PartId) => boolean;
+}
+
+/**
+ * Swept collision test between the player's FlightModel and a lightweight kinematic traffic target.
+ * Applies fuselage destruction or separable-part detachment to `player`; caller handles target destruction.
+ */
+export function collideWithTraffic(player: FlightModel, target: CollisionTarget, dt: number): AircraftHit | null {
+  if (player.crashed || dt <= 0) return null;
+  const A = hitSpheres(player.cfg);
+  const B = hitSpheres(target.cfg);
+  const rvx = (target.vel[0] - player.vel[0]) * dt;
+  const rvy = (target.vel[1] - player.vel[1]) * dt;
+  const rvz = (target.vel[2] - player.vel[2]) * dt;
+  const reach = A.bound + B.bound + Math.hypot(rvx, rvy, rvz);
+  if (vec3.squaredDistance(player.pos, target.pos) > reach * reach) return null;
+
+  mat3.fromQuat(rotA, player.quat);
+  mat3.fromQuat(rotB, target.quat);
+  let hit: AircraftHit | null = null;
+  const seenA = new Set<PartId | null>();
+  const seenB = new Set<PartId | null>();
+  for (const sa of A.spheres) {
+    if (sa.part && player.isLost(sa.part)) continue;
+    vec3.transformMat3(pa, sa.pos as vec3, rotA);
+    vec3.add(pa, pa, player.pos);
+    for (const sb of B.spheres) {
+      if (sb.part && target.isLost?.(sb.part)) continue;
+      vec3.transformMat3(pb, sb.pos as vec3, rotB);
+      vec3.add(pb, pb, target.pos);
+      const dx = pb[0] - pa[0], dy = pb[1] - pa[1], dz = pb[2] - pa[2];
+      const sx = dx - rvx, sy = dy - rvy, sz = dz - rvz;
+      const vv = rvx * rvx + rvy * rvy + rvz * rvz;
+      const t = vv > 1e-9 ? Math.max(0, Math.min(1, -(sx * rvx + sy * rvy + sz * rvz) / vv)) : 1;
+      const cx = sx + rvx * t, cy = sy + rvy * t, cz = sz + rvz * t;
+      const rr = sa.r + sb.r;
+      if (cx * cx + cy * cy + cz * cz > rr * rr) continue;
+      hit ??= { a: sa.part, b: sb.part };
+      seenA.add(sa.part);
+      seenB.add(sb.part);
+    }
+  }
+  if (!hit) return null;
+
+  if (seenA.has(null)) {
+    player.destroy('MIDAIR COLLISION');
+  } else {
+    const blowA = vec3.fromValues(rvx / dt, rvy / dt, rvz / dt);
+    const impulse = vec3.scale(vec3.create(), blowA, 0.04 * player.cfg.mass);
+    for (const p of seenA) if (p) player.detach(p, 'collision', impulse);
+  }
   return { a: seenA.has(null) ? null : hit.a, b: seenB.has(null) ? null : hit.b };
 }
