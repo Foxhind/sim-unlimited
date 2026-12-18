@@ -1,7 +1,7 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL } from './detail';
 import type { LampSet } from './street-light';
-import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex } from '../engine/palette';
+import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, SLOPE_ASPECT_ATTR } from '../engine/palette';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { OsmDrawLayout } from './draw-cells';
 import type { OsmRequest } from '../workers/osm.worker';
@@ -185,6 +185,8 @@ interface MeshPayload {
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
   vegetation?: ArrayBuffer;
+  slopeAspect?: ArrayBuffer;
+  rSlopeAspect?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
   /** triangle lists into the welded vertices (weld.ts) of the drape, buildings, glass, roads, water; empty: the vertices are the list */
@@ -503,7 +505,7 @@ export class OsmManager {
     const msg = await slot.request({ type: 'osm', drawLayout: true, tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
     return {
-      layout: msg.layout, vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
+      layout: msg.layout, vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, slopeAspect: msg.slopeAspect, rSlopeAspect: msg.rSlopeAspect, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
       index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
@@ -528,7 +530,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer, vegetation?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer, vegetation?: ArrayBuffer, slopeAspect?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -565,6 +567,7 @@ export class OsmManager {
     for (const [location, data, label, stride] of [
       [6, levels, 'depth levels', 4], [7, textures, 'surface textures', 4], [8, eaveShade, 'eave shade', 4],
       [VEGETATION_ATTR, vegetation, 'ground vegetation', 1],
+      [SLOPE_ASPECT_ATTR, slopeAspect, 'slope aspect', 1],
       [9, windowLight, 'window spill', 4], [CROP_ROWS_ATTR, cropRows, 'crop rows', CROP_ROWS_SIZE * 4],
     ] as const) {
       if (data?.byteLength !== vertexCount * stride) continue;
@@ -573,6 +576,7 @@ export class OsmManager {
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(location);
       if (location === VEGETATION_ATTR) gl.vertexAttribPointer(location, 1, gl.UNSIGNED_BYTE, false, 1, 0);
+      else if (location === SLOPE_ASPECT_ATTR) gl.vertexAttribPointer(location, 1, gl.BYTE, true, 1, 0);
       else if (location === 9) gl.vertexAttribPointer(location, 2, gl.UNSIGNED_SHORT, true, 4, 0);
       else gl.vertexAttribPointer(location, stride / 4, gl.FLOAT, false, stride, 0);
       chunk.buffers.push(buffer);
@@ -595,7 +599,7 @@ export class OsmManager {
   }
 
   private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
-    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex);
+    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex, undefined, undefined, undefined, undefined, undefined, data.rSlopeAspect);
     if (!mesh) return;
     if (!data.layout) { chunk.rmesh = mesh; return; }
     const { roads, midRoads } = data.layout;
@@ -741,7 +745,7 @@ export class OsmManager {
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
     let turbines: TurbineCollider[] | undefined;
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined, data.slopeAspect);
     if (chunk.mesh && data.layout) {
       chunk.mesh.cells = data.layout.ground;
       if (chunk.mesh.medium) {

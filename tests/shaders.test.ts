@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SNOW_FLAG } from '../src/engine/palette';
+import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SLOPE_ASPECT_ATTR, SNOW_FLAG } from '../src/engine/palette';
 import { seaLevelTemperature } from '../src/world/climate-colour';
-import { DEPTH_FAR, DEPTH_PULL, depthPull, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+import { DEPTH_FAR, DEPTH_PULL, depthPull, GRASS_SURFACE_FS, GRASS_SURFACE_VS, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 
 it('links the ground-material varying shared by the world and tree programs', () => {
   expect(WORLD_FS).toContain('flat in highp uint vGroundMaterial;');
@@ -87,7 +87,8 @@ describe('snow and ice by climate', () => {
     // the climate at the foot: a tree's, a building face's over its ground (building-mesher windows v)
     expect(TREE_VS).toContain('float tempC = climateTemp(toWorld(aInstPos));');
     expect(WORLD_VS).toContain('float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;');
-    expect(WORLD_VS).toContain('float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));');
+    expect(WORLD_VS).toContain('vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);');
+    expect(WORLD_VS).toContain('float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);');
     // frozen water is not drawn as water (no waves, glints, glitter)
     expect(WORLD_VS).toContain('bool open = water && !frozenWater(ramp, tempC);');
     expect(WORLD_VS).toContain('vWater = open ? 1.0 : 0.0;');
@@ -99,6 +100,14 @@ describe('snow and ice by climate', () => {
     expect(WORLD_VS).toContain(`float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;`);
     expect(WORLD_VS).toContain('uniform float uSeason;');
     expect(seaLevelTemperature(60)).toBeCloseTo(CLIMATE.T_POLE + CLIMATE.T_AMP * 0.5, 6);
+  });
+
+  it('applies the latitude-signed slope-aspect temperature offset in world and grass surface shaders', () => {
+    expect(WORLD_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
+    expect(WORLD_VS).toContain(`return ${CLIMATE.ASPECT_C.toFixed(1)} * sin(climateLat(p.z)) * aspect;`);
+    expect(GRASS_SURFACE_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
+    expect(GRASS_SURFACE_VS).toContain('vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect);');
+    expect(GRASS_SURFACE_FS).toContain(`else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;`);
   });
 });
 

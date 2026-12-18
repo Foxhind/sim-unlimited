@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLIMATE, climateTemperature, seasonOf } from '../src/engine/palette';
+import { CLIMATE, climateTemperature, seasonOf, slopeTemperatureOffset } from '../src/engine/palette';
 import normals from './fixtures/climate-normals.json';
 import { climateFaceRgb, climateRgb, seaLevelTemperature, temperatureAt } from '../src/world/climate-colour';
 
@@ -52,5 +52,29 @@ describe('seasons (climate formula against observed daily means)', () => {
     expect(climateTemperature(-54.8, 50, -jan)).toBeLessThan(climateTemperature(-54.8, 50, jan));
     // the equator has no seasons
     expect(climateTemperature(0, 0, jan)).toBeCloseTo(climateTemperature(0, 0, -jan), 6);
+  });
+
+  it('warms equator-facing slopes and cools pole-facing slopes by latitude', () => {
+    const s45 = Math.SQRT1_2;
+    // northern hemisphere: south-facing (+z) is warmer, north-facing (-z) is colder
+    const southFacing = slopeTemperatureOffset(45, s45, s45);
+    const northFacing = slopeTemperatureOffset(45, s45, -s45);
+    expect(southFacing).toBeGreaterThan(0);
+    expect(northFacing).toBeCloseTo(-southFacing, 6);
+    expect(southFacing).toBeCloseTo(CLIMATE.ASPECT_C * Math.SQRT1_2, 6);
+
+    // southern hemisphere: polarity flips (north-facing is warmer, south-facing is colder)
+    expect(slopeTemperatureOffset(-45, s45, -s45)).toBeCloseTo(southFacing, 6);
+    expect(slopeTemperatureOffset(-45, s45, s45)).toBeCloseTo(northFacing, 6);
+
+    // equator: zero offset regardless of slope
+    expect(slopeTemperatureOffset(0, s45, s45)).toBeCloseTo(0, 6);
+    expect(slopeTemperatureOffset(0, s45, -s45)).toBeCloseTo(0, 6);
+
+    // flat ground and vertical walls: zero offset; 45° slope is the peak
+    expect(slopeTemperatureOffset(45, 1, 0)).toBeCloseTo(0, 6);
+    expect(slopeTemperatureOffset(45, 0, 1)).toBeCloseTo(0, 6);
+    expect(slopeTemperatureOffset(45, 0, -1)).toBeCloseTo(0, 6);
+    expect(slopeTemperatureOffset(45, -0.5, 0.5)).toBeCloseTo(0, 6);
   });
 });

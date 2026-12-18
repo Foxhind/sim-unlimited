@@ -87,6 +87,8 @@ export const CLIMATE = {
   COLDEST_DAY: 17,
   SNOW_C: -3,
   ICE_C: -6,
+  /** slope-aspect temperature amplitude, °C: warmer on equator-facing 45° slopes, colder on pole-facing ones */
+  ASPECT_C: 2.5,
 } as const;
 
 const YEAR_DAYS = 365.2425;
@@ -174,6 +176,18 @@ export function climateTemperature(latDeg: number, heightM: number, season = 0):
   const k = latDeg < 0 ? CLIMATE.SEASON_SOUTH : 1;
   return CLIMATE.T_POLE + CLIMATE.T_AMP * Math.cos(phi) - CLIMATE.LAPSE * Math.max(0, heightM) - CLIMATE.SEASON_AMP * k * Math.sin(phi) * season;
 }
+
+/**
+ * Slope-aspect temperature offset, °C, for a unit world normal (y up, z south):
+ * equator-facing slopes are warmer, pole-facing slopes are colder, vanishing at the equator and flipping south of it.
+ */
+export function slopeTemperatureOffset(latDeg: number, normalY: number, normalZ: number): number {
+  const phi = (latDeg * Math.PI) / 180;
+  return CLIMATE.ASPECT_C * Math.sin(phi) * 2 * Math.max(0, normalY) * normalZ;
+}
+
+/** Vertex attribute location for the signed normalized smooth DEM slope aspect (`-1` north .. `1` south). */
+export const SLOPE_ASPECT_ATTR = 12;
 
 /**
  * Face colour of a mesh vertex, a packed uint32 (Uint32Array per vertex, `aRamp` in the shaders):

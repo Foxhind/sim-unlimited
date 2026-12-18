@@ -6,7 +6,7 @@ import { cropEdges } from './crop-edges';
 import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
 import { coverRamp, type CoverShape, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
-import type { TileBorders } from './terrain-source';
+import { encodeSlopeAspect, latticeSlopeAspect, sampleAspectLattice, type TileBorders } from './terrain-source';
 import { isSeaFace, latticeLocator, type TerrainTin, type TinOptions } from './terrain-tin';
 import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-tin';
 import type { Tri } from './contours';
@@ -31,6 +31,8 @@ export interface TerrainMeshData {
   cropEdges?: Float32Array<ArrayBuffer>;
   groundEdges?: Uint32Array<ArrayBuffer>;
   vegetation?: Uint32Array;
+  /** Signed normalized smooth DEM slope aspect per vertex (`[-127, 127]`). */
+  slopeAspect?: Int8Array;
   /** First corner of each ground triangle that supports detailed vegetation. */
   grassCorners?: number[];
   /**
@@ -63,6 +65,7 @@ export interface TerrainTileBuffers {
   cropEdges?: ArrayBuffer;
   groundEdges?: ArrayBuffer;
   vegetation?: ArrayBuffer;
+  slopeAspect?: ArrayBuffer;
   /** Index run after the visible terrain and before the optional shadow faces. */
   grassCount?: number;
   nearCount?: number;
@@ -79,6 +82,8 @@ export interface TerrainMeshOptions {
   grid: number;
   /** (grid+1)² elevations, row-major north→south */
   heights: Float32Array;
+  /** (grid+1)² smooth DEM slope aspect values (`2 * n_y * n_z` in `[-1, 1]`), row-major north→south */
+  aspect?: Float32Array;
   skirtDepth?: number;
   /** belt height in meters (default: beltStepForZoom) */
   step?: number;
@@ -268,6 +273,12 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     }
     for (const corner of mesh.shadowCorners ?? []) index[at++] = w.index[corner];
   }
+  let slopeAspect: ArrayBuffer | undefined;
+  if (mesh.slopeAspect) {
+    const packed = new Int8Array(w.unique);
+    for (let v = 0; v < mesh.vertexCount; v++) packed[w.index[v]] = mesh.slopeAspect[v];
+    slopeAspect = packed.buffer;
+  }
   return {
     vertices: w.streams[0].buffer as ArrayBuffer,
     ramps: w.streams[1].buffer as ArrayBuffer,
@@ -277,6 +288,7 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     cropEdges: mesh.cropEdges?.buffer,
     groundEdges: mesh.groundEdges?.buffer,
     vegetation: mesh.vegetation ? Uint8Array.from(w.streams[vegetationStream]).buffer : undefined,
+    slopeAspect,
     grassCount: grassCount || undefined,
     nearCount: covered ? mesh.nearCount : undefined,
     farCount: covered ? mesh.farCount : undefined,
@@ -293,6 +305,9 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   if (heights.length !== side * side) throw new Error('heights grid size mismatch');
   const surface = opts.surface ?? buildSurfaceTin(tile, grid, heights, { step: opts.step, eps: opts.epsCells, borders: opts.borders, colourLines: opts.colourLines, coast: opts.coast, pads: opts.pads, roads: opts.roads, cover: opts.cover });
   const { vx, vy, vh, tris, coarse, sea } = surface;
+  const aspectGrid = opts.aspect ?? latticeSlopeAspect(tile, grid, heights);
+  const vertexAspect = new Int8Array(vx.length);
+  for (let k = 0; k < vx.length; k++) vertexAspect[k] = encodeSlopeAspect(sampleAspectLattice(aspectGrid, grid, vx[k], vy[k]));
 
   const { wx, wz, world } = tinToWorld(tile, grid, vx, vy);
   const vyH = vh.map((h) => Math.max(h, 0));
@@ -318,6 +333,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const vertices = new Float32Array(vertexCount * 6);
   const ramps = new Uint32Array(vertexCount);
   const morph = coarse ? new Float32Array(vertexCount * 2) : undefined;
+  const slopeAspect = new Int8Array(vertexCount);
   let cropRows: Float32Array | undefined;
   let vegetation: Uint32Array | undefined;
   let fi = 0;
@@ -342,6 +358,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       vegetation ??= new Uint32Array(vertexCount);
       vegetation[ri] = plants;
     }
+    slopeAspect[ri] = vertexAspect[k];
     ramps[ri++] = ramp;
   };
 
@@ -473,6 +490,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   if (!opts.cover) return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri,
     morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
+    slopeAspect: slopeAspect.subarray(0, ri),
     groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2) : undefined,
   };
 
@@ -532,5 +550,6 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
     groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2, drapes) : undefined,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
+    slopeAspect: slopeAspect.subarray(0, ri),
   };
 }

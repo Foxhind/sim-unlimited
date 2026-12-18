@@ -1394,7 +1394,7 @@ export class Renderer {
     const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
     const surface = createProgram(gl, depth(GRASS_SURFACE_VS), GRASS_SURFACE_FS);
     const u = uniformMap(gl, blades, [
-      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend', 'uSnowEdge',
+      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend',
       'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(blades);
@@ -1516,7 +1516,6 @@ export class Renderer {
     gl.uniform3fv(u.uCamPos, camPos);
     gl.uniform1f(u.uTime, this.time);
     gl.uniform1f(u.uVegetationBlend, this.vegetationBlend);
-    gl.uniform1i(u.uSnowEdge, this.snowTransitions ? 1 : 0);
     const wind = windFromDeg * Math.PI / 180;
     gl.uniform3f(u.uWind, -Math.sin(wind), Math.cos(wind), windMs);
     gl.uniform1f(u.uOriginLat, this.originLat);

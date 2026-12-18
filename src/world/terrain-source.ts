@@ -1,5 +1,5 @@
 import { RetryableError } from '../engine/queue';
-import { decodeTerrarium, type Tile } from './geodesy';
+import { decodeTerrarium, enuToLatLon, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 
 /**
  * Elevation comes from Mapterhorn's planet layer (https://mapterhorn.com/data-access/): Terrarium
@@ -142,6 +142,8 @@ export interface TileBorders {
 
 /** DEM pixels read beyond each tile edge from the neighbouring tiles */
 export const DEM_PAD = 8;
+/** Half-width in DEM pixels of the symmetric box used to compute smooth slope aspect. */
+export const ASPECT_RADIUS_PX = 3;
 
 /** A tile's DEM with a margin of `pad` pixels from its eight neighbours: (size + 2·pad)² heights. */
 export interface PaddedDem {
@@ -219,6 +221,105 @@ export function sampleDem(dem: PaddedDem, grid: number): { heights: Float32Array
   return { heights, borders };
 }
 
+/**
+ * Smooth slope-aspect factor (`2 * n_y * n_z`, in `[-1, 1]`) on a `(grid+1)²` lattice from a
+ * padded DEM. Uses symmetric half-boxes `[c - r, c]` vs `[c, c + r]` so values on shared tile
+ * borders are summed in identical raster order from identical pixels on both sides.
+ */
+export function sampleDemAspect(dem: PaddedDem, grid: number, tileSizeM: number): Float32Array {
+  const { size, pad, elev } = dem;
+  const side = grid + 1;
+  const aspect = new Float32Array(side * side);
+  const r = Math.min(pad, ASPECT_RADIUS_PX);
+  if (r <= 0 || tileSizeM <= 0) return aspect;
+  const w = size + 2 * pad;
+  const at = (x: number, y: number) => elev[(y + pad) * w + x + pad];
+  const pixelM = tileSizeM / size;
+  const denom = 2 * r * r * r * pixelM;
+
+  for (let j = 0; j < side; j++) {
+    const cy = (j / grid) * size;
+    const y0 = Math.floor(cy - r), y1 = Math.ceil(cy + r);
+    for (let i = 0; i < side; i++) {
+      const cx = (i / grid) * size;
+      const x0 = Math.floor(cx - r), x1 = Math.ceil(cx + r);
+      let west = 0, east = 0, north = 0, south = 0;
+      for (let y = y0; y < y1; y++) {
+        const wyN = Math.max(0, Math.min(y + 1, cy) - Math.max(y, cy - r));
+        const wyS = Math.max(0, Math.min(y + 1, cy + r) - Math.max(y, cy));
+        const wy = wyN + wyS;
+        for (let x = x0; x < x1; x++) {
+          const wxW = Math.max(0, Math.min(x + 1, cx) - Math.max(x, cx - r));
+          const wxE = Math.max(0, Math.min(x + 1, cx + r) - Math.max(x, cx));
+          const h = at(x, y);
+          west += h * wxW * wy;
+          east += h * wxE * wy;
+          const wx = wxW + wxE;
+          north += h * wx * wyN;
+          south += h * wx * wyS;
+        }
+      }
+      const gx = (east - west) / denom;
+      const gz = (south - north) / denom;
+      aspect[j * side + i] = (-2 * gz) / (1 + gx * gx + gz * gz);
+    }
+  }
+  return aspect;
+}
+
+/** Fallback slope-aspect lattice (`2 * n_y * n_z` in `[-1, 1]`) from central differences on `heights`. */
+export function latticeSlopeAspect(tile: Tile, grid: number, heights: Float32Array): Float32Array {
+  const side = grid + 1;
+  const aspect = new Float32Array(side * side);
+  const cellM = tileSizeMeters(tile) / grid;
+  if (cellM <= 0) return aspect;
+  for (let j = 0; j < side; j++) {
+    const j0 = Math.max(0, j - 1), j1 = Math.min(grid, j + 1);
+    const dyM = (j1 - j0) * cellM;
+    for (let i = 0; i < side; i++) {
+      const i0 = Math.max(0, i - 1), i1 = Math.min(grid, i + 1);
+      const dxM = (i1 - i0) * cellM;
+      const gx = dxM > 0 ? (heights[j * side + i1] - heights[j * side + i0]) / dxM : 0;
+      const gz = dyM > 0 ? (heights[j1 * side + i] - heights[j0 * side + i]) / dyM : 0;
+      aspect[j * side + i] = (-2 * gz) / (1 + gx * gx + gz * gz);
+    }
+  }
+  return aspect;
+}
+
+/** Bilinearly sample a `(grid+1)²` aspect lattice at lattice coordinates `(gx, gy)`. */
+export function sampleAspectLattice(aspect: Float32Array, grid: number, gx: number, gy: number): number {
+  const side = grid + 1;
+  const cx = Math.max(0, Math.min(grid, gx));
+  const cy = Math.max(0, Math.min(grid, gy));
+  const i = Math.min(grid - 1, Math.floor(cx));
+  const j = Math.min(grid - 1, Math.floor(cy));
+  const tx = cx - i, ty = cy - j;
+  const k00 = j * side + i, k10 = k00 + 1, k01 = k00 + side, k11 = k01 + 1;
+  return (aspect[k00] * (1 - tx) + aspect[k10] * tx) * (1 - ty) + (aspect[k01] * (1 - tx) + aspect[k11] * tx) * ty;
+}
+
+/** Quantize a slope-aspect value in `[-1, 1]` to signed normalized `Int8` (`[-127, 127]`). */
+export function encodeSlopeAspect(v: number): number {
+  return Math.round(Math.max(-1, Math.min(1, v)) * 127);
+}
+
+/** Sample smooth DEM slope aspect for each vertex of a tile-local `pos+normal` buffer (stride 6). */
+export function verticesSlopeAspect(tile: Tile, grid: number, aspect: Float32Array, vertices: Float32Array): ArrayBuffer | undefined {
+  const count = vertices.length / 6;
+  if (count === 0) return undefined;
+  const center = tileCenter(tile);
+  const toLattice = tileLattice(tile, grid);
+  const out = new Int8Array(count);
+  for (let v = 0; v < count; v++) {
+    const o = v * 6;
+    const ll = enuToLatLon(center, vertices[o], -vertices[o + 2], 0);
+    const [gx, gy] = toLattice([ll.lon, ll.lat]);
+    out[v] = encodeSlopeAspect(sampleAspectLattice(aspect, grid, gx, gy));
+  }
+  return out.buffer;
+}
+
 /** decoded DEM tiles, most recent last: a tile is read again as the neighbour of up to eight others */
 const ELEV_CACHE_MAX = 48;
 const elevCache = new Map<string, Promise<Float32Array>>();
@@ -253,7 +354,7 @@ export function demTileElev(t: Tile): Promise<Float32Array> {
  * not exist is replaced by the tile's own edge; one that is only temporarily unavailable fails the
  * tile as retryable (a seam built without it would not match the neighbour's).
  */
-export async function loadTileDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders }> {
+export async function loadTileDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders; aspect?: Float32Array }> {
   const own = await loadOwnDem(tile, grid);
   if (tile.z === 0) return own;
   // the parent's view of the two edges on its boundary; without it the tile only loses the
@@ -274,7 +375,7 @@ export function parentEdges(tile: Tile, parent: TileBorders): NonNullable<TileBo
   };
 }
 
-async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders }> {
+async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders; aspect: Float32Array }> {
   const n = 2 ** tile.z;
   const around = await Promise.all(
     Array.from({ length: 9 }, (_, k) => {
@@ -288,7 +389,9 @@ async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32A
     }),
   );
   const centre = around[4]!;
-  return sampleDem(padDem(Math.round(Math.sqrt(centre.length)), around), grid);
+  const padded = padDem(Math.round(Math.sqrt(centre.length)), around);
+  const { heights, borders } = sampleDem(padded, grid);
+  return { heights, borders, aspect: sampleDemAspect(padded, grid, tileSizeMeters(tile)) };
 }
 
 /**

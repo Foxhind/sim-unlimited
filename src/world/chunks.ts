@@ -2,6 +2,7 @@ import { mat4, vec3, vec4 } from 'gl-matrix';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { GRASS_BLADE_REACH_M, GRASS_MAX_HEIGHT_M, GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
+import { SLOPE_ASPECT_ATTR } from '../engine/palette';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
@@ -488,6 +489,14 @@ export class ChunkManager {
       gl.bufferData(gl.ARRAY_BUFFER, data.vegetation, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(VEGETATION_ATTR);
       gl.vertexAttribPointer(VEGETATION_ATTR, 1, gl.UNSIGNED_BYTE, false, 1, 0);
+      chunk.buffers.push(buffer);
+    }
+    if (data.slopeAspect) {
+      const buffer = must(gl.createBuffer(), 'terrain slope aspect');
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data.slopeAspect, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(SLOPE_ASPECT_ATTR);
+      gl.vertexAttribPointer(SLOPE_ASPECT_ATTR, 1, gl.BYTE, true, 1, 0);
       chunk.buffers.push(buffer);
     }
     const ib = bindIndex(gl, vao, data.index);

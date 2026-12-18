@@ -62,8 +62,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     const cached = useCache ? await getCachedMesh(key) : undefined;
     let res: MeshResponse;
     if (cached) {
-      const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
-      res = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
+      const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
+      res = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
     } else {
       const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
       const mesh = buildTerrainMesh({ ...inputs, areaStyles, liveAreaColours });
@@ -80,8 +80,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
         res.cells = partitionIndex(res.vertices, res.index, tileSizeMeters(tile), cuts, res.morph);
       }
     }
-    const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, cells } = res;
-    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, cells?.buffer].filter((b) => b !== undefined)]);
+    const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells } = res;
+    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells?.buffer].filter((b) => b !== undefined)]);
   } catch (err) {
     const res: ErrorResponse = {
       type: 'error',

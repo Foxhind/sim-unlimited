@@ -20,7 +20,7 @@ import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
-import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
+import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SLOPE_ASPECT_ATTR, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { TURBINE_PART } from '../world/wind-turbine';
@@ -395,12 +395,19 @@ const CLIMATE_GLSL = `
 uniform float uOriginLat;
 // season factor of the sim date (palette.ts seasonOf): 1 in the northern midwinter, -1 in its summer
 uniform float uSeason;
+float climateLat(float z) { return radians(clamp(uOriginLat - z / 111320.0, -90.0, 90.0)); }
 // mean daily temperature at a world point (x, altitude, z) on the sim date, °C: palette.ts CLIMATE
 float climateTemp(vec3 p) {
-  float lat = radians(clamp(uOriginLat - p.z / 111320.0, -90.0, 90.0));
+  float lat = climateLat(p.z);
   float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
   return ${CLIMATE.T_POLE.toFixed(1)} + ${CLIMATE.T_AMP.toFixed(1)} * cos(lat) - ${CLIMATE.LAPSE} * max(p.y, 0.0)
     - ${CLIMATE.SEASON_AMP.toFixed(1)} * k * sin(lat) * uSeason;
+}
+float slopeTempOffset(vec3 p, float aspect) {
+  return ${CLIMATE.ASPECT_C.toFixed(1)} * sin(climateLat(p.z)) * aspect;
+}
+float climateTemp(vec3 p, float aspect) {
+  return climateTemp(p) + slopeTempOffset(p, aspect);
 }
 float iceThaw(float tempC) { return tempC - (${CLIMATE.ICE_C.toFixed(1)}); }
 `;
@@ -1944,6 +1951,7 @@ layout(location=6) in float aDepthLevel;
 layout(location=7) in float aSurfaceTexture;
 // Position in the fade below a roof eave (zero for other surfaces).
 layout(location=8) in float aEaveShade;
+layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 #ifdef VEGETATION_TEXTURE
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
 flat out float vVegetation;
@@ -2073,10 +2081,13 @@ void main() {
 #ifdef CITY_SURFACE
   vCityFog = fog;
 #endif
+  uint id = ramp & ${PAYLOAD_MASK}u;
+  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   // the climate at the foot of the face: a building's face without windows (aWinEdge 0) carries its
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
-  float tempC = climateTemp(vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z));
+  vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);
+  float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);
   vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   bool surfaceSnow = false;
@@ -2102,7 +2113,6 @@ void main() {
     eave = dot(eave, eave) > 1e-8 ? normalize(eave) : vec3(1.0, 0.0, 0.0);
     vSurfaceUV = vec2(dot(aPos, eave), dot(aPos, cross(eave, aNormal)));
   }
-  uint id = ramp & ${PAYLOAD_MASK}u;
   vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
@@ -2116,7 +2126,6 @@ void main() {
     if (uWindows > 0) vWet = roof ? uWetness.x : 0.0;
     else if (uSpeckle == 1 ? parking : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
   }
-  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
   bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
@@ -2447,6 +2456,7 @@ layout(location=6) in float aDepthLevel;
 uniform highp int uCapture;
 layout(location=${CROP_ROWS_ATTR}) in vec4 aCropRows;
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
+layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
 uniform int uCoarse;
@@ -2466,7 +2476,7 @@ void main() {
   if ((int(aMorph.y) & uCoarse) != 0) rel.y += aMorph.x;
   vHeight = rel.y;
   vGroundWorld = rel.xz + uCamPos.xz;
-  vGroundTemperature = climateTemp(uCamPos + rel);
+  vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect);
   vRamp = (aRamp & ${MATERIAL_FLAG}u) != 0u ? aRamp & ~${PAVING_DIRECTION_MASK}u : aRamp;
   vVegetation = aVegetation;
   vCropUV = aCropRows.xy;
@@ -2512,6 +2522,7 @@ void main() {
     float border = groundMask(vCropXZ, vGroundWorld, vRamp, footprint, other, otherPlants);
     if (otherPlants == 0u) coverage *= 1.0 - border;
     if (uSnowEdge) coverage *= 1.0 - groundSnowMask(vGroundWorld, vGroundTemperature, footprint);
+    else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;
   }
   if (plants == 0u || coverage <= 0.0) {
     oSurface = uvec2(0u);
@@ -2533,7 +2544,6 @@ uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec3 uCamPos;
 uniform bool uNear;
-uniform bool uSnowEdge;
 uniform float uVegetationBlend;
 uniform float uTime;
 // Horizontal direction toward which the wind blows, followed by its speed.
@@ -2595,8 +2605,6 @@ void main() {
   vDitherOffset = jitter.x;
 
   vec3 root = vec3(xz.x, uCamPos.y + y, xz.y);
-  float temp = climateTemp(root);
-  if (!uSnowEdge && temp <= ${CLIMATE.SNOW_C.toFixed(1)}) return;
   root.y -= dot(relXZ, relXZ) / ${(2 * EARTH_R).toFixed(1)};
   vec4 clip = uProj * uView * vec4(root, 1.0);
   const float reach = ${GRASS_BLADE_REACH_M.toFixed(2)};

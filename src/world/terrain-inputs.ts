@@ -17,7 +17,7 @@ import { applyQuarryBenches } from './quarry-benches';
 /** Prepare the lattice, surface constraints and colours for one rendered terrain tile. */
 export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { json: string }, coarsePads?: Pick<OsmTileData, 'areas' | 'foundations'>) {
   const dem = await loadTileDem(tile, grid);
-  const { heights, borders } = dem;
+  const { heights, borders, aspect } = dem;
   let coast: LonLat[][] | undefined;
   let roads: RoadSurface | undefined;
   let glow: ((tin: SurfaceTin) => Uint8Array) | undefined;
@@ -48,5 +48,5 @@ export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { jso
     }
   }
   const cover = await loadGroundCover(tile, grid, tile.z === DETAIL_Z ? data : undefined, roads, coarsePads?.areas);
-  return { tile, grid, heights, borders, coast, pads, roads, cover, glow, faceColor: climateFaceColor(tile, grid, heights) };
+  return { tile, grid, heights, borders, aspect, coast, pads, roads, cover, glow, faceColor: climateFaceColor(tile, grid, heights) };
 }

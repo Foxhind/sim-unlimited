@@ -36,7 +36,7 @@ import { buildPower } from '../world/power-mesher';
 import { OsmSource, osmRawKey, osmSourceMode, terrainMeshKey } from '../world/osm-source';
 import { parseOverpass } from '../world/overpass';
 import type { OsmDetail, OsmTileData } from '../world/osm-types';
-import { demHeights, loadTileDem, type HeightSampler } from '../world/terrain-source';
+import { demHeights, latticeSlopeAspect, loadTileDem, verticesSlopeAspect, type HeightSampler } from '../world/terrain-source';
 import { COAST_LEVEL, tinLocator, tinSampler } from '../world/terrain-tin';
 import { buildSurfaceTin, fetchRoadSurface } from '../world/surface-tin';
 import { isCarriageway } from '../world/road-net';
@@ -135,7 +135,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 211: preserve the window base and height of each facade.
 // 212: vegetation on ground polygons clipped to terrain faces.
 // 216: preserve the road and crossing grades at bridge landings over tunnel cuts.
-export const OSM_MESH_SCHEMA = 216;
+// 217: store smooth per-vertex DEM slope aspect on ground drapes and roads.
+export const OSM_MESH_SCHEMA = 217;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -160,6 +161,8 @@ export interface OsmMeshResponse {
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
   vegetation?: ArrayBuffer;
+  slopeAspect?: ArrayBuffer;
+  rSlopeAspect?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
   /**
@@ -342,6 +345,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       res.roofLights, res.nightDots, res.beacons, res.bridgeBeacons, res.mastLines, res.poleLines,
       res.rVertices, res.rRamps, res.rAttrs, res.railGround, res.wVertices, res.wRamps, res.roadLines, res.pitchLines, res.lamps, res.wires, res.railWires, res.flashes, res.signals, res.signs,
       ...(res.vegetation ? [res.vegetation] : []),
+      ...(res.slopeAspect ? [res.slopeAspect] : []),
+      ...(res.rSlopeAspect ? [res.rSlopeAspect] : []),
       res.trafficWays, res.trafficCars, ...(res.cropRows ? [res.cropRows] : []), ...(res.cropEdges ? [res.cropEdges] : []),
     ]);
   };
@@ -363,7 +368,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
           .catch((err) => console.warn(`[osm] ${cached.key} surface LOD not cached: ${err}`));
       }
       send({
-        vertices: cached.vertices, ramps: cached.ramps, vegetation: cached.vegetation, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
+        vertices: cached.vertices, ramps: cached.ramps, vegetation: cached.vegetation, slopeAspect: cached.slopeAspect, rSlopeAspect: cached.rSlopeAspect, cropRows: cached.cropRows, cropEdges: cached.cropEdges,
         index: cached.index ?? empty(), bIndex: cached.bIndex ?? empty(), gIndex: cached.gIndex ?? empty(), rIndex: cached.rIndex ?? empty(), wIndex: cached.wIndex ?? empty(),
         midIndex, rMidIndex,
         levels: cached.levels ?? empty(), rLevels: cached.rLevels ?? empty(), wLevels: cached.wLevels ?? empty(),
@@ -524,7 +529,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         const key = raw && terrainMeshKey(tile, raw) + colourSuffix;
         if (key && !(await getCachedMesh(key))) {
           const terrain = buildTerrainMesh({
-            tile, grid, heights: lattice, borders, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
+            tile, grid, heights: lattice, borders, aspect: dem.aspect, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
             glow: () => levels, surface: tin,
           });
           await putCachedMesh({ key, ts: Date.now(), ...terrainMeshBuffers(terrain, true) });
@@ -603,6 +608,9 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const ground = welded(mesh.vertices, mesh.ramps, ...attributes);
     const vegetation = mesh.vegetation && Uint8Array.from(new Uint32Array(ground.streams[mesh.cropRows ? 4 : 3])).buffer;
     const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
+    const aspectGrid = dem.aspect ?? latticeSlopeAspect(tile, grid, lattice);
+    const slopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ground.streams[0]));
+    const rSlopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ribbons.streams[0]));
     const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1], [bmesh.windowLight, 1]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
@@ -610,7 +618,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const rMidIndex = detail === 'full'
       ? surfaceLod(tile, ribbons.streams[0], ribbons.index, ribbons.streams[1], ribbons.streams[3], ribbons.streams[2]) : empty();
     const out = {
-      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index, vegetation,
+      vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index, vegetation, slopeAspect, rSlopeAspect,
       cropRows: mesh.cropRows && ground.streams[3], cropEdges: mesh.cropEdges?.buffer,
       midIndex, rMidIndex,
       levels: ground.streams[2], rLevels: ribbons.streams[3], wLevels: water.streams[2],

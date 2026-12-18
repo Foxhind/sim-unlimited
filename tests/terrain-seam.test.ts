@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Tile } from '../src/world/geodesy';
-import { padDem, parentEdges, sampleDem } from '../src/world/terrain-source';
+import { tileSizeMeters, type Tile } from '../src/world/geodesy';
+import { padDem, parentEdges, sampleDem, sampleDemAspect } from '../src/world/terrain-source';
+import { buildTerrainMesh, terrainMeshBuffers } from '../src/world/terrain-mesher';
 import { buildTerrainTin, type TerrainTin } from '../src/world/terrain-tin';
 
 const SIZE = 64;
@@ -130,6 +131,52 @@ describe('tile seams', () => {
         expect(gap(mine, theirs)).toBeLessThan(1e-2);
         expect(gap(theirs.filter(([f]) => f >= 0 && f <= GRID), mine)).toBeLessThan(1e-2);
       }
+    }
+  });
+
+  it('computes identical smooth DEM slope aspect across shared tile edges and welded vertices', () => {
+    const aspectAt = (t: Tile, tileSizeM: number) => {
+      const around = Array.from({ length: 9 }, (_, k) => pixels({ z: t.z, x: t.x + (k % 3) - 1, y: t.y + Math.floor(k / 3) - 1 }));
+      return sampleDemAspect(padDem(SIZE, around), GRID, tileSizeM);
+    };
+    const sizeM = tileSizeMeters(A);
+    const aAspect = aspectAt(A, sizeM);
+    const eastAspect = aspectAt({ ...A, x: A.x + 1 }, sizeM);
+    const southAspect = aspectAt({ ...A, y: A.y + 1 }, sizeM);
+    const side = GRID + 1;
+    for (let k = 0; k < side; k++) {
+      expect(aAspect[k * side + GRID]).toBe(eastAspect[k * side]);
+      expect(aAspect[GRID * side + k]).toBe(southAspect[k]);
+    }
+
+    // Synthetic slopes: south-facing (+), north-facing (-), flat/east-west (0)
+    const plane = (gx: number, gz: number) => {
+      const tileSizeM = 640;
+      const pixelM = tileSizeM / SIZE;
+      const elevAt = (x: number, y: number) => gx * x * pixelM + gz * y * pixelM;
+      const centre = new Float32Array(SIZE * SIZE);
+      for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) centre[y * SIZE + x] = elevAt(x, y);
+      const around = Array.from({ length: 9 }, (_, k) => {
+        const dx = (k % 3) - 1, dy = Math.floor(k / 3) - 1;
+        const arr = new Float32Array(SIZE * SIZE);
+        for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) arr[y * SIZE + x] = elevAt(x + dx * SIZE, y + dy * SIZE);
+        return arr;
+      });
+      return sampleDemAspect(padDem(SIZE, around), GRID, tileSizeM);
+    };
+    const mid = Math.floor(side / 2) * side + Math.floor(side / 2);
+    expect(plane(0, -1)[mid]).toBeCloseTo(1, 5);   // 45° south-facing
+    expect(plane(0, 1)[mid]).toBeCloseTo(-1, 5);   // 45° north-facing
+    expect(plane(1, 0)[mid]).toBeCloseTo(0, 5);    // pure east/west slope
+    expect(plane(0, 0)[mid]).toBeCloseTo(0, 6);    // flat
+
+    // Welded terrain mesh keeps identical slopeAspect for all triangles meeting at a vertex
+    const mesh = buildTerrainMesh({ tile: A, grid: GRID, heights: a.heights, borders: a.borders, aspect: aAspect });
+    const packed = terrainMeshBuffers(mesh, false);
+    const welded = new Int8Array(packed.slopeAspect!);
+    const idx = new Uint32Array(packed.index!);
+    for (let v = 0; v < mesh.vertexCount; v++) {
+      expect(welded[idx[v]]).toBe(mesh.slopeAspect![v]);
     }
   });
 });
