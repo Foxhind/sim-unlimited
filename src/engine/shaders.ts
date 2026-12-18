@@ -2215,22 +2215,25 @@ in vec2 vEdgeNoiseUV;
 uniform bool uSnowEdge;
 float groundSnowMask(vec2 wxz, float temperature, float footprint) {
   float delta = ${CLIMATE.SNOW_C.toFixed(1)} - temperature;
-  // The two noise octaves can only affect a narrow climate band. Leave most land pixels cheap.
-  if (abs(delta) >= 0.23) return step(0.0, delta);
-  // A 12.8 m cell with a smaller 4.5 m octave, both coarser than the puddles and verge detail.
+  // The noise octaves can only affect a narrow climate band. Leave most land pixels cheap.
+  if (abs(delta) >= 0.25) return step(0.0, delta);
+  // A 12.8 m cell with a smaller 4.5 m octave, plus close-up snowdrift detail.
   const float scale = 4.0 * puddleGrid;
   const float period = ${PUDDLE_PERIOD_M}.0 / scale;
   float noise;
+  float fine = 1.0 - smoothstep(0.25, 1.5, footprint);
   if (uEdgeNoiseTextured) {
     noise = 0.355 * edgeNoiseAt(vEdgeNoiseUV * 0.25, footprint * 0.25).g;
+    if (fine > 0.0) noise += 0.055 * fine * edgeNoiseAt(vEdgeNoiseUV * 1.5, footprint * 1.5).r;
   } else {
     vec2 p = mat2(4, 3, -3, 4) * (puddleAxes() * wxz + uPuddleFrame.xy) / scale;
     noise = 0.28 * (periodicPuddleNoise(p, period) - 0.5);
     if (footprint < 4.5) {
       noise += 0.075 * (1.0 - smoothstep(1.3, 4.5, footprint)) * (periodicPuddleNoise(mat2(2, 2, -2, 2) * p, period) - 0.5);
     }
+    if (fine > 0.0) noise += 0.055 * fine * (puddleNoise(p * 4.0) - 0.5);
   }
-  float feather = mix(0.015, 0.035, smoothstep(0.4, 4.0, footprint));
+  float feather = clamp(0.0015 + 0.009 * footprint, 0.002, 0.030);
   return smoothstep(-feather, feather, delta + noise);
 }
 `;

@@ -109,6 +109,10 @@ describe('snow and ice by climate', () => {
     expect(GRASS_SURFACE_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
     expect(GRASS_SURFACE_VS).toContain('vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect);');
     expect(GRASS_SURFACE_FS).toContain(`else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;`);
+    for (const fs of [WORLD_FS, GRASS_SURFACE_FS]) {
+      expect(fs).toContain('float feather = clamp(0.0015 + 0.009 * footprint, 0.002, 0.030);');
+      expect(fs).toContain('edgeNoiseAt(vEdgeNoiseUV * 1.5, footprint * 1.5).r');
+    }
   });
 });
 
