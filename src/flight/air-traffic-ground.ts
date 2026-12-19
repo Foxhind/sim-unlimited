@@ -171,11 +171,16 @@ export class OsmGroundNetwork implements AirportGroundNetwork {
           const outDx = this.nodeEnu[edge.to][0] - this.nodeEnu[u][0];
           const outDy = this.nodeEnu[edge.to][1] - this.nodeEnu[u][1];
           const l = Math.hypot(outDx, outDy);
-          if (l > 1e-3 && (inDx * outDx + inDy * outDy) / l < 0.64) {
-            penalty = 12;
+          if (l > 1e-3) {
+            const dot = clamp((inDx * outDx + inDy * outDy) / l, -1, 1);
+            const turnRad = Math.acos(dot);
+            if (turnRad > 0.2) {
+              penalty = turnRad * 14;
+            }
           }
         }
-        const cost = edge.lengthM * (edge.onRunway ? 6.0 : 1.0) + penalty;
+        const speedWeight = edge.onRunway ? 6.0 : 9 / Math.max(3, edge.maxSpeedMs);
+        const cost = edge.lengthM * speedWeight + penalty;
         const alt = dist[u] + cost;
         if (alt < dist[edge.to]) {
           dist[edge.to] = alt;
@@ -215,7 +220,7 @@ export class OsmGroundNetwork implements AirportGroundNetwork {
       legs.push({
         from: this.nodes[chain[groupStart].from].id,
         to: this.nodes[chain[groupEnd - 1].to].id,
-        points: pts,
+        points: simplifyLegPoints(pts),
         maxSpeedMs: speed,
         onRunway,
       });
@@ -235,6 +240,29 @@ function distToSeg(px: number, py: number, ax: number, ay: number, bx: number, b
   const qx = ax + dx * t;
   const qy = ay + dy * t;
   return { dist: Math.hypot(px - qx, py - qy), t, qx, qy };
+}
+
+/** Removes micro-kink vertices (< 3 m spacing or < 1.5 m lateral deviation from chord). */
+function simplifyLegPoints(pts: LatLon[]): LatLon[] {
+  if (pts.length <= 2) return pts;
+  const origin = pts[0];
+  const enu: Pt[] = pts.map((p) => {
+    const [e, n] = latLonToEnu(origin, p.lat, p.lon, 0);
+    return [e, n];
+  });
+  const out: LatLon[] = [pts[0]];
+  let prevIdx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = enu[i];
+    const prev = enu[prevIdx];
+    if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 3.0) continue;
+    const next = enu[i + 1];
+    if (distToSeg(p[0], p[1], prev[0], prev[1], next[0], next[1]).dist < 1.5) continue;
+    out.push(pts[i]);
+    prevIdx = i;
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
 }
 
 function segIntersection(a: Pt, b: Pt, c: Pt, d: Pt): { t: number; u: number; x: number; y: number } | null {
@@ -408,10 +436,29 @@ export function buildAirportGroundNetwork(
 
   if (rawSegs.length === 0) return null;
 
-  // Collect endpoints + explicit holdings to split T-junctions and segment crossings.
-  const splitAnchors: Pt[] = [];
+  // Classify endpoint degrees (1 m quantization) so only dangling tips snap/bridge,
+  // avoiding cross-stitching interior vertices of curved apron bay fillets into main taxiways.
+  const ptKey = (p: Pt): string => `${Math.round(p[0])},${Math.round(p[1])}`;
+  const endDegree = new Map<string, number>();
   for (const s of rawSegs) {
-    splitAnchors.push(s.a, s.b);
+    const ka = ptKey(s.a);
+    const kb = ptKey(s.b);
+    endDegree.set(ka, (endDegree.get(ka) ?? 0) + 1);
+    endDegree.set(kb, (endDegree.get(kb) ?? 0) + 1);
+  }
+  const isTip = (p: Pt): boolean => endDegree.get(ptKey(p)) === 1;
+
+  // Collect only degree-1 endpoints + explicit holdings to split T-junctions.
+  const splitAnchors: Pt[] = [];
+  const seenAnchorKeys = new Set<string>();
+  for (const s of rawSegs) {
+    for (const p of [s.a, s.b]) {
+      const k = ptKey(p);
+      if (endDegree.get(k) === 1 && !seenAnchorKeys.has(k)) {
+        seenAnchorKeys.add(k);
+        splitAnchors.push(p);
+      }
+    }
   }
   for (const h of holdingPts) splitAnchors.push(h);
 
@@ -434,7 +481,7 @@ export function buildAirportGroundNetwork(
   }
   const visitedAnchor = new Int32Array(splitAnchors.length);
 
-  // Spatial hash for segment-segment intersections and 6 m endpoint-gap checks (replaces O(N^2)).
+  // Spatial hash for segment-segment intersections and 6 m tip-gap checks (replaces O(N^2)).
   const SEG_CELL = 32;
   const segGrid = new Map<number, number[]>();
   for (let i = 0; i < rawSegs.length; i++) {
@@ -456,11 +503,11 @@ export function buildAirportGroundNetwork(
     const ts = splitTs[i];
     const stamp = i + 1;
 
-    // T-junction endpoint snapping
-    const aMinX = Math.floor((Math.min(s.a[0], s.b[0]) - 6.0) / ANCHOR_CELL);
-    const aMaxX = Math.floor((Math.max(s.a[0], s.b[0]) + 6.0) / ANCHOR_CELL);
-    const aMinY = Math.floor((Math.min(s.a[1], s.b[1]) - 6.0) / ANCHOR_CELL);
-    const aMaxY = Math.floor((Math.max(s.a[1], s.b[1]) + 6.0) / ANCHOR_CELL);
+    // T-junction endpoint snapping (tightened to 4.0 m to ignore nearby curved bay fillets).
+    const aMinX = Math.floor((Math.min(s.a[0], s.b[0]) - 4.0) / ANCHOR_CELL);
+    const aMaxX = Math.floor((Math.max(s.a[0], s.b[0]) + 4.0) / ANCHOR_CELL);
+    const aMinY = Math.floor((Math.min(s.a[1], s.b[1]) - 4.0) / ANCHOR_CELL);
+    const aMaxY = Math.floor((Math.max(s.a[1], s.b[1]) + 4.0) / ANCHOR_CELL);
     for (let cx = aMinX; cx <= aMaxX; cx++) {
       for (let cy = aMinY; cy <= aMaxY; cy++) {
         const bucket = anchorGrid.get(cellKey(cx, cy));
@@ -470,9 +517,9 @@ export function buildAirportGroundNetwork(
           visitedAnchor[aIdx] = stamp;
           const p = splitAnchors[aIdx];
           const d = distToSeg(p[0], p[1], s.a[0], s.a[1], s.b[0], s.b[1]);
-          if (d.t > 0.02 && d.t < 0.98 && d.dist <= 6.0) {
+          if (d.t > 0.02 && d.t < 0.98 && d.dist <= 4.0) {
             ts.push(d.t);
-            if (d.dist > 3.8) {
+            if (d.dist > 2.2) {
               extraConnectors.push({ a: p, b: [d.qx, d.qy], speed: s.speed });
             }
           }
@@ -487,7 +534,7 @@ export function buildAirportGroundNetwork(
       if (hit) ts.push(hit.t);
     }
 
-    // Segment-segment crossings and 6 m endpoint-gap checks (e.g. tile-border misalignment).
+    // Segment-segment crossings and 6 m degree-1 tip-gap checks (e.g. tile-border misalignment).
     const sMinX = Math.floor((Math.min(s.a[0], s.b[0]) - 6.0) / SEG_CELL);
     const sMaxX = Math.floor((Math.max(s.a[0], s.b[0]) + 6.0) / SEG_CELL);
     const sMinY = Math.floor((Math.min(s.a[1], s.b[1]) - 6.0) / SEG_CELL);
@@ -506,10 +553,12 @@ export function buildAirportGroundNetwork(
             splitTs[j].push(hit.u);
           }
           for (const p of [s.a, s.b]) {
+            if (!isTip(p)) continue;
             for (const q of [other.a, other.b]) {
+              if (!isTip(q)) continue;
               const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
-              if (d > 3.8 && d <= 6.0) {
-                extraConnectors.push({ a: p, b: q, speed: 9 });
+              if (d > 2.2 && d <= 6.0) {
+                extraConnectors.push({ a: p, b: q, speed: Math.min(s.speed, other.speed) });
               }
             }
           }
@@ -518,21 +567,25 @@ export function buildAirportGroundNetwork(
     }
   }
 
-  const atomicSegs: { a: Pt; b: Pt; speed: number }[] = [...extraConnectors];
+  // Partition welding order: main taxiways first, taxilanes second, gap connectors last.
+  const mainAtomic: { a: Pt; b: Pt; speed: number }[] = [];
+  const laneAtomic: { a: Pt; b: Pt; speed: number }[] = [];
   for (let i = 0; i < rawSegs.length; i++) {
     const s = rawSegs[i];
     const ts = splitTs[i].sort((x, y) => x - y);
+    const bucket = s.speed >= 9 ? mainAtomic : laneAtomic;
     let prevT = 0;
     for (const t of ts) {
       if (t - prevT < 1e-4) continue;
       const p0: Pt = [s.a[0] + (s.b[0] - s.a[0]) * prevT, s.a[1] + (s.b[1] - s.a[1]) * prevT];
       const p1: Pt = [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t];
       if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 0.5) {
-        atomicSegs.push({ a: p0, b: p1, speed: s.speed });
+        bucket.push({ a: p0, b: p1, speed: s.speed });
       }
       prevT = t;
     }
   }
+  const atomicSegs = [...mainAtomic, ...laneAtomic, ...extraConnectors];
 
   // Graph storage
   const nodes: TaxiNode[] = [];
@@ -556,7 +609,7 @@ export function buildAirportGroundNetwork(
     return idx;
   };
 
-  const weldNode = (x: number, y: number, radiusM = 4.0): number => {
+  const weldNode = (x: number, y: number, radiusM = 2.5): number => {
     let best = -1;
     let bestD = radiusM;
     const rCells = Math.ceil(radiusM / WELD_CELL);

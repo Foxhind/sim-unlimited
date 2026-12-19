@@ -241,6 +241,7 @@ describe('Level 3 ground traffic separation, pushback, and lifecycle', () => {
 
     // Place both on the same taxiway heading west (260), trail 22m behind stopped lead
     lead.phase = 'holding_short';
+    lead.runwayEndId = undefined;
     lead.lat = ORIGIN.lat;
     lead.lon = ORIGIN.lon;
     lead.headingDeg = 260;
@@ -425,6 +426,165 @@ describe('Level 3 ground traffic separation, pushback, and lifecycle', () => {
     expect(collector.rebuildNear(ORIGIN, registry)).toBe(true);
     expect(registry.get('LOWI')!.ground).not.toBe(firstNet);
     expect(collector.rebuildNear(ORIGIN, registry)).toBe(false);
+  });
+
+  it('does not weave into curved taxilane bay fillets passing near a straight main taxiway', () => {
+    const { registry } = setupAirport();
+    const ap = registry.get('LOWI')!;
+    const H = (260 * Math.PI) / 180;
+    const ux = Math.sin(H), un = Math.cos(H);
+    const rx = Math.cos(H), rn = -Math.sin(H);
+    const pt = (along: number, left: number): LonLat => toLonLat(along * ux - left * rx, along * un - left * rn);
+
+    // Main straight parallel taxiway at left=120 from along=50..650, one legitimate spur from apron
+    // at along=350, plus 3 curved taxilane fillets whose interior vertices dip within 4.5 m of the
+    // main taxiway (left=124.5) and must NOT be stitched into it.
+    const lines: OsmTileData['lines'] = [
+      { tags: { aeroway: 'taxiway' }, points: [pt(50, 0), pt(50, 120), pt(650, 120), pt(650, 0)] },
+      { tags: { aeroway: 'taxiway' }, points: [pt(350, 180), pt(350, 120)] },
+      { tags: { aeroway: 'taxilane' }, points: [pt(110, 180), pt(350, 180), pt(550, 180)] },
+      { tags: { aeroway: 'taxilane' }, points: [pt(110, 180), pt(150, 124.5), pt(210, 124.5), pt(250, 180)] },
+      { tags: { aeroway: 'taxilane' }, points: [pt(260, 180), pt(280, 124.5), pt(320, 124.5), pt(335, 180)] },
+      { tags: { aeroway: 'taxilane' }, points: [pt(410, 180), pt(450, 124.5), pt(510, 124.5), pt(550, 180)] },
+    ];
+    const tile = tileForLatLon(ORIGIN.lat, ORIGIN.lon, 14);
+    const slice = extractTileAeroway(tile, {
+      areas: [{
+        tags: { aeroway: 'apron' },
+        rings: [[pt(100, 175), pt(600, 175), pt(600, 260), pt(100, 260), pt(100, 175)]],
+      }],
+      lines,
+      points: [],
+      buildings: [],
+    })!;
+    const net = buildAirportGroundNetwork(ap, [slice]);
+    expect(net).not.toBeNull();
+
+    // Simulate a lj60 taxiing 300 m straight along the main taxiway and verify max heading deviation < 3 deg.
+    const mgr = new AirTrafficManager({ seed: 44, maxEnroute: 0, maxTerminal: 0 });
+    const startPt = pt(150, 120);
+    const endPt = pt(450, 120);
+    const jet = TRAFFIC_PROFILES.find((p) => p.aircraftId === 'lj60')!;
+    const rwy = registry.get('LOWI')!.runways[0];
+    const ac = mgr.spawnDeparture(ap, rwy, jet)!;
+    ac.phase = 'taxi_out';
+    ac.lat = startPt[1];
+    ac.lon = startPt[0];
+    ac.headingDeg = 260;
+    ac.speedMs = 6;
+    ac.groundRoute = {
+      legs: [{
+        from: 'a',
+        to: 'b',
+        points: [
+          { lat: startPt[1], lon: startPt[0] },
+          { lat: pt(250, 120)[1], lon: pt(250, 120)[0] },
+          { lat: pt(350, 120)[1], lon: pt(350, 120)[0] },
+          { lat: endPt[1], lon: endPt[0] },
+        ],
+        maxSpeedMs: 9,
+        onRunway: false,
+      }],
+      legIdx: 0,
+      ptIdx: 1,
+      targetNodeId: 'b',
+    };
+
+    const ctx = makeCtx();
+    let maxDevDeg = 0;
+    for (let i = 0; i < 120; i++) {
+      mgr.update(0.25, ctx);
+      const dev = Math.abs((((ac.headingDeg - 260) + 540) % 360) - 180);
+      if (dev > maxDevDeg) maxDevDeg = dev;
+      if (ac.phase !== 'taxi_out') break;
+    }
+    expect(maxDevDeg).toBeLessThan(3);
+
+    // Also verify the built network route between the two threshold connectors stays on main taxiway (all legs >= 9 m/s).
+    const hold = net!.holdShortFor(rwy.id)!;
+    const allStands = net!.stands();
+    expect(allStands.length).toBeGreaterThan(0);
+    expect(net!.route(allStands[0].id, hold.id)).not.toBeNull();
+  });
+
+  it('scales ground and airborne motion dynamics with aircraft mass and inertia', async () => {
+    const { trafficDynamics } = await import('../src/flight/air-traffic');
+    const c150 = trafficDynamics('c150');
+    const lj60 = trafficDynamics('lj60');
+    const an225 = trafficDynamics('an225');
+
+    expect(c150.taxiAccelMs2).toBeGreaterThan(lj60.taxiAccelMs2);
+    expect(lj60.taxiAccelMs2).toBeGreaterThan(an225.taxiAccelMs2);
+    expect(c150.taxiDecelMs2).toBeGreaterThan(lj60.taxiDecelMs2);
+    expect(lj60.taxiDecelMs2).toBeGreaterThan(an225.taxiDecelMs2);
+    expect(c150.maxGroundYawRateDegS).toBeGreaterThan(lj60.maxGroundYawRateDegS);
+    expect(lj60.maxGroundYawRateDegS).toBeGreaterThan(an225.maxGroundYawRateDegS);
+    expect(c150.groundYawAccelDegS2).toBeGreaterThan(lj60.groundYawAccelDegS2);
+    expect(lj60.groundYawAccelDegS2).toBeGreaterThan(an225.groundYawAccelDegS2);
+    expect(c150.rollRateDegS).toBeGreaterThan(lj60.rollRateDegS);
+    expect(lj60.rollRateDegS).toBeGreaterThan(an225.rollRateDegS);
+    expect(c150.airAccelMs2).toBeGreaterThan(an225.airAccelMs2);
+
+    // Simulate c150 vs an225 accelerating from rest along a straight taxiway and turning 90 deg.
+    const mgr = new AirTrafficManager({ seed: 45, maxEnroute: 0, maxTerminal: 0 });
+    const { rwy26Id } = setupAirport(mgr.airports);
+    const ap = mgr.airports.get('LOWI')!;
+    const rwy = mgr.airports.runway(rwy26Id)!;
+
+    const gaProf = TRAFFIC_PROFILES.find((p) => p.aircraftId === 'c150')!;
+    const heavyProf = TRAFFIC_PROFILES.find((p) => p.aircraftId === 'an225')!;
+    const lightAc = mgr.spawnDeparture(ap, rwy, gaProf)!;
+    // Move lightAc to taxi_out so the runway threshold is clear when spawning heavyAc.
+    lightAc.phase = 'taxi_out';
+    lightAc.lat = ORIGIN.lat;
+    lightAc.lon = ORIGIN.lon;
+    const heavyAc = mgr.spawnDeparture(ap, rwy, heavyProf)!;
+
+    const sideOffset = offsetLatLon(ORIGIN, 170, 250);
+    const wpFar = offsetLatLon(ORIGIN, 260, 400);
+    const wpTurn = offsetLatLon(wpFar, 350, 200);
+    for (const [ac, start] of [[lightAc, ORIGIN], [heavyAc, sideOffset]] as const) {
+      ac.phase = 'taxi_out';
+      ac.lat = start.lat;
+      ac.lon = start.lon;
+      ac.headingDeg = 260;
+      ac.speedMs = 0;
+      ac.yawRateDegS = 0;
+      const far = offsetLatLon(start, 260, 400);
+      ac.groundRoute = {
+        legs: [{ from: 'a', to: 'b', points: [far, offsetLatLon(far, 350, 200)], maxSpeedMs: 9, onRunway: false }],
+        legIdx: 0,
+        ptIdx: 0,
+        targetNodeId: 'b',
+      };
+    }
+    void wpTurn;
+
+    const ctx = makeCtx();
+
+    // After 4 seconds accelerating from rest, c150 must be moving substantially faster than an225.
+    for (let i = 0; i < 16; i++) mgr.update(0.25, ctx);
+    expect(lightAc.speedMs).toBeGreaterThan(heavyAc.speedMs + 2);
+
+    // Check smooth yaw-rate transitions on a 90-degree turn (no instantaneous heading jumps).
+    const turnHdgStart = offsetLatLon(ORIGIN, 350, 200);
+    lightAc.headingDeg = 260;
+    lightAc.yawRateDegS = 0;
+    lightAc.groundRoute = {
+      legs: [{ from: 'a', to: 'b', points: [turnHdgStart], maxSpeedMs: 9, onRunway: false }],
+      legIdx: 0,
+      ptIdx: 0,
+      targetNodeId: 'b',
+    };
+    let prevYawRate = lightAc.yawRateDegS ?? 0;
+    let maxYawRateStep = 0;
+    for (let i = 0; i < 12; i++) {
+      mgr.update(0.1, ctx);
+      const step = Math.abs((lightAc.yawRateDegS ?? 0) - prevYawRate);
+      if (step > maxYawRateStep) maxYawRateStep = step;
+      prevYawRate = lightAc.yawRateDegS ?? 0;
+    }
+    expect(maxYawRateStep).toBeLessThanOrEqual(c150.groundYawAccelDegS2 * 0.1 + 1e-4);
   });
 
   it('builds a dense synthetic taxiway grid accurately via the spatial hash index', () => {

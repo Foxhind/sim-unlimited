@@ -174,6 +174,56 @@ const PROFILE_BY_ID = new Map<AircraftId, TrafficProfile>(
   TRAFFIC_PROFILES.map((p) => [p.aircraftId, p]),
 );
 
+export interface TrafficDynamics {
+  heaviness: number;
+  minTurnRadiusM: number;
+  taxiAccelMs2: number;
+  taxiDecelMs2: number;
+  holdDecelMs2: number;
+  taxiSpeedScale: number;
+  pushbackSpeedMs: number;
+  maxGroundYawRateDegS: number;
+  groundYawAccelDegS2: number;
+  comfortLatAccelMs2: number;
+  airAccelMs2: number;
+  airDecelMs2: number;
+  rollRateDegS: number;
+  pitchRateDegS: number;
+  takeoffSpoolS: number;
+}
+
+const DYNAMICS_CACHE = new Map<AircraftId, TrafficDynamics>();
+
+/** Computes mass- and inertia-scaled ground/air motion limits for an AI aircraft type. */
+export function trafficDynamics(aircraftId: AircraftId): TrafficDynamics {
+  let dyn = DYNAMICS_CACHE.get(aircraftId);
+  if (dyn) return dyn;
+  const cfg = AIRCRAFT[aircraftId];
+  const profile = PROFILE_BY_ID.get(aircraftId)!;
+  const heaviness = clamp(Math.log10(cfg.mass / 700) / Math.log10(450000 / 700), 0, 1);
+  const twFactor = clamp((cfg.thrustDry / cfg.mass) / 4.5, 0.75, 1.15);
+  const taxiDecelMs2 = 0.65 + 1.45 * Math.pow(1 - heaviness, 1.4);
+  dyn = {
+    heaviness,
+    minTurnRadiusM: clamp(cfg.wingSpan * 0.72 + 5, 12, 62),
+    taxiAccelMs2: clamp((1.38 * Math.pow(1 - heaviness, 1.6) + 0.32) * (0.85 + 0.15 * twFactor), 0.28, 1.75),
+    taxiDecelMs2,
+    holdDecelMs2: taxiDecelMs2 * 1.5,
+    taxiSpeedScale: 1.0 - 0.25 * heaviness,
+    pushbackSpeedMs: 2.1 - 0.8 * heaviness,
+    maxGroundYawRateDegS: 7 + 15 * Math.pow(1 - heaviness, 1.2),
+    groundYawAccelDegS2: 4.5 + 21.5 * Math.pow(1 - heaviness, 1.3),
+    comfortLatAccelMs2: 0.45 + 0.75 * Math.pow(1 - heaviness, 1.2),
+    airAccelMs2: profile.takeoffAccelMs2 * (0.9 - 0.2 * heaviness),
+    airDecelMs2: 1.2 + 2.6 * Math.pow(1 - heaviness, 1.2),
+    rollRateDegS: 8 + 20 * Math.pow(1 - heaviness, 1.1),
+    pitchRateDegS: 4 + 8 * Math.pow(1 - heaviness, 1.1),
+    takeoffSpoolS: 1.5 + 2.5 * heaviness,
+  };
+  DYNAMICS_CACHE.set(aircraftId, dyn);
+  return dyn;
+}
+
 const DESPAWN_RADIUS_M = 85000;
 const SCHEDULE_REFRESH_S = 10.0;
 const ELEV_RESOLVE_INTERVAL_S = 1.0;
@@ -758,6 +808,7 @@ export class AirTrafficManager {
       rollDeg: init.rollDeg ?? 0,
       speedMs: init.speedMs ?? profile.cruiseSpeedMs,
       climbRateMs: init.climbRateMs ?? 0,
+      yawRateDegS: 0,
       gear: init.gear ?? 0,
       flaps: init.flaps ?? 0,
       throttle: init.throttle ?? 0.65,
@@ -807,6 +858,7 @@ export class AirTrafficManager {
 
   private stepAircraft(ac: TrafficAircraft, dt: number, ctx: AirTrafficUpdateContext): void {
     const profile = PROFILE_BY_ID.get(ac.aircraftId)!;
+    const dyn = trafficDynamics(ac.aircraftId);
     const gearH = AIRCRAFT[ac.aircraftId].gearHeight;
     ac.phaseTime += dt;
 
@@ -823,6 +875,7 @@ export class AirTrafficManager {
         ac.speedMs = 0;
         ac.pitchDeg = 0;
         ac.rollDeg = 0;
+        ac.yawRateDegS = 0;
         ac.yieldTimer = 0;
         ac.lights.strobe = false;
         ac.lights.landing = false;
@@ -848,19 +901,32 @@ export class AirTrafficManager {
         ac.lights.strobe = false;
         ac.lights.landing = false;
         if (ac.pushbackRemainingM && ac.pushbackRemainingM > 0) {
+          const targetSpd = ac.pushbackRemainingM < 3 ? -0.4 : -dyn.pushbackSpeedMs;
+          const speedDelta = targetSpd - ac.speedMs;
+          const maxStep = speedDelta < 0 ? dyn.taxiAccelMs2 * 0.5 * dt : dyn.taxiDecelMs2 * 0.7 * dt;
+          ac.speedMs += clamp(speedDelta, -maxStep, maxStep);
+
           const firstWp = ac.groundRoute?.legs[0]?.points.find((p) => groundDistM(ac, p) > 6);
           if (firstWp) {
             const targetHdg = bearingDeg(ac, firstWp);
-            const diff = angDiff(targetHdg, ac.headingDeg);
-            ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -28 * dt, 28 * dt));
+            const rawDiff = angDiff(targetHdg, ac.headingDeg);
+            const diff = Math.abs(rawDiff) < 0.25 ? 0 : rawDiff;
+            const speedGate = clamp(Math.abs(ac.speedMs) / 1.0, 0, 1);
+            const maxRate = dyn.maxGroundYawRateDegS * 0.8 * speedGate;
+            const desiredRate = clamp(diff * 0.9, -maxRate, maxRate);
+            const curRate = ac.yawRateDegS ?? 0;
+            ac.yawRateDegS = curRate + clamp(desiredRate - curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+            ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
+          } else {
+            const curRate = ac.yawRateDegS ?? 0;
+            ac.yawRateDegS = curRate + clamp(-curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+            ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
           }
-          ac.speedMs = -2.5;
           ac.altM = (rwy?.elevM ?? 0) + gearH;
           this.integrateGeo(ac, dt);
-          ac.pushbackRemainingM -= 2.5 * dt;
-          if (ac.pushbackRemainingM <= 0) {
+          ac.pushbackRemainingM -= Math.abs(ac.speedMs) * dt;
+          if (ac.pushbackRemainingM <= 0.2) {
             ac.pushbackRemainingM = undefined;
-            ac.speedMs = 0;
           }
           break;
         }
@@ -873,7 +939,11 @@ export class AirTrafficManager {
       }
 
       case 'holding_short': {
-        ac.speedMs = 0;
+        ac.speedMs = Math.max(0, ac.speedMs - dyn.holdDecelMs2 * dt);
+        const curRate = ac.yawRateDegS ?? 0;
+        ac.yawRateDegS = curRate + clamp(-curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+        ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
+        if (ac.speedMs > 0.05) this.integrateGeo(ac, dt);
         ac.rollDeg = 0;
         ac.yieldTimer = 0;
         if (rwy && this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
@@ -889,21 +959,16 @@ export class AirTrafficManager {
           this.enterPhase(ac, 'takeoff');
           break;
         }
-        const entry = offsetLatLon(rwy.threshold, rwy.courseDeg, 45);
-        const brg = bearingDeg(ac, entry);
-        const dist = groundDistM(ac, entry);
-        if (dist > 14) {
-          const maxSpd = this.groundSpeedLimit(ac, 7, dt, rwy.elevM ?? 0, ctx);
-          this.steerGround(ac, brg, maxSpd, dt, (rwy.elevM ?? 0) + gearH);
-        } else {
-          const diff = angDiff(rwy.courseDeg, ac.headingDeg);
-          ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -35 * dt, 35 * dt));
-          ac.speedMs = 0;
-          ac.altM = (rwy.elevM ?? 0) + gearH;
-          if (Math.abs(diff) < 8) {
-            this.pickEnrouteDestination(ac, rwy.airportId);
-            this.enterPhase(ac, 'takeoff');
-          }
+        const loc = runwayLocalCoords(rwy, ac, ac.altM);
+        const aimAlong = clamp(Math.max(45, loc.alongM + Math.max(35, dyn.minTurnRadiusM * 2)), 45, Math.min(260, rwy.lenM * 0.35));
+        const aimPt = offsetLatLon(rwy.threshold, rwy.courseDeg, aimAlong);
+        const brg = bearingDeg(ac, aimPt);
+        const lineupSpd = Math.min(5.5, 4.5 * dyn.taxiSpeedScale + 1.5);
+        const maxSpd = this.groundSpeedLimit(ac, lineupSpd, dt, rwy.elevM ?? 0, ctx);
+        this.steerGround(ac, brg, maxSpd, dt, (rwy.elevM ?? 0) + gearH, maxSpd === 0);
+        if ((Math.abs(angDiff(rwy.courseDeg, ac.headingDeg)) < 8 && (Math.abs(loc.crossM) < 12 || loc.alongM > 140)) || ac.phaseTime > 35) {
+          this.pickEnrouteDestination(ac, rwy.airportId);
+          this.enterPhase(ac, 'takeoff');
         }
         break;
       }
@@ -912,15 +977,20 @@ export class AirTrafficManager {
         const floor = (rwy?.elevM ?? Math.max(0, ctx.groundAt(ac) ?? 0)) + gearH;
         const hdg = rwy?.courseDeg ?? ac.headingDeg;
         const hdgErr = angDiff(hdg, ac.headingDeg);
-        ac.headingDeg = norm360(ac.headingDeg + clamp(hdgErr, -20 * dt, 20 * dt));
+        const maxRate = dyn.maxGroundYawRateDegS;
+        const desiredRate = clamp(hdgErr * 1.4, -maxRate, maxRate);
+        const curRate = ac.yawRateDegS ?? 0;
+        ac.yawRateDegS = curRate + clamp(desiredRate - curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+        ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
         ac.rollDeg = 0;
         ac.throttle = 1;
         ac.lights.strobe = true;
         ac.lights.landing = true;
-        ac.speedMs = Math.min(profile.vRotMs + 14, ac.speedMs + profile.takeoffAccelMs2 * dt);
+        const spool = clamp(0.25 + 0.75 * (ac.phaseTime / dyn.takeoffSpoolS), 0.25, 1);
+        ac.speedMs = Math.min(profile.vRotMs + 14, ac.speedMs + profile.takeoffAccelMs2 * spool * dt);
 
         if (ac.speedMs >= profile.vRotMs) {
-          ac.pitchDeg = Math.min(11, ac.pitchDeg + 5 * dt);
+          ac.pitchDeg = Math.min(11, ac.pitchDeg + dyn.pitchRateDegS * 0.7 * dt);
           ac.climbRateMs = Math.max(0, (ac.speedMs - profile.vRotMs) * 0.65 + 2.5);
           ac.altM += ac.climbRateMs * dt;
         } else {
@@ -930,6 +1000,7 @@ export class AirTrafficManager {
         }
         this.integrateGeo(ac, dt);
         if (ac.altM > floor + 3) {
+          ac.yawRateDegS = 0;
           this.enterPhase(ac, 'climb');
         }
         break;
@@ -956,7 +1027,7 @@ export class AirTrafficManager {
         }
 
         const targetSpeed = agl < 1000 ? Math.min(profile.cruiseSpeedMs, profile.vRotMs * 1.45) : profile.cruiseSpeedMs;
-        ac.speedMs += clamp(targetSpeed - ac.speedMs, -8 * dt, 8 * dt);
+        ac.speedMs += clamp(targetSpeed - ac.speedMs, -dyn.airDecelMs2 * dt, dyn.airAccelMs2 * dt);
         const climb = Math.min(profile.climbRateMs, Math.max(2, (ac.cruiseAltM - ac.altM) * 0.08));
         this.stepAirborne(ac, targetHdg, climb, profile.maxBankDeg, dt);
 
@@ -1015,7 +1086,7 @@ export class AirTrafficManager {
           : Math.max(ac.cruiseAltM, terrainH + 650);
         const altErr = desiredAlt - ac.altM;
         const climb = clamp(altErr * 0.12, -10, profile.climbRateMs * 0.7);
-        ac.speedMs += clamp(profile.cruiseSpeedMs - ac.speedMs, -8 * dt, 8 * dt);
+        ac.speedMs += clamp(profile.cruiseSpeedMs - ac.speedMs, -dyn.airDecelMs2 * dt, dyn.airAccelMs2 * dt);
         this.stepAirborne(ac, targetHdg, climb, profile.maxBankDeg, dt);
         break;
       }
@@ -1029,7 +1100,7 @@ export class AirTrafficManager {
         const leg: PatternLeg = ac.patternLeg ?? 'downwind';
         const patAlt = rwy.elevM + 350;
         const patSpeed = Math.max(profile.vAppMs + 8, profile.cruiseSpeedMs * 0.78);
-        ac.speedMs += clamp(patSpeed - ac.speedMs, -6 * dt, 6 * dt);
+        ac.speedMs += clamp(patSpeed - ac.speedMs, -dyn.airDecelMs2 * dt, dyn.airAccelMs2 * dt);
         ac.gear = 1;
         ac.flaps = leg === 'base' ? 0.5 : 0;
         ac.lights.landing = true;
@@ -1099,7 +1170,7 @@ export class AirTrafficManager {
         const interceptDeg = clamp(-loc.crossM * 0.05, -32, 32);
         const targetHdg = norm360(rwy.courseDeg + interceptDeg);
         const targetSpeed = distToAim < 3000 ? profile.vAppMs : profile.vAppMs + 14;
-        ac.speedMs += clamp(targetSpeed - ac.speedMs, -6 * dt, 6 * dt);
+        ac.speedMs += clamp(targetSpeed - ac.speedMs, -dyn.airDecelMs2 * dt, dyn.airAccelMs2 * dt);
 
         const desiredSink = -ac.speedMs * GLIDE_TAN;
         const altErr = targetAlt - ac.altM;
@@ -1122,8 +1193,8 @@ export class AirTrafficManager {
         const targetHdg = norm360(rwy.courseDeg + clamp(-loc.crossM * 0.04, -12, 12));
         ac.speedMs = Math.max(profile.vAppMs * 0.85, ac.speedMs - 2.2 * dt);
         ac.throttle = 0.05;
-        this.stepAirborne(ac, targetHdg, clamp(-0.9, -1.8, 0.2), 10, dt);
-        ac.pitchDeg = clamp(ac.pitchDeg + 3.5 * dt, -1, 4.5);
+        const flarePitch = clamp(ac.pitchDeg + dyn.pitchRateDegS * 0.45 * dt, -1, 4.5);
+        this.stepAirborne(ac, targetHdg, clamp(-0.9, -1.8, 0.2), 10, dt, flarePitch);
 
         if (ac.altM <= floor) {
           ac.altM = floor;
@@ -1145,14 +1216,18 @@ export class AirTrafficManager {
         const floor = rwy.elevM + gearH;
         ac.altM = floor;
         ac.climbRateMs = 0;
-        ac.rollDeg = 0;
-        ac.pitchDeg = Math.max(0, ac.pitchDeg - 4 * dt);
+        ac.rollDeg += clamp(-ac.rollDeg, -dyn.rollRateDegS * dt, dyn.rollRateDegS * dt);
+        ac.pitchDeg = Math.max(0, ac.pitchDeg - dyn.pitchRateDegS * 0.5 * dt);
         ac.throttle = 0.05;
         const loc = runwayLocalCoords(rwy, ac, ac.altM);
         const targetHdg = norm360(rwy.courseDeg + clamp(-loc.crossM * 0.05, -10, 10));
         const hdgErr = angDiff(targetHdg, ac.headingDeg);
-        ac.headingDeg = norm360(ac.headingDeg + clamp(hdgErr, -18 * dt, 18 * dt));
-        ac.speedMs = Math.max(0, ac.speedMs - profile.rolloutDecelMs2 * dt);
+        const desiredRate = clamp(hdgErr * 1.2, -dyn.maxGroundYawRateDegS, dyn.maxGroundYawRateDegS);
+        const curRate = ac.yawRateDegS ?? 0;
+        ac.yawRateDegS = curRate + clamp(desiredRate - curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+        ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
+        const brakeFactor = clamp(0.45 + 0.55 * (ac.phaseTime / 1.5), 0.45, 1.0);
+        ac.speedMs = Math.max(0, ac.speedMs - profile.rolloutDecelMs2 * brakeFactor * dt);
         this.integrateGeo(ac, dt);
 
         if (ac.speedMs <= 9) {
@@ -1205,7 +1280,7 @@ export class AirTrafficManager {
         if (agl > 50) ac.gear = Math.max(0, ac.gear - dt / 4);
         if (agl > 140) ac.flaps = Math.max(0, ac.flaps - dt / 4);
         const hdg = rwy?.courseDeg ?? ac.headingDeg;
-        ac.speedMs += clamp(profile.vRotMs * 1.4 - ac.speedMs, -6 * dt, 8 * dt);
+        ac.speedMs += clamp(profile.vRotMs * 1.4 - ac.speedMs, -dyn.airDecelMs2 * dt, dyn.airAccelMs2 * dt);
         this.stepAirborne(ac, hdg, profile.climbRateMs, 20, dt);
 
         if (agl > 400) {
@@ -1236,17 +1311,20 @@ export class AirTrafficManager {
     climbRateMs: number,
     maxBankDeg: number,
     dt: number,
+    pitchOverrideDeg?: number,
   ): void {
+    const dyn = trafficDynamics(ac.aircraftId);
     const hdgDiff = angDiff(targetHdg, ac.headingDeg);
-    const targetRoll = clamp(hdgDiff * 1.4, -maxBankDeg, maxBankDeg);
-    ac.rollDeg += clamp(targetRoll - ac.rollDeg, -22 * dt, 22 * dt);
+    const bankGain = 1.0 + 0.35 * (1 - dyn.heaviness);
+    const targetRoll = clamp(hdgDiff * bankGain, -maxBankDeg, maxBankDeg);
+    ac.rollDeg += clamp(targetRoll - ac.rollDeg, -dyn.rollRateDegS * dt, dyn.rollRateDegS * dt);
 
     const omegaRad = (G0 * Math.tan(ac.rollDeg * D2R)) / Math.max(ac.speedMs, 25);
     ac.headingDeg = norm360(ac.headingDeg + omegaRad * R2D * dt);
 
     ac.climbRateMs = climbRateMs;
-    const targetPitch = Math.atan2(climbRateMs, Math.max(ac.speedMs, 25)) * R2D;
-    ac.pitchDeg += clamp(targetPitch - ac.pitchDeg, -10 * dt, 10 * dt);
+    const targetPitch = pitchOverrideDeg ?? Math.atan2(climbRateMs, Math.max(ac.speedMs, 25)) * R2D;
+    ac.pitchDeg += clamp(targetPitch - ac.pitchDeg, -dyn.pitchRateDegS * dt, dyn.pitchRateDegS * dt);
     ac.altM += climbRateMs * dt;
     this.integrateGeo(ac, dt);
   }
@@ -1259,15 +1337,38 @@ export class AirTrafficManager {
     ac.lon += de / (111320 * Math.max(0.2, Math.cos(ac.lat * D2R)));
   }
 
-  private steerGround(ac: TrafficAircraft, targetHdg: number, targetSpeed: number, dt: number, altM: number): void {
-    const diff = angDiff(targetHdg, ac.headingDeg);
-    ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -55 * dt, 55 * dt));
+  private steerGround(
+    ac: TrafficAircraft,
+    targetHdg: number,
+    targetSpeed: number,
+    dt: number,
+    altM: number,
+    firmBrake = false,
+  ): void {
+    const dyn = trafficDynamics(ac.aircraftId);
+    const speedAbs = Math.abs(ac.speedMs);
+    const radiusRate = (speedAbs / dyn.minTurnRadiusM) * R2D;
+    const speedGate = clamp(speedAbs / 1.2, 0, 1);
+    const maxYawRate = Math.min(dyn.maxGroundYawRateDegS, Math.max(radiusRate, 6 * speedGate));
+
+    const rawDiff = angDiff(targetHdg, ac.headingDeg);
+    const diff = Math.abs(rawDiff) < 0.25 ? 0 : rawDiff;
+    const desiredYawRate = clamp(diff * (1.1 + 0.3 * (1 - dyn.heaviness)), -maxYawRate, maxYawRate);
+    const curRate = ac.yawRateDegS ?? 0;
+    ac.yawRateDegS = curRate + clamp(
+      desiredYawRate - curRate,
+      -dyn.groundYawAccelDegS2 * dt,
+      dyn.groundYawAccelDegS2 * dt,
+    );
+    ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
     ac.rollDeg = 0;
     ac.pitchDeg = 0;
     ac.climbRateMs = 0;
     ac.altM = altM;
-    const turnScale = Math.max(0.22, 1 - Math.abs(diff) / 100);
-    ac.speedMs += clamp(targetSpeed * turnScale - ac.speedMs, -4 * dt, 3 * dt);
+
+    const turnScale = Math.max(0.28, 1 - Math.abs(rawDiff) / 115);
+    const maxDecel = firmBrake ? dyn.holdDecelMs2 : dyn.taxiDecelMs2;
+    ac.speedMs += clamp(targetSpeed * turnScale - ac.speedMs, -maxDecel * dt, dyn.taxiAccelMs2 * dt);
     this.integrateGeo(ac, dt);
   }
 
@@ -1343,7 +1444,7 @@ export class AirTrafficManager {
     return 0;
   }
 
-  /** Returns true when the ground route is completed. */
+  /** Returns true when the ground route is completed. Uses pure-pursuit lookahead and corner/stop speed planning. */
   private followGroundRoute(
     ac: TrafficAircraft,
     route: GroundRouteState,
@@ -1352,8 +1453,11 @@ export class AirTrafficManager {
     gearH: number,
     ctx: AirTrafficUpdateContext,
   ): boolean {
+    const dyn = trafficDynamics(ac.aircraftId);
+    const cfg = AIRCRAFT[ac.aircraftId];
     const elevM = rwy?.elevM ?? 0;
-    const captureM = Math.max(8, ac.speedMs * dt * 1.5);
+    const captureM = clamp(Math.max(6, Math.abs(ac.speedMs) * 0.9), 6, 11);
+
     while (route.legIdx < route.legs.length) {
       const leg = route.legs[route.legIdx];
       if (route.ptIdx >= leg.points.length) {
@@ -1363,21 +1467,123 @@ export class AirTrafficManager {
       }
       // Hold short before entering an active runway leg if the strip is occupied.
       if (leg.onRunway && route.ptIdx === 0 && rwy && !this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
-        ac.speedMs = Math.max(0, ac.speedMs - 5 * dt);
+        ac.speedMs = Math.max(0, ac.speedMs - dyn.holdDecelMs2 * dt);
+        const curRate = ac.yawRateDegS ?? 0;
+        ac.yawRateDegS = curRate + clamp(-curRate, -dyn.groundYawAccelDegS2 * dt, dyn.groundYawAccelDegS2 * dt);
+        ac.headingDeg = norm360(ac.headingDeg + ac.yawRateDegS * dt);
+        if (ac.speedMs > 0.05) this.integrateGeo(ac, dt);
         return false;
       }
       const wp = leg.points[route.ptIdx];
       const dist = groundDistM(ac, wp);
-      if (dist < captureM) {
+      let passed = false;
+      if (route.ptIdx > 0 && dist < 24) {
+        const prevWp = leg.points[route.ptIdx - 1];
+        const [segE, segN] = latLonToEnu(prevWp, wp.lat, wp.lon, 0);
+        const [relE, relN] = latLonToEnu(wp, ac.lat, ac.lon, 0);
+        if (segE * relE + segN * relN >= 0) passed = true;
+      }
+      if (dist < captureM || passed) {
         route.ptIdx++;
         continue;
       }
-      const brg = bearingDeg(ac, wp);
-      const maxSpd = this.groundSpeedLimit(ac, leg.maxSpeedMs, dt, elevM, ctx);
-      this.steerGround(ac, brg, maxSpd, dt, elevM + gearH);
-      return false;
+      break;
     }
-    return true;
+
+    if (route.legIdx >= route.legs.length) return true;
+
+    const activeLeg = route.legs[route.legIdx];
+    const origin: LatLon = { lat: ac.lat, lon: ac.lon };
+    const poly: LatLon[] = [origin];
+    let totalDist = 0;
+    let mustStopAtEnd = true;
+
+    const appendPoint = (pt: LatLon): boolean => {
+      const prev = poly[poly.length - 1];
+      const d = groundDistM(prev, pt);
+      if (d < 0.25) return true;
+      poly.push(pt);
+      totalDist += d;
+      return totalDist < 150;
+    };
+
+    let keepGoing = true;
+    for (let p = route.ptIdx; p < activeLeg.points.length && keepGoing; p++) {
+      keepGoing = appendPoint(activeLeg.points[p]);
+    }
+    if (keepGoing) {
+      let stoppedEarly = false;
+      for (let li = route.legIdx + 1; li < route.legs.length && keepGoing; li++) {
+        const nextLeg = route.legs[li];
+        if (nextLeg.onRunway && rwy && !this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
+          stoppedEarly = true;
+          break;
+        }
+        for (let p = 0; p < nextLeg.points.length && keepGoing; p++) {
+          keepGoing = appendPoint(nextLeg.points[p]);
+        }
+      }
+      if (!stoppedEarly && !keepGoing) mustStopAtEnd = false;
+    } else {
+      mustStopAtEnd = false;
+    }
+
+    if (poly.length < 2) return true;
+
+    // Pure-pursuit aim point interpolated along the upcoming polyline.
+    const lookaheadM = clamp(Math.max(14, cfg.wingSpan * 0.65, Math.abs(ac.speedMs) * 2.2), 14, 42);
+    let aimPt: LatLon = poly[poly.length - 1];
+    let accum = 0;
+    for (let i = 1; i < poly.length; i++) {
+      const prev = poly[i - 1];
+      const cur = poly[i];
+      const segLen = groundDistM(prev, cur);
+      if (accum + segLen >= lookaheadM && segLen > 1e-3) {
+        const frac = (lookaheadM - accum) / segLen;
+        aimPt = {
+          lat: prev.lat + (cur.lat - prev.lat) * frac,
+          lon: prev.lon + (cur.lon - prev.lon) * frac,
+        };
+        break;
+      }
+      accum += segLen;
+    }
+
+    // Plan ground speed for upcoming corners and route end.
+    let plannedSpeed = Math.min(activeLeg.maxSpeedMs * dyn.taxiSpeedScale, activeLeg.maxSpeedMs);
+    let dAhead = 0;
+    for (let k = 1; k < poly.length - 1; k++) {
+      const pPrev = poly[k - 1];
+      const pCur = poly[k];
+      const pNext = poly[k + 1];
+      const [inE, inN] = latLonToEnu(pPrev, pCur.lat, pCur.lon, 0);
+      const [outE, outN] = latLonToEnu(pCur, pNext.lat, pNext.lon, 0);
+      const inLen = Math.hypot(inE, inN);
+      const outLen = Math.hypot(outE, outN);
+      dAhead += inLen;
+      if (inLen > 1e-3 && outLen > 1e-3) {
+        const dot = clamp((inE * outE + inN * outN) / (inLen * outLen), -1, 1);
+        const theta = Math.acos(dot);
+        if (theta > 0.22) {
+          const vCorner = clamp(
+            Math.sqrt((dyn.comfortLatAccelMs2 * dyn.minTurnRadiusM) / Math.max(0.3, Math.sin(theta * 0.5))),
+            2.5,
+            plannedSpeed,
+          );
+          const vAllow = Math.sqrt(vCorner * vCorner + 2 * dyn.taxiDecelMs2 * Math.max(0, dAhead - 4));
+          plannedSpeed = Math.min(plannedSpeed, vAllow);
+        }
+      }
+    }
+    if (mustStopAtEnd) {
+      const vStop = Math.max(1.2, Math.sqrt(2 * dyn.taxiDecelMs2 * Math.max(0, totalDist - 2)));
+      plannedSpeed = Math.min(plannedSpeed, vStop);
+    }
+
+    const brg = bearingDeg(ac, aimPt);
+    const maxSpd = this.groundSpeedLimit(ac, plannedSpeed, dt, elevM, ctx);
+    this.steerGround(ac, brg, maxSpd, dt, elevM + gearH, maxSpd === 0);
+    return false;
   }
 
   private stepContrail(ac: TrafficAircraft, profile: TrafficProfile, dt: number): void {

@@ -125,6 +125,7 @@ export interface TrafficAircraft {
   rollDeg: number;
   speedMs: number;
   climbRateMs: number;
+  yawRateDegS?: number;
 
   /** Systems & lighting. */
   gear: number;
