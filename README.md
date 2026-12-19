@@ -173,6 +173,8 @@ in calm air. Near buildings, the same wind heard aloft gets slightly louder towa
 Only trees rustle there.
 
 The listener follows the camera, using the centre and reference altitude in the orthographic view.
+In the simulator, individual raindrop impacts fade out at liftoff in every view and return
+on landing. The cockpit reduces rain volume by 6 dB.
 In daylight, birds call in woodland and near its edges. Each phrase comes from a randomly
 chosen spot near trees and stays there as the camera moves. Rain and strong wind quiet the birds.
 Up to six nearby vehicles sound at once, each with its own stereo position and Doppler shift.

@@ -13,6 +13,9 @@ export interface ListeningPoint {
   view: mat4;
   velocity: vec3;
   agl: number;
+  /** Aircraft state is independent of camera height, particularly in tower view. */
+  airborne?: boolean;
+  cockpit?: boolean;
   weather?: Weather;
   wetHere: number;
   sunElevationDeg: number;
@@ -91,6 +94,8 @@ export class AmbientMix {
   breeze = 0;
   windPan = 0;
   rain = 0;
+  rainLevel = 0;
+  dropLevel = 0;
 
   private mixCars(p: ListeningPoint, batch: CarBatch, seconds: number): void {
     const tick = seconds * TRAFFIC_HZ, t = tick - Math.floor(tick);
@@ -155,6 +160,9 @@ export class AmbientMix {
     this.breeze = Math.max(0.05, unit(windMs / 17) ** 0.7);
     this.windPan = (wind[1] * view[8] - wind[0] * view[0]) / (speed + 2);
     this.rain = weather?.precipKind === 'rain' ? p.wetHere * Math.sqrt(unit((weather.precipMmH ?? 0) / 12)) : 0;
+    // Cabin attenuation must not change the weather driving birdsong or drop timing.
+    this.rainLevel = this.rain * (p.cockpit ? 0.5 : 1);
+    this.dropLevel = p.airborne ? 0 : this.rainLevel;
 
     this.trees.reset();
     this.grass.reset();

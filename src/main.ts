@@ -1351,6 +1351,8 @@ function frame(now: number): void {
       const agl = Math.max(0, camPos[1] - (groundAtLatLon(camLatLon) ?? skyGround.y));
       audio.ambience.update({
         eye: camPos, view, velocity: camMotion.vel, agl, chunks, osm, wetHere,
+        airborne: state !== 'crashed' && !model.onGround,
+        cockpit: state !== 'crashed' && rig.mode === 'cockpit',
         weather: wx, wind: air.meanWind(camPos[1], agl), sunElevationDeg: sun.elevationDeg,
         aircraft: isAirTrafficEnabled() ? airTraffic.aircraft : undefined,
       });

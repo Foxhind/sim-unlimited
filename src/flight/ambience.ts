@@ -26,6 +26,7 @@ class Bed {
   private wind: GainNode;
   private rain: GainNode;
   private drops: AudioBufferSourceNode;
+  private dropGain: GainNode;
   private leaves: GainNode;
   private grass: GainNode;
 
@@ -33,25 +34,29 @@ class Bed {
     const pan = ctx.createStereoPanner();
     pan.pan.value = side * 0.86;
     pan.connect(dest);
-    const band = (buf: AudioBuffer, hz: number, rate = 0) => {
+    const band = (buf: AudioBuffer, hz: number, output: AudioNode = pan) => {
       const noise = loop(ctx, buf);
       noise.playbackRate.value = 0.94 + Math.random() * 0.12;
-      const tone = noise.connect(filter(ctx, 'bandpass', hz, 0.85));
       const g = gain(ctx, 0);
-      if (rate) {
-        const swell = gain(ctx, 1);
-        const mod = loop(ctx, bank.wobble);
-        mod.playbackRate.value = rate * (1 + side * 0.065);
-        mod.connect(gain(ctx, 0.68)).connect(swell.gain);
-        tone.connect(swell).connect(g);
-      } else tone.connect(g);
-      g.connect(pan);
+      noise.connect(filter(ctx, 'bandpass', hz, 0.85)).connect(g).connect(output);
       return g;
     };
-    this.wind = band(bank.brown, 210, 0.1);
-    this.rain = band(bank.white, 1800, 0.19);
+    // Only wind swells. The rain wash follows precipitation intensity alone.
+    const swell = gain(ctx, 1);
+    this.wind = band(bank.brown, 210, swell);
+    swell.connect(pan);
+    const mod = loop(ctx, bank.wobble);
+    mod.playbackRate.value = 0.1 * (1 + side * 0.065);
+    mod.connect(gain(ctx, 0.68)).connect(swell.gain);
+    // Soften the upper frequencies of both the steady rain and the individual drops.
+    const rainTone = filter(ctx, 'highshelf', 2500);
+    rainTone.gain.value = -7;
+    rainTone.connect(pan);
+    this.rain = band(bank.white, 1500, rainTone);
     this.drops = loop(ctx, drops);
-    this.drops.connect(gain(ctx, 1.8)).connect(this.rain);
+    // Control drop impacts independently of the steady rain.
+    this.dropGain = gain(ctx, 0);
+    this.drops.connect(filter(ctx, 'lowpass', 3200, 0)).connect(this.dropGain).connect(rainTone);
     this.leaves = band(bank.white, 1650);
     this.grass = band(bank.white, 3600);
   }
@@ -62,7 +67,9 @@ class Bed {
     const wind = 0.41 * m.breeze * (1 + s * 0.38 * m.windPan);
     const city = 0.018 * m.ground * m.city.level * (1 + s * m.city.pan);
     this.wind.gain.setTargetAtTime(wind + city, t, 0.28);
-    this.rain.gain.setTargetAtTime(0.25 * m.rain, t, 0.25);
+    const rainGain = 0.165;
+    this.rain.gain.setTargetAtTime(rainGain * m.rainLevel, t, 0.25);
+    this.dropGain.gain.setTargetAtTime(rainGain * 1.47 * m.dropLevel, t, m.dropLevel ? 0.25 : 0.025);
     this.drops.playbackRate.setTargetAtTime(0.57 + 0.64 * m.rain + s * 0.06, t, 0.4);
     this.leaves.gain.setTargetAtTime(0.21 * m.trees.level * (1 + s * m.trees.pan), t, 0.42);
     this.grass.gain.setTargetAtTime(0.092 * m.grass.level * (1 + s * m.grass.pan), t, m.city.level > 0 ? 0.06 : 0.35);

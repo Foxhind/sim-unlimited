@@ -60,6 +60,33 @@ describe('camera ambience', () => {
     expect(m.rain).toBe(0);
   });
 
+  it('mutes impacts by aircraft state and attenuates cockpit rain independently of camera height', () => {
+    const p = listener(), m = new AmbientMix();
+    m.update(p, 0);
+    const rain = m.rain;
+    expect(rain).toBeGreaterThan(0);
+    expect(m.rainLevel).toBe(rain);
+    expect(m.dropLevel).toBe(rain);
+    p.airborne = true;
+    for (const agl of [2, 800]) {
+      p.agl = agl;
+      for (const cockpit of [false, true]) {
+        p.cockpit = cockpit;
+        m.update(p, 1);
+        expect(m.rain).toBe(rain);
+        expect(m.rainLevel).toBe(cockpit ? rain / 2 : rain);
+        expect(m.dropLevel).toBe(0);
+      }
+    }
+    p.airborne = false;
+    p.agl = 2;
+    m.update(p, 2);
+    expect(m.dropLevel).toBe(rain / 2);
+    p.cockpit = false;
+    m.update(p, 3);
+    expect(m.dropLevel).toBe(rain);
+  });
+
   it('uses camera orientation and relative radial speed, ignoring parked and destroyed traffic', () => {
     const p = listener(), m = new AmbientMix(), ac = plane();
     p.aircraft = [ac];
