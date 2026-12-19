@@ -1,9 +1,9 @@
 /** a looping buffer started at a random point, so every voice gets its own stretch of noise */
-export function loop(ctx: BaseAudioContext, buf: AudioBuffer): AudioBufferSourceNode {
+export function loop(ctx: BaseAudioContext, buf: AudioBuffer, when = 0): AudioBufferSourceNode {
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.loop = true;
-  src.start(0, Math.random() * buf.duration);
+  src.start(when, Math.random() * buf.duration);
   return src;
 }
 

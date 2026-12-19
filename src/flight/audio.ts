@@ -241,6 +241,7 @@ export class WorldAudio {
   protected ctx?: AudioContext;
   protected master?: GainNode;
   protected bank?: SoundBank;
+  private ambienceBus?: GainNode;
   ambience?: Ambience;
   muted = false;
 
@@ -265,9 +266,9 @@ export class WorldAudio {
 
     // Adjust the environmental mix independently of aircraft sounds and warnings.
     const ambienceDb = 9;
-    const ambienceBus = gain(ctx, 10 ** (ambienceDb / 20));
-    ambienceBus.connect(this.master);
-    this.ambience = new Ambience(ctx, this.bank, ambienceBus);
+    this.ambienceBus = gain(ctx, 10 ** (ambienceDb / 20));
+    this.ambienceBus.connect(this.master);
+    this.ambience = new Ambience(ctx, this.bank, this.ambienceBus);
   }
 
   setMuted(muted: boolean): void {
@@ -281,29 +282,41 @@ export class WorldAudio {
    * Thunder of a strike `distanceM` away (Q48): a low rolling rumble that arrives after the sound
    * has travelled there (340 m/s), quieter the further off.
    */
-  thunder({ distanceM, bearingDeg }: Strike, view: mat4): void {
-    if (this.muted || !this.ctx || !this.master || !this.bank) return;
+  thunder({ distanceM, bearingDeg, pulses }: Strike, view: mat4): void {
+    if (this.muted || !this.ctx || !this.ambienceBus || !this.bank) return;
     const ctx = this.ctx;
     const t = ctx.currentTime + Math.max(0, distanceM) / 340;
-    const level = Math.max(0.15, Math.min(1, 1.2 - distanceM / 15000));
-    const duration = 2 + 2 * Math.min(1, distanceM / 15000);
-    const src = loop(ctx, this.bank.white);
-    // a near strike cracks before it rolls; far away only the low rumble is left
-    const f = filter(ctx, 'lowpass', 90 + 500 * level * level);
-    const g = ctx.createGain();
-    // silent until the sound arrives (the looped noise is already running)
-    g.gain.setValueAtTime(0.0001, ctx.currentTime);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.9 * level, t + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.25 * level, t + 0.5);
-    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    f.frequency.setValueAtTime(90 + 500 * level * level, t);
-    f.frequency.exponentialRampToValueAtTime(70, t + duration);
+    const far = Math.min(1, distanceM / 15000);
+    const level = 1.2 - 0.84 * far;
+    // Space the three rolls farther apart as the sound travels.
+    const spread = 1 + 0.4 * far;
+    const first = t + (0.5 + pulses[pulses.length - 1]) * spread;
+    const second = first + 0.78 * spread;
+    const third = second + 1.06 * spread;
+    const end = third + 1.9 * spread;
+    // Shift the noise and its passband together to deepen the roll without delaying the attack.
+    const pitch = 0.56;
+    const src = loop(ctx, this.bank.brown, t);
+    src.playbackRate.value = pitch;
+    const f = filter(ctx, 'lowpass', (160 + 680 * level * level) * pitch);
+    f.frequency.setValueAtTime(f.frequency.value, t);
+    f.frequency.exponentialRampToValueAtTime(95 * pitch, end);
+    const g = gain(ctx, 0);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.035 + 0.09 * far);
+    // Keep the rumble continuous between successively softer, broader peaks.
+    g.gain.exponentialRampToValueAtTime(0.26 * level, first - 0.24 * spread);
+    g.gain.linearRampToValueAtTime(0.78 * level, first);
+    g.gain.exponentialRampToValueAtTime(0.18 * level, second - 0.32 * spread);
+    g.gain.linearRampToValueAtTime(0.60 * level, second);
+    g.gain.exponentialRampToValueAtTime(0.12 * level, third - 0.42 * spread);
+    g.gain.linearRampToValueAtTime(0.44 * level, third);
+    g.gain.exponentialRampToValueAtTime(0.001, end);
     const pan = ctx.createStereoPanner();
     const a = bearingDeg * Math.PI / 180;
     pan.pan.value = 0.64 * (view[0] * Math.sin(a) - view[8] * Math.cos(a));
-    src.connect(f).connect(g).connect(pan).connect(this.master);
-    src.stop(t + duration);
+    src.connect(filter(ctx, 'highpass', 40 * pitch, 0)).connect(f).connect(g).connect(pan).connect(this.ambienceBus);
+    src.stop(end);
   }
 }
 
