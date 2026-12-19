@@ -10,6 +10,7 @@ import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
 import { uploadGroundEdges } from './ground-transitions';
 import type { MeshResponse, TileRequest } from '../workers/terrain.worker';
+import type { PlantSoundMaps } from './sound-map';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
 import { frustumPlanes, GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
@@ -181,6 +182,7 @@ export interface Chunk {
   lodFirst?: number;
   lodCount?: number;
   shadowMesh?: Mesh;
+  plants?: PlantSoundMaps;
   grass?: { mesh: Mesh; bounds: GeometryBounds };
   bounds?: GeometryBounds;
   water?: GeometryBounds;
@@ -513,6 +515,7 @@ export class ChunkManager {
     const grassCount = data.grassCount ?? 0;
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
     const grassFirst = shadowFirst - grassCount;
+    chunk.plants = data.plants;
     chunk.mesh = { vao, citySurface: !chunk.water || data.nearCount !== undefined, cells: data.cells, vertexCount: data.lodFirst ?? grassFirst };
     if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
     if (data.groundEdges) chunk.mesh.groundEdges = uploadGroundEdges(gl, new Uint32Array(data.groundEdges));
@@ -546,6 +549,7 @@ export class ChunkManager {
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;
     chunk.grass = undefined;
+    chunk.plants = undefined;
     chunk.bounds = undefined;
     chunk.water = undefined;
     chunk.vao = undefined;

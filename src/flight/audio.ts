@@ -1,7 +1,11 @@
+import type { mat4 } from 'gl-matrix';
+import type { Strike } from '../world/lightning';
+import { filter, gain, loop, osc, SoundBank } from './sound-bank';
+import { Ambience } from './ambience';
 import type { AircraftConfig } from './aircraft';
-import type { FlightModel } from './model';
-import type { FlightControls } from './model';
+import type { FlightControls, FlightModel } from './model';
 import { pistonRpm, type PropDef } from './propeller';
+export { SoundBank } from './sound-bank';
 
 /**
  * The kind of engine an airframe has, which sets its voice:
@@ -54,95 +58,6 @@ interface Voice {
   /** n: spool 0 (idle) .. 1 (full); speed: true airspeed m/s; ab: burner lit */
   set(n: number, speed: number, ab: boolean, t: number): void;
   stop(): void;
-}
-
-/** a looping buffer started at a random point, so every voice gets its own stretch of noise */
-function loop(ctx: BaseAudioContext, buf: AudioBuffer): AudioBufferSourceNode {
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.loop = true;
-  src.start(0, Math.random() * buf.duration);
-  return src;
-}
-
-function filter(ctx: BaseAudioContext, type: BiquadFilterType, freq: number, q = 0.707): BiquadFilterNode {
-  const f = ctx.createBiquadFilter();
-  f.type = type;
-  f.frequency.value = freq;
-  f.Q.value = q;
-  return f;
-}
-
-function gain(ctx: BaseAudioContext, v: number): GainNode {
-  const g = ctx.createGain();
-  g.gain.value = v;
-  return g;
-}
-
-function osc(ctx: BaseAudioContext, type: OscillatorType, freq: number): OscillatorNode {
-  const o = ctx.createOscillator();
-  o.type = type;
-  o.frequency.value = freq;
-  o.start();
-  return o;
-}
-
-/** Shared sources: brown noise (deep, for roars), white noise (wind, bursts), a slow random wobble, the firing wave. */
-export class SoundBank {
-  readonly white: AudioBuffer;
-  readonly brown: AudioBuffer;
-  /** smooth random -1..1 at about 7 knots a second: combustion unevenness, burner flutter */
-  readonly wobble: AudioBuffer;
-  /** an exhaust pulse train: strong low harmonics rolling off, fixed random phases so it is not a buzzy saw */
-  readonly firing: PeriodicWave;
-
-  constructor(ctx: BaseAudioContext) {
-    const sr = ctx.sampleRate;
-    const len = sr * 4;
-    this.white = ctx.createBuffer(1, len, sr);
-    this.brown = ctx.createBuffer(1, len, sr);
-    this.wobble = ctx.createBuffer(1, len, sr);
-    const w = this.white.getChannelData(0);
-    const b = this.brown.getChannelData(0);
-    let last = 0;
-    let peak = 0;
-    for (let i = 0; i < len; i++) {
-      w[i] = Math.random() * 2 - 1;
-      last = (last + 0.02 * w[i]) / 1.02;
-      b[i] = last;
-      peak = Math.max(peak, Math.abs(last));
-    }
-    // brown noise drifts: take out the mean, scale to a peak of 1, and fade the ends together so the loop is seamless
-    let mean = 0;
-    for (let i = 0; i < len; i++) mean += b[i];
-    mean /= len;
-    const fade = Math.floor(sr * 0.05);
-    for (let i = 0; i < len; i++) b[i] = (b[i] - mean) / peak;
-    for (let i = 0; i < fade; i++) {
-      const a = i / fade;
-      b[i] = b[i] * a + b[len - fade + i] * (1 - a);
-    }
-    const wb = this.wobble.getChannelData(0);
-    const knotsPerSec = 7;
-    const knots = Array.from({ length: 4 * knotsPerSec }, () => Math.random() * 2 - 1);
-    for (let i = 0; i < len; i++) {
-      const x = (i / sr) * knotsPerSec;
-      const k = Math.floor(x);
-      const f = x - k;
-      const s = f * f * (3 - 2 * f);
-      wb[i] = knots[k % knots.length] * (1 - s) + knots[(k + 1) % knots.length] * s;
-    }
-    const H = 32;
-    const re = new Float32Array(H + 1);
-    const im = new Float32Array(H + 1);
-    for (let n = 1; n <= H; n++) {
-      const a = Math.exp(-n / 7) / n ** 0.6;
-      const ph = Math.random() * Math.PI * 2;
-      re[n] = a * Math.cos(ph);
-      im[n] = a * Math.sin(ph);
-    }
-    this.firing = ctx.createPeriodicWave(re, im);
-  }
 }
 
 /** A four-stroke piston engine fires each cylinder once every two revolutions. */
@@ -321,17 +236,12 @@ export class EngineSound {
   }
 }
 
-/** Q15: procedural WebAudio — engine, wind, gear, touchdown, stall. No samples. */
-export class FlightAudio {
-  private ctx?: AudioContext;
-  private master?: GainNode;
-  private engineBus?: GainNode;
-  private engines?: EngineSound;
-  private engineCfg?: AircraftConfig;
-  private bank?: SoundBank;
-  private windGain?: GainNode;
-  private windFilter?: BiquadFilterNode;
-  private stallGain?: GainNode;
+/** One master, clock and procedural sound bank for the world and the player's aircraft. */
+export class WorldAudio {
+  protected ctx?: AudioContext;
+  protected master?: GainNode;
+  protected bank?: SoundBank;
+  ambience?: Ambience;
   muted = false;
 
   /** must be called from a user gesture at least once */
@@ -353,6 +263,66 @@ export class FlightAudio {
     this.master = gain(ctx, this.muted ? 0 : 0.5);
     this.master.connect(comp);
 
+    // Adjust the environmental mix independently of aircraft sounds and warnings.
+    const ambienceDb = 9;
+    const ambienceBus = gain(ctx, 10 ** (ambienceDb / 20));
+    ambienceBus.connect(this.master);
+    this.ambience = new Ambience(ctx, this.bank, ambienceBus);
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.5, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  /**
+   * Thunder of a strike `distanceM` away (Q48): a low rolling rumble that arrives after the sound
+   * has travelled there (340 m/s), quieter the further off.
+   */
+  thunder({ distanceM, bearingDeg }: Strike, view: mat4): void {
+    if (this.muted || !this.ctx || !this.master || !this.bank) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + Math.max(0, distanceM) / 340;
+    const level = Math.max(0.15, Math.min(1, 1.2 - distanceM / 15000));
+    const duration = 2 + 2 * Math.min(1, distanceM / 15000);
+    const src = loop(ctx, this.bank.white);
+    // a near strike cracks before it rolls; far away only the low rumble is left
+    const f = filter(ctx, 'lowpass', 90 + 500 * level * level);
+    const g = ctx.createGain();
+    // silent until the sound arrives (the looped noise is already running)
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.9 * level, t + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.25 * level, t + 0.5);
+    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    f.frequency.setValueAtTime(90 + 500 * level * level, t);
+    f.frequency.exponentialRampToValueAtTime(70, t + duration);
+    const pan = ctx.createStereoPanner();
+    const a = bearingDeg * Math.PI / 180;
+    pan.pan.value = 0.64 * (view[0] * Math.sin(a) - view[8] * Math.cos(a));
+    src.connect(f).connect(g).connect(pan).connect(this.master);
+    src.stop(t + duration);
+  }
+}
+
+/** Procedural Web Audio for the player's aircraft. */
+export class FlightAudio extends WorldAudio {
+  private airframe?: GainNode;
+  private engineBus?: GainNode;
+  private engines?: EngineSound;
+  private engineCfg?: AircraftConfig;
+  private windGain?: GainNode;
+  private windFilter?: BiquadFilterNode;
+  private stallGain?: GainNode;
+
+  override unlock(): void {
+    super.unlock();
+    if (this.engineBus || !this.ctx || !this.master || !this.bank) return;
+    const ctx = this.ctx;
+    this.airframe = gain(ctx, 1);
+    this.airframe.connect(this.master);
     // the engines' bus: a gentle tape-like saturation for warmth, the lows lifted, the top softened
     this.engineBus = gain(ctx, 0.7);
     const shaper = ctx.createWaveShaper();
@@ -367,29 +337,25 @@ export class FlightAudio {
     low.gain.value = 5;
     const high = filter(ctx, 'highshelf', 3500);
     high.gain.value = -6;
-    this.engineBus.connect(shaper).connect(low).connect(high).connect(this.master);
+    this.engineBus.connect(shaper).connect(low).connect(high).connect(this.airframe);
 
     const wind = loop(ctx, this.bank.white);
     this.windFilter = filter(ctx, 'bandpass', 500, 0.6);
     this.windGain = gain(ctx, 0);
-    wind.connect(this.windFilter).connect(this.windGain).connect(this.master);
+    wind.connect(this.windFilter).connect(this.windGain).connect(this.airframe);
 
     const stallOsc = osc(ctx, 'square', 760);
     this.stallGain = gain(ctx, 0);
     stallOsc.connect(this.stallGain).connect(this.master);
   }
 
-  setMuted(muted: boolean): void {
-    this.muted = muted;
-    if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.5, this.ctx.currentTime, 0.05);
-    }
-  }
-
-  update(model: FlightModel, c: FlightControls, now: number): void {
+  update(model: FlightModel, c: FlightControls, now: number, distance = 0): void {
     if (!this.ctx || !this.bank || !this.engineBus || !this.windGain || !this.stallGain || !this.windFilter) return;
     const t = this.ctx.currentTime;
     const cfg = model.cfg;
+    // Keep close views at full level. At the tower the plane recedes into the local soundscape.
+    const near = 60 * (cfg.view?.scale ?? 1);
+    this.airframe?.gain.setTargetAtTime(near / Math.max(distance, near), t, 0.08);
     if (cfg.id !== this.engineCfg?.id) {
       this.engines?.stop();
       this.engines = new EngineSound(this.ctx, this.bank, cfg, this.engineBus);
@@ -422,32 +388,6 @@ export class FlightAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + duration);
     src.connect(f).connect(g).connect(this.master);
     src.start(t);
-    src.stop(t + duration);
-  }
-
-  /**
-   * Thunder of a strike `distanceM` away (Q48): a low rolling rumble that arrives after the sound
-   * has travelled there (340 m/s), quieter the further off.
-   */
-  thunder(distanceM: number): void {
-    if (!this.ctx || !this.master || !this.bank) return;
-    const ctx = this.ctx;
-    const t = ctx.currentTime + Math.max(0, distanceM) / 340;
-    const level = Math.max(0.15, Math.min(1, 1.2 - distanceM / 15000));
-    const duration = 2 + 2 * Math.min(1, distanceM / 15000);
-    const src = loop(ctx, this.bank.white);
-    // a near strike cracks before it rolls; far away only the low rumble is left
-    const f = filter(ctx, 'lowpass', 90 + 500 * level * level);
-    const g = ctx.createGain();
-    // silent until the sound arrives (the looped noise is already running)
-    g.gain.setValueAtTime(0.0001, ctx.currentTime);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.9 * level, t + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.25 * level, t + 0.5);
-    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    f.frequency.setValueAtTime(90 + 500 * level * level, t);
-    f.frequency.exponentialRampToValueAtTime(70, t + duration);
-    src.connect(f).connect(g).connect(this.master);
     src.stop(t + duration);
   }
 

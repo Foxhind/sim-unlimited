@@ -14,6 +14,8 @@ import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
 import { applyBuildingFootings, buildBuildingMesh, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
 import { buildMasts } from '../world/mast-mesher';
 import { clipTileData } from '../world/clip';
+import { addCover, plantCover, soundMap, type OsmSoundMaps } from '../world/sound-map';
+import { BUILDING_SILHOUETTE_STRIDE } from '../world/building-silhouettes';
 import { buildProps, TREE_STRIDE, TREE_TYPES, turbineInstances } from '../world/props-mesher';
 import { insertAt } from '../world/bridge-mesher';
 import { buildPiers } from '../world/pier-mesher';
@@ -162,6 +164,7 @@ export interface OsmRequest {
 }
 
 export interface OsmMeshResponse {
+  sound?: OsmSoundMaps;
   layout?: OsmDrawLayout;
   type: 'mesh';
   id: number;
@@ -331,6 +334,17 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const transfers: ArrayBuffer[] = [];
     if (e.data.drawLayout) {
       const width = tileSizeMeters(tile);
+      // Derive local sound sources for fresh and cached tiles alike, before releasing the meshes.
+      const sound: OsmSoundMaps = res.sound = res.vegetation
+        ? plantCover(width, res.vertices, new Uint32Array(res.index), res.vegetation) : {};
+      const boxes = new Float32Array(res.silhouettes), props = new Float32Array(res.trees);
+      for (let i = 0; i < boxes.length; i += BUILDING_SILHOUETTE_STRIDE) {
+        addCover(sound.buildings ??= soundMap(width), boxes[i], boxes[i + 2], 4 * boxes[i + 6] * boxes[i + 7]);
+      }
+      for (let i = 0; i < props.length; i += TREE_STRIDE) {
+        if (props[i + 5] < TREE_TYPES) addCover(sound.trees ??= soundMap(width), props[i], props[i + 2], 0.35 * props[i + 3] ** 2);
+      }
+      for (const map of [sound.buildings, sound.trees, sound.grass, sound.woodland]) if (map) transfers.push(map.buffer);
       const attrs = new Float32Array(res.rAttrs);
       const { index, ...roads } = roadPasses(res.rVertices, attrs, res.rIndex, width);
       res.rIndex = index;

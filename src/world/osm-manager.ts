@@ -19,6 +19,7 @@ import { LIGHTHOUSE_BEAM_RADIUS_M, LIGHTHOUSE_HALO_RADIUS_M } from '../engine/sh
 import { GRASS_RANGE_M, VEGETATION_ATTR } from '../engine/grass';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { GREENHOUSE, WINDOW_ATTR_FLOATS } from './building-mesher';
+import type { OsmSoundMaps } from './sound-map';
 import { buildingLod, uploadBuildingSilhouettes } from './building-silhouettes';
 import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
@@ -123,6 +124,7 @@ interface OsmChunk {
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
   cars?: TrafficTile;
+  sound?: OsmSoundMaps;
   /** buildings, and their far silhouettes */
   bmesh?: Mesh;
   /** the same buildings without their small parts (the same VAO, its first vertices): the far LOD */
@@ -184,6 +186,7 @@ interface OsmChunk {
 }
 
 interface MeshPayload {
+  sound?: OsmSoundMaps;
   layout?: OsmDrawLayout;
   vertices: ArrayBuffer;
   ramps: ArrayBuffer;
@@ -510,7 +513,7 @@ export class OsmManager {
     const msg = await slot.request({ type: 'osm', drawLayout: true, tile: chunk.tile, detail: 'full', grade: this.grade, liveAreaColours: this.liveAreaColours, treeDensity: this.treeDensity });
     const buf = (b?: ArrayBuffer) => b ?? new ArrayBuffer(0);
     return {
-      layout: msg.layout, vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, slopeAspect: msg.slopeAspect, rSlopeAspect: msg.rSlopeAspect, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
+      sound: msg.sound, layout: msg.layout, vertices: buf(msg.vertices), ramps: buf(msg.ramps), vegetation: msg.vegetation, slopeAspect: msg.slopeAspect, rSlopeAspect: msg.rSlopeAspect, cropRows: msg.cropRows, cropEdges: msg.cropEdges,
       index: buf(msg.index), bIndex: buf(msg.bIndex), gIndex: buf(msg.gIndex), rIndex: buf(msg.rIndex), wIndex: buf(msg.wIndex),
       midIndex: buf(msg.midIndex), rMidIndex: buf(msg.rMidIndex),
       levels: buf(msg.levels), rLevels: buf(msg.rLevels), wLevels: buf(msg.wLevels),
@@ -783,6 +786,7 @@ export class OsmManager {
     const gl = this.gl;
     const bounds = chunk.bounds = new GeometryBounds();
     const inst = new Float32Array(data.trees);
+    chunk.sound = data.sound;
     let turbines: TurbineCollider[] | undefined;
     chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined, data.slopeAspect);
     if (chunk.mesh && data.layout) {
@@ -993,6 +997,10 @@ export class OsmManager {
     gl.bufferData(gl.ARRAY_BUFFER, batch.rows, gl.STREAM_DRAW, 0, batch.count * CAR_STRIDE);
   }
 
+  get audibleCars(): CarBatch | undefined {
+    return this.layers.roads && this.trafficDensity > 0 ? this.traffic.near : undefined;
+  }
+
   trafficNeedsFrame(seconds: number): boolean {
     return this.layers.roads && this.trafficDensity > 0 && this.trafficTiles.length > 0 && this.traffic.needsFrame(seconds);
   }
@@ -1047,6 +1055,7 @@ export class OsmManager {
     chunk.bounds = undefined;
     chunk.mediumSurfaces = undefined;
     chunk.cars = undefined;
+    chunk.sound = undefined;
   }
 
   /** a structure kind is drawn */

@@ -1105,7 +1105,6 @@ function frame(now: number): void {
       model.vel[2] = 0;
     }
   }
-  if (spawned) audio.update(model, flight, now / 1000);
   if (spawned) aircraftRenderer.spin(model, flight.throttle, state === 'paused' ? 0 : dt);
 
   camWorld.latLon = enuToLatLon(chunks.origin, model.pos[0], -model.pos[2], model.pos[1]);
@@ -1154,6 +1153,7 @@ function frame(now: number): void {
     view = rig.view;
     camPos = rig.pos;
   }
+  if (spawned) audio.update(model, flight, now / 1000, vec3.distance(model.pos, camPos));
   if (state !== 'menu' && spawned && isAirTrafficEnabled()) {
     airTraffic.syncWorld(chunks.origin, camPos);
   }
@@ -1227,7 +1227,7 @@ function frame(now: number): void {
   }
   // a thunderstorm strikes in real time; its thunder follows by the distance
   const strike = lightning.update(now / 1000, wx?.thunder === true && state !== 'paused');
-  if (strike && state === 'flying') audio.thunder(strike.distanceM);
+  if (strike && state === 'flying') audio.thunder(strike, view);
   const skyFlash = lightning.flash(now / 1000);
 
   profiler.stage('солнце, погода, палитра');
@@ -1347,6 +1347,14 @@ function frame(now: number): void {
   if (land) {
     osm.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, lightsOn, 3 * u, stormDay || duskWindows, duskWindows, chunks);
     farOsm.draw(renderer, view, proj, camPos, lightsOn, 3 * u, fogStartM, fogEndM, duskWindows);
+    if (spawned && !audio.muted && audio.ambience?.due) {
+      const agl = Math.max(0, camPos[1] - (groundAtLatLon(camLatLon) ?? skyGround.y));
+      audio.ambience.update({
+        eye: camPos, view, velocity: camMotion.vel, agl, chunks, osm, wetHere,
+        weather: wx, wind: air.meanWind(camPos[1], agl), sunElevationDeg: sun.elevationDeg,
+        aircraft: isAirTrafficEnabled() ? airTraffic.aircraft : undefined,
+      });
+    }
     profiler.stage('облака');
     clouds.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM);
   }

@@ -163,6 +163,25 @@ Use [the relief inspector](relief.html) to see neighbouring tiles with the simul
 lighting and distance-based LOD. Other dev tools include `areas.html` (area styles) and `rim.html`
 (rim lighting).
 
+### Environmental audio
+
+Click or press a key to start procedural stereo audio. In Relief, **Звуки окружения** toggles it
+and remembers the setting. The simulator uses its sound setting. Try a
+[rainy approach to Innsbruck](http://localhost:5173/relief.html?fly=47.2616,11.357,615,260,-10&weather=rain)
+and switch to live weather for local wind. Grass and trees rustle with the wind and fall silent
+in calm air. Near buildings, the same wind heard aloft gets slightly louder towards the city.
+Only trees rustle there.
+
+The listener follows the camera, using the centre and reference altitude in the orthographic view.
+In daylight, birds call in woodland and near its edges. Each phrase comes from a randomly
+chosen spot near trees and stays there as the camera moves. Rain and strong wind quiet the birds.
+Up to six nearby vehicles sound at once, each with its own stereo position and Doppler shift.
+Passenger cars have four engine sounds, box vans and tractor units have two each.
+Tyre noise fades out at a stop and overtakes the engine as speed rises. Heavy vehicles
+keep a more prominent engine sound at city speeds.
+Grass, wind in the trees, the city’s contribution and passing traffic fade with height. At 500 m above ground
+only wind and weather remain in the environmental mix. The player's aircraft and warnings are separate.
+
 ## Controls
 
 | Keys | Action |

@@ -24,9 +24,13 @@ const sizes = CAR_SHAPES.map(({ body, top, axle, base }, type) => ({
 }));
 
 /** Match the low byte used by CAR_VS, including the asymmetric lorry. */
-export function vehicleSize(appearance: number) {
+export function vehicleType(appearance: number): 0 | 1 | 2 {
   const type = (appearance & 255) / 256;
-  return sizes[type < CAR_SHAPES[2].share ? 2 : type < CAR_SHAPES[2].share + CAR_SHAPES[1].share ? 1 : 0];
+  return type < CAR_SHAPES[2].share ? 2 : type < CAR_SHAPES[2].share + CAR_SHAPES[1].share ? 1 : 0;
+}
+
+export function vehicleSize(appearance: number) {
+  return sizes[vehicleType(appearance)];
 }
 
 export function hash(n: number): number {

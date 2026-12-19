@@ -34,6 +34,7 @@ import { WeatherService, type Weather } from '../world/weather';
 import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-preset';
 import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
 import { SOURCE } from './presets';
+import { WorldAudio } from '../flight/audio';
 import { AirTrafficManager } from '../flight/air-traffic';
 import { AirportGroundCollector } from '../flight/air-traffic-ground';
 import { AirTrafficRenderer } from '../flight/air-traffic-renderer';
@@ -197,6 +198,7 @@ const trafficSeedParam = renderQuery.get('trafficSeed');
 const trafficSeed = trafficSeedParam !== null && Number.isFinite(Number(trafficSeedParam))
   ? Math.trunc(Number(trafficSeedParam))
   : DEFAULT_TRAFFIC_SEED;
+const audio = new WorldAudio();
 const airTraffic = new AirTrafficManager({ seed: trafficSeed });
 const airGround = new AirportGroundCollector();
 const airTrafficRenderer = new AirTrafficRenderer(renderer.gl);
@@ -448,7 +450,8 @@ function updateWeather(now: number, groundY: number): void {
     if (activeWeather?.windMs) clouds.advance(weatherDt, cloudWind);
     cloudsBuilding = clouds.update(cam.latLon, chunks.origin, view, proj);
   }
-  lightning.update(now / 1000, fly.on && activeWeather?.thunder === true);
+  const strike = lightning.update(now / 1000, activeWeather?.thunder === true);
+  if (strike) audio.thunder(strike, view);
 }
 
 function drawFlightWeather(dpr: number, framePalette: typeof palette): void {
@@ -715,6 +718,14 @@ function frame(now: number): void {
   if (osmOn) {
     osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows, chunks);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
+  }
+  if (!audio.muted && audio.ambience?.due) {
+    const groundY = fly.on ? shadowGroundY : Math.max(0, shadowElevation.heightAt(cam.latLon.lon, cam.latLon.lat) ?? 0);
+    audio.ambience.update({
+      eye: cam.pos, view, velocity: fly.on ? camMotion.vel : cam.velocity, agl: Math.max(0, cam.alt - groundY),
+      weather: activeWeather, wind: weatherWind, wetHere, sunElevationDeg: state.sunEl, chunks, osm: osmOn ? osm : undefined,
+      aircraft: airTrafficOn ? airTraffic.aircraft : undefined,
+    });
   }
   if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
   if (airTrafficOn) {
@@ -1053,13 +1064,14 @@ interface Display {
   /** Road traffic relative to the usual demand for the road and local hour. */
   trafficDensity: number;
   airTraffic: boolean;
+  sound: boolean;
 }
 
 const TREE_DENSITY_MAX = 8;
 const TRAFFIC_DENSITY_MAX = 4;
 const DEFAULT_DISPLAY: Display = {
   wire: 'off', wireColor: '#4fc3d9', wireFill: '#101318', layers: { ...ALL_OSM_LAYERS }, hiddenStructures: 0,
-  treeDensity: 1, trafficDensity: 1, airTraffic: true,
+  treeDensity: 1, trafficDensity: 1, airTraffic: true, sound: true,
 };
 const densityOf = (v: unknown, max: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 1;
@@ -1078,6 +1090,7 @@ function loadDisplay(): Display {
       hiddenStructures: Number.isInteger(d?.hiddenStructures) ? d!.hiddenStructures! & ALL_STRUCTURES : 0,
       treeDensity: densityOf(d?.treeDensity, TREE_DENSITY_MAX),
       trafficDensity: densityOf(d?.trafficDensity, TRAFFIC_DENSITY_MAX),
+      sound: typeof d?.sound === 'boolean' ? d.sound : DEFAULT_DISPLAY.sound,
       airTraffic: typeof d?.airTraffic === 'boolean' ? d.airTraffic : DEFAULT_DISPLAY.airTraffic,
     };
   } catch {
@@ -1096,6 +1109,18 @@ function initDisplay(): void {
   const treeDensity = $<HTMLInputElement>('treeDensity');
   const trafficDensity = $<HTMLInputElement>('trafficDensity');
   const airTrafficBox = $<HTMLInputElement>('airTraffic');
+  const sound = $<HTMLInputElement>('sound');
+  sound.checked = d.sound;
+  const syncSound = () => audio.setMuted(!sound.checked || document.hidden);
+  syncSound();
+  document.addEventListener('visibilitychange', syncSound);
+  const unlock = () => {
+    if (audio.muted) return;
+    if (!audio.ambience) pacer.wake();
+    audio.unlock();
+  };
+  window.addEventListener('keydown', unlock);
+  window.addEventListener('pointerup', unlock);
   const layerBoxes = [...document.querySelectorAll<HTMLInputElement>('input[data-layer]')];
   const all = $<HTMLInputElement>('structAll');
   const list = $('structures');
@@ -1131,7 +1156,7 @@ function initDisplay(): void {
     try {
       const out: Display = {
         wire: mode, wireColor: wireColor.value, wireFill: wireFill.value, layers, hiddenStructures: ALL_STRUCTURES & ~mask,
-        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity, airTraffic: airTrafficBox.checked,
+        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity, airTraffic: airTrafficBox.checked, sound: sound.checked,
       };
       localStorage.setItem(DISPLAY_STORAGE, JSON.stringify(out));
     } catch {
@@ -1159,6 +1184,12 @@ function initDisplay(): void {
   for (const el of [wire, wireColor, wireFill, ...layerBoxes, ...kindBoxes]) {
     el.addEventListener(el === wireColor || el === wireFill ? 'input' : 'change', apply);
   }
+  sound.addEventListener('change', () => {
+    syncSound();
+    unlock();
+    apply();
+    pacer.wake();
+  });
   airTrafficBox.addEventListener('change', () => {
     if (!airTrafficBox.checked) airTrafficLast = 0;
     apply();

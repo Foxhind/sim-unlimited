@@ -1,3 +1,4 @@
+import { plantCover, type PlantSoundMaps } from '../world/sound-map';
 import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import { partitionIndex, type DrawCells } from '../world/draw-cells';
@@ -24,6 +25,7 @@ export interface TileRequest {
 
 export interface MeshResponse extends TerrainTileBuffers {
   cells?: DrawCells;
+  plants?: PlantSoundMaps;
   type: 'mesh';
   id: number;
 }
@@ -76,12 +78,16 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       if (res.groundEdges) res.groundEdges = groundEdgeTexture(res.groundEdges);
       if (res.index) {
         const shadow = res.index.byteLength / 4 - (res.shadowCount ?? 0);
+        if (res.grassCount) {
+          const planted = new Uint32Array(res.index, (shadow - res.grassCount) * 4, res.grassCount);
+          res.plants = plantCover(tileSizeMeters(tile), res.vertices, planted, res.vegetation);
+        }
         const cuts = [res.nearCount ?? 0, res.farCount ?? 0, res.lodFirst ?? 0, shadow - (res.grassCount ?? 0), shadow];
         res.cells = partitionIndex(res.vertices, res.index, tileSizeMeters(tile), cuts, res.morph);
       }
     }
     const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells } = res;
-    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells?.buffer].filter((b) => b !== undefined)]);
+    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells?.buffer, res.plants?.grass?.buffer, res.plants?.woodland?.buffer].filter((b) => b !== undefined)]);
   } catch (err) {
     const res: ErrorResponse = {
       type: 'error',
