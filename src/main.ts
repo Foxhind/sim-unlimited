@@ -47,6 +47,7 @@ import { Controls, type Action } from './flight/controls';
 import { CameraRig, type CameraMode } from './flight/cameras';
 import { AircraftRenderer } from './flight/aircraft-renderer';
 import { AirTrafficManager } from './flight/air-traffic';
+import { AirportGroundCollector } from './flight/air-traffic-ground';
 import { AirTrafficRenderer } from './flight/air-traffic-renderer';
 import { collideWithTraffic } from './flight/collision';
 import { FlightAudio } from './flight/audio';
@@ -130,6 +131,7 @@ rig.groundAt = (x, z) => {
 };
 const aircraftRenderer = new AircraftRenderer(gl);
 const airTraffic = new AirTrafficManager();
+const airGround = new AirportGroundCollector();
 const airTrafficRenderer = new AirTrafficRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
 const renderQuery = new URLSearchParams(window.location.search);
@@ -374,13 +376,26 @@ function runwayOwner(pts: [number, number][]): string | undefined {
   return best;
 }
 
+async function ingestAerowayTile(tile: Tile): Promise<void> {
+  const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
+  if (!raw) return;
+  try {
+    const parsed = parseOverpass(JSON.parse(raw.json) as OverpassJson);
+    for (const l of parsed.lines) {
+      if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags, runwayOwner(l.points as [number, number][]));
+    }
+    airTraffic.airports.syncNavDb(navDb);
+    airGround.ingestTile(tile, parsed, airTraffic.airports, camWorld.latLon);
+  } catch {
+    // ignore corrupt cached tile
+  }
+}
+
 // Q40: a fresh aerodrome/runway tile invalidates nearby terrain so its pad is applied
 osm.onTileReady = (tile, runways, coast, roads) => {
-  // every long paved runway gets an ILS on each end
-  if (runways > 0) {
-    void cachedRunwayLines([tile]).then((lines) => {
-      for (const l of lines) navDb.addRunway(l.points as [number, number][], l.tags, runwayOwner(l.points as [number, number][]));
-    }).catch(() => undefined);
+  // every long paved runway gets an ILS on each end, and nearby airports build their taxiway graph
+  if (runways > 0 || airTraffic.airports.hasAirportNear(tileCenter(tile), 4500)) {
+    void ingestAerowayTile(tile);
   }
   // the collision surface is built from the tile's own OSM like the mesh: rebuild it too
   ground.refresh(tile);
@@ -503,6 +518,7 @@ function spawn(): void {
   rig.setMode('cockpit', model);
   aircraftRenderer.startPropeller(model, start.alt !== 0);
   airTraffic.reset();
+  for (const tile of tilesAround(spawnAt)) void ingestAerowayTile(tile);
   spawned = true;
 }
 

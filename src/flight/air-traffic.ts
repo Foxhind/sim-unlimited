@@ -323,11 +323,12 @@ export class AirTrafficManager {
     if (rwy.elevM === undefined) return null;
     const gearH = AIRCRAFT[profile.aircraftId].gearHeight;
 
-    // Level 3 hook: if airport has a ground taxiway network, spawn parked at an unoccupied stand.
+    // Level 3 hook: if airport has a ground taxiway network, spawn parked at an unoccupied stand that fits wingspan.
     if (airport.ground) {
+      const wingSpan = AIRCRAFT[profile.aircraftId].wingSpan;
       const stands = airport.ground.stands();
       const occupied = new Set(this.items.map((a) => a.standNodeId).filter((s): s is string => !!s));
-      const freeStand = stands.find((s) => !occupied.has(s.id));
+      const freeStand = stands.find((s) => !occupied.has(s.id) && (s.maxWingspanM ?? 100) >= wingSpan);
       if (freeStand) {
         const ac = this.createAircraft(profile, {
           lat: freeStand.lat,
@@ -655,13 +656,17 @@ export class AirTrafficManager {
         ac.speedMs = 0;
         ac.pitchDeg = 0;
         ac.rollDeg = 0;
+        ac.yieldTimer = 0;
         ac.lights.strobe = false;
         ac.lights.landing = false;
         ac.lights.nav = ctx.lightsOn || ac.phaseTime > 1;
-        if (ac.phaseTime > 4 && originAirport?.ground && rwy && ac.standNodeId) {
+        const dwellS = 4 + (ac.id % 3) * 1.5;
+        if (ac.phaseTime > dwellS && originAirport?.ground && rwy && ac.standNodeId) {
           const hold = originAirport.ground.holdShortFor(rwy.id);
           const legs = hold ? originAirport.ground.route(ac.standNodeId, hold.id) : null;
           if (hold && legs && legs.length > 0) {
+            const firstWp = legs[0].points.find((p) => groundDistM(ac, p) > 8);
+            ac.pushbackRemainingM = firstWp && Math.abs(angDiff(bearingDeg(ac, firstWp), ac.headingDeg)) > 110 ? 16 : undefined;
             ac.groundRoute = { legs, legIdx: 0, ptIdx: 0, targetNodeId: hold.id };
             ac.standNodeId = undefined;
             this.enterPhase(ac, 'taxi_out');
@@ -675,8 +680,26 @@ export class AirTrafficManager {
       case 'taxi_out': {
         ac.lights.strobe = false;
         ac.lights.landing = false;
-        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy?.elevM ?? 0, gearH)) {
+        if (ac.pushbackRemainingM && ac.pushbackRemainingM > 0) {
+          const firstWp = ac.groundRoute?.legs[0]?.points.find((p) => groundDistM(ac, p) > 6);
+          if (firstWp) {
+            const targetHdg = bearingDeg(ac, firstWp);
+            const diff = angDiff(targetHdg, ac.headingDeg);
+            ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -28 * dt, 28 * dt));
+          }
+          ac.speedMs = -2.5;
+          ac.altM = (rwy?.elevM ?? 0) + gearH;
+          this.integrateGeo(ac, dt);
+          ac.pushbackRemainingM -= 2.5 * dt;
+          if (ac.pushbackRemainingM <= 0) {
+            ac.pushbackRemainingM = undefined;
+            ac.speedMs = 0;
+          }
+          break;
+        }
+        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy, gearH, ctx)) {
           ac.groundRoute = undefined;
+          ac.yieldTimer = 0;
           this.enterPhase(ac, 'holding_short');
         }
         break;
@@ -685,6 +708,7 @@ export class AirTrafficManager {
       case 'holding_short': {
         ac.speedMs = 0;
         ac.rollDeg = 0;
+        ac.yieldTimer = 0;
         if (rwy && this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
           ac.lights.strobe = true;
           ac.lights.landing = true;
@@ -702,7 +726,8 @@ export class AirTrafficManager {
         const brg = bearingDeg(ac, entry);
         const dist = groundDistM(ac, entry);
         if (dist > 14) {
-          this.steerGround(ac, brg, 7, dt, (rwy.elevM ?? 0) + gearH);
+          const maxSpd = this.groundSpeedLimit(ac, 7, dt, rwy.elevM ?? 0, ctx);
+          this.steerGround(ac, brg, maxSpd, dt, (rwy.elevM ?? 0) + gearH);
         } else {
           const diff = angDiff(rwy.courseDeg, ac.headingDeg);
           ac.headingDeg = norm360(ac.headingDeg + clamp(diff, -35 * dt, 35 * dt));
@@ -967,10 +992,12 @@ export class AirTrafficManager {
           const airport = this.airports.get(rwy.airportId);
           // Level 3 hook: if airport has a ground taxiway network, taxi to a stand.
           if (airport?.ground) {
+            const wingSpan = AIRCRAFT[profile.aircraftId].wingSpan;
             const exit = airport.ground.exitFor(rwy.id, loc.alongM);
             const stands = airport.ground.stands();
             const occupied = new Set(this.items.map((a) => a.standNodeId).filter((s): s is string => !!s));
-            const stand = stands.find((s) => !occupied.has(s.id)) ?? stands[0];
+            const stand = stands.find((s) => !occupied.has(s.id) && (s.maxWingspanM ?? 100) >= wingSpan)
+              ?? stands.find((s) => (s.maxWingspanM ?? 100) >= wingSpan);
             const legs = exit && stand ? airport.ground.route(exit.id, stand.id) : null;
             if (exit && stand && legs && legs.length > 0) {
               ac.groundRoute = { legs, legIdx: 0, ptIdx: 0, targetNodeId: stand.id };
@@ -993,8 +1020,9 @@ export class AirTrafficManager {
       case 'taxi_in': {
         ac.lights.landing = false;
         ac.lights.strobe = false;
-        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy?.elevM ?? 0, gearH)) {
+        if (!ac.groundRoute || this.followGroundRoute(ac, ac.groundRoute, dt, rwy, gearH, ctx)) {
           ac.groundRoute = undefined;
+          ac.yieldTimer = 0;
           ac.speedMs = 0;
           this.enterPhase(ac, 'parked');
         }
@@ -1076,14 +1104,88 @@ export class AirTrafficManager {
     this.integrateGeo(ac, dt);
   }
 
+  /** Resolves ground spacing, head-on yielding, and deadlock recovery during taxi/lineup. */
+  private groundSpeedLimit(
+    ac: TrafficAircraft,
+    desiredSpeed: number,
+    dt: number,
+    elevM: number,
+    ctx: AirTrafficUpdateContext,
+  ): number {
+    const spanA = AIRCRAFT[ac.aircraftId].wingSpan;
+    let action: 'hold' | 'yield' | 'crawl' | null = null;
+
+    const checkOther = (
+      otherLat: number,
+      otherLon: number,
+      otherHdg: number,
+      otherSpan: number,
+      otherPhase: TrafficAircraft['phase'] | 'player',
+      otherId: number,
+      otherSpeed: number,
+    ): void => {
+      const sepM = (spanA + otherSpan) * 0.75 + 22;
+      const d = groundDistM(ac, { lat: otherLat, lon: otherLon });
+      if (d > sepM * 1.25) return;
+      const relBrg = Math.abs(angDiff(bearingDeg(ac, { lat: otherLat, lon: otherLon }), ac.headingDeg));
+      if (relBrg > 45) return;
+
+      const hdgDiff = Math.abs(angDiff(otherHdg, ac.headingDeg));
+      if (hdgDiff < 110) {
+        if (d <= sepM) action = 'hold';
+        return;
+      }
+      // Head-on conflict
+      if (otherPhase === 'parked' || otherPhase === 'holding_short' || otherPhase === 'player') {
+        if (d <= sepM) action = 'hold';
+        return;
+      }
+      const selfPriority = ac.phase === 'taxi_in' ? 2 : 1;
+      const otherPriority = otherPhase === 'taxi_in' ? 2 : 1;
+      const selfWins = selfPriority !== otherPriority ? selfPriority > otherPriority : ac.id < otherId;
+      if (!selfWins) {
+        if (action !== 'hold') action = 'yield';
+      } else if (d < sepM * 0.7 && otherSpeed < 1) {
+        // Priority aircraft passes a yielding aircraft slowly on single-lane taxiways.
+        action ??= 'crawl';
+      }
+    };
+
+    for (const other of this.items) {
+      if (other.destroyed || other.id === ac.id) continue;
+      if (other.phase !== 'parked' && other.phase !== 'taxi_out' && other.phase !== 'holding_short' && other.phase !== 'lineup' && other.phase !== 'taxi_in') {
+        continue;
+      }
+      checkOther(other.lat, other.lon, other.headingDeg, AIRCRAFT[other.aircraftId].wingSpan, other.phase, other.id, other.speedMs);
+    }
+
+    if (ctx.player.onGround || ctx.player.altM - elevM < 25) {
+      checkOther(ctx.player.lat, ctx.player.lon, ctx.player.headingDeg, 20, 'player', -1, ctx.player.speedMs);
+    }
+
+    if (!action) {
+      ac.yieldTimer = 0;
+      return desiredSpeed;
+    }
+    if (action === 'crawl') return Math.min(desiredSpeed, 3.0);
+    ac.yieldTimer = (ac.yieldTimer ?? 0) + dt;
+    if (ac.yieldTimer > 10) {
+      // Deadlock recovery after 10 s of waiting: crawl through cleanly.
+      return Math.min(desiredSpeed, 2.5);
+    }
+    return 0;
+  }
+
   /** Returns true when the ground route is completed. */
   private followGroundRoute(
     ac: TrafficAircraft,
     route: GroundRouteState,
     dt: number,
-    elevM: number,
+    rwy: RunwayEnd | undefined,
     gearH: number,
+    ctx: AirTrafficUpdateContext,
   ): boolean {
+    const elevM = rwy?.elevM ?? 0;
     const captureM = Math.max(8, ac.speedMs * dt * 1.5);
     while (route.legIdx < route.legs.length) {
       const leg = route.legs[route.legIdx];
@@ -1092,6 +1194,11 @@ export class AirTrafficManager {
         route.ptIdx = 0;
         continue;
       }
+      // Hold short before entering an active runway leg if the strip is occupied.
+      if (leg.onRunway && route.ptIdx === 0 && rwy && !this.runways.canStartTakeoff(rwy, this.items, ctx.player, ac.id)) {
+        ac.speedMs = Math.max(0, ac.speedMs - 5 * dt);
+        return false;
+      }
       const wp = leg.points[route.ptIdx];
       const dist = groundDistM(ac, wp);
       if (dist < captureM) {
@@ -1099,7 +1206,8 @@ export class AirTrafficManager {
         continue;
       }
       const brg = bearingDeg(ac, wp);
-      this.steerGround(ac, brg, leg.maxSpeedMs, dt, elevM + gearH);
+      const maxSpd = this.groundSpeedLimit(ac, leg.maxSpeedMs, dt, elevM, ctx);
+      this.steerGround(ac, brg, maxSpd, dt, elevM + gearH);
       return false;
     }
     return true;

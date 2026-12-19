@@ -206,6 +206,21 @@ export class AirportRegistry {
     }
     return out;
   }
+
+  hasAirportNear(at: LatLon, maxDistM: number): boolean {
+    for (const ap of this.airportsById.values()) {
+      if (groundDistM(at, ap) <= maxDistM) return true;
+    }
+    return false;
+  }
+
+  airportsNear(at: LatLon, maxDistM: number): AirportRecord[] {
+    const out: AirportRecord[] = [];
+    for (const ap of this.airportsById.values()) {
+      if (groundDistM(at, ap) <= maxDistM) out.push(ap);
+    }
+    return out;
+  }
 }
 
 export interface RunwayLocalCoords {

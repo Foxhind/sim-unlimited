@@ -51,6 +51,7 @@ export interface TaxiNode {
   lon: number;
   headingDeg?: number;
   runwayEndId?: string;
+  maxWingspanM?: number;
 }
 
 export interface TaxiLeg {
@@ -58,6 +59,7 @@ export interface TaxiLeg {
   to: string;
   points: LatLon[];
   maxSpeedMs: number;
+  onRunway?: boolean;
 }
 
 /** Extension seam for Level 3 ground taxiway networks attached per airport. */
@@ -142,6 +144,8 @@ export interface TrafficAircraft {
   touchAndGo?: boolean;
   groundRoute?: GroundRouteState;
   standNodeId?: string;
+  yieldTimer?: number;
+  pushbackRemainingM?: number;
   destroyed: boolean;
   fadeOut?: number;
 

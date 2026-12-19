@@ -424,35 +424,51 @@ export class Minimap {
     showLabels: boolean,
   ): void {
     const lw = Math.max(1, u);
-    const r = 3.5 * u;
     const cx = x + size * 0.5;
     const cy = y + (size / this.aspect) * 0.5;
     const proximityR = size * 0.25;
     for (const item of items) {
+      if (item.phase === 'parked' && this.spanM > 40000) continue;
       const p = this.project(item, x, y, size);
       if (!p) continue;
       const [px, py] = p;
       const dAltM = item.altM - ownAltM;
-      const close = Math.abs(dAltM) < 600 && Math.hypot(px - cx, py - cy) < proximityR;
+      const ground = item.phase === 'parked' || item.phase === 'taxi_out' || item.phase === 'holding_short' || item.phase === 'lineup' || item.phase === 'taxi_in';
+      const close = !ground && Math.abs(dAltM) < 600 && Math.hypot(px - cx, py - cy) < proximityR;
       const terminal = item.phase !== 'cruise' && item.phase !== 'descent';
       const color = close ? HUD_AMBER : terminal ? HUD_WHITE : HUD_GREEN;
-      const h = (item.headingDeg * Math.PI) / 180;
-      const fx = Math.sin(h);
-      const fy = -Math.cos(h);
-      const rx = Math.cos(h);
-      const ry = Math.sin(h);
-      vec.polyline(
-        [
-          [px + fx * r, py + fy * r],
-          [px - fx * r * 0.7 - rx * r * 0.7, py - fy * r * 0.7 - ry * r * 0.7],
-          [px - fx * r * 0.35, py - fy * r * 0.35],
-          [px - fx * r * 0.7 + rx * r * 0.7, py - fy * r * 0.7 + ry * r * 0.7],
-        ],
-        lw,
-        color,
-        true,
-      );
-      if (showLabels) {
+      const r = (ground ? 2.5 : 3.5) * u;
+      if (ground) {
+        vec.polyline(
+          [
+            [px, py - r],
+            [px + r, py],
+            [px, py + r],
+            [px - r, py],
+          ],
+          lw,
+          color,
+          true,
+        );
+      } else {
+        const h = (item.headingDeg * Math.PI) / 180;
+        const fx = Math.sin(h);
+        const fy = -Math.cos(h);
+        const rx = Math.cos(h);
+        const ry = Math.sin(h);
+        vec.polyline(
+          [
+            [px + fx * r, py + fy * r],
+            [px - fx * r * 0.7 - rx * r * 0.7, py - fy * r * 0.7 - ry * r * 0.7],
+            [px - fx * r * 0.35, py - fy * r * 0.35],
+            [px - fx * r * 0.7 + rx * r * 0.7, py - fy * r * 0.7 + ry * r * 0.7],
+          ],
+          lw,
+          color,
+          true,
+        );
+      }
+      if (showLabels && !ground) {
         const val = metric ? dAltM : dAltM * 3.28084;
         const step = Math.round(val / 100);
         const tag = `${step >= 0 ? '+' : '-'}${String(Math.min(99, Math.abs(step))).padStart(2, '0')}`;

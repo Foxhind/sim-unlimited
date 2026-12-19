@@ -35,6 +35,7 @@ import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-p
 import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
 import { SOURCE } from './presets';
 import { AirTrafficManager } from '../flight/air-traffic';
+import { AirportGroundCollector } from '../flight/air-traffic-ground';
 import { AirTrafficRenderer } from '../flight/air-traffic-renderer';
 import { NavDb } from '../flight/navaids';
 import { AIRFIELDS } from '../ui/minimap';
@@ -192,6 +193,7 @@ const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon
 const osm = new OsmManager(renderer.gl, state.centre);
 osm.grassEnabled = chunks.grassEnabled;
 const airTraffic = new AirTrafficManager();
+const airGround = new AirportGroundCollector();
 const airTrafficRenderer = new AirTrafficRenderer(renderer.gl);
 const navDb = new NavDb();
 for (const af of AIRFIELDS) {
@@ -207,17 +209,25 @@ const airTrafficEnabled = () => !airTrafficForcedOff && checked('airTraffic');
 let airTrafficLast = 0;
 let airTrafficSyncAt = 0;
 let airTrafficAnchor: LatLon = { ...state.centre };
+async function ingestAerowayTile(tile: Tile): Promise<void> {
+  const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
+  if (!raw) return;
+  try {
+    const parsed = parseOverpass(JSON.parse(raw.json) as OverpassJson);
+    for (const l of parsed.lines) {
+      if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags);
+    }
+    airTraffic.airports.syncNavDb(navDb);
+    airGround.ingestTile(tile, parsed, airTraffic.airports, cam.latLon);
+  } catch {
+    // ignore corrupt cached tile
+  }
+}
 /** the far ring round the simulator camera, as in flight: building silhouettes by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
 osm.onTileReady = (tile, runways, coast, roads) => {
-  if (runways > 0) {
-    void getOsmRaw(osmRawKey(tile)).then((raw) => {
-      if (!raw) return;
-      for (const l of parseOverpass(JSON.parse(raw.json) as OverpassJson).lines) {
-        if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags);
-      }
-      airTraffic.airports.syncNavDb(navDb);
-    }).catch(() => undefined);
+  if (runways > 0 || airTraffic.airports.hasAirportNear(tileCenter(tile), 4500)) {
+    void ingestAerowayTile(tile);
   }
   // as in the simulator: terrain under a runway, by the coast or under roads is rebuilt once its OSM is known
   if (runways > 0) chunks.invalidateNear(tileCenter(tile), 2500, 12);
@@ -603,6 +613,7 @@ function frame(now: number): void {
         .map((f) => ({ kind: f.kind, lat: f.lat, lon: f.lon, code: f.code, name: featureName(f, 'en') || undefined }));
       if (fields.length > 0) airTraffic.airports.syncAirfields(fields);
       airTraffic.airports.syncNavDb(navDb);
+      if (fields.length > 0) airGround.rebuildNear(cam.latLon, airTraffic.airports);
     }
     const trafficDt = airTrafficLast ? Math.min(0.05, Math.max(0, (now - airTrafficLast) / 1000)) : 0.016;
     airTrafficLast = now;
