@@ -395,4 +395,81 @@ describe('Level 3 ground traffic separation, pushback, and lifecycle', () => {
     expect(arrPhases.has('taxi_in')).toBe(true);
     expect(arr.phase).toBe('parked');
   });
+
+  it('caches built signatures in AirportGroundCollector so repeated rebuildNear calls are skipped', () => {
+    const { registry } = setupAirport();
+    const collector = new AirportGroundCollector();
+    const { tile1, tile2 } = makeAirportOsmTiles();
+    const t1 = tileForLatLon(ORIGIN.lat, ORIGIN.lon, 14);
+    const t2 = { z: 14, x: t1.x + 1, y: t1.y };
+
+    // tile1 alone has a disconnected exit (bridge segment arrives in tile2): returns false and caches signature.
+    expect(collector.storeTile(t1, tile1)).not.toBeNull();
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(false);
+    expect(registry.get('LOWI')!.ground).toBeUndefined();
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(false);
+
+    // Adding tile2 changes the signature and builds/attaches the ground network.
+    expect(collector.storeTile(t2, tile2)).not.toBeNull();
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(true);
+    const firstNet = registry.get('LOWI')!.ground;
+    expect(firstNet).toBeDefined();
+
+    // Unchanged tiles & runways: rebuildNear must short-circuit and preserve the exact same instance.
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(false);
+    expect(registry.get('LOWI')!.ground).toBe(firstNet);
+
+    // Adding a third tile changes the signature and triggers a rebuild.
+    const t3 = { z: 14, x: t1.x + 2, y: t1.y };
+    expect(collector.storeTile(t3, { areas: [], lines: [{ tags: { aeroway: 'taxiway' }, points: [toLonLat(0, 0), toLonLat(50, 0)] }], points: [], buildings: [] })).not.toBeNull();
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(true);
+    expect(registry.get('LOWI')!.ground).not.toBe(firstNet);
+    expect(collector.rebuildNear(ORIGIN, registry)).toBe(false);
+  });
+
+  it('builds a dense synthetic taxiway grid accurately via the spatial hash index', () => {
+    const { registry, rwy26Id } = setupAirport();
+    const ap = registry.get('LOWI')!;
+    const H = (260 * Math.PI) / 180;
+    const ux = Math.sin(H), un = Math.cos(H);
+    const rx = Math.cos(H), rn = -Math.sin(H);
+    const pt = (along: number, left: number): LonLat => toLonLat(along * ux - left * rx, along * un - left * rn);
+
+    const lines: OsmTileData['lines'] = [];
+    // 25 parallel east-west taxiway strips split into 5 segments each + 25 cross connectors (~250+ segments)
+    for (let lane = 0; lane < 25; lane++) {
+      const left = 100 + lane * 20;
+      const pts: LonLat[] = [];
+      for (let s = 0; s <= 5; s++) {
+        pts.push(pt(100 + s * 320, left));
+      }
+      lines.push({ tags: { aeroway: 'taxiway' }, points: pts });
+    }
+    for (let c = 0; c < 25; c++) {
+      const along = 100 + c * 70;
+      const pts: LonLat[] = [];
+      for (let s = 0; s <= 4; s++) {
+        pts.push(pt(along, s * 150));
+      }
+      lines.push({ tags: { aeroway: 'taxiway' }, points: pts });
+    }
+
+    const tile = tileForLatLon(ORIGIN.lat, ORIGIN.lon, 14);
+    const slice = extractTileAeroway(tile, {
+      areas: [{
+        tags: { aeroway: 'apron' },
+        rings: [[pt(200, 120), pt(600, 120), pt(600, 240), pt(200, 240), pt(200, 120)]],
+      }],
+      lines,
+      points: [],
+      buildings: [],
+    })!;
+
+    const net = buildAirportGroundNetwork(ap, [slice]);
+    expect(net).not.toBeNull();
+    const hold = net!.holdShortFor(rwy26Id);
+    expect(hold).not.toBeNull();
+    expect(net!.stands().length).toBeGreaterThanOrEqual(2);
+    expect(net!.route(net!.stands()[0].id, hold!.id)).not.toBeNull();
+  });
 });

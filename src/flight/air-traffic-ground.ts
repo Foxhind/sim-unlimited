@@ -418,43 +418,100 @@ export function buildAirportGroundNetwork(
   const splitTs: number[][] = rawSegs.map(() => [0, 1]);
   const extraConnectors: { a: Pt; b: Pt; speed: number }[] = [];
 
+  const cellKey = (cx: number, cy: number): number => ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+  const gridPush = (grid: Map<number, number[]>, k: number, idx: number): void => {
+    const list = grid.get(k);
+    if (list) list.push(idx);
+    else grid.set(k, [idx]);
+  };
+
+  // Spatial hash for T-junction anchor lookup (replaces O(N * A) scan).
+  const ANCHOR_CELL = 24;
+  const anchorGrid = new Map<number, number[]>();
+  for (let aIdx = 0; aIdx < splitAnchors.length; aIdx++) {
+    const p = splitAnchors[aIdx];
+    gridPush(anchorGrid, cellKey(Math.floor(p[0] / ANCHOR_CELL), Math.floor(p[1] / ANCHOR_CELL)), aIdx);
+  }
+  const visitedAnchor = new Int32Array(splitAnchors.length);
+
+  // Spatial hash for segment-segment intersections and 6 m endpoint-gap checks (replaces O(N^2)).
+  const SEG_CELL = 32;
+  const segGrid = new Map<number, number[]>();
+  for (let i = 0; i < rawSegs.length; i++) {
+    const s = rawSegs[i];
+    const minX = Math.floor((Math.min(s.a[0], s.b[0]) - 6.0) / SEG_CELL);
+    const maxX = Math.floor((Math.max(s.a[0], s.b[0]) + 6.0) / SEG_CELL);
+    const minY = Math.floor((Math.min(s.a[1], s.b[1]) - 6.0) / SEG_CELL);
+    const maxY = Math.floor((Math.max(s.a[1], s.b[1]) + 6.0) / SEG_CELL);
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cy = minY; cy <= maxY; cy++) {
+        gridPush(segGrid, cellKey(cx, cy), i);
+      }
+    }
+  }
+  const visitedSeg = new Int32Array(rawSegs.length);
+
   for (let i = 0; i < rawSegs.length; i++) {
     const s = rawSegs[i];
     const ts = splitTs[i];
+    const stamp = i + 1;
+
     // T-junction endpoint snapping
-    for (const p of splitAnchors) {
-      const d = distToSeg(p[0], p[1], s.a[0], s.a[1], s.b[0], s.b[1]);
-      if (d.t > 0.02 && d.t < 0.98 && d.dist <= 6.0) {
-        ts.push(d.t);
-        if (d.dist > 3.8) {
-          extraConnectors.push({ a: p, b: [d.qx, d.qy], speed: s.speed });
+    const aMinX = Math.floor((Math.min(s.a[0], s.b[0]) - 6.0) / ANCHOR_CELL);
+    const aMaxX = Math.floor((Math.max(s.a[0], s.b[0]) + 6.0) / ANCHOR_CELL);
+    const aMinY = Math.floor((Math.min(s.a[1], s.b[1]) - 6.0) / ANCHOR_CELL);
+    const aMaxY = Math.floor((Math.max(s.a[1], s.b[1]) + 6.0) / ANCHOR_CELL);
+    for (let cx = aMinX; cx <= aMaxX; cx++) {
+      for (let cy = aMinY; cy <= aMaxY; cy++) {
+        const bucket = anchorGrid.get(cellKey(cx, cy));
+        if (!bucket) continue;
+        for (const aIdx of bucket) {
+          if (visitedAnchor[aIdx] === stamp) continue;
+          visitedAnchor[aIdx] = stamp;
+          const p = splitAnchors[aIdx];
+          const d = distToSeg(p[0], p[1], s.a[0], s.a[1], s.b[0], s.b[1]);
+          if (d.t > 0.02 && d.t < 0.98 && d.dist <= 6.0) {
+            ts.push(d.t);
+            if (d.dist > 3.8) {
+              extraConnectors.push({ a: p, b: [d.qx, d.qy], speed: s.speed });
+            }
+          }
         }
       }
     }
+
     // Runway centerline crossing splits
     for (const st of strips) {
       const rEnd: Pt = [st.thr[0] + st.ux * st.lenM, st.thr[1] + st.un * st.lenM];
       const hit = segIntersection(s.a, s.b, st.thr, rEnd);
       if (hit) ts.push(hit.t);
     }
-    // Segment-segment crossings
-    for (let j = i + 1; j < rawSegs.length; j++) {
-      const hit = segIntersection(s.a, s.b, rawSegs[j].a, rawSegs[j].b);
-      if (hit) {
-        ts.push(hit.t);
-        splitTs[j].push(hit.u);
-      }
-    }
-  }
 
-  // Also check 6 m gap between endpoints of distinct segments (e.g. tile-border misalignment).
-  for (let i = 0; i < rawSegs.length; i++) {
-    for (const p of [rawSegs[i].a, rawSegs[i].b]) {
-      for (let j = i + 1; j < rawSegs.length; j++) {
-        for (const q of [rawSegs[j].a, rawSegs[j].b]) {
-          const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
-          if (d > 3.8 && d <= 6.0) {
-            extraConnectors.push({ a: p, b: q, speed: 9 });
+    // Segment-segment crossings and 6 m endpoint-gap checks (e.g. tile-border misalignment).
+    const sMinX = Math.floor((Math.min(s.a[0], s.b[0]) - 6.0) / SEG_CELL);
+    const sMaxX = Math.floor((Math.max(s.a[0], s.b[0]) + 6.0) / SEG_CELL);
+    const sMinY = Math.floor((Math.min(s.a[1], s.b[1]) - 6.0) / SEG_CELL);
+    const sMaxY = Math.floor((Math.max(s.a[1], s.b[1]) + 6.0) / SEG_CELL);
+    for (let cx = sMinX; cx <= sMaxX; cx++) {
+      for (let cy = sMinY; cy <= sMaxY; cy++) {
+        const bucket = segGrid.get(cellKey(cx, cy));
+        if (!bucket) continue;
+        for (const j of bucket) {
+          if (j <= i || visitedSeg[j] === stamp) continue;
+          visitedSeg[j] = stamp;
+          const other = rawSegs[j];
+          const hit = segIntersection(s.a, s.b, other.a, other.b);
+          if (hit) {
+            ts.push(hit.t);
+            splitTs[j].push(hit.u);
+          }
+          for (const p of [s.a, s.b]) {
+            for (const q of [other.a, other.b]) {
+              const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+              if (d > 3.8 && d <= 6.0) {
+                extraConnectors.push({ a: p, b: q, speed: 9 });
+              }
+            }
           }
         }
       }
@@ -483,24 +540,39 @@ export function buildAirportGroundNetwork(
   const adj: GraphEdge[][] = [];
   const edgeKeys = new Set<string>();
 
+  const WELD_CELL = 8;
+  const weldGrid = new Map<number, number[]>();
+
   const addNode = (kind: TaxiNode['kind'], x: number, y: number, extra?: Partial<TaxiNode>): number => {
     const id = `${kind}_${nodes.length}`;
     const ll = toGeo(x, y);
+    const idx = nodes.length;
     nodes.push({ id, kind, lat: ll.lat, lon: ll.lon, ...extra });
     nodeEnu.push([x, y]);
     adj.push([]);
-    return nodes.length - 1;
+    if (kind === 'taxi') {
+      gridPush(weldGrid, cellKey(Math.floor(x / WELD_CELL), Math.floor(y / WELD_CELL)), idx);
+    }
+    return idx;
   };
 
   const weldNode = (x: number, y: number, radiusM = 4.0): number => {
     let best = -1;
     let bestD = radiusM;
-    for (let i = 0; i < nodeEnu.length; i++) {
-      if (nodes[i].kind !== 'taxi') continue;
-      const d = Math.hypot(nodeEnu[i][0] - x, nodeEnu[i][1] - y);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
+    const rCells = Math.ceil(radiusM / WELD_CELL);
+    const baseX = Math.floor(x / WELD_CELL);
+    const baseY = Math.floor(y / WELD_CELL);
+    for (let cx = baseX - rCells; cx <= baseX + rCells; cx++) {
+      for (let cy = baseY - rCells; cy <= baseY + rCells; cy++) {
+        const bucket = weldGrid.get(cellKey(cx, cy));
+        if (!bucket) continue;
+        for (const i of bucket) {
+          const d = Math.hypot(nodeEnu[i][0] - x, nodeEnu[i][1] - y);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
       }
     }
     return best >= 0 ? best : addNode('taxi', x, y);
@@ -804,14 +876,22 @@ function geoDistM(a: LatLon, b: LatLon): number {
  */
 export class AirportGroundCollector {
   private readonly tiles = new Map<string, TileAerowayData>();
+  private readonly builtSignature = new Map<string, string>();
 
-  ingestTile(tile: Tile, data: OsmTileData, registry: AirportRegistry, focus?: LatLon): boolean {
+  /** Extracts and stores aeroway features for a tile without rebuilding nearby airport graphs yet. */
+  storeTile(tile: Tile, data: OsmTileData, focus?: LatLon): LatLon | null {
     const slice = extractTileAeroway(tile, data);
     const key = `${tile.z}/${tile.x}/${tile.y}`;
-    if (!slice) return false;
+    if (!slice) return null;
     this.tiles.set(key, slice);
     this.evictIfNeeded(focus ?? slice.center);
-    return this.rebuildNear(slice.center, registry);
+    return slice.center;
+  }
+
+  ingestTile(tile: Tile, data: OsmTileData, registry: AirportRegistry, focus?: LatLon): boolean {
+    const center = this.storeTile(tile, data, focus);
+    if (!center) return false;
+    return this.rebuildNear(center, registry);
   }
 
   rebuildNear(center: LatLon, registry: AirportRegistry, radiusM = 4500): boolean {
@@ -823,11 +903,19 @@ export class AirportGroundCollector {
   }
 
   rebuildAirport(airport: AirportRecord, registry: AirportRegistry): boolean {
+    const nearbyKeys: string[] = [];
     const nearby: TileAerowayData[] = [];
-    for (const t of this.tiles.values()) {
-      if (geoDistM(airport, t.center) <= 4500) nearby.push(t);
+    for (const [key, t] of this.tiles) {
+      if (geoDistM(airport, t.center) <= 4500) {
+        nearbyKeys.push(key);
+        nearby.push(t);
+      }
     }
     if (nearby.length === 0) return false;
+    const rwyKeys = airport.runways.map((r) => r.id).sort().join(',');
+    const sig = `${nearbyKeys.sort().join(',')}|${rwyKeys}`;
+    if (this.builtSignature.get(airport.id) === sig) return false;
+    this.builtSignature.set(airport.id, sig);
     const net = buildAirportGroundNetwork(airport, nearby);
     if (!net) return false;
     registry.attachGroundNetwork(airport.id, net);

@@ -52,6 +52,7 @@ interface DynamicBatch {
   rbo: WebGLBuffer;
   verts: Float32Array;
   ramps: Uint32Array;
+  gpuCap: number;
 }
 
 function createDynamicBatch(gl: WebGL2RenderingContext, label: string, initialVerts = 256): DynamicBatch {
@@ -76,16 +77,24 @@ function createDynamicBatch(gl: WebGL2RenderingContext, label: string, initialVe
     rbo,
     verts: new Float32Array(initialVerts * 6),
     ramps: new Uint32Array(initialVerts),
+    gpuCap: initialVerts,
   };
 }
 
 function uploadDynamicBatch(gl: WebGL2RenderingContext, b: DynamicBatch, vertexCount: number): void {
   b.mesh.vertexCount = vertexCount;
   if (vertexCount === 0) return;
+  if (b.ramps.length > b.gpuCap) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, b.verts.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.rbo);
+    gl.bufferData(gl.ARRAY_BUFFER, b.ramps.byteLength, gl.DYNAMIC_DRAW);
+    b.gpuCap = b.ramps.length;
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, b.verts.subarray(0, vertexCount * 6), gl.DYNAMIC_DRAW);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.verts.subarray(0, vertexCount * 6));
   gl.bindBuffer(gl.ARRAY_BUFFER, b.rbo);
-  gl.bufferData(gl.ARRAY_BUFFER, b.ramps.subarray(0, vertexCount), gl.DYNAMIC_DRAW);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.ramps.subarray(0, vertexCount));
 }
 
 function ensureBatchCapacity(b: DynamicBatch, neededVerts: number): void {
@@ -124,17 +133,17 @@ export class AirTrafficRenderer {
     if (!entry) {
       const base = AIRCRAFT[aircraftId];
       const cfg: AircraftConfig = insigniaId ? { ...base, insigniaId } : base;
+      const src = aircraftMesh(cfg);
       entry = {
-        clean: this.bakePose(cfg, 0, 0),
-        landing: this.bakePose(cfg, 1, 0.7),
+        clean: this.bakePose(cfg, src, 0, 0),
+        landing: this.bakePose(cfg, src, 1, 0.7),
       };
       this.cache.set(key, entry);
     }
     return entry;
   }
 
-  private bakePose(cfg: AircraftConfig, gear: number, flaps: number): BakedPose {
-    const src = aircraftMesh(cfg);
+  private bakePose(cfg: AircraftConfig, src: ReturnType<typeof aircraftMesh>, gear: number, flaps: number): BakedPose {
     const ctrl: ControlInputs = {
       pitch: 0,
       roll: 0,

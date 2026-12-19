@@ -214,8 +214,30 @@ const airTrafficForcedOff = renderQuery.get('airTraffic') === '0';
 const airTrafficEnabled = () => !airTrafficForcedOff && checked('airTraffic');
 let airTrafficLast = 0;
 let airTrafficSyncAt = 0;
+let airTrafficSyncPos: LatLon | null = null;
 let airTrafficAnchor: LatLon = { ...state.centre };
+const ingestedAerowayTiles = new Set<string>();
+const pendingGroundCenters: LatLon[] = [];
+let groundRebuildTimer: number | null = null;
+function scheduleGroundRebuild(center: LatLon): void {
+  const duplicate = pendingGroundCenters.some((p) => {
+    const [e, n] = latLonToEnu(p, center.lat, center.lon, 0);
+    return Math.hypot(e, n) < 2000;
+  });
+  if (!duplicate) pendingGroundCenters.push({ ...center });
+  if (groundRebuildTimer !== null) clearTimeout(groundRebuildTimer);
+  groundRebuildTimer = window.setTimeout(() => {
+    groundRebuildTimer = null;
+    const centers = pendingGroundCenters.splice(0, pendingGroundCenters.length);
+    for (const c of centers) {
+      airGround.rebuildNear(c, airTraffic.airports);
+    }
+    airGround.rebuildNear(cam.latLon, airTraffic.airports);
+  }, 200);
+}
 async function ingestAerowayTile(tile: Tile): Promise<void> {
+  const key = `${tile.z}/${tile.x}/${tile.y}`;
+  if (ingestedAerowayTiles.has(key)) return;
   const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
   if (!raw) return;
   try {
@@ -223,8 +245,12 @@ async function ingestAerowayTile(tile: Tile): Promise<void> {
     for (const l of parsed.lines) {
       if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags);
     }
-    airTraffic.airports.syncNavDb(navDb);
-    airGround.ingestTile(tile, parsed, airTraffic.airports, cam.latLon);
+    const navChanged = airTraffic.airports.syncNavDb(navDb);
+    const storedCenter = airGround.storeTile(tile, parsed, cam.latLon);
+    ingestedAerowayTiles.add(key);
+    if (storedCenter || navChanged) {
+      scheduleGroundRebuild(storedCenter ?? tileCenter(tile));
+    }
   } catch {
     // ignore corrupt cached tile
   }
@@ -606,8 +632,10 @@ function frame(now: number): void {
       airTraffic.reset();
       airTrafficAnchor = { ...cam.latLon };
     }
-    if (now - airTrafficSyncAt > 1000) {
+    const movedFar = !airTrafficSyncPos || Math.hypot(...latLonToEnu(airTrafficSyncPos, cam.latLon.lat, cam.latLon.lon, 0)) > 5000;
+    if (airTrafficSyncAt === 0 || now - airTrafficSyncAt > 5000 || movedFar) {
       airTrafficSyncAt = now;
+      airTrafficSyncPos = { ...cam.latLon };
       const box = {
         west: cam.latLon.lon - 0.8,
         south: Math.max(-85, cam.latLon.lat - 0.8),
@@ -617,9 +645,9 @@ function frame(now: number): void {
       const fields = mapFeatures.features(box, 'local', now)
         .filter((f) => f.kind === 'airport' || f.kind === 'airfield')
         .map((f) => ({ kind: f.kind, lat: f.lat, lon: f.lon, code: f.code, name: featureName(f, 'en') || undefined }));
-      if (fields.length > 0) airTraffic.airports.syncAirfields(fields);
-      airTraffic.airports.syncNavDb(navDb);
-      if (fields.length > 0) airGround.rebuildNear(cam.latLon, airTraffic.airports);
+      const fieldsChanged = fields.length > 0 && airTraffic.airports.syncAirfields(fields);
+      const navChanged = airTraffic.airports.syncNavDb(navDb);
+      if (fieldsChanged || navChanged) airGround.rebuildNear(cam.latLon, airTraffic.airports);
     }
     const trafficDt = airTrafficLast ? Math.min(0.05, Math.max(0, (now - airTrafficLast) / 1000)) : 0.016;
     airTrafficLast = now;

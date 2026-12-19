@@ -381,7 +381,29 @@ function runwayOwner(pts: [number, number][]): string | undefined {
   return best;
 }
 
+const ingestedAerowayTiles = new Set<string>();
+const pendingGroundCenters: LatLon[] = [];
+let groundRebuildTimer: number | null = null;
+function scheduleGroundRebuild(center: LatLon): void {
+  const duplicate = pendingGroundCenters.some((p) => {
+    const [e, n] = latLonToEnu(p, center.lat, center.lon, 0);
+    return Math.hypot(e, n) < 2000;
+  });
+  if (!duplicate) pendingGroundCenters.push({ ...center });
+  if (groundRebuildTimer !== null) clearTimeout(groundRebuildTimer);
+  groundRebuildTimer = window.setTimeout(() => {
+    groundRebuildTimer = null;
+    const centers = pendingGroundCenters.splice(0, pendingGroundCenters.length);
+    for (const c of centers) {
+      airGround.rebuildNear(c, airTraffic.airports);
+    }
+    airGround.rebuildNear(camWorld.latLon, airTraffic.airports);
+  }, 200);
+}
+
 async function ingestAerowayTile(tile: Tile): Promise<void> {
+  const key = `${tile.z}/${tile.x}/${tile.y}`;
+  if (ingestedAerowayTiles.has(key)) return;
   const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
   if (!raw) return;
   try {
@@ -389,8 +411,12 @@ async function ingestAerowayTile(tile: Tile): Promise<void> {
     for (const l of parsed.lines) {
       if (l.tags.aeroway === 'runway') navDb.addRunway(l.points as [number, number][], l.tags, runwayOwner(l.points as [number, number][]));
     }
-    airTraffic.airports.syncNavDb(navDb);
-    airGround.ingestTile(tile, parsed, airTraffic.airports, camWorld.latLon);
+    const navChanged = airTraffic.airports.syncNavDb(navDb);
+    const storedCenter = airGround.storeTile(tile, parsed, camWorld.latLon);
+    ingestedAerowayTiles.add(key);
+    if (storedCenter || navChanged) {
+      scheduleGroundRebuild(storedCenter ?? tileCenter(tile));
+    }
   } catch {
     // ignore corrupt cached tile
   }
@@ -759,8 +785,9 @@ function relWorld(ll: LatLon, h: number): [number, number, number] {
 function updateNav(now: number): HudNav {
   const own = ownLatLon();
   const alt = model.pos[1];
-  // feed stations from the aerodromes the flight map has loaded, once a second
-  if (now - lastNavFeed > 1000) {
+  // feed stations from the aerodromes the flight map has loaded (1 s while auto-tuning, 5 s steady state)
+  const navFeedInterval = !nav1 || !adf ? 1000 : 5000;
+  if (now - lastNavFeed > navFeedInterval) {
     lastNavFeed = now;
     const fields = flightMap.airfields();
     for (const f of fields) navDb.addAirfield(f);

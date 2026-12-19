@@ -175,6 +175,8 @@ const PROFILE_BY_ID = new Map<AircraftId, TrafficProfile>(
 );
 
 const DESPAWN_RADIUS_M = 85000;
+const SCHEDULE_REFRESH_S = 10.0;
+const ELEV_RESOLVE_INTERVAL_S = 1.0;
 const GLIDE_TAN = Math.tan(3 * D2R);
 const AIM_POINT_M = 250;
 
@@ -211,8 +213,9 @@ export class AirTrafficManager {
   private nextId = 1;
   private initialized = false;
   private spawnTimer = 0;
+  private elevTimer = ELEV_RESOLVE_INTERVAL_S;
   private lastSimTimeS: number | null = null;
-  private lastAirportCount = 0;
+  private lastRegistryVersion = -1;
 
   constructor(opts: AirTrafficOptions = {}) {
     this.seed = opts.seed ?? DEFAULT_TRAFFIC_SEED;
@@ -243,8 +246,9 @@ export class AirTrafficManager {
     this.nextId = 1;
     this.initialized = false;
     this.spawnTimer = 0;
+    this.elevTimer = ELEV_RESOLVE_INTERVAL_S;
     this.lastSimTimeS = null;
-    this.lastAirportCount = 0;
+    this.lastRegistryVersion = -1;
   }
 
   mapItems(): TrafficMapItem[] {
@@ -276,14 +280,18 @@ export class AirTrafficManager {
     }
     this.lastSimTimeS = ctx.simTimeS;
 
-    this.airports.resolveElevations(ctx.groundAt, ctx.player, 45000);
+    this.elevTimer += dt;
+    if (!this.initialized || this.airports.version !== this.lastRegistryVersion || this.elevTimer >= ELEV_RESOLVE_INTERVAL_S) {
+      this.elevTimer = 0;
+      this.airports.resolveElevations(ctx.groundAt, ctx.player, 45000);
+    }
 
-    const airportCount = this.airports.all().length;
+    const regVersion = this.airports.version;
     this.spawnTimer += dt;
-    if (!this.initialized || this.spawnTimer >= 2.0 || airportCount !== this.lastAirportCount) {
+    if (!this.initialized || this.spawnTimer >= SCHEDULE_REFRESH_S || regVersion !== this.lastRegistryVersion) {
       this.initialized = true;
       this.spawnTimer = 0;
-      this.lastAirportCount = airportCount;
+      this.lastRegistryVersion = regVersion;
       this.materializeFromSchedule(ctx);
     }
 

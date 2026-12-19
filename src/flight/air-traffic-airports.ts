@@ -32,7 +32,14 @@ export class AirportRegistry {
   private readonly airportsById = new Map<string, AirportRecord>();
   private readonly runwaysById = new Map<string, RunwayEnd>();
   private readonly groundByAirport = new Map<string, AirportGroundNetwork>();
+  private readonly seenAirfieldKeys = new Set<string>();
   private lastNavVersion = -1;
+  private _version = 0;
+  private unresolvedRunways = 0;
+
+  get version(): number {
+    return this._version;
+  }
 
   all(): readonly AirportRecord[] {
     return [...this.airportsById.values()];
@@ -48,16 +55,21 @@ export class AirportRegistry {
 
   /** Attach a Level 3 ground taxiway network to an airport (stored across NavDb resyncs). */
   attachGroundNetwork(airportId: string, ground: AirportGroundNetwork): void {
+    if (this.groundByAirport.get(airportId) !== ground) {
+      this._version++;
+    }
     this.groundByAirport.set(airportId, ground);
     const ap = this.airportsById.get(airportId);
     if (ap) ap.ground = ground;
   }
 
-  syncAirfields(fields: readonly AirfieldLike[]): void {
+  syncAirfields(fields: readonly AirfieldLike[]): boolean {
+    let changed = false;
     for (const f of fields) {
       if (f.kind !== 'airport' && f.kind !== 'airfield') continue;
       const id = this.airfieldKey(f);
-      if (this.airportsById.has(id)) continue;
+      if (this.seenAirfieldKeys.has(id) || this.airportsById.has(id)) continue;
+      this.seenAirfieldKeys.add(id);
       // Avoid creating duplicate airport records if one already sits within 2.5 km with same code.
       const existing = this.findNearest(f, 2500, f.code?.toUpperCase());
       if (existing) continue;
@@ -71,15 +83,20 @@ export class AirportRegistry {
         ground: this.groundByAirport.get(id),
       };
       this.airportsById.set(id, record);
+      this._version++;
+      changed = true;
     }
+    return changed;
   }
 
-  syncNavDb(navDb: NavDb): void {
-    if (navDb.version === this.lastNavVersion) return;
+  syncNavDb(navDb: NavDb): boolean {
+    if (navDb.version === this.lastNavVersion) return false;
+    const before = this._version;
     this.lastNavVersion = navDb.version;
     for (const n of navDb.all()) {
       if (n.kind === 'ILS') this.ingestIls(n);
     }
+    return this._version !== before;
   }
 
   private airfieldKey(f: AirfieldLike): string {
@@ -105,7 +122,11 @@ export class AirportRegistry {
   private ingestIls(n: Navaid): void {
     if (this.runwaysById.has(n.id)) {
       const existing = this.runwaysById.get(n.id)!;
-      if (existing.elevM === undefined && n.elev !== undefined) existing.elevM = n.elev;
+      if (existing.elevM === undefined && n.elev !== undefined) {
+        existing.elevM = n.elev;
+        this.unresolvedRunways = Math.max(0, this.unresolvedRunways - 1);
+        this._version++;
+      }
       return;
     }
     const course = norm360(n.course ?? 0);
@@ -164,16 +185,21 @@ export class AirportRegistry {
     };
     this.runwaysById.set(rwy.id, rwy);
     airport.runways.push(rwy);
+    if (rwy.elevM === undefined) this.unresolvedRunways++;
+    this._version++;
   }
 
   /** Lazily resolves terrain elevation for runway thresholds near `center`. */
   resolveElevations(groundAt: (ll: LatLon) => number | undefined, center: LatLon, maxDistM = 40000): void {
+    if (this.unresolvedRunways === 0) return;
     for (const r of this.runwaysById.values()) {
       if (r.elevM !== undefined) continue;
       if (groundDistM(center, r.threshold) > maxDistM) continue;
       const h = groundAt(r.threshold);
       if (h !== undefined && Number.isFinite(h)) {
         r.elevM = Math.max(0, h);
+        this.unresolvedRunways = Math.max(0, this.unresolvedRunways - 1);
+        this._version++;
       }
     }
   }

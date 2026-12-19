@@ -203,4 +203,36 @@ describe('Deterministic global-time air traffic schedule', () => {
     }
     expect(dayCount).toBeGreaterThan(nightCount);
   });
+
+  it('tracks AirportRegistry version, skips repeated/deduplicated airfields, and materializes immediately on registry changes', () => {
+    const mgr = new AirTrafficManager({ seed: 101, maxEnroute: 0, maxTerminal: 8 });
+    const v0 = mgr.airports.version;
+
+    // First sync adds LOWI; second sync and a deduplicated nearby airfield return false with no version bump.
+    expect(mgr.airports.syncAirfields([{ kind: 'airport', code: 'LOWI', name: 'INNSBRUCK', lat: ORIGIN.lat, lon: ORIGIN.lon }])).toBe(true);
+    const v1 = mgr.airports.version;
+    expect(v1).toBeGreaterThan(v0);
+
+    expect(mgr.airports.syncAirfields([{ kind: 'airport', code: 'LOWI', name: 'INNSBRUCK', lat: ORIGIN.lat, lon: ORIGIN.lon }])).toBe(false);
+    // Nearby duplicate airfield with different key but within 2.5 km
+    const dupPos = offsetLatLon(ORIGIN, 90, 500);
+    expect(mgr.airports.syncAirfields([{ kind: 'airfield', name: 'LOWI-DUP', lat: dupPos.lat, lon: dupPos.lon }])).toBe(false);
+    expect(mgr.airports.syncAirfields([{ kind: 'airfield', name: 'LOWI-DUP', lat: dupPos.lat, lon: dupPos.lon }])).toBe(false);
+    expect(mgr.airports.version).toBe(v1);
+
+    // Initial update before runway exists spawns no terminal aircraft.
+    mgr.update(0.016, makeCtx());
+    expect(mgr.stats.terminal).toBe(0);
+
+    // Adding a runway via NavDb increments version and triggers immediate materialization on next tiny dt (well under 10 s).
+    const nav = new NavDb();
+    const thr26 = { lat: 47.2616, lon: 11.3570 };
+    const thr08 = offsetLatLon(thr26, 260, 2000);
+    nav.addRunway([[thr26.lon, thr26.lat], [thr08.lon, thr08.lat]], { surface: 'asphalt', width: '45', ref: '08/26' }, 'LOWI');
+    expect(mgr.airports.syncNavDb(nav)).toBe(true);
+    expect(mgr.airports.version).toBeGreaterThan(v1);
+
+    mgr.update(0.016, makeCtx({ simTimeS: T0 + 0.016 }));
+    expect(mgr.stats.terminal).toBeGreaterThan(0);
+  });
 });
