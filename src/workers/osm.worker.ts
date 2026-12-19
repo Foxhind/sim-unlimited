@@ -143,7 +143,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 224: use one ground surface for aircraft pavement and paint filtered service-route lines on it.
 // 225: leave apron service-road junctions clear of approach markings.
 // 227: model tagged boarding bridges and infer them from terminal outlines on the apron.
-export const OSM_MESH_SCHEMA = 227;
+// 228: clear snow from paved aerodrome surfaces.
+export const OSM_MESH_SCHEMA = 228;
 
 export interface OsmRequest {
   drawLayout?: boolean;

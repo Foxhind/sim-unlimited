@@ -98,10 +98,10 @@ export function osmRawKey(tile: Tile, detail: OsmDetail = 'full', mode: OsmSourc
  */
 export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSourceMode = osmSourceMode()): string {
   // Ground cover transitions are stored beside the terrain triangles.
-  // Detailed OSM tiles include ground vegetation in town transition belts and on wetlands.
+  // Detailed OSM tiles include ground vegetation and snow-cleared airport pavement.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
-  return raw ? dem + `/${detailed ? 24 : 10}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
+  return raw ? dem + `/${detailed ? 25 : 10}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */

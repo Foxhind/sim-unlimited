@@ -161,7 +161,7 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (dockKind(tags) === 'dry') return { ramp: material ?? colourOf(DRY_DOCK_RGB), bias: DRY_DOCK_BIAS, water: false };
   if (aeroway === 'runway' || aeroway === 'taxiway' || aeroway === 'apron' || aeroway === 'helipad') {
     // on the aerodrome's flat pad (aerodrome.ts): a hair above it, where the aircraft's wheels are
-    return { ramp: material ?? RAMP.ASPHALT, bias: AEROWAY_AREA_BIAS, water: false };
+    return { ramp: aerowayRamp(tags.surface), bias: AEROWAY_AREA_BIAS, water: false };
   }
   // open car parks: the roads' asphalt, a little lit at night like an unlit road
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: carParkRamp(tags.surface), bias: CAR_PARK_BIAS, water: false };
@@ -350,6 +350,12 @@ export const DIRT_ROAD_RAMP = snowy(colour(118, 102, 80));
 const GRAVEL_SURFACES = new Set(['unpaved', 'gravel', 'fine_gravel', 'compacted', 'pebblestone', 'shells']);
 const DIRT_SURFACES = new Set(['dirt', 'earth', 'ground', 'grass', 'mud', 'sand', 'grass_paver', 'woodchips']);
 const PAVED_SURFACES = new Set(['paved', 'concrete:lanes', ...PAVED_GROUND_SURFACES]);
+
+/** Airport pavement is cleared in winter. Unpaved strips retain their seasonal surfaces. */
+export function aerowayRamp(surface: string | undefined): number {
+  return surfaceMaterial(surface, surface !== undefined && !PAVED_SURFACES.has(surface)) ?? RAMP.ASPHALT;
+}
+
 /** railway ballast (the track on it is WORLD_FS trackAt): grey-brown crushed stone, cleared of snow */
 export const BALLAST_RAMP = colour(104, 98, 90);
 /** Active railway ways drawn by the detailed OSM layer. */
@@ -485,7 +491,7 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
     if (tags.location === 'underground') return undefined;
     return { ramp: RAMP.WATER, width: osmWidthM(tags.width) ?? WATERWAY_WIDTH_M[ww] };
   }
-  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, width: aerowayWidth(tags) };
+  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: aerowayRamp(tags.surface), width: aerowayWidth(tags) };
   return undefined;
 }
 

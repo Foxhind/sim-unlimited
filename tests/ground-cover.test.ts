@@ -16,7 +16,7 @@ import { bridgeDecks } from '../src/world/road-pull';
 import { roadSurfaceOf } from '../src/world/surface-tin';
 import { solveRoadHeights } from '../src/world/road-heights';
 import { classifyArea, classifyLine } from '../src/world/way-styles';
-import { ROAD_MARK, ROAD_TAPER_M } from '../src/engine/palette';
+import { ROAD_MARK, ROAD_TAPER_M, SNOW_FLAG } from '../src/engine/palette';
 import {
   data, demOf, edgeOffsetAtFork, forkFixture, GRID, M, metresOf, park, parkWithHole, pointOnLiftedApproach, pond, rail, railOverRoad, road,
   roadUnderRailBridge, square, TILE, trunkHalfWidth,
@@ -312,6 +312,19 @@ describe('ground cover', () => {
       expect(lifted(aqueduct, 100) || lifted(taxiway, 100)).toBe(false);
       expect(c.shapes[c.locate(32, 44)].kind).toBe('water');
       expect(c.shapes[c.locate(32, 20)].kind).toBe('runway');
+    }
+  });
+
+  it.each([['asphalt', false], ['concrete', false], ['gravel', true]] as const)('sets the snow flag consistently for %s aircraft surfaces', (surface, snow) => {
+    const runway = road({ aeroway: 'runway', surface }, [[10, 20], [54, 20]]);
+    const apron: OsmArea = { rings: [square(20, 40, 10)], tags: { aeroway: 'apron', surface } };
+    const c = buildGroundCover(TILE, GRID, data([runway], [apron]));
+    for (const [source, ramp] of [[runway, classifyLine(runway.tags)?.ramp], [apron, classifyArea(apron.tags, DEFAULT_AREA_STYLES)?.ramp]] as const) {
+      const shape = c.shapes.find((s) => s.source === source);
+      expect(shape).toBeDefined();
+      const cover = coverRamp(shape!, DEFAULT_AREA_STYLES, undefined);
+      expect(cover).toBe(ramp);
+      expect(Boolean(cover & SNOW_FLAG)).toBe(snow);
     }
   });
 
