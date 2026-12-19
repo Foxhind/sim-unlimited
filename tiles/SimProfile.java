@@ -227,6 +227,7 @@ public class SimProfile implements Profile {
       find(HIGHWAY, s(f, "highway")) ||
       find(RAILWAY, s(f, "railway")) || isRailSite(f) ||
       find(AEROWAY, s(f, "aeroway")) || "aerodrome".equals(s(f, "aeroway")) ||
+      "terminal".equals(s(f, "aeroway")) || "jet_bridge".equals(s(f, "aeroway")) ||
       find(NATURAL_WAY, s(f, "natural")) || "coastline".equals(s(f, "natural")) || "cliff".equals(s(f, "natural")) ||
       "fuel".equals(s(f, "amenity")) || (f.canBePolygon() && isSurfaceArea(f, false)) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
@@ -250,7 +251,8 @@ public class SimProfile implements Profile {
   static boolean relationWanted(SourceFeature f) {
     return f.hasTag("building") || f.hasTag("building:part") ||
       isRailSite(f) ||
-      "aerodrome".equals(s(f, "aeroway")) ||
+      "aerodrome".equals(s(f, "aeroway")) || "terminal".equals(s(f, "aeroway")) ||
+      "apron".equals(s(f, "aeroway")) || "jet_bridge".equals(s(f, "aeroway")) ||
       find(NATURAL_WAY, s(f, "natural")) || "fuel".equals(s(f, "amenity")) || find(SURFACE_MATERIAL, s(f, "surface")) ||
       find(PISTE_TYPE, s(f, "piste:type")) ||
       "forest".equals(s(f, "landuse")) || "farmland".equals(s(f, "landuse")) || find(ORCHARD, s(f, "landuse")) ||
@@ -346,6 +348,14 @@ public class SimProfile implements Profile {
     if (relation ? !relationWanted(f) : !wayWanted(f)) return;
     Map<String, Object> tags = keptTags(f);
     String aeroway = s(f, "aeroway");
+    if ("jet_bridge".equals(aeroway)) {
+      if (f.canBePolygon() && !"no".equals(s(f, "area"))) {
+        withTags(fc.polygon("areas"), tags).setBufferPixels(REACH_BUFFER_PX);
+      } else if (!relation && f.canBeLine()) {
+        withTags(fc.line("lines"), tags).setBufferPixels(REACH_BUFFER_PX);
+      }
+      return;
+    }
     try {
       if ("aerodrome".equals(aeroway) && f.canBePolygon()) {
         Geometry g = f.latLonGeometry();
@@ -376,7 +386,8 @@ public class SimProfile implements Profile {
         feat.setBufferPixels(BUILDING_BUFFER_PX);
         collectFoundationCandidate(f, relation, feat.getId());
       }
-      else if ("water".equals(s(f, "natural")) || "glacier".equals(s(f, "natural")) || find(NATURAL_POINT, s(f, "natural")) ||
+      else if ("terminal".equals(aeroway) || "apron".equals(aeroway) || "water".equals(s(f, "natural")) ||
+        "glacier".equals(s(f, "natural")) || find(NATURAL_POINT, s(f, "natural")) ||
         "fuel".equals(s(f, "amenity")) || find(ORCHARD, s(f, "landuse")) || "allotments".equals(s(f, "landuse")) ||
         find(PISTE_TYPE, s(f, "piste:type")) || f.hasTag("waterway") || find(MAN_MADE_AREA, s(f, "man_made")) || isDishAntenna(f) || "hedge".equals(s(f, "barrier"))) feat.setBufferPixels(REACH_BUFFER_PX);
       else if (find(GROUND, s(f, "leisure")) || isRailSite(f)) feat.setBufferPixels(GROUND_BUFFER_PX);

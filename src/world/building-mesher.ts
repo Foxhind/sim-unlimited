@@ -19,6 +19,7 @@ import { isTollBooth } from './barrier-tags';
 import { clipPassageCeiling, facadeSpans, footprintSpans, isCoveredRoad, lineInside, passageRibbon, type BuildingPassage } from './building-passages';
 import { classifyLine, isTunnel } from './way-styles';
 import { BUILDING_LIGHT_STEP_M, indexBuildingLights, type BuildingLightVolume } from './building-light';
+import { buildBoardingBridge } from './boarding-bridge-mesher';
 
 export { parseLength } from './osm-length';
 export { lineInside } from './building-passages';
@@ -1337,6 +1338,7 @@ function buildingLightVolumes(opts: BuildingMeshOptions, toXZ: (ll: LonLat) => X
   for (const b of opts.buildings) footprints.set(b.rings, b);
   const volumes: BuildingLightVolume[] = [];
   for (const b of footprints.values()) {
+    if (b.boardingBridge) continue;
     const tags = buildingTags(b);
     const ring = b.rings[0];
     if ((ring?.length ?? 0) < 3 || isRuin(tags) || isCanopy(tags) || isGlasshouse(tags)) continue;
@@ -1489,6 +1491,21 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
   for (const b of buildings) {
     // a ruin is its broken walls, no roof nor window (ruin-mesher.ts)
     if (isRuin(b.tags)) continue;
+    if (b.boardingBridge) {
+      const bridge = buildBoardingBridge(b.boardingBridge, b.tags, toXZ, sampleHeight);
+      if (!bridge.ramps.length) continue;
+      const start = core.ramps.length;
+      const [x, z] = areaCentroid(normalizeRing(dedupe(b.rings[0].map(toXZ)), true));
+      coreKinds.mark(core.count + start, structureKind(b.tags));
+      coreFeet.push(core.count + start, x, z);
+      core.verts.push(...bridge.verts);
+      core.ramps.push(...bridge.ramps);
+      for (let i = 0; i < bridge.ramps.length; i++) core.win.push(0, 0, 0, 0, 0);
+      bakeSpill(core, start, b.rings);
+      spillSamples.clear();
+      if (core.ramps.length >= batchVertices) pack(core);
+      continue;
+    }
     const tags = buildingTags(b);
     const kind = structureKind(tags);
     coreKinds.mark(core.count + core.ramps.length, kind);
@@ -2770,7 +2787,7 @@ export function buildingNightLights(
 
   for (const b of buildings) {
     const ringLL = b.rings[0];
-    if (!ringLL?.length) continue;
+    if (!ringLL?.length || b.boardingBridge) continue;
     const ring = ringLL.map(toXZ);
     // drop the closing duplicate
     if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();

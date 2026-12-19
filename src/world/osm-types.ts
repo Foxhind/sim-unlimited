@@ -1,5 +1,6 @@
 import type { WaterReference } from './water-reference';
 import type { Tile } from './geodesy';
+import type { BoardingBridgeOutline } from './boarding-bridges';
 
 export type LonLat = [number, number];
 
@@ -27,6 +28,7 @@ export interface BuildingFootprint {
 
 export interface OsmBuilding extends BuildingFootprint {
   tags: Record<string, string>;
+  boardingBridge?: BoardingBridgeOutline;
 }
 
 /** Terrain outline and keys of the original building outlines standing on it. */

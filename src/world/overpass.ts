@@ -11,6 +11,7 @@ import { underbridges } from './underbridge';
 import { normalizeBridgeWidths } from './bridge-widths';
 import { isRusskyPylonPlaceholder } from './cable-stayed-sites';
 import { normalizeBuildingPassages } from './building-passages';
+import { isAirportTerminal, isJetBridge, separateTerminalBridges } from './boarding-bridges';
 import { isPisteArea, isPisteType, PISTE_TYPES, RAIL_KINDS } from './way-styles';
 import { isWindTurbine } from './wind-turbine';
 import { isPointBarrier, isTollBooth, POINT_BARRIERS, WAY_BARRIERS, WAY_BARRIER_VALUES } from './barrier-tags';
@@ -66,6 +67,8 @@ export const ROAD_REACH_M = 150;
 /** what a near tile is given from ROAD_REACH_M round it, as Overpass statements without their bbox */
 export const REACH_SELECTORS = [
   ROAD_SELECTOR,
+  'way["aeroway"~"^(terminal|apron|jet_bridge)$"]',
+  'relation["aeroway"~"^(terminal|apron|jet_bridge)$"]["type"="multipolygon"]',
   'way["building"="stadium"]',
   'relation["building"="stadium"]["type"="multipolygon"]',
   RAIL_SELECTOR,
@@ -139,6 +142,7 @@ const FULL_FILTER = `
   ${RAIL_TRACK_POINT_SELECTOR};
   ${RAIL_SITE_SELECTORS.join('; ')};
   way["aeroway"~"runway|taxiway|apron|helipad"]; node["aeroway"="helipad"];
+  way["aeroway"~"^(terminal|jet_bridge)$"]; relation["aeroway"~"^(terminal|apron|jet_bridge)$"]["type"="multipolygon"];
   way["aeroway"="aerodrome"]; relation["aeroway"="aerodrome"];
   way["natural"~"${LANDMARK_AREAS}"]; relation["natural"~"${LANDMARK_AREAS}"]["type"="multipolygon"];
   way["surface"~"${SURFACE_PATTERN}"](if:is_closed()); relation["type"="multipolygon"]["surface"~"${SURFACE_PATTERN}"];
@@ -280,7 +284,8 @@ function isLineTags(tags: Record<string, string>): boolean {
 }
 
 function hasBuildingTags(tags: Record<string, string>): boolean {
-  return (tags.building !== undefined && tags.building !== 'no' && tags.man_made !== 'obelisk' && !isDishAntenna(tags)) || tags['building:part'] !== undefined;
+  return (tags.building !== undefined && tags.building !== 'no' && tags.man_made !== 'obelisk' && !isDishAntenna(tags)) ||
+    tags['building:part'] !== undefined || isAirportTerminal(tags) && tags.building !== 'no' && tags.area !== 'no';
 }
 
 function buildingVisible(tags: Record<string, string>): boolean {
@@ -335,6 +340,8 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   const areas: OsmArea[] = [];
   const lines: OsmLine[] = [];
   const buildings: OsmBuilding[] = [];
+  const bridgeLines: OsmLine[] = [];
+  const bridgeAreas: OsmArea[] = [];
   const arenas: LonLat[][] = [];
   const usedWays = new Set<number>();
   const keepArena = (tags: Record<string, string>, rings: LonLat[][]): void => {
@@ -414,6 +421,10 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
       continue;
     }
     if (tags.type !== 'multipolygon') continue;
+    if (isJetBridge(tags) && tags.area !== 'no') {
+      for (const rings of memberRings(rel).rings) bridgeAreas.push({ rings, tags });
+      continue;
+    }
     if ((isStreetFixture(tags) || isBusShelter(tags)) && !isRailSite(tags) && !hasBuildingTags(tags)) {
       for (const [outer] of memberRings(rel).rings) points.push(streetFixtureOnWay(outer, tags, isTransitShelter(tags)));
       continue;
@@ -441,11 +452,18 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     const tags = w.tags ?? {};
     const geom = wayGeom(w);
     if (geom.length < 2) continue;
+    const closed = geom.length > 3 && geom[0][0] === geom[geom.length - 1][0] && geom[0][1] === geom[geom.length - 1][1];
+    if (isJetBridge(tags)) {
+      if (!usedWays.has(w.id)) {
+        if (closed && tags.area !== 'no') bridgeAreas.push({ rings: [geom], tags });
+        else bridgeLines.push({ points: geom, tags });
+      }
+      continue;
+    }
     if (!usedWays.has(w.id) && (isStreetFixture(tags) || isBusShelter(tags)) && !isRailSite(tags) && !hasBuildingTags(tags)) {
       points.push(streetFixtureOnWay(geom, tags, isTransitShelter(tags)));
       continue;
     }
-    const closed = geom.length > 3 && geom[0][0] === geom[geom.length - 1][0] && geom[0][1] === geom[geom.length - 1][1];
     // a mast mapped by its footprint (often the guyed giants, e.g. the 442 m Balashikha mast) stands at
     // its vertex mean; so does a minaret mapped so (minaret-mesher.ts)
     const minaret = tags.man_made === 'tower' && tags['tower:type'] === 'minaret';
@@ -498,9 +516,12 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     const ref = json.waterReferences[area.tags[WATER_ID_TAG]];
     if (ref) area.waterReference = ref;
   }
-  const { foundations } = json;
+  const terminalBridges = separateTerminalBridges(footed, buildings.filter((b) => isAirportTerminal(b.tags)), areas,
+    bridgeAreas, bridgeLines, json.foundations);
+  const { foundations } = terminalBridges;
   return {
-    areas, lines: underbridges(normalizeBuildingPassages(normalizeBridgeWidths(lines), footed)), points, buildings: footed,
+    areas, lines: underbridges(normalizeBuildingPassages(normalizeBridgeWidths(lines), terminalBridges.buildings)), points,
+    buildings: terminalBridges.buildings,
     ...(arenas.length ? { arenas } : {}), ...(foundations?.length ? { foundations } : {}),
   };
 }

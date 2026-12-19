@@ -93,9 +93,9 @@ function buildingAtLayer(road: Record<string, string>, building: Record<string, 
 /** Older archives omit covered=yes. Two mouths on the same footprint and a way inside it identify the passage. */
 export function normalizeBuildingPassages(lines: OsmLine[], buildings: OsmBuilding[]): OsmLine[] {
   if (!lines.some(({ tags }) => tags.tunnel === 'yes' && surfaceRoad(tags))) return lines;
-  const footprints = buildings.flatMap(({ rings, tags }) => {
+  const footprints = buildings.flatMap(({ rings, tags, boardingBridge }) => {
     const ring = rings[0];
-    if (!ring || ring.length < 3) return [];
+    if (!ring || ring.length < 3 || boardingBridge) return [];
     // Cheap geographic prefilter before testing the actual wall positions in metres.
     let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
     for (const [lon, lat] of ring) {

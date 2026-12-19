@@ -1630,8 +1630,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   const shapes = drafts.map((d) => d.shape);
 
   if (shapes.some((shape) => shape.cropRows)) {
-    for (const { rings, tags } of data.buildings ?? []) {
-      if (isCanopy(tags) || tags['building:part'] === 'roof' || computeHeights(tags).min > 0.01) continue;
+    for (const { rings, tags, boardingBridge } of data.buildings ?? []) {
+      if (boardingBridge || isCanopy(tags) || tags['building:part'] === 'roof' || computeHeights(tags).min > 0.01) continue;
       for (const ring of rings) {
         if (ring.length < 3) continue;
         const outline = ring.map(toLattice);

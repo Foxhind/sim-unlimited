@@ -30,7 +30,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 59: toll booths and pedestrian wicket gates.
 // 60: fetch every supported linear barrier around tile seams for entrance cuts.
 // 62: radio telescopes and tower:construction=dish antennas.
-export const OSM_SCHEMA_VERSION = 62;
+// 63: tagged boarding bridges, terminal outlines and adjacent aprons.
+export const OSM_SCHEMA_VERSION = 63;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
@@ -100,7 +101,7 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
   // Detailed OSM tiles include ground vegetation in town transition belts and on wetlands.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
-  return raw ? dem + `/${detailed ? 23 : 10}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
+  return raw ? dem + `/${detailed ? 24 : 10}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */
