@@ -37,6 +37,7 @@ import { SOURCE } from './presets';
 import { AirTrafficManager } from '../flight/air-traffic';
 import { AirportGroundCollector } from '../flight/air-traffic-ground';
 import { AirTrafficRenderer } from '../flight/air-traffic-renderer';
+import { DEFAULT_TRAFFIC_SEED } from '../flight/air-traffic-types';
 import { NavDb } from '../flight/navaids';
 import { AIRFIELDS } from '../ui/minimap';
 import { featureName, MapFeatureSource } from '../world/map-features';
@@ -192,9 +193,14 @@ const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
 osm.grassEnabled = chunks.grassEnabled;
-const airTraffic = new AirTrafficManager();
+const trafficSeedParam = renderQuery.get('trafficSeed');
+const trafficSeed = trafficSeedParam !== null && Number.isFinite(Number(trafficSeedParam))
+  ? Math.trunc(Number(trafficSeedParam))
+  : DEFAULT_TRAFFIC_SEED;
+const airTraffic = new AirTrafficManager({ seed: trafficSeed });
 const airGround = new AirportGroundCollector();
 const airTrafficRenderer = new AirTrafficRenderer(renderer.gl);
+let airTrafficClockOffsetS = 0;
 const navDb = new NavDb();
 for (const af of AIRFIELDS) {
   navDb.addIls({ name: af.icao, lat: af.rwyLat, lon: af.rwyLon, course: af.hdg, lenM: 2000 });
@@ -617,6 +623,7 @@ function frame(now: number): void {
     }
     const trafficDt = airTrafficLast ? Math.min(0.05, Math.max(0, (now - airTrafficLast) / 1000)) : 0.016;
     airTrafficLast = now;
+    airTrafficClockOffsetS += trafficDt;
     airTraffic.update(trafficDt, {
       origin: chunks.origin,
       camPos: cam.pos,
@@ -634,7 +641,7 @@ function frame(now: number): void {
         const h = shadowElevation.heightAt(ll.lon, ll.lat);
         return h === undefined ? undefined : Math.max(0, h);
       },
-      simTimeS: now / 1000,
+      simTimeS: sunInstant().getTime() / 1000 + airTrafficClockOffsetS,
     });
   } else {
     airTrafficLast = 0;
@@ -1221,24 +1228,29 @@ function init(): void {
   $<HTMLInputElement>('sunDate').addEventListener('change', () => {
     const v = $<HTMLInputElement>('sunDate').value;
     if (solarInstant({ date: v, minutes: 0 }, 0)) state.date = v;
+    airTrafficClockOffsetS = 0;
     syncSun();
   });
   $<HTMLInputElement>('sunTime').addEventListener('change', () => {
     const m = /^(\d{2}):(\d{2})/.exec($<HTMLInputElement>('sunTime').value);
     if (m) state.minutes = Math.min(1439, +m[1] * 60 + +m[2]);
+    airTrafficClockOffsetS = 0;
     syncSun();
   });
   $<HTMLInputElement>('sunSlider').addEventListener('input', () => {
     state.minutes = Math.max(0, Math.min(1439, Math.round(+$<HTMLInputElement>('sunSlider').value)));
     $<HTMLInputElement>('sunTime').value = hhmm(state.minutes);
+    airTrafficClockOffsetS = 0;
   });
   $('sunNow').onclick = () => {
     Object.assign(state, solarClock(new Date(), state.centre.lon), { byTime: true });
+    airTrafficClockOffsetS = 0;
     syncSun();
   };
   $('sunNoon').onclick = () => {
     state.minutes = 12 * 60;
     state.byTime = true;
+    airTrafficClockOffsetS = 0;
     syncSun();
   };
   $('topDown').onclick = () => {
@@ -1251,10 +1263,11 @@ function init(): void {
     const yaw = fly.on ? fly.yaw / D2R : state.yaw;
     const heading = ((Math.round(yaw) % 360) + 360) % 360;
     // The manual sun has no clock of its own, so keep the selected solar date and time.
-    const when = Math.floor(sunInstant().getTime() / 1000);
+    const when = Math.floor(sunInstant().getTime() / 1000 + airTrafficClockOffsetS);
     const url = new URL('index.html', location.href);
     if (chunks.grassEnabled) url.searchParams.set('grass', '1');
     if (renderer.foliageEnabled) url.searchParams.set('foliage', '1');
+    if (trafficSeed !== DEFAULT_TRAFFIC_SEED) url.searchParams.set('trafficSeed', String(trafficSeed));
     url.hash = `${lat},${lon},${alt},${heading},,${when},,,${state.weather}`;
     window.open(url, '_blank', 'noopener');
   };
@@ -1362,6 +1375,7 @@ function init(): void {
       fly.latLon = state.centre;
       cloudOriginNeedsReset = true;
     }
+    airTrafficClockOffsetS = 0;
     syncSun();
   });
 
@@ -1383,6 +1397,7 @@ function startFromQuery(): void {
   }
   const at = new Date(q.get('at') ?? '');
   if (!Number.isNaN(at.getTime())) Object.assign(state, solarClock(at, state.centre.lon), { byTime: true });
+  airTrafficClockOffsetS = 0;
   const aod = parseFloat(q.get('aod') ?? '');
   if (Number.isFinite(aod)) aodOverride = aod;
   state.weather = parsePreset(q.get('weather') ?? DEFAULT_WEATHER);

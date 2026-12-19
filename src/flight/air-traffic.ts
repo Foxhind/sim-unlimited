@@ -8,10 +8,16 @@ import {
   type PlayerPresence,
 } from './air-traffic-airports';
 import {
+  scheduledAirportOps,
+  scheduledEnrouteNear,
+  seededRand,
+} from './air-traffic-schedule';
+import {
   CONTRAIL_CAPACITY,
   CONTRAIL_MAX_AGE_S,
   CONTRAIL_MIN_ALT_M,
   CONTRAIL_SAMPLE_INTERVAL_S,
+  DEFAULT_TRAFFIC_SEED,
   type AirportRecord,
   type GroundRouteState,
   type PatternLeg,
@@ -28,16 +34,6 @@ const R2D = 180 / Math.PI;
 const G0 = 9.80665;
 const norm360 = (a: number): number => ((a % 360) + 360) % 360;
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function groundDistM(a: LatLon, b: LatLon): number {
   const [e, n] = latLonToEnu(a, b.lat, b.lon, 0);
@@ -205,18 +201,22 @@ function isTerminalPhase(phase: TrafficAircraft['phase']): boolean {
 export class AirTrafficManager {
   readonly airports = new AirportRegistry();
   readonly runways = new RunwayController();
+  readonly seed: number;
   readonly maxEnroute: number;
   readonly maxTerminal: number;
 
   private readonly items: TrafficAircraft[] = [];
-  private readonly rand: () => number;
+  private readonly spawnedKeys = new Map<string, number>();
+  private rand: () => number;
   private nextId = 1;
   private initialized = false;
   private spawnTimer = 0;
-  private terminalKindIdx = 0;
+  private lastSimTimeS: number | null = null;
+  private lastAirportCount = 0;
 
   constructor(opts: AirTrafficOptions = {}) {
-    this.rand = opts.seed !== undefined ? mulberry32(opts.seed) : Math.random;
+    this.seed = opts.seed ?? DEFAULT_TRAFFIC_SEED;
+    this.rand = seededRand(this.seed);
     this.maxEnroute = opts.maxEnroute ?? 14;
     this.maxTerminal = opts.maxTerminal ?? 8;
   }
@@ -238,8 +238,13 @@ export class AirTrafficManager {
 
   reset(): void {
     this.items.length = 0;
+    this.spawnedKeys.clear();
+    this.rand = seededRand(this.seed);
+    this.nextId = 1;
     this.initialized = false;
     this.spawnTimer = 0;
+    this.lastSimTimeS = null;
+    this.lastAirportCount = 0;
   }
 
   mapItems(): TrafficMapItem[] {
@@ -266,17 +271,20 @@ export class AirTrafficManager {
       return;
     }
 
+    if (this.lastSimTimeS !== null && Math.abs(ctx.simTimeS - this.lastSimTimeS) > 60) {
+      this.reset();
+    }
+    this.lastSimTimeS = ctx.simTimeS;
+
     this.airports.resolveElevations(ctx.groundAt, ctx.player, 45000);
 
-    if (!this.initialized) {
-      this.initialized = true;
-      this.seedInitialTraffic(ctx);
-    }
-
+    const airportCount = this.airports.all().length;
     this.spawnTimer += dt;
-    if (this.spawnTimer >= 2.0) {
+    if (!this.initialized || this.spawnTimer >= 2.0 || airportCount !== this.lastAirportCount) {
+      this.initialized = true;
       this.spawnTimer = 0;
-      this.topUpTraffic(ctx);
+      this.lastAirportCount = airportCount;
+      this.materializeFromSchedule(ctx);
     }
 
     for (let i = this.items.length - 1; i >= 0; i--) {
@@ -446,99 +454,247 @@ export class AirTrafficManager {
     return ac;
   }
 
-  private seedInitialTraffic(ctx: AirTrafficUpdateContext): void {
-    const initialEnroute = Math.min(this.maxEnroute, 10);
-    for (let i = 0; i < initialEnroute; i++) {
-      this.spawnEnroute(ctx, true);
+  private materializeFromSchedule(ctx: AirTrafficUpdateContext): void {
+    // Prune stale schedule keys older than 1 hour.
+    for (const [k, t] of this.spawnedKeys) {
+      if (Math.abs(ctx.simTimeS - t) > 3600) this.spawnedKeys.delete(k);
     }
-    const initialTerminal = Math.min(this.maxTerminal, 3);
-    for (let i = 0; i < initialTerminal; i++) {
-      this.spawnTerminal(ctx);
-    }
-  }
 
-  private topUpTraffic(ctx: AirTrafficUpdateContext): void {
     const st = this.stats;
-    if (st.enroute < this.maxEnroute) {
-      this.spawnEnroute(ctx, false);
-    } else if (st.terminal < this.maxTerminal) {
-      this.spawnTerminal(ctx);
+    let enrouteCount = st.enroute;
+    let terminalCount = st.terminal;
+
+    // 1. Global en-route flights passing through the 75 km bubble at simTimeS.
+    if (enrouteCount < this.maxEnroute) {
+      const candidates = scheduledEnrouteNear(
+        this.seed,
+        ctx.simTimeS,
+        ctx.player,
+        75000,
+        TRAFFIC_PROFILES,
+      );
+      for (const s of candidates) {
+        if (enrouteCount >= this.maxEnroute) break;
+        if (this.spawnedKeys.has(s.flightKey)) continue;
+        const cfg = AIRCRAFT[s.profile.aircraftId];
+        const insigniaId = cfg.insignia?.length
+          ? cfg.insignia[Math.floor(s.insigniaRoll * cfg.insignia.length)].id
+          : undefined;
+        const groundH = Math.max(0, ctx.groundAt({ lat: s.lat, lon: s.lon }) ?? 0);
+        const altM = Math.max(s.cruiseAltM, groundH + 650);
+        const ac = this.createAircraft(s.profile, {
+          flightKey: s.flightKey,
+          callsign: s.callsign,
+          insigniaId,
+          strobePhase: s.strobePhase,
+          lat: s.lat,
+          lon: s.lon,
+          altM,
+          headingDeg: s.headingDeg,
+          speedMs: s.profile.cruiseSpeedMs,
+          gear: 0,
+          flaps: 0,
+          throttle: 0.72,
+          phase: 'cruise',
+          cruiseAltM: altM,
+          targetLat: s.targetLat,
+          targetLon: s.targetLon,
+        });
+        this.seedContrail(ac, s.profile, s.elapsedS);
+        this.items.push(ac);
+        this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+        enrouteCount++;
+      }
+    }
+
+    // 2. Airport terminal ops scheduled around simTimeS, adapted to current active runway / wind.
+    if (terminalCount < this.maxTerminal) {
+      const airports = this.airports.readyAirportsNear(ctx.player, 0, 34000, ctx.windFromDeg, 450);
+      const allAirports = this.airports.all();
+      for (const { airport, runway } of airports) {
+        if (terminalCount >= this.maxTerminal) break;
+        const ops = scheduledAirportOps(this.seed, ctx.simTimeS, airport, runway, allAirports, TRAFFIC_PROFILES);
+        for (const s of ops) {
+          if (terminalCount >= this.maxTerminal) break;
+          if (this.spawnedKeys.has(s.flightKey)) continue;
+          const cfg = AIRCRAFT[s.profile.aircraftId];
+          const gearH = cfg.gearHeight;
+          const insigniaId = cfg.insignia?.length
+            ? cfg.insignia[Math.floor(s.insigniaRoll * cfg.insignia.length)].id
+            : undefined;
+
+          if (s.phase === 'parked' && airport.ground) {
+            const occupied = new Set(this.items.map((a) => a.standNodeId).filter((id): id is string => !!id));
+            const fitting = airport.ground.stands().filter((stNode) => !occupied.has(stNode.id) && (stNode.maxWingspanM ?? 100) >= cfg.wingSpan);
+            if (fitting.length === 0) continue;
+            const stand = fitting[Math.floor(s.standRoll * fitting.length)];
+            if (groundDistM(ctx.player, stand) < 60) continue;
+            const ac = this.createAircraft(s.profile, {
+              flightKey: s.flightKey,
+              callsign: s.callsign,
+              insigniaId,
+              strobePhase: s.strobePhase,
+              lat: stand.lat,
+              lon: stand.lon,
+              altM: s.altM + gearH,
+              headingDeg: stand.headingDeg ?? runway.courseDeg,
+              speedMs: 0,
+              gear: 1,
+              flaps: 0,
+              throttle: 0.05,
+              phase: 'parked',
+              originId: airport.id,
+              destId: s.destAirportId,
+              targetLat: s.targetLat,
+              targetLon: s.targetLon,
+              runwayEndId: runway.id,
+              standNodeId: stand.id,
+              cruiseAltM: s.cruiseAltM,
+            });
+            const baseDwell = 4 + (ac.id % 3) * 1.5;
+            if (s.dwellS !== undefined) ac.phaseTime = baseDwell - s.dwellS;
+            this.items.push(ac);
+            this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+            terminalCount++;
+            continue;
+          }
+
+          if (s.phase === 'takeoff') {
+            if (groundDistM(ctx.player, s) < 300 || !this.runways.canStartTakeoff(runway, this.items, ctx.player)) continue;
+            const ac = this.createAircraft(s.profile, {
+              flightKey: s.flightKey,
+              callsign: s.callsign,
+              insigniaId,
+              strobePhase: s.strobePhase,
+              lat: s.lat,
+              lon: s.lon,
+              altM: s.altM + gearH,
+              headingDeg: s.headingDeg,
+              speedMs: s.speedMs,
+              gear: 1,
+              flaps: 0.5,
+              throttle: 1,
+              phase: 'takeoff',
+              originId: airport.id,
+              destId: s.destAirportId,
+              targetLat: s.targetLat,
+              targetLon: s.targetLon,
+              runwayEndId: runway.id,
+              cruiseAltM: s.cruiseAltM,
+            });
+            this.items.push(ac);
+            this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+            terminalCount++;
+            continue;
+          }
+
+          if (s.phase === 'approach') {
+            if (groundDistM(ctx.player, s) < 500) continue;
+            const dist = s.distFromThrM ?? 8000;
+            const ac = this.createAircraft(s.profile, {
+              flightKey: s.flightKey,
+              callsign: s.callsign,
+              insigniaId,
+              strobePhase: s.strobePhase,
+              lat: s.lat,
+              lon: s.lon,
+              altM: s.altM + gearH,
+              headingDeg: s.headingDeg,
+              pitchDeg: -2.5,
+              speedMs: s.speedMs,
+              gear: dist < 6000 ? 1 : 0,
+              flaps: dist < 7500 ? 0.7 : 0,
+              throttle: 0.35,
+              phase: 'approach',
+              destId: airport.id,
+              runwayEndId: runway.id,
+              cruiseAltM: s.cruiseAltM,
+            });
+            if (!this.runways.canContinueApproach(runway, ac, this.items, ctx.player)) continue;
+            this.items.push(ac);
+            this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+            terminalCount++;
+            continue;
+          }
+
+          if (s.phase === 'climb') {
+            if (groundDistM(ctx.player, s) < 400) continue;
+            const agl = s.altM - (runway.elevM ?? 0);
+            const ac = this.createAircraft(s.profile, {
+              flightKey: s.flightKey,
+              callsign: s.callsign,
+              insigniaId,
+              strobePhase: s.strobePhase,
+              lat: s.lat,
+              lon: s.lon,
+              altM: s.altM + gearH,
+              headingDeg: s.headingDeg,
+              speedMs: s.speedMs,
+              gear: agl > 80 ? 0 : 1,
+              flaps: agl > 160 ? 0 : 0.5,
+              throttle: 0.92,
+              phase: 'climb',
+              originId: airport.id,
+              destId: s.destAirportId,
+              targetLat: s.targetLat,
+              targetLon: s.targetLon,
+              runwayEndId: runway.id,
+              cruiseAltM: s.cruiseAltM,
+            });
+            this.items.push(ac);
+            this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+            terminalCount++;
+            continue;
+          }
+
+          if (s.phase === 'pattern') {
+            if (groundDistM(ctx.player, s) < 400) continue;
+            const ac = this.createAircraft(s.profile, {
+              flightKey: s.flightKey,
+              callsign: s.callsign,
+              insigniaId,
+              strobePhase: s.strobePhase,
+              lat: s.lat,
+              lon: s.lon,
+              altM: s.altM,
+              headingDeg: s.headingDeg,
+              speedMs: s.speedMs,
+              gear: 1,
+              flaps: s.patternLeg === 'base' ? 0.5 : 0,
+              throttle: 0.55,
+              phase: 'pattern',
+              patternLeg: s.patternLeg,
+              patternSide: -1,
+              destId: airport.id,
+              runwayEndId: runway.id,
+              touchAndGo: true,
+              cruiseAltM: s.cruiseAltM,
+            });
+            this.items.push(ac);
+            this.spawnedKeys.set(s.flightKey, ctx.simTimeS);
+            terminalCount++;
+          }
+        }
+      }
     }
   }
 
-  private spawnEnroute(ctx: AirTrafficUpdateContext, initialSpread: boolean): TrafficAircraft {
-    const profile = this.pickProfile('enroute');
-    const dist = initialSpread
-      ? 6000 + this.rand() * 56000
-      : 48000 + this.rand() * 26000;
-    const bearing = this.rand() * 360;
-    const pos = offsetLatLon(ctx.player, bearing, dist);
-
-    // Aim roughly across the player's 22 km bubble so traffic naturally traverses the sky.
-    const passPoint = offsetLatLon(ctx.player, this.rand() * 360, this.rand() * 22000);
-    const hdg = bearingDeg(pos, passPoint);
-    const groundH = Math.max(0, ctx.groundAt(pos) ?? 0);
-    const cruiseAlt = this.cruiseAltitude(profile, hdg, groundH);
-
-    const ac = this.createAircraft(profile, {
-      lat: pos.lat,
-      lon: pos.lon,
-      altM: cruiseAlt,
-      headingDeg: hdg,
-      speedMs: profile.cruiseSpeedMs,
-      gear: 0,
-      flaps: 0,
-      throttle: 0.72,
-      phase: 'cruise',
-      cruiseAltM: cruiseAlt,
-    });
-    this.pickEnrouteDestination(ac);
-    if (!ac.targetLat || !ac.targetLon) {
-      const wp = offsetLatLon(pos, hdg, 140000);
-      ac.targetLat = wp.lat;
-      ac.targetLon = wp.lon;
+  private seedContrail(ac: TrafficAircraft, profile: TrafficProfile, elapsedS: number): void {
+    if (!profile.contrail || ac.altM < CONTRAIL_MIN_ALT_M || elapsedS <= 2) return;
+    const maxBackS = Math.min(elapsedS, 30);
+    const count = Math.min(CONTRAIL_CAPACITY, Math.floor(maxBackS / CONTRAIL_SAMPLE_INTERVAL_S));
+    const backHdg = norm360(ac.headingDeg + 180);
+    for (let i = count; i >= 1; i--) {
+      const age = i * CONTRAIL_SAMPLE_INTERVAL_S;
+      const p = offsetLatLon(ac, backHdg, ac.speedMs * age);
+      const slot = ac.contrail[ac.contrailHead];
+      slot.lat = p.lat;
+      slot.lon = p.lon;
+      slot.altM = ac.altM;
+      slot.age = age;
+      ac.contrailHead = (ac.contrailHead + 1) % CONTRAIL_CAPACITY;
+      if (ac.contrailCount < CONTRAIL_CAPACITY) ac.contrailCount++;
     }
-    this.items.push(ac);
-    return ac;
-  }
-
-  private spawnTerminal(ctx: AirTrafficUpdateContext): TrafficAircraft | null {
-    const profile = this.pickProfile('terminal');
-    const candidates = this.airports.readyAirportsNear(
-      ctx.player,
-      1000,
-      34000,
-      ctx.windFromDeg,
-      profile.minRunwayM,
-    );
-    if (candidates.length === 0) return null;
-
-    const pick = candidates[Math.floor(this.rand() * candidates.length)];
-    const kind = this.terminalKindIdx++ % 3;
-    if (kind === 0) {
-      return this.spawnDeparture(pick.airport, pick.runway, profile, ctx.player, profile.canPattern && this.rand() < 0.5);
-    }
-    if (kind === 1) {
-      const dist = 9000 + this.rand() * 5000;
-      return this.spawnArrival(pick.airport, pick.runway, profile, dist, ctx.player);
-    }
-    if (profile.canPattern) {
-      return this.spawnPattern(pick.airport, pick.runway, profile, ctx.player);
-    }
-    return this.spawnArrival(pick.airport, pick.runway, profile, 10500, ctx.player);
-  }
-
-  private pickProfile(mode: 'enroute' | 'terminal', minRunwayFilter = 0): TrafficProfile {
-    const pool = TRAFFIC_PROFILES.filter((p) => p.minRunwayM >= minRunwayFilter);
-    const list = pool.length ? pool : TRAFFIC_PROFILES;
-    let total = 0;
-    for (const p of list) total += mode === 'enroute' ? p.enrouteWeight : p.terminalWeight;
-    let r = this.rand() * total;
-    for (const p of list) {
-      r -= mode === 'enroute' ? p.enrouteWeight : p.terminalWeight;
-      if (r <= 0) return p;
-    }
-    return list[0];
   }
 
   private cruiseAltitude(profile: TrafficProfile, hdgDeg: number, floorElevM: number): number {
@@ -566,10 +722,12 @@ export class AirTrafficManager {
   private createAircraft(profile: TrafficProfile, init: Partial<TrafficAircraft> & { lat: number; lon: number; altM: number; headingDeg: number; phase: TrafficAircraft['phase'] }): TrafficAircraft {
     const id = this.nextId++;
     const cfg = AIRCRAFT[profile.aircraftId];
-    const insignia = cfg.insignia?.length
-      ? cfg.insignia[Math.floor(this.rand() * cfg.insignia.length)].id
-      : undefined;
-    const callsign = this.makeCallsign(profile.role, id);
+    const insignia = init.insigniaId !== undefined
+      ? init.insigniaId
+      : cfg.insignia?.length
+        ? cfg.insignia[Math.floor(this.rand() * cfg.insignia.length)].id
+        : undefined;
+    const callsign = init.callsign ?? this.makeCallsign(profile.role, id);
     const contrail: TrafficAircraft['contrail'] = Array.from({ length: CONTRAIL_CAPACITY }, () => ({
       lat: 0,
       lon: 0,
@@ -579,6 +737,7 @@ export class AirTrafficManager {
 
     return {
       id,
+      flightKey: init.flightKey,
       callsign,
       aircraftId: profile.aircraftId,
       insigniaId: insignia,
@@ -600,7 +759,7 @@ export class AirTrafficManager {
         strobe: init.phase !== 'parked' && init.phase !== 'taxi_out' && init.phase !== 'taxi_in',
         landing: init.phase === 'takeoff' || init.phase === 'approach' || init.phase === 'flare' || init.phase === 'rollout' || init.phase === 'go_around',
       },
-      strobePhase: this.rand(),
+      strobePhase: init.strobePhase ?? this.rand(),
       phase: init.phase,
       phaseTime: 0,
       originId: init.originId,

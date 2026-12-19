@@ -101,6 +101,8 @@ export interface TrafficLightsState {
   landing: boolean;
 }
 
+export const DEFAULT_TRAFFIC_SEED = 0x53494d31;
+
 export const CONTRAIL_CAPACITY = 56;
 export const CONTRAIL_MAX_AGE_S = 45;
 export const CONTRAIL_SAMPLE_INTERVAL_S = 0.6;
@@ -108,6 +110,7 @@ export const CONTRAIL_MIN_ALT_M = 6500;
 
 export interface TrafficAircraft {
   id: number;
+  flightKey?: string;
   callsign: string;
   aircraftId: AircraftId;
   insigniaId?: string;

@@ -47,6 +47,7 @@ import { Controls, type Action } from './flight/controls';
 import { CameraRig, type CameraMode } from './flight/cameras';
 import { AircraftRenderer } from './flight/aircraft-renderer';
 import { AirTrafficManager } from './flight/air-traffic';
+import { DEFAULT_TRAFFIC_SEED } from './flight/air-traffic-types';
 import { AirportGroundCollector } from './flight/air-traffic-ground';
 import { AirTrafficRenderer } from './flight/air-traffic-renderer';
 import { collideWithTraffic } from './flight/collision';
@@ -130,11 +131,15 @@ rig.groundAt = (x, z) => {
   return ground.heightAt(ll.lon, ll.lat);
 };
 const aircraftRenderer = new AircraftRenderer(gl);
-const airTraffic = new AirTrafficManager();
+const renderQuery = new URLSearchParams(window.location.search);
+const trafficSeedParam = renderQuery.get('trafficSeed');
+const trafficSeed = trafficSeedParam !== null && Number.isFinite(Number(trafficSeedParam))
+  ? Math.trunc(Number(trafficSeedParam))
+  : DEFAULT_TRAFFIC_SEED;
+const airTraffic = new AirTrafficManager({ seed: trafficSeed });
 const airGround = new AirportGroundCollector();
 const airTrafficRenderer = new AirTrafficRenderer(gl);
 const chunks = new ChunkManager(gl, start.latLon);
-const renderQuery = new URLSearchParams(window.location.search);
 const airTrafficForcedOff = renderQuery.get('airTraffic') === '0';
 const isAirTrafficEnabled = (): boolean => settings.airTraffic && !airTrafficForcedOff;
 renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
@@ -1012,22 +1017,30 @@ function frame(now: number): void {
     if (isAirTrafficEnabled()) {
       const ownGeo = enuToLatLon(chunks.origin, model.pos[0], -model.pos[2], model.pos[1]);
       airTraffic.airports.syncNavDb(navDb);
-      airTraffic.update(dt, {
-        origin: chunks.origin,
-        camPos: model.pos,
-        player: {
-          lat: ownGeo.lat,
-          lon: ownGeo.lon,
-          altM: model.pos[1],
-          headingDeg: model.headingDeg,
-          speedMs: model.speed,
-          onGround: model.onGround,
-        },
-        windFromDeg: wNow?.windFromDeg ?? 270,
-        lightsOn: sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG,
-        groundAt: groundAtLatLon,
-        simTimeS: now / 1000,
-      });
+      const trafficDt = dt * menu.config.timeAccel;
+      const steps = Math.max(1, Math.min(8, Math.ceil(trafficDt / 0.05)));
+      const subDt = trafficDt / steps;
+      const baseSimTimeS = simTime.getTime() / 1000;
+      const windFrom = wNow?.windFromDeg ?? 270;
+      const lightsNow = sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG;
+      for (let s = 0; s < steps; s++) {
+        airTraffic.update(subDt, {
+          origin: chunks.origin,
+          camPos: model.pos,
+          player: {
+            lat: ownGeo.lat,
+            lon: ownGeo.lon,
+            altM: model.pos[1],
+            headingDeg: model.headingDeg,
+            speedMs: model.speed,
+            onGround: model.onGround,
+          },
+          windFromDeg: windFrom,
+          lightsOn: lightsNow,
+          groundAt: groundAtLatLon,
+          simTimeS: baseSimTimeS + s * subDt,
+        });
+      }
       for (const ac of airTraffic.aircraft) {
         if (ac.destroyed || ac.distM > 250) continue;
         const hit = collideWithTraffic(model, {
