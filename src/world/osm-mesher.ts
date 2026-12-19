@@ -2,7 +2,7 @@ import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-
 import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
 import { cropEdges } from './crop-edges';
 import earcut from 'earcut';
-import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, TIMBER_DECK_UV, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, TIMBER_DECK_UV, withGlow, ZEBRA_WHITE, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -12,7 +12,8 @@ import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './prop
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
 import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
-import { aerowayMarkings } from './aeroway-markings';
+import { aerowayMarkings, apronJunctionCuts, apronServiceWidth, SQUARE_ENDS } from './aeroway-markings';
+import { MAX_TRIM_M } from './junctions';
 export { PITCH_LIT_MIN_M2 } from './pitch-markings';
 import { TrafficBuilder, trafficFlow, trafficLanes, waySeed } from './traffic';
 export { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
@@ -37,7 +38,7 @@ import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLandin
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { isPaving, pavingRamp, pavingSegment, surfaceMaterial } from './surface-materials';
 
-import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
+import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
   AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
@@ -82,7 +83,7 @@ export interface OsmMeshOptions {
   roads?: RoadSurface;
   /**
    * The ground covers the TIN was built with (its `cover` per face); used near ('full') only. With
-   * both, the ground is one layer: the carriageway, ballast and runway faces of the TIN go to
+   * both, the ground is one layer: the carriageway and ballast faces of the TIN go to
    * `roads` and its water faces to `water`, on its own vertices, lifted by nothing; the areas, the
    * pitch markings and the helipads are the terrain's (terrain-mesher), not drawn here; of a way only
    * its lifted stretches are ribbons (with their lift, no bias, square where they meet the ground's
@@ -118,7 +119,7 @@ const LOOSE_REACH = Math.SQRT2;
 const LOOSE_MARGIN_M = 0.5;
 
 /** the covers drawn as faces of the road mesh (the water's go to the water mesh; the rest are the terrain's) */
-const FACE_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'ballast', 'runway']);
+const FACE_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'ballast']);
 
 /** the covers a lifted ribbon barely over them gives way to (liftedRibbons onJunction) */
 const JUNCTION_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'ballast', 'runway', 'path']);
@@ -1475,6 +1476,43 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     for (let i = 0; i < tris.length; i += 3) onFaces([tris[i], tris[i + 1], tris[i + 2]], paint.ramp, cover ? 0 : bias, part, undefined, undefined, undefined, over);
     if (cover) onGround(c, width / 2, bias, roads, part);
   };
+
+  const sharedAircraftPavement = cover?.shapes.map(({ kind, source }) =>
+    (kind === 'aeroArea' || kind === 'runway') && (source.tags.aeroway === 'apron' || source.tags.aeroway === 'taxiway'));
+
+  /** Vehicle routes are paint on aircraft pavement. Their ordinary road covers remain outside it. */
+  const paintApronRoads = (): void => {
+    if (!sharedAircraftPavement?.some(Boolean)) return;
+    const over: LeftOut = (si) => !sharedAircraftPavement[si];
+    const routes = opts.data.lines.flatMap((line) => {
+      const { tags } = line;
+      if (tags.highway !== 'service' || tags.area === 'yes' || isTunnel(tags) || isBridge(tags)) return [];
+      const pts = line.points.map((ll) => ({ c: toLattice(ll), e: enu(...ll) }))
+        .filter(({ c }, i, a) => i === 0 || c[0] !== a[i - 1].c[0] || c[1] !== a[i - 1].c[1]);
+      const path = pts.map(({ c }) => c), oneway = isOnewayRoad(tags), half = apronServiceWidth(oneway) / 2;
+      // Include room for the fragment's paint filter at aerial viewing distances.
+      const band = half + 1, reach = (band + MAX_TRIM_M) * latticePerMetre;
+      if (path.length < 2 || path.every((p) => p[0] < -reach) || path.every((p) => p[0] > g + reach) || path.every((p) => p[1] < -reach) || path.every((p) => p[1] > g + reach)) return [];
+      return [{ line, pts, path, oneway, half, band, distances: cumulative(path), layer: roadLayer(tags) }];
+    });
+    const junctions = apronJunctionCuts(routes, latticePerMetre);
+    for (const route of routes) {
+      const { line, pts, path, oneway, half, band, distances } = route;
+      if (line.tags.marking === 'no') continue;
+      const part = partOf(roads);
+      const attrs = apronServiceSegs(pts, half, oneway), len = distances.at(-1)!;
+      const ends = { ...net.roadEnds(line), ...SQUARE_ENDS };
+      let start = 0;
+      for (const [from, to] of [...(junctions.get(route) ?? []), [len, len]]) {
+        if (from - start > 1e-9) {
+          const run = runPart(path, distances, band, ends, start, from, len);
+          ribbon(run.c, run.half, ZEBRA_WHITE, 0, part, attrs.slice(run.first), run.ends, undefined, over);
+        }
+        start = Math.max(start, to);
+      }
+      onGround(path, band, AEROWAY_LINE_BIAS + 0.005, roads, part);
+    }
+  };
   /**
    * A track's rails on the ground (RAIL_BAND_M each side of `c`): without the cover RAIL_TOP_M over
    * its ballast; with it on the faces, a depth level over every ribbon there (RAIL_KEY: over a road
@@ -2514,7 +2552,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || kind === 'water' || (kind !== undefined && roadSurface(kind));
   };
   /**
-   * With the cover: the TIN's own faces of the carriageways, ballast and runways (to `roads`, their
+   * With the cover: the TIN's own faces of the carriageways and ballast (to `roads`, their
    * paint or track in the vertex attributes of the shape's segment under the face's centre) and of
    * the water (to `water`), on its vertices at their heights (water and below at 0 m), lifted by nothing
    */
@@ -2688,6 +2726,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   if (tin) for (const area of opts.data.areas) if (area.tags.leisure === 'pitch') buildPitch(area);
   if (tin) for (const line of opts.data.lines) buildRibbon(line);
   if (tin && opts.detail === 'full') for (const line of opts.data.lines) paintAeroway(line);
+  paintApronRoads();
   buildLooseShapes();
   flushLoose();
   for (const line of opts.data.lines) buildTraffic(line);

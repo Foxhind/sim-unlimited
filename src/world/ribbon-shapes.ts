@@ -4,7 +4,7 @@
  * ends, shifts onto a fork and stops its paint (lineNetwork); and the vertex attributes of a painted
  * road and a railway track (painted, trackSegs). Pure geometry: no terrain, no mesh.
  */
-import { FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TIMBER_DECK_UV, TRACK_EDGE } from '../engine/palette';
+import { APRON_ROAD_PAINT, FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TIMBER_DECK_UV, TRACK_EDGE } from '../engine/palette';
 import { forwardLaneCount, taggedTurns, TURN } from './road-signs';
 import type { LonLat, OsmLine } from './osm-types';
 import { classifyLine, isBridge, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
@@ -1120,6 +1120,10 @@ export function painted(line: OsmLine, src: { c: P2; e: P2 }[], half: number, ma
  */
 export function trackSegs(pts: { e: P2 }[], mode: 'ballast' | 'sleepers' | 'rails' = 'ballast'): VertexAttr[] {
   return surfaceSegs(pts, TRACK_EDGE, mode === 'rails' ? 1 : 0, mode === 'sleepers' ? 1 : 0);
+}
+
+export function apronServiceSegs(pts: { e: P2 }[], half: number, oneway: boolean): VertexAttr[] {
+  return surfaceSegs(pts, APRON_ROAD_PAINT.EDGE, half, oneway ? 0 : 1);
 }
 
 export function timberDeckSegs(pts: { e: P2 }[]): VertexAttr[] {

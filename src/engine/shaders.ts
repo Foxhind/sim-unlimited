@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
@@ -1380,6 +1380,21 @@ vec3 railsAt(vec3 c) {
  * within the end's gap (a junction where the road yields).
  */
 const ROAD_MARK_GLSL = `
+float paintCoverage(float distance, float footprint, float width) {
+  float pixel = max(footprint, 0.0001);
+  float lo = max(distance - 0.5 * pixel, -0.5 * width);
+  float hi = min(distance + 0.5 * pixel, 0.5 * width);
+  return max(0.0, hi - lo) / pixel;
+}
+float apronPaintAt(vec2 uv, vec2 fw, float halfWidth, bool twoWay) {
+  float edges = paintCoverage(abs(uv.y) - halfWidth, fw.y, ${APRON_ROAD_PAINT.WIDTH_M});
+  if (!twoWay) return edges;
+  float stepM = ${APRON_ROAD_PAINT.DASH_STEP_M.toFixed(1)};
+  float phase = (fract(uv.x / stepM) - 0.5) * stepM;
+  float dash = paintCoverage(phase, fw.x, ${APRON_ROAD_PAINT.DASH_M});
+  dash = mix(dash, ${APRON_ROAD_PAINT.DASH_M / APRON_ROAD_PAINT.DASH_STEP_M}, smoothstep(0.5, 1.0, fw.x / stepM));
+  return max(edges, dash * paintCoverage(uv.y, fw.y, ${APRON_ROAD_PAINT.WIDTH_M}));
+}
 float paintLine(float d, float fw) {
   float hw = max(0.075, 0.5 * fw);
   return abs(d) < hw ? min(1.0, 0.075 / hw) : 0.0;
@@ -3430,10 +3445,14 @@ void main() {
   float selfLit = max(uSelfLit, vSelfLit);
   float alpha = visibility * vDirectSun * uOutlined * (1.0 - selfLit);
 #ifndef NO_ROADS
+  float apronCoverage = -1.0;
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (!fence && vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
-    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
+    if (vWinEdge.x == ${APRON_ROAD_PAINT.EDGE}) {
+      apronCoverage = apronPaintAt(vWinUV, winFw, vWinEdge.y, vWinEdge.z > 0.5);
+      if (apronCoverage <= 0.0) discard;
+    } else if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
     else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
     else {
       // The rail band writes only pixels covered by steel.
@@ -3502,6 +3521,9 @@ void main() {
   if (selfLit > 0.5) c = emitLight(c, uEmit);
   // see-through: the blend's source alpha (the target's own alpha is kept, renderer.drawWorld)
   if (uClear > 0.0) alpha = 1.0 - uClear;
+#ifndef NO_ROADS
+  if (apronCoverage >= 0.0) alpha = apronCoverage;
+#endif
 #ifndef NO_WINDOWS
   if (uGloss > 0.0) {
     // glass: toward grazing angles it mirrors the sky (Fresnel) and hides what is behind it; stepped

@@ -140,7 +140,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 219: radio telescopes and tower:construction=dish antennas.
 // 220: drape aerodrome markings on the pavement and share its width with the edge lights.
 // 222: keep raised aerodrome lights clear of the combined pavement and sink apron guides into it.
-export const OSM_MESH_SCHEMA = 222;
+// 224: use one ground surface for aircraft pavement and paint filtered service-route lines on it.
+// 225: leave apron service-road junctions clear of approach markings.
+export const OSM_MESH_SCHEMA = 225;
 
 export interface OsmRequest {
   drawLayout?: boolean;

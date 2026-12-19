@@ -107,6 +107,7 @@ interface OsmChunk {
   rmesh?: SurfaceMesh;
   sleepers?: SurfaceMesh;
   rails?: SurfaceMesh;
+  apronPaint?: SurfaceMesh;
   railGround?: Mesh;
   mediumSurfaces?: boolean;
   /** water areas and river ribbons: drawn after every drape */
@@ -409,7 +410,7 @@ export class OsmManager {
     for (const c of this.renderList) {
       draws += (c.mesh ? 1 : 0) + (c.rmesh || c.roadLines ? 1 : 0) + (c.lamps ? 1 : 0) + (c.bmesh || c.silhouettes ? 1 : 0) + (c.trees?.length ?? 0) + (c.lights ? 1 : 0) +
         (c.roofLights || c.nightDots ? 1 : 0) + (c.beacons ? 1 : 0) + (c.bridgeBeacons ? 1 : 0) + (c.mastLines ? 1 : 0) + (c.wires ? 1 : 0) + (c.sleepers ? 1 : 0) + (c.rails ? 1 : 0) +
-        (c.railWires ? 1 : 0) + (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
+        (c.apronPaint ? 1 : 0) + (c.railWires ? 1 : 0) + (detail.simpleProps ? (c.poleLines ? 1 : 0) + (c.propLines ? 1 : 0) : 0);
     }
     return { chunks: this.chunks.size, pending, drawCalls: draws, errors };
   }
@@ -622,6 +623,7 @@ export class OsmManager {
     chunk.rmesh = range(0);
     chunk.sleepers = range(1);
     chunk.rails = range(2);
+    chunk.apronPaint = range(3);
   }
 
   /**
@@ -1039,7 +1041,7 @@ export class OsmManager {
     chunk.railWires = undefined;
     chunk.signalData = chunk.signalLit = chunk.lenses = undefined;
     chunk.signData = chunk.signs = chunk.signCam = undefined;
-    chunk.rmesh = chunk.wmesh = chunk.railGround = chunk.sleepers = chunk.rails = undefined;
+    chunk.rmesh = chunk.wmesh = chunk.railGround = chunk.sleepers = chunk.rails = chunk.apronPaint = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
     chunk.lampData = undefined;
     chunk.bounds = undefined;
@@ -1132,7 +1134,7 @@ export class OsmManager {
     const lampLights = { fog, lampRangeM: detail.detailRadiusM };
     const farLampLights = { ...lampLights, lampFreePathM: FAR_LAMP_FREE_PATH_M };
     for (const c of this.renderList) {
-      if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium && !c.sleepers?.medium && !c.rails?.medium)) continue;
+      if (!c.bounds || (!c.mesh?.medium && !c.rmesh?.medium && !c.sleepers?.medium && !c.rails?.medium && !c.apronPaint?.medium)) continue;
       c.mediumSurfaces = !renderer.wire && useMediumSurface(c.bounds, c.offset, camPos, view, proj, renderer.height, c.mediumSurfaces ?? false);
     }
     // the rim light (rim.ts) on buildings only: the weight the caller set goes to the houses, the
@@ -1328,6 +1330,10 @@ export class OsmManager {
         renderer.drawWorld((c.mediumSurfaces && c.rails.medium) || c.rails, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
       }
       renderer.roads = false;
+      for (const c of this.renderList) {
+        if (!c.apronPaint || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        renderer.drawWorld((c.mediumSurfaces && c.apronPaint.medium) || c.apronPaint, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
+      }
     }
     if (L.roads) this.drawTraffic(renderer, view, proj, camPos, sunDir, fogStart, fogEnd, lights, pointSize);
     // greenhouse glass, last: see-through over the ground, the frame and the plants behind it, the

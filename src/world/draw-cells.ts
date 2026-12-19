@@ -1,5 +1,5 @@
 import { GeometryBounds } from './geometry-bounds';
-import { TRACK_EDGE } from '../engine/palette';
+import { APRON_ROAD_PAINT, TRACK_EDGE } from '../engine/palette';
 import { WINDOW_ATTR_FLOATS } from './building-mesher';
 
 /** [first index, count, min xyz, max xyz] per contiguous draw range. */
@@ -79,19 +79,20 @@ export interface RoadPasses {
   cells?: DrawCells;
 }
 
-/** Opaque road surfaces, sleepers and rails share a VAO. Only the opaque pass can be reordered. */
+/** Opaque roads, sleepers, rails and apron paint share a VAO. Only the opaque pass can be reordered. */
 export function roadPasses(vertices: ArrayBuffer, attrs: Float32Array, buffer: ArrayBuffer, width: number): RoadPasses {
   const passOf = (v: number) => {
     const a = v * WINDOW_ATTR_FLOATS;
+    if (attrs[a + 2] === APRON_ROAD_PAINT.EDGE) return 3;
     if (attrs[a + 2] !== TRACK_EDGE) return 0;
     if (attrs[a + 3] === 1) return 2;
     return attrs[a + 4] === 1 ? 1 : 0;
   };
   const source = new Uint32Array(buffer);
   const n = source.length || vertices.byteLength / 24;
-  const lengths = [0, 0, 0];
+  const lengths = [0, 0, 0, 0];
   for (let i = 0; i < n; i += 3) lengths[passOf(source[i] ?? i)] += 3;
-  const starts = [0, lengths[0], lengths[0] + lengths[1], n];
+  const starts = [0, lengths[0], lengths[0] + lengths[1], n - lengths[3], n];
   if (starts[1] === n) return { index: buffer, starts, cells: partitionIndex(vertices, buffer, width) };
   const next = starts.slice();
   const index = new Uint32Array(n);

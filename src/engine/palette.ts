@@ -1456,6 +1456,8 @@ export const ROAD_TAPER_M = 60;
 export const FORK_TAPER_M = 50;
 /** aWinEdge.x of a railway track vertex (WORLD_FS trackAt; facades have the edge length there, > 0) */
 export const TRACK_EDGE = -1;
+/** Vertex attributes for apron service-road paint (FAP No. 262, 4.38). */
+export const APRON_ROAD_PAINT = { EDGE: -1.25, WIDTH_M: 0.1, DASH_STEP_M: 1, DASH_M: 0.5 } as const;
 /** Neutral Multiply blend colour for ground along railways, as a fraction of white. */
 export const RAIL_GROUND_MULTIPLIER = 0.76;
 /** the edge is on a building lit all night (hospital, supermarket): its windows ignore litShare */

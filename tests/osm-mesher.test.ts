@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { VEGETATION } from '../src/engine/grass';
-import { colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
+import { APRON_ROAD_PAINT, colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, SHOULDER_RAMP } from '../src/world/osm-mesher';
 import { parseFilter } from '../src/world/osm-api';
@@ -9,7 +9,7 @@ import type { OsmTileData } from '../src/world/osm-types';
 import { buildTerrainTin, tinLocator, tinSampler } from '../src/world/terrain-tin';
 import { buildGroundCover, coverRamp, type GroundCover } from '../src/world/ground-cover';
 import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
-import { tinToWorld } from '../src/world/terrain-mesher';
+import { buildTerrainMesh, tinToWorld } from '../src/world/terrain-mesher';
 import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { TREE_STRIDE } from '../src/world/props-mesher';
@@ -754,14 +754,55 @@ describe('roads and water as the terrain’s own faces', () => {
     for (const { opts, tin, cover } of [withRoads, plain]) {
       const m = buildOsmMesh({ ...opts, cover });
       expect(m.vertexCount).toBe(0);
-      expect(m.roads.vertexCount).toBe(3 * facesOf(tin, cover, ['runway']));
+      expect(m.roads.vertexCount).toBe(0);
+      expect(facesOf(tin, cover, ['runway'])).toBeGreaterThan(0);
       expect(m.water.vertexCount).toBe(3 * facesOf(tin, cover, ['water']));
-      expect(m.roads.vertexCount).toBeGreaterThan(0);
       expect(m.water.vertexCount).toBeGreaterThan(0);
-      expect(maxLiftOverTin(m.roads, tin)).toBeLessThan(1e-4);
       expect(maxLiftOverTin(m.water, tin)).toBeLessThan(1e-4);
       expect(m.bridges.vertexCount).toBe(0);
     }
+  });
+
+  it('draws service route paint on the shared apron and taxiway pavement', () => {
+    const service = coverRoad({ highway: 'service' }, [[14, 30], [55, 30]]);
+    const taxiway = coverRoad({ aeroway: 'taxiway', marking: 'no' }, [[30, 18], [30, 43]]);
+    const apron = areaOf({ aeroway: 'apron' }, [[20, 20], [45, 20], [45, 40], [20, 40]]);
+    const { opts, tin, cover } = osmMeshOf({ lines: [service, taxiway], areas: [apron], points: [] }, flat);
+    const { roads, roadDepthLevels } = buildOsmMesh({ ...opts, cover });
+    const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+    expect(cover.shapes[cover.locate(25, 30)].kind).toBe('aeroArea');
+    expect(cover.shapes[cover.locate(30, 30)].kind).toBe('runway');
+    expect(cover.shapes[cover.locate(16, 30)].kind).toBe('carriageway');
+    expect(terrain.nearCount! / 3).toBeGreaterThan(facesOf(tin, cover, ['runway', 'aeroArea']));
+    const paint = roadDepthLevels.filter((_, i) => roads.ramps[i] === ZEBRA_WHITE);
+    expect(paint.length).toBeGreaterThan(0);
+    expect(paint.every((level) => level > 0)).toBe(true);
+  });
+
+  it('stops all apron service-route markings at a shared junction', () => {
+    const service = { highway: 'service' };
+    const lines = [
+      coverRoad(service, [[24, 32], [32, 32], [40, 32]]),
+      coverRoad(service, [[32, 24], [32, 32]]),
+      coverRoad(service, [[32, 32], [32, 40]]),
+    ];
+    const apron = areaOf({ aeroway: 'apron' }, [[20, 20], [44, 20], [44, 44], [20, 44]]);
+    const { opts, cover } = osmMeshOf({ lines, areas: [apron], points: [] }, flat);
+    const { roads, roadAttrs } = buildOsmMesh({ ...opts, cover });
+    const node = gridLatLon(COVER_TILE, 32, 32, COVER_GRID);
+    const [east, north] = latLonToEnu(tileCenter(COVER_TILE), node.lat, node.lon, 0);
+    const approaches = new Set<string>();
+    for (let i = 0; i < roads.vertexCount; i += 3) {
+      if (roadAttrs[i * WINDOW_ATTR_FLOATS + 2] !== APRON_ROAD_PAINT.EDGE) continue;
+      const x = [0, 1, 2].map((k) => roads.vertices[(i + k) * 6] - east);
+      const z = [0, 1, 2].map((k) => roads.vertices[(i + k) * 6 + 2] + north);
+      if (x.every((v) => v > 3.4)) approaches.add('east');
+      else if (x.every((v) => v < -3.4)) approaches.add('west');
+      else if (z.every((v) => v > 3.4)) approaches.add('south');
+      else if (z.every((v) => v < -3.4)) approaches.add('north');
+      else throw new Error('Paint triangle enters the junction');
+    }
+    expect(approaches).toEqual(new Set(['east', 'west', 'north', 'south']));
   });
 
   it('drapes runway and taxiway paint at a depth level above the pavement', () => {

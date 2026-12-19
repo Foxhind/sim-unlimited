@@ -37,8 +37,8 @@ export interface TerrainMeshData {
   grassCorners?: number[];
   /**
    * With `cover`, the vertices in the order: the ground and the covers other than the below, the
-   * skirts, the roads, rails and runways, the water. The first `nearCount` are the ground and the
-   * skirts (what is drawn near), the first `farCount` also the roads, rails and runways (far); the
+   * skirts, the roads and rails, the water. The first `nearCount` are the ground and the
+   * skirts (what is drawn near), the first `farCount` also the roads and rails (far); the
    * water faces are never drawn. Without `cover`: both are `vertexCount`. (Optional: the OSM and
    * building meshes share this shape and have no such split.)
    */
@@ -373,7 +373,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     const packed = opts.faceColor(vx[t.a], vy[t.a], vx[t.b], vy[t.b], vx[t.c], vy[t.c]);
     return isMaterial(packed) ? undefined : rgbOf(packed);
   };
-  /** the order of the faces: 0 ground and the covers drawn with it, 1 roads, rails and runways, 2 water */
+  /** The face order: 0 ground including aircraft pavement, 1 roads and rails, 2 water. */
   const GROUND = 0, ROAD = 1, WATER = 2;
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
   const grassDetail = tile.z === DETAIL_Z;
@@ -391,7 +391,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const s = opts.cover.shapes[shape];
       const { kind } = s;
       const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
-      group = kind === 'water' ? WATER : causeway && shape === surface.cover?.[ti] ? ROAD : GROUND;
+      group = kind === 'water' ? WATER : causeway && kind !== 'runway' && shape === surface.cover?.[ti] ? ROAD : GROUND;
       // the sea stays the sea, but for a road across it
       // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
       const imagery = imageryOf(t);

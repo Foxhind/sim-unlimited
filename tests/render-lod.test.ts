@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CellBatch } from '../src/engine/cell-batch';
-import { TRACK_EDGE, RAMP } from '../src/engine/palette';
+import { APRON_ROAD_PAINT, TRACK_EDGE, RAMP } from '../src/engine/palette';
 import { RequestQueue, UploadQueue } from '../src/engine/queue';
 import { BUILDING_LOD, buildingLod, compactSilhouettes } from '../src/world/building-silhouettes';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
@@ -63,13 +63,14 @@ describe('draw ranges', () => {
     expect(Array.from(index.slice(-3))).toEqual([5, 3, 4]);
   });
 
-  it('keeps sleepers and rails in order after opaque surfaces', () => {
-    const attrs = new Float32Array(9 * WINDOW_ATTR_FLOATS);
+  it('keeps sleepers, rails and apron paint in separate ranges after opaque surfaces', () => {
+    const attrs = new Float32Array(12 * WINDOW_ATTR_FLOATS);
     attrs.set([TRACK_EDGE, 1, 0], 2);
     attrs.set([TRACK_EDGE, 0, 1], 3 * WINDOW_ATTR_FLOATS + 2);
-    const pass = roadPasses(new ArrayBuffer(9 * 24), attrs, new ArrayBuffer(0), 100);
-    expect(pass.starts).toEqual([0, 3, 6, 9]);
-    expect(Array.from(new Uint32Array(pass.index))).toEqual([6, 7, 8, 3, 4, 5, 0, 1, 2]);
+    attrs.set([APRON_ROAD_PAINT.EDGE, 3.5, 1], 6 * WINDOW_ATTR_FLOATS + 2);
+    const pass = roadPasses(new ArrayBuffer(12 * 24), attrs, new ArrayBuffer(0), 100);
+    expect(pass.starts).toEqual([0, 3, 6, 9, 12]);
+    expect(Array.from(new Uint32Array(pass.index))).toEqual([9, 10, 11, 3, 4, 5, 0, 1, 2, 6, 7, 8]);
   });
 
   it.each([true, false])('merges visible runs with shared buffer offsets (multi draw %s)', multi => {

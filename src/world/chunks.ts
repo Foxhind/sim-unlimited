@@ -174,7 +174,7 @@ export interface Chunk {
   grid: number;
   status: ChunkStatus;
   mesh?: Mesh;
-  /** vertices drawn near (ground and skirts) and far (also road, rail and runway faces); undefined: all of the mesh */
+  /** vertices drawn near (ground and skirts) and far (also road and rail faces); undefined: all of the mesh */
   nearCount?: number;
   farCount?: number;
   /** the far ring's thinned faces (far-lod.ts): a run of the index after the mesh's own, drawn far in place of the first farCount */
@@ -553,7 +553,7 @@ export class ChunkManager {
 
   /**
    * `osmRadius`: within it (slant, as osm-manager.draw measures) a tile draws only its ground,
-   * beyond it also its road, rail and runway faces; the water faces are never drawn here (the OSM
+   * beyond it also its road and rail faces; the water faces are never drawn here (the OSM
    * water mesh is). Undefined: every tile draws its whole mesh (no OSM drawn over it).
    */
   draw(renderer: Renderer, view: mat4, proj: mat4, camPos: vec3, sunDir: vec3, fogStart: number, fogEnd: number, osmRadius?: number): void {

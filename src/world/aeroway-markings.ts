@@ -1,5 +1,58 @@
 import { ZEBRA_WHITE, ZEBRA_YELLOW } from '../engine/palette';
+import { junctionShape, MAX_TRIM_M } from './junctions';
 import { ribbonGeom, type P2 } from './ribbon-shapes';
+
+export const SQUARE_ENDS = { capStart: false, capEnd: false } as const;
+
+export function apronServiceWidth(oneway: boolean): number {
+  return oneway ? 3.5 : 7;
+}
+
+interface ApronRoute {
+  path: P2[];
+  distances: number[];
+  half: number;
+  layer: number;
+}
+
+/** Unmarked junction spans along each route, in the same lattice units as its cumulative distances. */
+export function apronJunctionCuts<T extends ApronRoute>(routes: T[], latticePerMetre: number): Map<T, [number, number][]> {
+  const nodes = new Map<string, { route: T; index: number }[]>();
+  for (const route of routes) route.path.forEach(([x, y], index) => {
+    const key = `${x},${y}|${route.layer}`;
+    const ends = nodes.get(key);
+    if (ends) ends.push({ route, index });
+    else nodes.set(key, [{ route, index }]);
+  });
+
+  const cuts = new Map<T, [number, number][]>(), maxTrim = MAX_TRIM_M * latticePerMetre;
+  for (const node of nodes.values()) {
+    const degree = node.reduce((n, { route, index }) => n + (index > 0 ? 1 : 0) + (index < route.path.length - 1 ? 1 : 0), 0);
+    if (degree < 3) continue;
+    const approaches = node.flatMap(({ route, index }) => {
+      const distance = route.distances[index];
+      return [-1, 1].flatMap((step) => {
+        const path = [route.path[index]];
+        for (let i = index + step; i >= 0 && i < route.path.length; i += step) {
+          path.push(route.path[i]);
+          if (Math.abs(route.distances[i] - distance) >= maxTrim) break;
+        }
+        return path.length > 1 ? [{ route, distance, step, arm: { c: path, half: route.half * latticePerMetre, shoulder: 0, maxTrim } }] : [];
+      });
+    });
+    const shape = junctionShape(approaches.map(({ arm }) => arm), approaches[0].arm.c[0], latticePerMetre);
+    if (!shape) continue;
+    approaches.forEach(({ route, distance, step }, i) => {
+      const end = distance + step * shape.trims[i];
+      const span: [number, number] = [Math.min(distance, end), Math.max(distance, end)];
+      const list = cuts.get(route);
+      if (list) list.push(span);
+      else cuts.set(route, [span]);
+    });
+  }
+  for (const spans of cuts.values()) spans.sort((a, b) => a[0] - b[0]);
+  return cuts;
+}
 
 /** Paint dimensions in metres for marking the aeroway shapes mapped in OSM. */
 const TAXI_CENTER_M = 0.3;
@@ -13,7 +66,7 @@ const RUNWAY = {
 export function aerowayMarkings(path: P2[], runway: boolean, width: number, latticePerMetre: number): { tris: P2[]; ramp: number } | undefined {
   if (path.length < 2) return undefined;
   if (!runway) {
-    const { tris } = ribbonGeom(path, TAXI_CENTER_M / 2, { capStart: false, capEnd: false }, latticePerMetre);
+    const { tris } = ribbonGeom(path, TAXI_CENTER_M / 2, SQUARE_ENDS, latticePerMetre);
     return { tris, ramp: ZEBRA_YELLOW };
   }
 
