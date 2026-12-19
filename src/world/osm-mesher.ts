@@ -12,6 +12,7 @@ import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './prop
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
 import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
+import { aerowayMarkings } from './aeroway-markings';
 export { PITCH_LIT_MIN_M2 } from './pitch-markings';
 import { TrafficBuilder, trafficFlow, trafficLanes, waySeed } from './traffic';
 export { FORK_TAPER_M, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TRACK_EDGE } from '../engine/palette';
@@ -39,7 +40,7 @@ import { isPaving, pavingRamp, pavingSegment, surfaceMaterial } from './surface-
 import { lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
+  AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
   PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
   SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
@@ -1453,6 +1454,27 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     // only what of its centre line can reach into the tile: an overlap beyond it raises nothing here
     keepLoose(out, part, { item: { key: bias, lines: clipToBox(c, -reach, -reach, g + reach, g + reach), reach } });
   };
+
+  /** Aerodrome paint drapes over the same terrain faces as the pavement, including loose ribbons. */
+  const paintAeroway = (line: OsmLine): void => {
+    const { tags } = line, runway = tags.aeroway === 'runway';
+    if (!runway && tags.aeroway !== 'taxiway' && tags.aeroway !== 'taxilane') return;
+    if (tags.area === 'yes' || tags.marking === 'no' || isTunnel(tags) || /^(grass|gravel|fine_gravel|compacted|dirt|earth|ground|sand|mud|unpaved|snow|ice)$/.test(tags.surface ?? '')) return;
+    const c = line.points.map(toLattice).filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
+    const width = aerowayWidth(tags), reach = width * latticePerMetre;
+    if (c.every((p) => p[0] < -reach) || c.every((p) => p[0] > g + reach) || c.every((p) => p[1] < -reach) || c.every((p) => p[1] > g + reach)) return;
+    const paint = aerowayMarkings(c, runway, width, latticePerMetre);
+    if (!paint) return;
+    const part = cover ? partOf(roads) : roads;
+    const bias = AEROWAY_LINE_BIAS + (runway ? 0.02 : 0.01);
+    const over: LeftOut = (si, _lifts, face) => {
+      const surface = cover?.shapes[si];
+      return isSeaFace(tin!, face) || surface?.kind === 'water' || (!runway && surface?.source.tags.aeroway === 'runway');
+    };
+    const { tris } = paint;
+    for (let i = 0; i < tris.length; i += 3) onFaces([tris[i], tris[i + 1], tris[i + 2]], paint.ramp, cover ? 0 : bias, part, undefined, undefined, undefined, over);
+    if (cover) onGround(c, width / 2, bias, roads, part);
+  };
   /**
    * A track's rails on the ground (RAIL_BAND_M each side of `c`): without the cover RAIL_TOP_M over
    * its ballast; with it on the faces, a depth level over every ribbon there (RAIL_KEY: over a road
@@ -2665,6 +2687,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   if (!tin) for (const line of data.lines) buildLine(line);
   if (tin) for (const area of opts.data.areas) if (area.tags.leisure === 'pitch') buildPitch(area);
   if (tin) for (const line of opts.data.lines) buildRibbon(line);
+  if (tin && opts.detail === 'full') for (const line of opts.data.lines) paintAeroway(line);
   buildLooseShapes();
   flushLoose();
   for (const line of opts.data.lines) buildTraffic(line);

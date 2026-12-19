@@ -138,7 +138,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 217: store smooth per-vertex DEM slope aspect on ground drapes and roads.
 // 218: store smooth per-vertex DEM slope aspect on tree instances.
 // 219: radio telescopes and tower:construction=dish antennas.
-export const OSM_MESH_SCHEMA = 219;
+// 220: drape aerodrome markings on the pavement and share its width with the edge lights.
+// 222: keep raised aerodrome lights clear of the combined pavement and sink apron guides into it.
+export const OSM_MESH_SCHEMA = 222;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -593,7 +595,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const night = buildingNightLights(own, tile, drape);
     const props = buildProps({
       tile, detail, data, sampleHeight: drape, treeRamp, treeDensity,
-      roadCover: cover && { shapes: cover.shapes, grid },
+      roadCover: cover && { shapes: cover.shapes, grid, locate: cover.locate },
     });
     if (!liveAreaColours) applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { VEGETATION } from '../src/engine/grass';
-import { colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow } from '../src/engine/palette';
+import { colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, SHOULDER_RAMP } from '../src/world/osm-mesher';
 import { parseFilter } from '../src/world/osm-api';
@@ -746,7 +746,7 @@ describe('roads and water as the terrain’s own faces', () => {
 
   it('draws a bridge the levels leave on the ground as faces, no ribbon over them', () => {
     // a taxiway bridge and an aqueduct: road-levels lifts neither (a road bridge it always does)
-    const d = { lines: [coverRoad({ aeroway: 'taxiway', bridge: 'yes' }, [[10.3, 20.2], [54.1, 21.7]]), coverRoad({ waterway: 'canal', bridge: 'aqueduct' }, [[10.2, 44.3], [54.4, 43.1]])], areas: [], points: [] };
+    const d = { lines: [coverRoad({ aeroway: 'taxiway', bridge: 'yes', marking: 'no' }, [[10.3, 20.2], [54.1, 21.7]]), coverRoad({ waterway: 'canal', bridge: 'aqueduct' }, [[10.2, 44.3], [54.4, 43.1]])], areas: [], points: [] };
     const withRoads = osmMeshOf(d, rolling);
     const plainCover = buildGroundCover(COVER_TILE, COVER_GRID, d);
     const plainTin = buildSurfaceTin(COVER_TILE, COVER_GRID, lattice(rolling), { borders: bordersOf(rolling), cover: plainCover });
@@ -762,6 +762,21 @@ describe('roads and water as the terrain’s own faces', () => {
       expect(maxLiftOverTin(m.water, tin)).toBeLessThan(1e-4);
       expect(m.bridges.vertexCount).toBe(0);
     }
+  });
+
+  it('drapes runway and taxiway paint at a depth level above the pavement', () => {
+    const lines = [
+      coverRoad({ aeroway: 'runway', surface: 'asphalt', width: '45' }, [[5, 30], [60, 30]]),
+      coverRoad({ aeroway: 'taxiway', surface: 'concrete', width: '23' }, [[15, 30], [15, 45], [25, 50]]),
+    ];
+    const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, rolling);
+    const { roads, roadDepthLevels } = buildOsmMesh({ ...opts, cover });
+    for (const paint of [ZEBRA_WHITE, ZEBRA_YELLOW]) {
+      const levels = roadDepthLevels.filter((_, i) => roads.ramps[i] === paint);
+      expect(levels.length).toBeGreaterThan(0);
+      expect(levels.every((level) => level > 0)).toBe(true);
+    }
+    expect(maxOffTin(roads, opts.sampleHeight)).toBeLessThan(2e-4);
   });
 
   it('far (detail large) the cover is not used: the mesh of today', () => {

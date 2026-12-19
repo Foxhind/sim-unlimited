@@ -11,6 +11,7 @@ import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
 import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
+import { AIRFIELD_LIGHT_GEOMETRY } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
 import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
@@ -435,7 +436,7 @@ export class Renderer {
     gl.uniform1i(this.aircraftU.uStreetMap, STREET_UNIT);
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uAirfieldLod', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', 'uOriginLat', 'uSeason', ...SUNLIGHT_UNIFORMS,
     ]);
     this.boxIndex = must(gl.createBuffer(), 'building box index');
@@ -1661,7 +1662,7 @@ export class Renderer {
     this.trianglesDrawn += (vertexCount / 3) * count;
   }
 
-  /** Q7: fixed-screen-size emissive points (or 1 px GL lines: vertex pairs); depth-tested but no depth writes. */
+  /** Depth-tested light points, lines, and the solid fixtures that replace nearby aerodrome points. */
   drawLights(
     vao: WebGLVertexArrayObject,
     count: number,
@@ -1672,16 +1673,18 @@ export class Renderer {
     camPos: vec3,
     pointSize: number,
     on: boolean,
-    mode: 'points' | 'lines' = 'points',
+    mode: 'points' | 'lines' | 'airfieldPoints' | 'airfieldFixtures' = 'points',
     /** pull toward the eye, metres: [constant, per metre of distance] (POINTS_VS uPull) */
     pull: readonly [number, number] = [0, 0],
     lighting?: CityPointLighting,
   ): void {
     const gl = this.gl;
+    const fixtures = mode === 'airfieldFixtures', dots = mode === 'points' || mode === 'airfieldPoints';
     gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(false);
+    gl.depthMask(fixtures);
     gl.useProgram(this.pointsProg);
-    gl.uniform1i(this.pointsU.uRound, mode === 'points' ? 1 : 0);
+    gl.uniform1i(this.pointsU.uRound, dots ? 1 : 0);
+    gl.uniform1i(this.pointsU.uAirfieldLod, fixtures ? 1 : mode === 'airfieldPoints' ? -1 : 0);
     const fbHeight = this.height * (this.msaa ? 2 : 1);
     gl.uniform1f(this.pointsU.uFbH, fbHeight);
     gl.uniform1f(this.pointsU.uCell, lighting?.windowCellM ?? FAR_WINDOWS.CELL_M);
@@ -1706,7 +1709,13 @@ export class Renderer {
     gl.uniform1f(this.pointsU.uLitFade, this.litFade);
     this.setLight(this.pointsU);
     gl.bindVertexArray(vao);
-    gl.drawArrays(mode === 'points' ? gl.POINTS : gl.LINES, 0, count);
+    if (fixtures) {
+      const vertices = AIRFIELD_LIGHT_GEOMETRY.length / 4;
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, vertices, count);
+      this.trianglesDrawn += (vertices / 3) * count;
+    } else {
+      gl.drawArrays(dots ? gl.POINTS : gl.LINES, 0, count);
+    }
     gl.depthMask(true);
   }
 

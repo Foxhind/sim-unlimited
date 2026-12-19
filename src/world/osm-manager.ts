@@ -24,6 +24,7 @@ import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, li
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
 import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_GEOMETRY, AIRFIELD_LIGHT_HEIGHT_M, AIRFIELD_LIGHT_RADIUS_M, AIRFIELD_LIGHT_TOP_M } from './aeroway-lights';
 import { CAR_GEOMETRY, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, TRAFFIC_FAR_M } from './traffic';
 import { TRAFFIC_HZ } from './traffic-flow';
 import { type CarBatch, TrafficScene, TrafficTile } from './traffic-scene';
@@ -135,7 +136,8 @@ interface OsmChunk {
   silhouettes?: PropSet;
   /** one set per tree type present */
   trees?: TreeSet[];
-  lights?: PropSet;
+  /** Aerodrome lights share their positions between the point and instanced fixture passes. */
+  lights?: PropSet & { fixtureVao: WebGLVertexArrayObject; bounds: GeometryBounds };
   /** night: roof obstruction lights (near; the lit windows are on the walls), building lights (far), mast beacons (any distance) */
   roofLights?: PropSet;
   nightDots?: PropSet;
@@ -368,6 +370,7 @@ export class OsmManager {
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
+  private airfieldLightGeometry?: WebGLBuffer;
   private traffic = new TrafficScene();
   private trafficTiles: TrafficTile[] = [];
   private trafficRebased = false;
@@ -739,6 +742,39 @@ export class OsmManager {
     return { vao, buffer, count: data.byteLength / stride };
   }
 
+  private airfieldLights(chunk: OsmChunk, data: ArrayBuffer): OsmChunk['lights'] {
+    const points = this.points(chunk, data);
+    if (!points) return undefined;
+    const gl = this.gl;
+    if (!this.airfieldLightGeometry) {
+      this.airfieldLightGeometry = must(gl.createBuffer(), 'airfield light geometry');
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.airfieldLightGeometry);
+      gl.bufferData(gl.ARRAY_BUFFER, AIRFIELD_LIGHT_GEOMETRY, gl.STATIC_DRAW);
+    }
+    const fixtureVao = must(gl.createVertexArray(), 'airfield light fixtures');
+    gl.bindVertexArray(fixtureVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, points.buffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribDivisor(0, 1);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
+    gl.vertexAttribDivisor(1, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.airfieldLightGeometry);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0);
+    gl.bindVertexArray(null);
+    chunk.vaos.push(fixtureVao);
+
+    const bounds = new GeometryBounds(), lights = new Float32Array(data);
+    for (let i = 0; i < lights.length; i += 4) {
+      bounds.include(lights[i], lights[i + 1], lights[i + 2], AIRFIELD_LIGHT_RADIUS_M, AIRFIELD_LIGHT_HEIGHT_M, AIRFIELD_LIGHT_TOP_M);
+    }
+    chunk.bounds?.include(bounds.minX, bounds.minY, bounds.minZ);
+    chunk.bounds?.include(bounds.maxX, bounds.maxY, bounds.maxZ);
+    return { ...points, fixtureVao, bounds };
+  }
+
   private upload(chunk: OsmChunk, data: MeshPayload): void {
     if (this.chunks.get(chunk.key) !== chunk) return; // unloaded (or replaced) while in flight
     this.dispose(chunk);
@@ -797,7 +833,7 @@ export class OsmManager {
       chunk.vaos.push(silhouettes.vao);
     }
     chunk.silhouettes = silhouettes;
-    chunk.lights = this.points(chunk, data.lights);
+    chunk.lights = this.airfieldLights(chunk, data.lights);
     chunk.roofLights = this.points(chunk, data.roofLights);
     chunk.nightDots = this.points(chunk, data.nightDots);
     chunk.beacons = this.points(chunk, data.beacons);
@@ -1091,6 +1127,7 @@ export class OsmManager {
     const buildingsOn = this.shows(STRUCTURE.BUILDING);
     const mastsOn = this.shows(STRUCTURE.MAST);
     const fog = [fogStart, fogEnd] as const;
+    const airfieldLighting = { fog };
     const buildingLights = { fog, roofLights: true };
     const lampLights = { fog, lampRangeM: detail.detailRadiusM };
     const farLampLights = { ...lampLights, lampFreePathM: FAR_LAMP_FREE_PATH_M };
@@ -1269,8 +1306,13 @@ export class OsmManager {
           renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t));
         }
       }
-      if (c.lights && lights) {
-        renderer.drawLights(c.lights.vao, c.lights.count, c.offset, view, proj, camPos, pointSize, true);
+      if (c.lights && L.lights) {
+        if (c.lights.bounds.intersects(this.planes, c.offset, camPos, undefined, AIRFIELD_LIGHT_DETAIL_M)) {
+          renderer.drawLights(c.lights.fixtureVao, c.lights.count, c.offset, view, proj, camPos, pointSize, lights, 'airfieldFixtures', undefined, airfieldLighting);
+        }
+        if (lights) {
+          renderer.drawLights(c.lights.vao, c.lights.count, c.offset, view, proj, camPos, pointSize, true, 'airfieldPoints', undefined, airfieldLighting);
+        }
       }
     }
     // Blend both sleeper patterns through a turnout without either one writing depth.

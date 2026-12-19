@@ -1,11 +1,13 @@
-import { colourOf, GLOW_SHIFT, LIGHT, PAYLOAD_MASK, RAMP, rampIndex, selfLit, snowy, streetLampRgb } from '../engine/palette';
-import { latLonToEnu, tileBounds, tileCenter, type Tile, type TileBounds } from './geodesy';
+import { colourOf, GLOW_SHIFT, PAYLOAD_MASK, RAMP, selfLit, snowy, streetLampRgb } from '../engine/palette';
+import { AIRFIELD_EDGE_SETBACK_M, AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_EDGE, AIRFIELD_LIGHT_HEIGHT_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from './aeroway-lights';
+import { latLonToEnu, tileBounds, tileCenter, tileLattice, type Tile, type TileBounds } from './geodesy';
 import { clipTileData } from './clip';
 import type { LonLat, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
 import { treeClearance, type TreeRoadCover } from './tree-clearance';
-import { isWaterArea } from './way-styles';
+import type { GroundCover } from './ground-cover';
+import { aerowayWidth, isTunnel, isWaterArea } from './way-styles';
 import { isWindTurbine, TURBINE_BLADE_SECTIONS, TURBINE_BLADE_STEP, TURBINE_BLADE_X, TURBINE_HUB, TURBINE_NACELLE, TURBINE_PART, TURBINE_TOWER, turbineDimensions } from './wind-turbine';
 
 export interface PropsOptions {
@@ -17,7 +19,7 @@ export interface PropsOptions {
   treeRamp?: (lon: number, lat: number) => number;
   /** scattered trees in woods, forests and parks × the game's density */
   treeDensity?: number;
-  roadCover?: TreeRoadCover;
+  roadCover?: TreeRoadCover & Partial<Pick<GroundCover, 'locate'>>;
 }
 
 /** trees of an OSM wood or forest (landuse=forest, natural=wood) */
@@ -83,11 +85,6 @@ function ringAreaM2(ring: LonLat[], cosLat: number): number {
   }
   return Math.abs(s / 2) * 111320 * 111320 * cosLat;
 }
-
-const LIGHT_EDGE = rampIndex(RAMP.EMISSIVE, 13);
-const LIGHT_CENTER = rampIndex(RAMP.EMISSIVE, 10);
-const LIGHT_THRESHOLD = rampIndex(RAMP.HUD_GREEN, 13);
-const LIGHT_TAXI = LIGHT.TAXI_BLUE;
 
 /**
  * Far trees are thinned: beyond NEAR_M a falling share of a tile's trees is drawn, down to KEEP at
@@ -162,9 +159,6 @@ export function turbineInstances(points: OsmPoint[], tile: Tile, heightAt: Heigh
 }
 
 /** the face colour of tree instance i (its first float) */
-/** runway and taxiway edge lights stand this high above the pad, m */
-const RUNWAY_LIGHT_M = 0.5;
-
 export function treeColour(trees: Float32Array, i: number): number {
   return ((trees[i + 6] << GLOW_SHIFT) | trees[i + 4]) >>> 0;
 }
@@ -795,17 +789,36 @@ export function buildProps(opts: PropsOptions): PropsData {
 
   const lights: number[] = [];
   const M_PER_DEG = 111320;
+  const { roadCover } = opts;
+  const locateCover = roadCover?.locate;
+  const lightLattice = roadCover && tileLattice(tile, roadCover.grid);
+  const skipNonPavement = (i: number): boolean => {
+    const kind = roadCover?.shapes[i].kind;
+    return kind !== 'runway' && kind !== 'aeroArea';
+  };
   const pushLight = (lon: number, lat: number, index: number): void => {
-    if (lon < b.west || lon >= b.east || lat <= b.south || lat > b.north) return;
+    if (!inTile(lon, lat)) return;
+    let inset = index === AIRFIELD_LIGHT_CENTER || index === AIRFIELD_LIGHT_THRESHOLD;
+    if (!inset && locateCover && lightLattice) {
+      const pavement = roadCover?.shapes[locateCover(...lightLattice([lon, lat]), skipNonPavement)];
+      if (pavement) {
+        // The taxiway edge still needs a guide across an apron. A crossing taxiway takes priority over it.
+        if (index !== AIRFIELD_LIGHT_TAXI || pavement.source.tags.aeroway !== 'apron') return;
+        inset = true;
+        index = AIRFIELD_LIGHT_TAXI_INSET;
+      }
+    }
     const [x, z] = enu(lon, lat);
-    // edge-light height, above the runway ribbon (AEROWAY_LINE_BIAS) so the depth test keeps them visible
-    lights.push(x, Math.max(sampleHeight(lon, lat), 0) + RUNWAY_LIGHT_M, z, index);
+    const scale = inset ? AIRFIELD_LIGHT_INSET_SCALE : 1;
+    const y = Math.max(sampleHeight(lon, lat), 0) + AIRFIELD_LIGHT_HEIGHT_M * scale;
+    lights.push(x, y, z, index);
   };
   for (const line of data.lines) {
     const runway = line.tags.aeroway === 'runway';
     const taxi = line.tags.aeroway === 'taxiway';
-    if ((!runway && !taxi) || line.points.length < 2) continue;
-    const half = (parseFloat(line.tags.width) || (runway ? 45 : 23)) / 2;
+    if ((!runway && !taxi) || line.points.length < 2 || line.tags.area === 'yes' || isTunnel(line.tags)) continue;
+    const half = aerowayWidth(line.tags) / 2;
+    const edge = half + AIRFIELD_EDGE_SETBACK_M;
     const path: LonLat[] = [];
     for (let i = 0; i < line.points.length - 1; i++) {
       const a = line.points[i];
@@ -832,12 +845,14 @@ export function buildProps(opts: PropsOptions): PropsData {
       const plat = dx / M_PER_DEG;
       const [lon, lat] = path[i];
       if (runway) {
-        pushLight(lon + plon * half, lat + plat * half, LIGHT_EDGE);
-        pushLight(lon - plon * half, lat - plat * half, LIGHT_EDGE);
-        if (i % 2 === 0) pushLight(lon, lat, LIGHT_CENTER);
+        // The end rows already mark the threshold across the pavement.
+        if (i === 0 || i === path.length - 1) continue;
+        pushLight(lon + plon * edge, lat + plat * edge, AIRFIELD_LIGHT_EDGE);
+        pushLight(lon - plon * edge, lat - plat * edge, AIRFIELD_LIGHT_EDGE);
+        if (i % 2 === 0) pushLight(lon, lat, AIRFIELD_LIGHT_CENTER);
       } else if (i % 2 === 0) {
-        pushLight(lon + plon * half, lat + plat * half, LIGHT_TAXI);
-        pushLight(lon - plon * half, lat - plat * half, LIGHT_TAXI);
+        pushLight(lon + plon * edge, lat + plat * edge, AIRFIELD_LIGHT_TAXI);
+        pushLight(lon - plon * edge, lat - plat * edge, AIRFIELD_LIGHT_TAXI);
       }
     }
     if (runway) {
@@ -850,7 +865,7 @@ export function buildProps(opts: PropsOptions): PropsData {
         dy = dy / dl;
         for (let k = -2; k <= 2; k++) {
           const f = ((k / 2) * half) / M_PER_DEG;
-          pushLight(end[0] - (dy / cosLat) * f, end[1] + dx * f, LIGHT_THRESHOLD);
+          pushLight(end[0] - (dy / cosLat) * f, end[1] + dx * f, AIRFIELD_LIGHT_THRESHOLD);
         }
       }
     }

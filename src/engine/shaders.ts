@@ -8,6 +8,7 @@
 import { ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
+import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M } from '../world/geometry-bounds';
@@ -3858,6 +3859,10 @@ export const POINTS_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
 layout(location=1) in float aIndex;
+layout(location=2) in vec4 aFixture;
+// Airport points use -1, ordinary lights use 0, and airport fixtures use 1.
+uniform mediump int uAirfieldLod;
+uniform mediump int uOn;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec4 uOffset;
@@ -3910,6 +3915,22 @@ void main() {
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
   wp.y -= (d * d) / (2.0 * 6371000.0);
+  if (uAirfieldLod != 0) {
+    vec3 lens = wp - uCamPos;
+    bool nearLight = dot(lens, lens) <= ${(AIRFIELD_LIGHT_DETAIL_M ** 2).toFixed(1)};
+    if (nearLight != (uAirfieldLod > 0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      gl_PointSize = 0.0;
+      return;
+    }
+    if (uAirfieldLod > 0) {
+      vec3 local = aFixture.xyz;
+      if (aIndex == ${AIRFIELD_LIGHT_CENTER}.0 || aIndex == ${AIRFIELD_LIGHT_THRESHOLD}.0 || aIndex == ${AIRFIELD_LIGHT_TAXI_INSET}) {
+        local.y *= ${AIRFIELD_LIGHT_INSET_SCALE};
+      }
+      wp += toWorldDir(local);
+    }
+  }
   if (uPull.x + uPull.y > 0.0) {
     vec3 ray = wp - uCamPos;
     float len = length(ray);
@@ -3935,11 +3956,16 @@ void main() {
     uint ramp = li / 16u;
     shines = emits || ramp == ${MAT.EMISSIVE}u || ramp == ${MAT.HUD_GREEN}u || ramp == ${MAT.HUD_AMBER}u;
   }
-  if (uRoofLights && aIndex == ${LIGHT.RED}.0) {
+  if (uAirfieldLod > 0 && (aFixture.w < 0.0 || uOn == 0)) {
+    bool housing = aFixture.w < 0.0;
+    vec3 surface = housing ? vec3(0.28, 0.29, 0.30) : mix(vec3(0.16), vColor, 0.52);
+    vColor = hazeMix(imageryShade(surface, abs(aFixture.w) * 10.0, 0u), uHaze, fog);
+  } else if (uRoofLights && aIndex == ${LIGHT.RED}.0) {
     vColor = windowGlow(vColor, uEmit, eyeDist(rel), fog);
   } else {
     vColor = shines ? mix(vColor, uHaze, 0.5 * fog) : hazeMix(vColor, uHaze, fog);
     if (emits) vColor = emitLight(vColor, uEmit);
+    if (uAirfieldLod > 0) vColor *= aFixture.w;
   }
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);
@@ -3990,13 +4016,14 @@ export const POINTS_FS = `#version 300 es
 precision highp float;
 flat in vec3 vColor;
 in float vIceThaw;
-uniform int uOn;
+uniform mediump int uOn;
+uniform mediump int uAirfieldLod;
 /** 1: round points; 0: GL lines (gl_PointCoord is undefined for lines) */
 uniform int uRound;
 out vec4 oColor;
 ${LOG_DEPTH_FS}
 void main() {
-  if (uOn == 0 || vIceThaw > 0.0) discard;
+  if ((uOn == 0 && uAirfieldLod <= 0) || vIceThaw > 0.0) discard;
   writeLogDepth();
   if (uRound == 1) {
     vec2 c = gl_PointCoord - 0.5;

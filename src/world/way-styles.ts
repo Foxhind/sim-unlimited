@@ -275,6 +275,11 @@ export function osmWidthM(value: string | undefined): number | undefined {
   return Number.isFinite(w) && w >= 0.5 && w <= 200 ? w : undefined;
 }
 
+/** Use the same pavement width for the surface, markings and edge lights. */
+export function aerowayWidth(tags: Record<string, string>): number {
+  return osmWidthM(tags.width) ?? (tags.aeroway === 'runway' ? 45 : 23);
+}
+
 /** carriageway width per lane when a road has `lanes` but no `width` */
 const LANE_WIDTH_M = 3.5;
 
@@ -480,7 +485,7 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
     if (tags.location === 'underground') return undefined;
     return { ramp: RAMP.WATER, width: osmWidthM(tags.width) ?? WATERWAY_WIDTH_M[ww] };
   }
-  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, width: 30 };
+  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: surfaceMaterial(tags.surface) ?? RAMP.ASPHALT, width: aerowayWidth(tags) };
   return undefined;
 }
 

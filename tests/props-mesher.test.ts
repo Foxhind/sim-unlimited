@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { LIGHT, RAMP, rampIndex, snowy } from '../src/engine/palette';
-import { tileBounds, tileCenter, tileLattice, type Tile } from '../src/world/geodesy';
+import { enuToLatLon, tileBounds, tileCenter, tileLattice, type Tile } from '../src/world/geodesy';
+import { buildGroundCover } from '../src/world/ground-cover';
+import { AIRFIELD_LIGHT_TAXI_INSET } from '../src/world/aeroway-lights';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildProps, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
@@ -415,8 +417,10 @@ describe('buildProps lights (Q7)', () => {
     expect(p.lights.length % 4).toBe(0);
     const indices = new Set<number>();
     for (let i = 0; i < p.lights.length / 4; i++) {
-      expect(p.lights[i * 4 + 1]).toBeCloseTo(100.5, 3);
-      indices.add(p.lights[i * 4 + 3]);
+      const index = p.lights[i * 4 + 3];
+      const inset = index === rampIndex(RAMP.EMISSIVE, 10) || index === rampIndex(RAMP.HUD_GREEN, 13);
+      expect(p.lights[i * 4 + 1]).toBeCloseTo(inset ? 100.06 : 100.5, 3);
+      indices.add(index);
     }
     expect(indices.has(rampIndex(RAMP.EMISSIVE, 13))).toBe(true); // edge
     expect(indices.has(rampIndex(RAMP.EMISSIVE, 10))).toBe(true); // centerline
@@ -437,6 +441,34 @@ describe('buildProps lights (Q7)', () => {
     expect(p.lights.length).toBeGreaterThan(0);
     for (let i = 0; i < p.lights.length / 4; i++) {
       expect(p.lights[i * 4 + 3]).toBe(LIGHT.TAXI_BLUE);
+    }
+  });
+
+  it('keeps raised taxiway lights outside intersecting pavement and aprons', () => {
+    const center = tileCenter(TILE);
+    const at = (x: number, z: number): [number, number] => {
+      const { lon, lat } = enuToLatLon(center, x, -z, 0);
+      return [lon, lat];
+    };
+    const tags = { aeroway: 'taxiway', width: '20' };
+    const data = {
+      ...empty,
+      lines: [{ tags, points: [at(-120, 0), at(120, 0)] }, { tags, points: [at(0, -120), at(0, 120)] }],
+      areas: [{ tags: { aeroway: 'apron' }, rings: [[at(100, -25), at(145, -25), at(145, 25), at(100, 25), at(100, -25)]] }],
+    };
+    const grid = 64, cover = buildGroundCover(TILE, grid, data);
+    const { lights } = buildProps({ tile: TILE, detail: 'full', data, sampleHeight: flat, roadCover: { ...cover, grid } });
+    expect(lights.length / 4).toBe(8);
+    expect(lights.filter((index, i) => i % 4 === 3 && index === AIRFIELD_LIGHT_TAXI_INSET)).toHaveLength(2);
+    const lattice = tileLattice(TILE, grid);
+    for (let i = 0; i < lights.length; i += 4) {
+      const pavement = cover.shapes[cover.locate(...lattice(at(lights[i], lights[i + 2])))];
+      if (lights[i + 3] === AIRFIELD_LIGHT_TAXI_INSET) {
+        expect(pavement?.source.tags.aeroway).toBe('apron');
+        expect(lights[i + 1]).toBeCloseTo(100.06, 3);
+      } else {
+        expect(pavement).toBeUndefined();
+      }
     }
   });
 
