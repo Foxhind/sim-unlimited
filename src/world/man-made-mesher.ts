@@ -9,6 +9,7 @@ import { pushDishAntenna } from './dish-mesher';
 import { isDishAntenna, isSurfacePipeline, manMadeKind, type ManMadeStructure } from './man-made-tags';
 import type { LonLat, OsmTileData } from './osm-types';
 import { parseLength } from './osm-length';
+import { pipeCrossingRoads, pipeCrossings } from './pipe-crossings';
 import { taggedMaterialRamp } from './building-mesher';
 import { isPowerLine } from './power-mesher';
 import { STRUCTURE, type StructureKind } from './structure-kinds';
@@ -30,6 +31,8 @@ const SINK_M = 0.3;
 const ROUND_SIDES = 16;
 const PIPE_SIDES = 8;
 const PIPE_STATION_M = 12;
+const PIPE_OVERHEAD_M = 4.8;
+const PIPE_ROAD_CLEARANCE_M = 5;
 
 /** Untagged height and diameter or width, in metres. */
 const SIZE: Record<ManMadeStructure, readonly [number, number]> = {
@@ -226,18 +229,22 @@ function pipeMitre(a: XZ, b: XZ | undefined): XZ {
   return scale > 0.35 ? [(a[0] + b[0]) / scale, (a[1] + b[1]) / scale] : a;
 }
 
-function pipeSpan(mesh: SolidMesh, a: V3, b: V3, radius: number, ramp: number, normal: XZ, start: XZ, end: XZ, caps: [boolean, boolean]): void {
-  const rim = (p: V3, n: XZ, i: number): V3 => {
+type PipeSection = { side: XZ; pitch?: number };
+
+function pipeSpan(mesh: SolidMesh, a: V3, b: V3, radius: number, ramp: number, normal: XZ, start: PipeSection, end: PipeSection, caps: [boolean, boolean] = [false, false]): void {
+  const rim = (p: V3, { side: [nx, nz], pitch = 0 }: PipeSection, i: number): V3 => {
     const angle = i * 2 * Math.PI / PIPE_SIDES;
-    const c = radius * Math.cos(angle);
-    return [p[0] + n[0] * c, p[1] + radius * Math.sin(angle), p[2] + n[1] * c];
+    const c = radius * Math.cos(angle), s = radius * Math.sin(angle);
+    return [p[0] + nx * c + nz * s * pitch, p[1] + s, p[2] + nz * c - nx * s * pitch];
   };
+  const vertical = a[0] === b[0] && a[2] === b[2];
   for (let i = 0; i < PIPE_SIDES; i++) {
-    const angle = (i + 0.5) * 2 * Math.PI / PIPE_SIDES, c = Math.cos(angle);
-    const p = rim(a, start, i), q = rim(a, start, i + 1), r = rim(b, end, i + 1), s = rim(b, end, i);
-    mesh.face([p, q, r, s], [normal[0] * c, Math.sin(angle), normal[1] * c], ramp);
+    const angle = (i + 0.5) * 2 * Math.PI / PIPE_SIDES, c = Math.cos(angle), s = Math.sin(angle);
+    const p = rim(a, start, i), q = rim(a, start, i + 1), r = rim(b, end, i + 1), last = rim(b, end, i);
+    const turn = vertical ? Math.sign(b[1] - a[1]) * s : 0;
+    mesh.face([p, q, r, last], [normal[0] * c + normal[1] * turn, vertical ? 0 : s, normal[1] * c - normal[0] * turn], ramp);
     if (caps[0]) mesh.face([a, q, p], [normal[1], 0, -normal[0]], ramp);
-    if (caps[1]) mesh.face([b, s, r], [-normal[1], 0, normal[0]], ramp);
+    if (caps[1]) mesh.face([b, last, r], [-normal[1], 0, normal[0]], ramp);
   }
 }
 
@@ -328,42 +335,73 @@ export function buildManMade(tile: Tile, data: OsmTileData, sampleHeight: Height
   }
 
   const pipeLineValue = pointValue(colourOf(STEEL));
-  for (const { points, tags } of data.lines) {
-    if (!isSurfacePipeline(tags)) continue;
+  const pipelines = data.lines.filter(({ tags }) => isSurfacePipeline(tags));
+  const crossingRoads = pipelines.length ? pipeCrossingRoads(data.lines, project) : [];
+  for (const { points, tags } of pipelines) {
     const mesh = meshOf(STRUCTURE.MAN_MADE), ramp = rampFrom(tags, STEEL);
     const radius = pipeDiameter(tags.diameter) / 2;
-    const clearance = size(tags.min_height) ?? (tags.location === 'overhead' ? 4.8 : tags.location === 'surface' ? 0.04 : 0.55);
+    const clearance = size(tags.min_height) ?? (tags.location === 'overhead' ? PIPE_OVERHEAD_M : tags.location === 'surface' ? 0.04 : 0.55);
+    const rise = clearance >= PIPE_OVERHEAD_M ? 0 : PIPE_ROAD_CLEARANCE_M - clearance;
     const path = points.map(project);
+    const distances = [0];
+    for (let i = 1; i < path.length; i++) {
+      distances.push(distances[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+    }
+    const crossings = pipeCrossings(path, distances, crossingRoads, radius);
     const normalAt = (i: number): XZ | undefined => {
       const a = path[i - 1], b = path[i];
       if (!a || !b) return undefined;
-      const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz);
+      const dx = b[0] - a[0], dz = b[1] - a[1], length = distances[i] - distances[i - 1];
       return length >= 0.01 ? [dz / length, -dx / length] : undefined;
     };
+    const runs: { i: number; from: number; to: number; overRoad: boolean }[] = [];
     for (let i = 1; i < points.length; i++) {
+      const d = distances[i - 1], length = distances[i] - d;
+      if (length < 0.01) continue;
+      let start = 0;
+      for (const [from, to] of crossings) {
+        const lo = Math.max(0, (from - d) / length), hi = Math.min(1, (to - d) / length);
+        if (lo >= hi) continue;
+        if (lo > start) runs.push({ i, from: start, to: lo, overRoad: false });
+        runs.push({ i, from: lo, to: hi, overRoad: true });
+        start = hi;
+      }
+      if (start < 1) runs.push({ i, from: start, to: 1, overRoad: false });
+    }
+    for (const [j, run] of runs.entries()) {
+      const { i, from, to, overRoad } = run;
       const a = points[i - 1], b = points[i], clip = clipSegment(a, b, bounds);
-      if (!clip || clip[0] >= clip[1]) continue;
-      const pa = path[i - 1], pb = path[i], length = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
-      const normal = normalAt(i);
-      if (!normal) continue;
-      const steps = Math.ceil(length / PIPE_STATION_M);
+      if (!clip) continue;
+      const normal = normalAt(i)!;
       const llAt = (t: number): LonLat => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      const station = (t: number): V3 => {
+      const station = (t: number, raised = overRoad): V3 => {
         const ll = llAt(t), [x, z] = project(ll);
-        return [x, ground(ll) + clearance + radius, z];
+        return [x, ground(ll) + clearance + radius + (raised ? rise : 0), z];
       };
-      for (let k = Math.floor(clip[0] * steps); k < Math.ceil(clip[1] * steps); k++) {
-        const from = Math.max(clip[0], k / steps), to = Math.min(clip[1], (k + 1) / steps);
-        if (to - from < 1e-9) continue;
-        const start = station(from), end = station(to);
-        const startNormal = from === 0 ? pipeMitre(normal, normalAt(i - 1)) : normal;
-        const endNormal = to === 1 ? pipeMitre(normal, normalAt(i + 1)) : normal;
-        pipeSpan(mesh, start, end, radius, ramp, normal, startNormal, endNormal, [from === 0 && i === 1, to === 1 && i === points.length - 1]);
+      const prev = runs[j - 1]?.overRoad ?? overRoad, next = runs[j + 1]?.overRoad ?? overRoad;
+      // The same slanted ring joins the upright and horizontal spans at each elbow.
+      const pitch = Math.min(1, rise / (2 * radius));
+      const entry = { side: from === 0 ? pipeMitre(normal, normalAt(i - 1)) : normal, pitch: pitch * (Number(overRoad) - Number(prev)) };
+      const exit = { side: to === 1 ? pipeMitre(normal, normalAt(i + 1)) : normal, pitch: pitch * (Number(next) - Number(overRoad)) };
+      const emit = (start: V3, end: V3, s: PipeSection, e: PipeSection, caps?: [boolean, boolean]) => {
+        pipeSpan(mesh, start, end, radius, ramp, normal, s, e, caps);
         lines.push(...start, pipeLineValue, ...end, pipeLineValue);
+      };
+      if (entry.pitch && owns(llAt(from))) emit(station(from, prev), station(from), entry, entry);
+      const lo = Math.max(from, clip[0]), hi = Math.min(to, clip[1]);
+      if (lo >= hi) continue;
+      const steps = Math.ceil((distances[i] - distances[i - 1]) / PIPE_STATION_M);
+      for (let k = Math.floor(lo * steps); k < Math.ceil(hi * steps); k++) {
+        const u = Math.max(lo, k / steps), v = Math.min(hi, (k + 1) / steps);
+        if (v - u < 1e-9) continue;
+        const start = station(u), end = station(v);
+        emit(start, end, u === from ? entry : { side: normal }, v === to ? exit : { side: normal },
+          [u === 0 && j === 0, v === 1 && j === runs.length - 1]);
         const supportT = (k + 0.5) / steps;
+        if (overRoad || clearance <= 0.1 || supportT < u || supportT >= v) continue;
         const supportAt = llAt(supportT);
-        if (clearance <= 0.1 || !owns(supportAt)) continue;
-        const t = (supportT - from) / (to - from), [x, z] = project(supportAt);
+        if (!owns(supportAt)) continue;
+        const t = (supportT - u) / (v - u), [x, z] = project(supportAt);
         const y = start[1] + (end[1] - start[1]) * t;
         const foot = Math.min(y - radius, ground(supportAt)) - SINK_M;
         const w = Math.max(0.18, radius * 0.8);

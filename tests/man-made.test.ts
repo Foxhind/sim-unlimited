@@ -76,6 +76,30 @@ describe('man-made structures', () => {
     const below = buildManMade(tile, data({ lines: [{ points, tags: { ...tags, location: 'underground' } }] }), flat);
     expect(below.parts).toHaveLength(0);
   });
+
+  it('adds two upright elbows outside the carriageway and keeps the span clear of supports', () => {
+    const pipe = { points: [at(-36, 0), at(-1, 0), at(36, 1)], tags: { man_made: 'pipeline', location: 'overground' } };
+    const street = { points: [at(0, -25), at(0, 25)], tags: { highway: 'residential', width: '8' } };
+    const { lines, parts } = buildManMade(tile, data({ lines: [pipe, street] }), flat);
+    const elbows = [];
+    for (let i = 0; i < lines.length; i += 8) {
+      if (lines[i] === lines[i + 4] && lines[i + 2] === lines[i + 6]) {
+        elbows.push({ x: lines[i], start: lines[i + 1], end: lines[i + 5] });
+      }
+    }
+    expect(elbows).toHaveLength(2);
+    expect(elbows[0].x).toBeLessThan(-5);
+    expect(elbows[1].x).toBeGreaterThan(5);
+    expect(elbows[0].end - elbows[0].start).toBeCloseTo(4.45, 3);
+    expect(elbows[1].start - elbows[1].end).toBeCloseTo(4.45, 3);
+    const vertices = parts[0][0].vertices;
+    const overRoad = heights(vertices).filter((_, i) => Math.abs(vertices[i * 6]) <= 4);
+    expect(overRoad.length).toBeGreaterThan(0);
+    expect(Math.min(...overRoad)).toBeCloseTo(25, 4);
+    expect(Math.min(...heights(vertices))).toBeCloseTo(19.7, 4);
+    const tunnel = { ...street, tags: { ...street.tags, tunnel: 'yes' } };
+    expect(buildManMade(tile, data({ lines: [pipe, tunnel] }), flat)).toEqual(buildManMade(tile, data({ lines: [pipe] }), flat));
+  });
 });
 
 it('loads the newly drawn point, line and polygon features from PMTiles and the API filter', () => {
