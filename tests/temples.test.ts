@@ -61,6 +61,23 @@ describe('the faith a place of worship is built in', () => {
 });
 
 describe('a place of worship mapped as a bare outline is built in its tradition', () => {
+  it.each([
+    { building: 'basilica', historic: 'ruins' },
+    { building: 'church', ruins: 'yes' },
+    { building: 'ruins', amenity: 'place_of_worship', religion: 'christian' },
+  ] as Tags[])('keeps the original outline and height of a ruined church (%j)', (tags) => {
+    const bs = parse({ nodes: rectNodes(FETHIYE, 24, 10), tags: { ...tags, 'building:levels': '2' } });
+    expect(bs).toHaveLength(1);
+    expect(bs[0].tags).toEqual({ ...tags, 'building:levels': '2' });
+  });
+
+  it('leaves a ruined mosque without a generated dome or minaret', () => {
+    const tags = { building: 'mosque', historic: 'ruins' };
+    const bs = parse({ nodes: rectNodes(FETHIYE, 20, 16), tags });
+    expect(bs.map((b) => b.tags)).toEqual([tags]);
+    expect(minaretSites([], bs)).toHaveLength(0);
+  });
+
   it('an Orthodox church: the outline under a gable, an onion dome on a drum over the nave, a bell tower under a tent at the west end, crosses on both', () => {
     const bs = parse({ nodes: rectNodes(MOSCOW, 30, 14), tags: { building: 'church' } });
     const body = bs.find((b) => b.tags.building === 'church')!;
@@ -150,6 +167,16 @@ describe('a place of worship mapped as a bare outline is built in its tradition'
 });
 
 describe('a place of worship mapped in detail is drawn as mapped, its symbols added', () => {
+  it('keeps a mapped tower of a ruined church without adding a cross', () => {
+    const bs = parse(
+      { nodes: rectNodes(PARIS, 24, 10), tags: { building: 'church', historic: 'ruins', 'roof:shape': 'gabled' } },
+      { nodes: rectNodes(PARIS, 4, 4, -8), tags: { 'building:part': 'tower', min_height: '6', height: '12', 'roof:shape': 'pyramidal' } },
+    );
+    expect(bs).toHaveLength(2);
+    expect(partsOf(bs)[0].tags.height).toBe('12');
+    expect(bs.every((b) => b.tags[FINIAL_TAG] === undefined)).toBe(true);
+  });
+
   it('its parts are walled alike unless OSM colours one: a plain building tagged a place of worship too', () => {
     const bs = parse(
       { nodes: rectNodes(MOSCOW, 30, 14), tags: { building: 'yes', amenity: 'place_of_worship', religion: 'christian', start_date: '1890' } },

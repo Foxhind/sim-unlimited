@@ -31,6 +31,11 @@ export interface OsmBuilding extends BuildingFootprint {
   boardingBridge?: BoardingBridgeOutline;
 }
 
+/** Ruined buildings and parts are rendered as broken walls. */
+export function isRuin(tags: Record<string, string>): boolean {
+  return tags.building === 'ruins' || tags['building:part'] === 'ruins' || tags.historic === 'ruins' || (tags.ruins !== undefined && tags.ruins !== 'no');
+}
+
 /** Terrain outline and keys of the original building outlines standing on it. */
 export interface BuildingFoundation extends BuildingFootprint {
   buildingOutlines?: string[];

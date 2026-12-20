@@ -1,7 +1,7 @@
 import { colourOf, RAMP, rampIndex, type RGB } from '../engine/palette';
 import { parseLength } from './building-mesher';
 import { latLonToEnu, tileCenter, type Tile } from './geodesy';
-import type { LonLat, OsmBuilding, OsmPoint } from './osm-types';
+import { isRuin, type LonLat, type OsmBuilding, type OsmPoint } from './osm-types';
 import type { HeightSampler } from './terrain-source';
 
 /**
@@ -89,7 +89,7 @@ export function minaretSites(points: ReadonlyArray<OsmPoint>, buildings: Readonl
   for (const b of buildings) if (isMappedMinaret(b.tags) && b.rings[0]?.length) mapped.push(b.rings[0][0]);
   if (!MINARET.GUESS) return sites;
   for (const b of buildings) {
-    if (!isMosque(b.tags)) continue;
+    if (!isMosque(b.tags) || isRuin(b.tags)) continue;
     const ring = b.rings[0];
     if (!ring || ring.length < 3) continue;
     const o = ring[0];

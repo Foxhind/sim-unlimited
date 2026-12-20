@@ -12,7 +12,7 @@
 import earcut from 'earcut';
 import { archRegion } from './arch-styles';
 import { roofFrame, type XZ } from './roof-shapes';
-import { STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding } from './osm-types';
+import { isRuin, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding } from './osm-types';
 
 export type Faith = 'orthodox' | 'western' | 'muslim' | 'jewish' | 'buddhist' | 'hindu' | 'sikh';
 export type FinialKind = 'cross' | 'orthodox' | 'crescent';
@@ -125,7 +125,7 @@ export function finialOf(faith: Faith | undefined): FinialKind | undefined {
 
 /** a building (not a part) that is a place of worship */
 function isTemple(tags: Record<string, string>): boolean {
-  if (tags.building === undefined || tags.building === 'no') return false;
+  if (tags.building === undefined || tags.building === 'no' || isRuin(tags)) return false;
   return TEMPLE_TYPES.has(tags.building) || tags.amenity === 'place_of_worship';
 }
 
@@ -208,10 +208,12 @@ export function expandTemples(buildings: OsmBuilding[], owners: ReadonlyMap<OsmB
   }
   // the parts of a temple mapped in detail (also of a type=building relation, which has no outline here)
   for (const b of buildings) {
-    if (!isPart(b) || dropped.has(b) || !b.rings[0]?.length) continue;
+    if (!isPart(b) || dropped.has(b) || !b.rings[0]?.length || isRuin(b.tags)) continue;
+    const outlines = owners.get(b);
+    if (outlines?.some((o) => isRuin(o.tags))) continue;
     const [lon, lat] = b.rings[0][0];
     const type = b.tags[STYLE_TYPE_TAG] || '';
-    const owned = owners.get(b)?.some((o) => isTemple(o.tags) && !annexes.has(o)) || TEMPLE_TYPES.has(type) || b.tags.religion !== undefined;
+    const owned = outlines?.some((o) => isTemple(o.tags) && !annexes.has(o)) || TEMPLE_TYPES.has(type) || b.tags.religion !== undefined;
     if (owned) mark(b, finialOf(faithOf(b.tags, lon, lat)));
   }
   if (!dropped.size && !replaced.size && !marked.size) return buildings;

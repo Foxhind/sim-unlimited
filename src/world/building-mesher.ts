@@ -3,7 +3,7 @@ import { joinMeshes, packMesh, type PackedMesh } from './mesh-buffers';
 import earcut from 'earcut';
 import { climateTemperature, colour, colourOf, WOOD_FLAG, FACADE, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, FAR_WINDOWS, isMaterial, LIGHT, rgbOf, snowy, WINDOWS, type RGB } from '../engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter, type Tile } from './geodesy';
-import { outlineKey, PAD_BASE_TAG, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmLine, type OsmPoint } from './osm-types';
+import { isRuin, outlineKey, PAD_BASE_TAG, STYLE_AT_TAG, STYLE_TYPE_TAG, type LonLat, type OsmBuilding, type OsmLine, type OsmPoint } from './osm-types';
 import type { Pad } from './aerodrome';
 import type { HeightSampler } from './terrain-source';
 import type { TerrainMeshData } from './terrain-mesher';
@@ -22,6 +22,7 @@ import { BUILDING_LIGHT_STEP_M, indexBuildingLights, type BuildingLightVolume } 
 import { buildBoardingBridge } from './boarding-bridge-mesher';
 
 export { parseLength } from './osm-length';
+export { isRuin } from './osm-types';
 export { lineInside } from './building-passages';
 
 /** floats per vertex of BuildingMeshData.windows */
@@ -2628,15 +2629,6 @@ export function buildingSilhouettes(buildings: OsmBuilding[], tile: Tile, sample
       { code, base: winBase, height: winH });
   }
   return new Float32Array(out);
-}
-
-/**
- * A ruin (building=ruins, or a building tagged historic=ruins or ruins=*: Kayaköy's hundreds of
- * roofless stone houses are building=yes + historic=ruins): its broken walls only (ruin-mesher.ts),
- * dark at night
- */
-export function isRuin(tags: Record<string, string>): boolean {
-  return tags.building === 'ruins' || tags['building:part'] === 'ruins' || tags.historic === 'ruins' || (tags.ruins !== undefined && tags.ruins !== 'no');
 }
 
 /** the floors WORLD_FS windowAt cuts a facade of this height into */

@@ -147,7 +147,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 227: model tagged boarding bridges and infer them from terminal outlines on the apron.
 // 228: clear snow from paved aerodrome surfaces.
 // 229: raise surface pipe crossings above carriageways.
-export const OSM_MESH_SCHEMA = 229;
+// 230: skip synthetic worship structures and finials on ruins.
+export const OSM_MESH_SCHEMA = 230;
 
 export interface OsmRequest {
   drawLayout?: boolean;
