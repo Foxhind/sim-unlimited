@@ -3891,6 +3891,9 @@ uniform vec4 uOffset;
 ${PLACE_VS}${ORTHO_VS}
 uniform vec3 uCamPos;
 uniform float uPointSize;
+// Aircraft mode 1: surface colour as -(RGB + 1) or strobe as RGB, with body thickness and depth bias in aFixture.xy.
+// Mode 2: attached lamp RGB, and aFixture supplies the airframe centre and distance fade.
+uniform int uAircraftPoint;
 /**
  * Pull toward the eye along the view ray, metres: x + y × distance. The point stays where it is on
  * screen; only its depth comes nearer, so terrain a little above it (the far OSM ring's heights are
@@ -3915,9 +3918,10 @@ uniform bool uRoofLights;
 uniform float uLampFree;
 uniform float uLampRange;
 ${FOG_GLSL}flat out vec3 vColor;
+flat out float vAircraftOpacity;
 out float vLogW;
 out float vIceThaw;
-${COLOUR_GLSL}${SUNLIGHT_GLSL}${WINDOW_LIGHT_GLSL}${EYE_GLSL}${CLIMATE_GLSL}
+${HAZE_VS}${WINDOW_LIGHT_GLSL}${EYE_GLSL}
 // a point's own hash, the same from frame to frame
 uint pointHash(vec3 p) {
   uvec3 q = uvec3(ivec3(floor(p * 4.0)) + 1048576);
@@ -3933,6 +3937,7 @@ float canopyRun(vec3 wp, float d) {
 }
 void main() {
   vec3 wp = toWorld(aPos);
+  vAircraftOpacity = 0.0;
   vIceThaw = aIndex == ${ICE_ROAD_LINE_INDEX}.0 ? iceThaw(climateTemp(wp)) : 0.0;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
@@ -3953,21 +3958,56 @@ void main() {
       wp += toWorldDir(local);
     }
   }
-  if (uPull.x + uPull.y > 0.0) {
+  float depthBias = uAircraftPoint == 1 ? aFixture.y : 0.0;
+  if (uPull.x + uPull.y > 0.0 || depthBias > 0.0) {
     vec3 ray = wp - uCamPos;
     float len = length(ray);
+    float pull = uPull.x + uPull.y * len - depthBias;
     wp = uOrthoFar > 0.0
-      ? wp + normalize(toEye(wp)) * (uPull.x + uPull.y * len)
-      : uCamPos + ray * max(0.0, 1.0 - (uPull.x + uPull.y * len) / max(len, 1.0));
+      ? wp + normalize(toEye(wp)) * pull
+      : uCamPos + ray * max(0.0, 1.0 - pull / max(len, 1.0));
+  }
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  vLogW = logW(gl_Position);
+  gl_Position.z = depthZ(gl_Position);
+  gl_PointSize = uPointSize;
+  // Use the same haze as the surrounding scene.
+  float fog = fogAt(rel, uCamPos.y);
+  if (uAircraftPoint != 0) {
+    float pxPerM = 0.5 * uFbH * uProj[1][1] / max(gl_Position.w, 1e-3);
+    if (uAircraftPoint == 1) {
+      float bodyPx = aFixture.x * pxPerM;
+      vAircraftOpacity = 1.0 - smoothstep(0.5, 1.0, bodyPx / uPointSize);
+    } else {
+      vec3 centre = toWorld(aFixture.xyz);
+      vec2 relCentre = centre.xz - uCamPos.xz;
+      centre.y -= dot(relCentre, relCentre) / ${(2 * EARTH_R).toFixed(1)};
+      vec4 centreClip = uProj * uView * vec4(centre, 1.0);
+      vec2 offset = gl_Position.xy / max(gl_Position.w, 1e-3) - centreClip.xy / max(centreClip.w, 1e-3);
+      vec2 pixels = offset * 0.5 * uFbH * vec2(uProj[1][1] / uProj[0][0], 1.0);
+      float separated = smoothstep(1.75, 3.0, length(pixels) / uPointSize);
+      // A close lamp can resolve on its own even when it lies directly over the centre.
+      float lensPx = 0.36 * pxPerM;
+      float lensVisible = smoothstep(1.0, 2.0, lensPx / uPointSize);
+      vAircraftOpacity = max(separated, lensVisible) * smoothstep(0.0, 1.0, aFixture.w);
+      gl_PointSize = max(uPointSize, lensPx);
+    }
+    if (vAircraftOpacity == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    if (aIndex >= 0.0) {
+      vColor = emitLight(mix(rgbOf(uint(aIndex)), uHaze, 0.5 * fog), uEmit);
+    } else {
+      // Shade the distant airframe as a face pointing toward the viewer.
+      vec4 light = sceneLight(normalize(toEye(wp)), uCamPos.y + rel.y);
+      vec3 colour = imageryShade(rgbOf(uint(-aIndex - 1.0)), light.a * 11.0, 0u);
+      vColor = min(hazeMix(colour, hazeAt(rel), fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
+    }
+    return;
   }
   // >= 0: a LUT index; < 0: -(RGB + 1), shaded like a lit face by daylight (palette.ts pointValue);
   // from STREET_LAMP.BASE a street lamp's colour temperature (palette.ts streetLampRgb)
   bool lamp = aIndex >= ${STREET_LAMP.BASE.toFixed(1)};
   vColor = lamp ? kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, mod(aIndex - ${STREET_LAMP.BASE.toFixed(1)}, ${STREET_LAMP.LEVELS}.0) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)}))
     : aIndex >= 0.0 ? lutColor(uint(aIndex)) : imageryShade(rgbOf(uint(-aIndex - 1.0)), ${POINT_STEP}.0, 0u);
-  // the air between: as over the faces round them (wires, mast stays, far roads
-  // fade into the haze with the hill behind them)
-  float fog = fogAt(rel, uCamPos.y);
   // light sources (windows, street lamps, beacons, runway lights) shine above white on XDR, and
   // through half the haze, as self-lit faces do (shadeColour)
   bool emits = lamp, shines = lamp;
@@ -3989,10 +4029,6 @@ void main() {
     if (emits) vColor = emitLight(vColor, uEmit);
     if (uAirfieldLod > 0) vColor *= aFixture.w;
   }
-  gl_Position = uProj * uView * vec4(wp, 1.0);
-  vLogW = logW(gl_Position);
-  gl_Position.z = depthZ(gl_Position);
-  gl_PointSize = uPointSize;
   float pxPerM = uProj[1][1] * 0.5 * uFbH / max(gl_Position.w, 1e-3);
   if (lamp) {
     // Shrink and dim before the far ring. Below one pixel, thin the dots by their remaining area.
@@ -4037,6 +4073,7 @@ void main() {
 export const POINTS_FS = `#version 300 es
 precision highp float;
 flat in vec3 vColor;
+flat in float vAircraftOpacity;
 in float vIceThaw;
 uniform mediump int uOn;
 uniform mediump int uAirfieldLod;
@@ -4051,7 +4088,7 @@ void main() {
     vec2 c = gl_PointCoord - 0.5;
     if (dot(c, c) > 0.25) discard;
   }
-  oColor = vec4(vColor, 0.0); // alpha 0: no silhouette rim on lights, dots and lines
+  oColor = vec4(vColor, vAircraftOpacity); // Aircraft point passes use alpha for coverage.
 }
 `;
 

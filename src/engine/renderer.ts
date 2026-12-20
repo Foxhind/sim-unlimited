@@ -437,7 +437,7 @@ export class Renderer {
     this.pointsProg = createProgram(gl, depthed(POINTS_VS), depthed(POINTS_FS));
     this.pointsU = uniformMap(gl, this.pointsProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uPointSize', 'uOn', 'uRound', 'uAirfieldLod', 'uOrthoFar', 'uPull', 'uLitShare', 'uLitFade', 'uFbH', 'uCell', 'uRoofLights', 'uLampFree', 'uLampRange', 'uFogStart', 'uFogEnd', 'uHazeK',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', 'uOriginLat', 'uSeason', ...SUNLIGHT_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uEmit', 'uOriginLat', 'uSeason', 'uAircraftPoint', ...SUNLIGHT_UNIFORMS,
     ]);
     this.boxIndex = must(gl.createBuffer(), 'building box index');
     gl.bindVertexArray(null);
@@ -1673,16 +1673,19 @@ export class Renderer {
     camPos: vec3,
     pointSize: number,
     on: boolean,
-    mode: 'points' | 'lines' | 'airfieldPoints' | 'airfieldFixtures' = 'points',
+    mode: 'points' | 'lines' | 'airfieldPoints' | 'airfieldFixtures' | 'aircraftPoints' | 'aircraftLights' = 'points',
     /** pull toward the eye, metres: [constant, per metre of distance] (POINTS_VS uPull) */
     pull: readonly [number, number] = [0, 0],
     lighting?: CityPointLighting,
   ): void {
     const gl = this.gl;
-    const fixtures = mode === 'airfieldFixtures', dots = mode === 'points' || mode === 'airfieldPoints';
+    const fixtures = mode === 'airfieldFixtures', dots = !fixtures && mode !== 'lines';
+    const attachedLights = mode === 'aircraftLights';
+    const aircraft = attachedLights || mode === 'aircraftPoints';
     gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(fixtures);
+    gl.depthMask(fixtures || mode === 'aircraftPoints');
     gl.useProgram(this.pointsProg);
+    gl.uniform1i(this.pointsU.uAircraftPoint, attachedLights ? 2 : aircraft ? 1 : 0);
     gl.uniform1i(this.pointsU.uRound, dots ? 1 : 0);
     gl.uniform1i(this.pointsU.uAirfieldLod, fixtures ? 1 : mode === 'airfieldPoints' ? -1 : 0);
     const fbHeight = this.height * (this.msaa ? 2 : 1);
@@ -1702,9 +1705,9 @@ export class Renderer {
     gl.uniformMatrix4fv(this.pointsU.uProj, false, proj);
     setPlacement(gl, this.pointsU.uOffset, offset);
     gl.uniform3fv(this.pointsU.uCamPos, camPos);
-    gl.uniform1f(this.pointsU.uPointSize, pointSize);
+    gl.uniform1f(this.pointsU.uPointSize, aircraft ? pointSize * this.dpr * (this.msaa ? 2 : 1) : pointSize);
     gl.uniform1i(this.pointsU.uOn, on ? 1 : 0);
-    gl.uniform1f(this.pointsU.uEmit, this.emission('cityLights'));
+    gl.uniform1f(this.pointsU.uEmit, this.emission(aircraft ? 'aircraftLights' : 'cityLights'));
     gl.uniform1f(this.pointsU.uLitShare, this.litShare);
     gl.uniform1f(this.pointsU.uLitFade, this.litFade);
     this.setLight(this.pointsU);
@@ -1714,7 +1717,12 @@ export class Renderer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, vertices, count);
       this.trianglesDrawn += (vertices / 3) * count;
     } else {
+      if (aircraft) {
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, attachedLights ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+      }
       gl.drawArrays(dots ? gl.POINTS : gl.LINES, 0, count);
+      if (aircraft) gl.disable(gl.BLEND);
     }
     gl.depthMask(true);
   }

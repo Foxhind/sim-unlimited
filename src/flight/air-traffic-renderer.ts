@@ -1,6 +1,6 @@
 import { mat3, vec3, type mat4 } from 'gl-matrix';
 import { must } from '../engine/gl';
-import { selfLit } from '../engine/palette';
+import { pointValue } from '../engine/palette';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { CLOUD_RGB } from '../world/clouds';
 import { latLonToEnu, type LatLon } from '../world/geodesy';
@@ -21,12 +21,15 @@ import {
 } from './air-traffic-types';
 
 const MESH_RANGE_M = 18000;
-const LIGHT_RANGE_M = 60000;
+const DISTANT_RANGE_M = 60000;
 const SHADOW_RANGE_M = 2500;
-const LIGHT_SIZE_MIN = 0.18;
-const LIGHT_ANGLE = 0.004;
-const DISTANT_BEACON_RGB = 0xff3b30;
+const LIGHT_POINT_SIZE_PX = 1.5;
+const LIGHT_MESH_FADE_M = 3500;
+const DISTANT_BODY_COLOUR = pointValue(0xb8bdc2);
 const DISTANT_STROBE_RGB = 0xf4f8ff;
+const DISTANT_POINT_SIZE_PX = 3;
+const DISTANT_STROBE_PERIOD_S = 1.4;
+const DISTANT_STROBE_FLASH_S = 0.14;
 
 const ZERO_OFFSET = vec3.create();
 const CONTRAIL_RAMP = CLOUD_RGB;
@@ -39,11 +42,13 @@ interface BakedLight {
 interface BakedPose {
   mesh: Mesh;
   lights: BakedLight[];
+  radiusM: number;
 }
 
 interface BakedAircraft {
   clean: BakedPose;
   landing: BakedPose;
+  bodyThicknessM: number;
 }
 
 interface DynamicBatch {
@@ -53,6 +58,36 @@ interface DynamicBatch {
   verts: Float32Array;
   ramps: Uint32Array;
   gpuCap: number;
+}
+
+interface PointBatch {
+  vao: WebGLVertexArrayObject;
+  buffer: WebGLBuffer;
+  data: Float32Array;
+}
+
+function createPointBatch(gl: WebGL2RenderingContext, label: string): PointBatch {
+  const vao = must(gl.createVertexArray(), `${label} VAO`);
+  const buffer = must(gl.createBuffer(), `${label} buffer`);
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 32, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+  gl.bindVertexArray(null);
+  return { vao, buffer, data: new Float32Array(0) };
+}
+
+function reservePointBatch(gl: WebGL2RenderingContext, batch: PointBatch, size: number): void {
+  if (size <= batch.data.length) return;
+  const data = new Float32Array(Math.max(size, batch.data.length * 2));
+  data.set(batch.data);
+  batch.data = data;
+  gl.bindBuffer(gl.ARRAY_BUFFER, batch.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
 }
 
 function createDynamicBatch(gl: WebGL2RenderingContext, label: string, initialVerts = 256): DynamicBatch {
@@ -112,19 +147,21 @@ function ensureBatchCapacity(b: DynamicBatch, neededVerts: number): void {
 /**
  * Renders AI traffic efficiently:
  * - Static baked clean / landing VAOs rotated on GPU (zero per-frame mesh skinning)
- * - Single batched draw call for nav/beacon/landing/distant LOD lights
+ * - Batched aircraft lights and distant aircraft points
  * - Single batched draw call for high-altitude contrails
  */
 export class AirTrafficRenderer {
   private readonly cache = new Map<string, BakedAircraft>();
-  private readonly lightsBatch: DynamicBatch;
+  private readonly lightsBatch: PointBatch;
   private readonly contrailsBatch: DynamicBatch;
+  private readonly distantBatch: PointBatch;
   private readonly rot = mat3.create();
   private readonly tmpP = vec3.create();
 
   constructor(private readonly gl: WebGL2RenderingContext) {
-    this.lightsBatch = createDynamicBatch(gl, 'traffic lights', 1024);
+    this.lightsBatch = createPointBatch(gl, 'traffic lights');
     this.contrailsBatch = createDynamicBatch(gl, 'traffic contrails', 4096);
+    this.distantBatch = createPointBatch(gl, 'distant traffic');
   }
 
   private getBaked(aircraftId: AircraftId, insigniaId?: string): BakedAircraft {
@@ -137,6 +174,7 @@ export class AirTrafficRenderer {
       entry = {
         clean: this.bakePose(cfg, src, 0, 0),
         landing: this.bakePose(cfg, src, 1, 0.7),
+        bodyThicknessM: cfg.bodySide / vec3.distance(cfg.nose, cfg.tail),
       };
       this.cache.set(key, entry);
     }
@@ -165,6 +203,7 @@ export class AirTrafficRenderer {
     const ramps: number[] = [];
     const p = vec3.create();
     const n = vec3.create();
+    let radiusSq = 0;
 
     for (let t = 0; t < triCount; t++) {
       const v0 = t * 3;
@@ -191,7 +230,9 @@ export class AirTrafficRenderer {
           vec3.add(p, p, pose.off);
           vec3.transformMat3(n, n, pose.rot);
         }
-        verts.push(p[0] - cg[0], p[1] - cg[1], p[2] - cg[2], n[0], n[1], n[2]);
+        const x = p[0] - cg[0], y = p[1] - cg[1], z = p[2] - cg[2];
+        radiusSq = Math.max(radiusSq, x * x + y * y + z * z);
+        verts.push(x, y, z, n[0], n[1], n[2]);
         ramps.push(src.ramps[v]);
       }
     }
@@ -230,6 +271,7 @@ export class AirTrafficRenderer {
     return {
       mesh: { vao, vertexCount: ramps.length },
       lights,
+      radiusM: Math.sqrt(radiusSq),
     };
   }
 
@@ -273,8 +315,9 @@ export class AirTrafficRenderer {
     // 2. Contrails (single batched transparent ribbon pass)
     this.drawContrails(renderer, aircraft, origin, view, proj, camPos, sunDir, fogStart, fogEnd);
 
-    // 3. Navigation, beacon, landing, and distant LOD lights (single batched self-lit pass)
-    this.drawLights(renderer, aircraft, view, proj, camPos, sunDir, fogStart, fogEnd, time);
+    // 3. Aircraft points behind the meshes, then the navigation, beacon and landing lights.
+    this.drawAircraftPoints(renderer, aircraft, view, proj, camPos, fogStart, fogEnd, time);
+    this.drawLights(renderer, aircraft, view, proj, camPos, fogStart, fogEnd, time);
   }
 
   private drawLights(
@@ -283,92 +326,81 @@ export class AirTrafficRenderer {
     view: mat4,
     proj: mat4,
     camPos: vec3,
-    sunDir: vec3,
     fogStart: number,
     fogEnd: number,
     time: number,
   ): void {
-    let vCount = 0;
-    const emitOctahedron = (cx: number, cy: number, cz: number, size: number, rgb: number): void => {
-      ensureBatchCapacity(this.lightsBatch, vCount + 24);
-      const col = selfLit(rgb);
-      const ax: [number, number, number][] = [[size, 0, 0], [0, size, 0], [0, 0, size]];
-      for (const sx of [-1, 1]) {
-        for (const sy of [-1, 1]) {
-          for (const sz of [-1, 1]) {
-            for (let k = 0; k < 3; k++) {
-              const a = ax[k];
-              const sgn = k === 0 ? sx : k === 1 ? sy : sz;
-              const off = vCount * 6;
-              this.lightsBatch.verts[off] = cx + a[0] * sgn;
-              this.lightsBatch.verts[off + 1] = cy + a[1] * sgn;
-              this.lightsBatch.verts[off + 2] = cz + a[2] * sgn;
-              this.lightsBatch.verts[off + 3] = sunDir[0];
-              this.lightsBatch.verts[off + 4] = sunDir[1];
-              this.lightsBatch.verts[off + 5] = sunDir[2];
-              this.lightsBatch.ramps[vCount] = col;
-              vCount++;
-            }
-          }
-        }
-      }
-    };
-
+    const gl = this.gl, batch = this.lightsBatch;
+    let count = 0;
     for (const ac of aircraft) {
-      if (ac.destroyed || ac.distM > LIGHT_RANGE_M) continue;
-      const size = Math.max(LIGHT_SIZE_MIN, ac.distM * LIGHT_ANGLE);
-
-      if (ac.distM <= MESH_RANGE_M) {
-        const baked = this.getBaked(ac.aircraftId, ac.insigniaId);
-        const pose = ac.gear > 0.5 ? baked.landing : baked.clean;
-        if (pose.lights.length === 0) continue;
-        mat3.fromQuat(this.rot, ac.quat);
-        const sig = signals({
-          pitch: 0,
-          roll: 0,
-          yaw: 0,
-          flaps: ac.flaps,
-          speedbrake: 0,
-          gear: ac.gear,
-          nav: ac.lights.nav ? 1 : 0,
-          beacon: ac.lights.beacon ? 1 : 0,
-          landing: ac.lights.landing ? 1 : 0,
-        });
-        for (const l of pose.lights) {
-          if (!lightOn(l.def, sig, time + ac.strobePhase)) continue;
-          vec3.transformMat3(this.tmpP, l.pos, this.rot);
-          emitOctahedron(
-            ac.pos[0] + this.tmpP[0],
-            ac.pos[1] + this.tmpP[1],
-            ac.pos[2] + this.tmpP[2],
-            size,
-            l.def.rgb,
-          );
-        }
-      } else {
-        // Distant LOD: crisp anti-collision strobe + steady nav marker.
-        if (ac.lights.nav) {
-          emitOctahedron(ac.pos[0], ac.pos[1], ac.pos[2], size * 0.9, DISTANT_BEACON_RGB);
-        }
-        if (ac.lights.strobe) {
-          const cycle = (time + ac.strobePhase) % 1.4;
-          if (cycle < 0.14) {
-            emitOctahedron(ac.pos[0], ac.pos[1], ac.pos[2], size * 1.25, DISTANT_STROBE_RGB);
-          }
-        }
+      if (ac.destroyed || ac.distM >= MESH_RANGE_M) continue;
+      const meshFade = Math.min(1, (MESH_RANGE_M - ac.distM) / LIGHT_MESH_FADE_M);
+      const baked = this.getBaked(ac.aircraftId, ac.insigniaId);
+      const pose = ac.gear > 0.5 ? baked.landing : baked.clean;
+      if (pose.lights.length === 0) continue;
+      mat3.fromQuat(this.rot, ac.quat);
+      const sig = signals({
+        pitch: 0,
+        roll: 0,
+        yaw: 0,
+        flaps: ac.flaps,
+        speedbrake: 0,
+        gear: ac.gear,
+        nav: ac.lights.nav ? 1 : 0,
+        beacon: ac.lights.beacon ? 1 : 0,
+        landing: ac.lights.landing ? 1 : 0,
+      });
+      for (const l of pose.lights) {
+        if (!lightOn(l.def, sig, time + ac.strobePhase)) continue;
+        const i = count * 8;
+        reservePointBatch(gl, batch, i + 8);
+        vec3.transformMat3(this.tmpP, l.pos, this.rot);
+        vec3.add(this.tmpP, this.tmpP, ac.pos);
+        batch.data.set(this.tmpP, i);
+        batch.data[i + 3] = l.def.rgb;
+        batch.data.set(ac.pos, i + 4);
+        batch.data[i + 7] = meshFade;
+        count++;
       }
     }
+    if (count === 0) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.data, 0, count * 8);
+    renderer.drawLights(batch.vao, count, ZERO_OFFSET, view, proj, camPos, LIGHT_POINT_SIZE_PX, true,
+      'aircraftLights', undefined, { fog: [fogStart, fogEnd] });
+  }
 
-    uploadDynamicBatch(this.gl, this.lightsBatch, vCount);
-    if (vCount === 0) return;
-
-    const prevSelfLit = renderer.selfLit;
-    const prevGain = renderer.selfLitGain;
-    renderer.selfLit = true;
-    renderer.selfLitGain = renderer.emission('aircraftLights');
-    renderer.drawWorld(this.lightsBatch.mesh, ZERO_OFFSET, view, proj, camPos, sunDir, fogStart, fogEnd);
-    renderer.selfLit = prevSelfLit;
-    renderer.selfLitGain = prevGain;
+  private drawAircraftPoints(
+    renderer: Renderer,
+    aircraft: readonly TrafficAircraft[],
+    view: mat4,
+    proj: mat4,
+    camPos: vec3,
+    fogStart: number,
+    fogEnd: number,
+    time: number,
+  ): void {
+    const gl = this.gl, batch = this.distantBatch;
+    reservePointBatch(gl, batch, aircraft.length * 8);
+    let count = 0;
+    for (const ac of aircraft) {
+      if (ac.destroyed || ac.distM > DISTANT_RANGE_M) continue;
+      const baked = ac.distM <= MESH_RANGE_M ? this.getBaked(ac.aircraftId, ac.insigniaId) : undefined;
+      const pose = baked && (ac.gear > 0.5 ? baked.landing : baked.clean);
+      const cycle = (time + ac.strobePhase) % DISTANT_STROBE_PERIOD_S;
+      const i = count * 8;
+      batch.data.set(ac.pos, i);
+      batch.data[i + 3] = !baked && ac.lights.strobe && cycle < DISTANT_STROBE_FLASH_S ? DISTANT_STROBE_RGB : DISTANT_BODY_COLOUR;
+      batch.data[i + 4] = baked?.bodyThicknessM ?? 0;
+      // A point fills subpixel gaps behind the mesh without covering any of its fragments.
+      batch.data[i + 5] = pose ? pose.radiusM + 1 : 0;
+      count++;
+    }
+    if (count === 0) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.data, 0, count * 8);
+    renderer.drawLights(batch.vao, count, ZERO_OFFSET, view, proj, camPos, DISTANT_POINT_SIZE_PX, true,
+      'aircraftPoints', undefined, { fog: [fogStart, fogEnd] });
   }
 
   private drawContrails(
