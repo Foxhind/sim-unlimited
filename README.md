@@ -177,7 +177,10 @@ In the simulator, individual raindrop impacts fade out at liftoff in every view 
 on landing. The cockpit reduces rain volume by 6 dB.
 In daylight, birds call in woodland and near its edges. Each phrase comes from a randomly
 chosen spot near trees and stays there as the camera moves. Rain and strong wind quiet the birds.
-Up to six nearby vehicles sound at once, each with its own stereo position and Doppler shift.
+Every moving vehicle within 80 m contributes to a stereo traffic bed. The six strongest
+passes also have individual engines, rolling rumble and tyre hiss with Doppler shift.
+The sound is synthesised in Web Audio, with the balance of the noise bands tuned against
+[a night highway recording](https://www.youtube.com/watch?v=xj7pikLz8QE&t=1940s).
 Passenger cars have four engine sounds, box vans and tractor units have two each.
 Tyre noise fades out at a stop and overtakes the engine as speed rises. Heavy vehicles
 keep a more prominent engine sound at city speeds.

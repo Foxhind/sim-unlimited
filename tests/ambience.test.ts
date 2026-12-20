@@ -6,6 +6,7 @@ import { AmbientMix, type ListeningPoint } from '../src/flight/ambient-mix';
 import { BirdPerch } from '../src/flight/birdsong';
 import type { TrafficAircraft } from '../src/flight/air-traffic-types';
 import { addCover, plantCover, soundMap, SoundField } from '../src/world/sound-map';
+import { CAR_STRIDE } from '../src/world/traffic';
 import { CarBatch } from '../src/world/traffic-scene';
 import { applyPreset } from '../src/world/weather-preset';
 
@@ -320,9 +321,40 @@ describe('camera ambience', () => {
     p.osm = { ...neighbourhood(), audibleCars: batch };
     m.update(p, 0);
     expect(m.cars.filter(c => c.level > 0).map(c => c.id).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    const all = m.roadPower;
+    batch.rows.copyWithin(0, 4 * CAR_STRIDE, 10 * CAR_STRIDE);
+    batch.count = 6;
+    m.update(p, 0);
+    expect(m.roadPower).toBeGreaterThan(0);
+    expect(m.roadPower).toBeLessThan(all);
     p.agl = 500;
     m.update(p, 0);
     expect(m.cars.every(c => c.level === 0)).toBe(true);
+    expect(m.roadPower).toBe(0);
+    expect(m.roadPan).toBe(0);
+  });
+
+  it('pans the rolling bed with the camera, leaving only the motor at a stop', () => {
+    const p = listener(), m = new AmbientMix(), batch = new CarBatch();
+    batch.reserve();
+    batch.rows.set([12, 1000, 0, 0, 18, 1000, 0, 1, 1, 0, 0, 177]);
+    p.osm = { ...neighbourhood(), audibleCars: batch };
+    m.update(p, 0);
+    const power = m.roadPower;
+    expect(power).toBeGreaterThan(0);
+    expect(m.roadPan).toBeGreaterThan(0.9);
+    mat4.rotateY(p.view, p.view, Math.PI);
+    m.update(p, 1);
+    expect(m.roadPan).toBeLessThan(-0.9);
+    expect(m.roadPower).toBeCloseTo(power);
+    batch.rows[4] = 13;
+    m.update(p, 2);
+    expect(m.roadPower).toBeLessThan(power);
+    batch.rows[4] = 12;
+    m.update(p, 3);
+    expect(m.cars[0].level).toBeGreaterThan(0);
+    expect(m.roadPower).toBe(0);
+    expect(m.roadPan).toBe(0);
   });
 
   it('interpolates only the live part of a passing car and clears it when roads disappear', () => {
@@ -334,6 +366,7 @@ describe('camera ambience', () => {
     expect(m.cars[0].level).toBe(0);
     p.osm.simSeconds = 0.08;
     m.update(p, 0);
+    expect(m.roadPower).toBeGreaterThan(0);
     expect(m.cars[0].level).toBeGreaterThan(0);
     expect(m.cars[0].speed).toBeCloseTo(32);
     expect(m.cars[0].pan).toBeLessThan(0);
@@ -345,6 +378,8 @@ describe('camera ambience', () => {
     p.osm = undefined;
     m.update(p, 0);
     expect(m.cars[0].level).toBe(0);
+    expect(m.roadPower).toBe(0);
+    expect(m.roadPan).toBe(0);
   });
 });
 

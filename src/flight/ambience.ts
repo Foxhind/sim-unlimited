@@ -1,6 +1,6 @@
 import { AmbientMix, type ListeningPoint, type PassBy } from './ambient-mix';
 import { Birdsong } from './birdsong';
-import { roadEngineIndex, roadEngines } from './road-engines';
+import { RoadNoise } from './road-noise';
 import { filter, gain, loop, osc, type SoundBank } from './sound-bank';
 
 /** Sparse impacts over the rain wash. Two playback rates keep the stereo pattern drifting. */
@@ -76,19 +76,17 @@ class Bed {
   }
 }
 
-/** One pitched motor and a moving noise band for tyres or exhaust. */
-class TrafficVoice {
+/** Pitched engine and exhaust noise for the loudest passing aircraft. */
+class AircraftVoice {
   private pan: StereoPannerNode;
   private out: GainNode;
   private motor: OscillatorNode;
   private tone: GainNode;
-  private tyres?: AudioParam;
   private noise: BiquadFilterNode;
   private firing: PeriodicWave;
   private prop = false;
-  private engine = -1;
 
-  constructor(ctx: BaseAudioContext, bank: SoundBank, dest: AudioNode, private engines?: ReturnType<typeof roadEngines>) {
+  constructor(ctx: BaseAudioContext, bank: SoundBank, dest: AudioNode) {
     this.pan = ctx.createStereoPanner();
     this.out = gain(ctx, 0);
     this.out.connect(this.pan).connect(dest);
@@ -96,40 +94,16 @@ class TrafficVoice {
     this.tone = gain(ctx, 0);
     this.motor.connect(this.tone).connect(this.out);
     this.noise = filter(ctx, 'bandpass', 400, 0.72);
-    const rumble = loop(ctx, bank.brown).connect(this.noise);
-    if (!engines) {
-      rumble.connect(this.out);
-      loop(ctx, bank.brown).connect(filter(ctx, 'lowpass', 130)).connect(this.out);
-    } else {
-      const rolling = gain(ctx, 0);
-      rumble.connect(rolling).connect(this.out);
-      this.tyres = rolling.gain;
-    }
+    loop(ctx, bank.brown).connect(this.noise).connect(this.out);
+    loop(ctx, bank.brown).connect(filter(ctx, 'lowpass', 130)).connect(this.out);
     this.firing = bank.firing;
   }
 
   set(pass: PassBy, ground: number, t: number): void {
     const level = ground * pass.level;
-    this.out.gain.setTargetAtTime(level * (this.engines ? 0.53 : 0.86), t, 0.05);
+    this.out.gain.setTargetAtTime(level * 0.86, t, 0.05);
     if (!level) return;
     this.pan.pan.setTargetAtTime(pass.pan, t, 0.035);
-    if (this.engines && this.tyres) {
-      const index = roadEngineIndex(pass.id), engine = this.engines[index];
-      if (index !== this.engine) {
-        this.motor.setPeriodicWave(engine.wave);
-        this.engine = index;
-      }
-      const speed = Math.min(1, pass.speed / 30);
-      const hz = engine.idle + (engine.cruise - engine.idle) * speed;
-      this.motor.frequency.setTargetAtTime(pass.pitch * hz, t, 0.045);
-      // Equal-power crossfade. Heavy diesels stay prominent for longer.
-      const ratio = pass.speed / engine.crossoverMs;
-      const motor = 1 / Math.sqrt(1 + ratio * ratio);
-      this.tone.gain.setTargetAtTime(engine.gain * motor, t, 0.07);
-      this.tyres.setTargetAtTime(ratio * motor, t, 0.07);
-      this.noise.frequency.setTargetAtTime(pass.pitch * (190 + engine.roll * speed), t, 0.055);
-      return;
-    }
     if (pass.prop !== this.prop) {
       this.prop = pass.prop;
       if (this.prop) this.motor.setPeriodicWave(this.firing);
@@ -147,20 +121,16 @@ export class Ambience {
   private mix = new AmbientMix();
   private beds: Bed[];
   private birds: Birdsong[];
-  private cars: TrafficVoice[];
-  private plane: TrafficVoice;
+  private road: RoadNoise;
+  private plane: AircraftVoice;
   private next = 0;
 
   constructor(private ctx: BaseAudioContext, bank: SoundBank, dest: AudioNode) {
     const drops = droplets(ctx, bank);
     this.birds = [new Birdsong(ctx, dest, false), new Birdsong(ctx, dest, true)];
     this.beds = [-1, 1].map((s) => new Bed(ctx, bank, drops, dest, s));
-    // Share one stereo low-pass across the road voices, including the engine harmonics.
-    const road = filter(ctx, 'lowpass', 650, 0);
-    road.connect(dest);
-    const engines = roadEngines(ctx);
-    this.cars = this.mix.cars.map(() => new TrafficVoice(ctx, bank, road, engines));
-    this.plane = new TrafficVoice(ctx, bank, dest);
+    this.road = new RoadNoise(ctx, bank, dest, this.mix);
+    this.plane = new AircraftVoice(ctx, bank, dest);
   }
 
   /** Web Audio performs all interpolation between control ticks. */
@@ -175,10 +145,7 @@ export class Ambience {
     m.update(p, t);
     for (const bed of this.beds) bed.set(m, t);
     for (const bird of this.birds) bird.set(p, m.birds.level, t);
-    let energy = 0;
-    for (const car of m.cars) energy += car.level * car.level;
-    const roadGain = m.ground / Math.sqrt(Math.max(1, energy));
-    for (let i = 0; i < this.cars.length; i++) this.cars[i].set(m.cars[i], roadGain, t);
+    this.road.update(t);
     this.plane.set(m.plane, m.ground, t);
   }
 }

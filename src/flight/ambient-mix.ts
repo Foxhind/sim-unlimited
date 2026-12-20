@@ -88,6 +88,9 @@ export class AmbientMix {
   readonly city = new SoundField(330);
   readonly birds = new SoundField(BIRD_RANGE);
   readonly cars = Array.from({ length: 6 }, () => new PassBy());
+  /** Power and energy-weighted stereo position of the diffuse traffic bed. */
+  roadPower = 0;
+  roadPan = 0;
   private readonly picks = this.cars.map(() => Object.assign(new PassBy(), { score: 0 }));
   readonly plane = new PassBy();
   ground = 0;
@@ -116,7 +119,14 @@ export class AmbientMix {
       const rate = TRAFFIC_HZ * (1 + k * (2 * u - 1)) / span;
       const speed = Math.sqrt(dx * dx + dy * dy + dz * dz) * rate;
       const id = rows[i + 11] & 65535;
-      const level = (0.18 + unit(speed / 17)) * (1 - d2 / 80 ** 2) / Math.sqrt(1 + d2 / 100);
+      const fade = 1 - d2 / 80 ** 2;
+      // Every moving vehicle contributes to the wider road sound, even outside the
+      // six direct voices. The bed falls off over 30 m, the direct passes over 7 m.
+      const rolling = unit(speed / 17) * fade;
+      const power = 0.1 * rolling * rolling / (1 + d2 / 30 ** 2);
+      this.roadPower += power;
+      this.roadPan += power * (p.view[0] * rx + p.view[4] * ry + p.view[8] * rz) / Math.sqrt(1 + d2);
+      const level = (0.18 * fade + rolling) / Math.sqrt(1 + d2 / 7 ** 2);
       let weakest = this.picks[0], retained = false;
       for (let j = 0; j < this.cars.length; j++) {
         if (this.cars[j].id === id) retained = true;
@@ -130,6 +140,8 @@ export class AmbientMix {
       weakest.speed = speed;
       weakest.place(p, rx, ry, rz, dx * rate, dy * rate, dz * rate);
     }
+
+    if (this.roadPower) this.roadPan /= this.roadPower;
 
     // Appearance persists across lane changes. Match it before filling vacant slots so
     // crossing cars keep their own oscillators even when the draw order changes.
@@ -168,6 +180,7 @@ export class AmbientMix {
     this.grass.reset();
     this.city.reset();
     this.birds.reset();
+    this.roadPower = this.roadPan = 0;
     this.plane.level = 0;
     for (const car of this.cars) {
       if (!car.level) car.id = -1;
