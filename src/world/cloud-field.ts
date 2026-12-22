@@ -3,6 +3,7 @@ import { must } from '../engine/gl';
 import type { Mesh, Renderer } from '../engine/renderer';
 import { frustumPlanes, sphereInFrustum } from './chunks';
 import { cloudDensity, cumulusTile, deckDensity, deckTile, TILE_M, type CloudLayer, type Puff } from './clouds';
+import { WATER_TRACE_M } from './geometry-bounds';
 import { enuToLatLon, frameYaw, latLonToEnu, type LatLon } from './geodesy';
 
 /** how far the clouds of each look are kept around the camera, m (beyond the fog's end decks must still cover the sky) */
@@ -164,7 +165,10 @@ export class CloudField {
     return missing.length > BUILDS_PER_FRAME;
   }
 
-  draw(r: Renderer, view: mat4, proj: mat4, camPos: vec3, lightDir: vec3, fogStart: number, fogEnd: number): void {
+  draw(
+    r: Pick<Renderer, 'bare' | 'underDeck' | 'waterInView' | 'drawWorld' | 'drawSkyline'>,
+    view: mat4, proj: mat4, camPos: vec3, lightDir: vec3, fogStart: number, fogEnd: number,
+  ): void {
     this.drawCalls = 0;
     r.bare = true;
     for (const t of this.tiles.values()) {
@@ -174,6 +178,21 @@ export class CloudField {
       r.drawWorld(t.mesh, t.offset, view, proj, camPos, lightDir, fogStart, fogEnd);
       this.drawCalls++;
     }
+    // A reflected ray may leave the main view before reaching the cloud base.
+    // Cull against the wider camera, including tiles behind the main frustum.
+    if (r.waterInView) r.drawSkyline(view, camPos, lightDir, fogStart, fogEnd, (planes, draw) => {
+      const reach = 2 * Math.min(fogEnd, WATER_TRACE_M);
+      for (const t of this.tiles.values()) {
+        if (!t.mesh.vertexCount) continue;
+        const radius = TILE_M * 0.75 + (t.layer.top - t.layer.base);
+        vec3.set(this.center, t.offset[0], (t.layer.base + t.layer.top) / 2, t.offset[2]);
+        if (vec3.squaredDistance(this.center, camPos) > (reach + radius) ** 2) continue;
+        if (!sphereInFrustum(planes, this.center, radius)) continue;
+        r.underDeck = t.layer.kind === 'deck' && t.layer.base > camPos[1];
+        draw(t.mesh, t.offset);
+        this.drawCalls++;
+      }
+    });
     r.bare = false;
     r.underDeck = false;
   }

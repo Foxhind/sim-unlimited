@@ -1321,6 +1321,7 @@ function frame(now: number): void {
   profiler.stage('небо');
   const skyGround = baseGround(camPos[1]);
   renderer.cloudGlow.update(land && lightsOn && !flashing && clouds.current.length > 0, camLatLon, chunks.origin, skyGround.y, now);
+  renderer.setWaterWind(wx?.windFromDeg, wx?.windMs);
   renderer.drawSky(view, proj, camPos, sunDir, moonDir, skyGround);
   if (!flashing) {
     toGlMat3(skyMatrix(simTime, sunLoc), skyMat);

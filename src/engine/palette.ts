@@ -25,7 +25,7 @@ export const MAT = {
   HUD_AMBER: 15,
   /** seas and oceans (terrain at or below sea level), apart from inland water (WATER): it freezes to another colour */
   SEA: 16,
-  /** the sunset glow round a low sun (SKY_FS): zenith → skyLow (step 4) → sunGlow (step 8); its rings use steps 5..8 */
+  /** the sunset glow round a low sun (SKY_FS): zenith → skyLow (step 4) → sunGlow (step 8); the halo interpolates steps 4..8 */
   SKY_GLOW: 17,
   /** frozen inland water: light grey ice */
   ICE: 18,
@@ -339,7 +339,7 @@ export const ZEBRA_YELLOW = colour(236, 196, 44);
 
 /** Tagged ground surfaces use their own ramps so the shader can identify the material. */
 export const GROUND_SURFACE_RGB = {
-  asphalt: [82, 83, 83],
+  asphalt: [94, 94, 93],
   concrete: [178, 176, 163],
   'concrete:plates': [181, 179, 168],
   paving_stones: [178, 168, 150],
@@ -425,7 +425,7 @@ const MATERIALS: MaterialRamp[] = [
   { dark: [4, 26, 44], light: [22, 90, 122] }, // water: the deep blue of the sea from the air (Fethiye bay on a clear morning: 30,97,121 to 42,119,151)
   { dark: [56, 56, 56], light: [172, 172, 172] }, // concrete
   { dark: [72, 28, 16], light: [168, 92, 56] }, // brick
-  { dark: [30, 30, 32], light: [128, 126, 122] }, // asphalt: sunlit roads from the air are a mid grey
+  { dark: [34, 35, 37], light: GROUND_SURFACE_RGB.asphalt },
   { dark: [104, 92, 40], light: [208, 188, 120] }, // sand
   { dark: [104, 116, 132], light: [244, 248, 252] }, // snow
   { dark: [48, 40, 32], light: [148, 132, 112] }, // rock
@@ -500,24 +500,24 @@ const NIGHT: PaletteParams = {
   saturation: 1,
 };
 /**
- * Sunset and sunrise (sun on the horizon): a violet zenith, magenta-pink half-way down, coral
+ * Sunset and sunrise (sun on the horizon): a violet zenith, dusty rose half-way down, coral
  * orange above the horizon, warm pink light on the ground, water mirroring the
  * violet and pink sky. The haze is a dusky mauve, darker than the bright sky above the horizon, so
  * fully fogged far ground (beyond the fog end, up to the true horizon from altitude) still reads as
  * ground and the horizon stays a line.
  */
 const DUSK: PaletteParams = {
-  zenith: [76, 36, 140],
-  skyMid: [226, 48, 140],
-  skyLow: [255, 112, 64],
+  zenith: [90, 76, 131],
+  skyMid: [188, 128, 166],
+  skyLow: [255, 164, 111],
   sunGlow: [255, 168, 72],
-  horizon: [160, 72, 120],
+  horizon: [161, 111, 133],
   glow: 1,
   waterSky: 0.75,
   aureole: 0,
   lightMul: 0.58,
-  tint: [1.0, 0.66, 0.74],
-  saturation: 1.15,
+  tint: [1.0, 0.76, 0.78],
+  saturation: 1.07,
 };
 /**
  * Sunrise (sun on the horizon, rising): the same glow as the sunset in the cool colours of a
@@ -593,12 +593,12 @@ const DAY: PaletteParams = {
  * between and the aureole round the sun do the rest (shaders.ts AIR_HAZE, AUREOLE).
  */
 const SUNNY_DAY: PaletteParams = {
-  zenith: [66, 146, 214],
-  skyMid: [78, 172, 232],
-  skyLow: [172, 222, 242],
+  zenith: [54, 122, 193],
+  skyMid: [101, 160, 212],
+  skyLow: [193, 219, 237],
   // the haze: far ranges, far sea and fully hazed ground, a sky blue darker than the sky just above
   // them (a clear morning over Fethiye: 104,180,232 over the far sea; the afternoon's ranges greyer)
-  horizon: [126, 184, 224],
+  horizon: [151, 182, 208],
   sunGlow: DAYLIGHT_GLOW,
   glow: 0,
   // from the air water takes a little of the blue of the sky above it
@@ -735,6 +735,10 @@ export function canopyColour(packed: number): number {
   return ((packed & ~PAYLOAD_MASK) | colourOf(c)) >>> 0;
 }
 
+/** Start and curvature of highlight compression for diffuse RGB paint. */
+export const DIFFUSE_KNEE = 0.68;
+export const DIFFUSE_ROLLOFF = 2.5;
+
 /**
  * Shade of an RGB face colour at lighting step s (0..LIT_STEPS-1) before the time of day: the colour
  * is what the surface looks like under ordinary daylight, so it sits at ~3/4 of the lighting range;
@@ -742,7 +746,11 @@ export function canopyColour(packed: number): number {
  */
 export function imageryShade(c: RGB, s: number): RGB {
   const k = 0.4 + (0.8 * s) / (LIT_STEPS - 1);
-  return [Math.min(255, c[0] * k), Math.min(255, c[1] * k), Math.min(255, c[2] * k)];
+  const channel = (v: number) => {
+    const excess = Math.max(0, v * k - 255 * DIFFUSE_KNEE);
+    return v * k - excess + excess / (1 + DIFFUSE_ROLLOFF * excess / 255);
+  };
+  return [channel(c[0]), channel(c[1]), channel(c[2])];
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -926,7 +934,7 @@ export interface LightUniforms {
   winterSun: number;
   /**
    * the water surface (GLITTER_GLSL, WATER_GLSL): [0] the dusk look's strength 0..1 (the sky glow:
-   * the glitter path, the mirrored sky bands, the neon grid), [1..3] rgb 0..1 of the glitter's core
+   * the glitter path and reflected sky), [1..3] rgb 0..1 of the glitter's core
    * (next to the sun's line, also the glints' colour) and [4..6] of its edges, [7] 1 open water,
    * 0 frozen (no waves, glints or dusk look)
    */
@@ -1149,7 +1157,9 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   writeMaterial(MAT.TRAIL, TRAIL_SNOW);
   GROUND_SURFACE_NAMES.forEach((name, i) => {
     const [r, g, b] = GROUND_SURFACE_RGB[name];
-    writeMaterial(GROUND_SURFACE_START + i, { light: [r, g, b], dark: [r * 0.5, g * 0.5, b * 0.5] });
+    // Tagged and inferred asphalt meet on the same roads and runway junctions.
+    writeMaterial(GROUND_SURFACE_START + i, name === 'asphalt' ? MATERIALS[MAT.ASPHALT]
+      : { light: [r, g, b], dark: [r * 0.5, g * 0.5, b * 0.5] });
   });
 
   const bloom = p.tulipBloom ?? 1;
@@ -1165,7 +1175,7 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
 const WATER_MIRROR_DARK = 0.5;
 const WATER_MIRROR_LIGHT = 0.85;
 
-/** the drawn sky bands are steps 0..SKY_BANDS-1 of the sky ramps */
+/** the sky gradient interpolates steps 0..SKY_BANDS-1 of the sky ramps */
 export const SKY_BANDS = 9;
 
 /**

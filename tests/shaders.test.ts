@@ -122,7 +122,9 @@ describe('base ground (horizon without tiles)', () => {
     const { SKY_FS } = await import('../src/engine/shaders');
     expect(WORLD_VS).toContain('wp.y -= (d * d) / (2.0 * 6371000.0);');
     expect(SKY_FS).toContain('max(1.0 - dir.y * dir.y, 0.0) / 6371000.0');
-    expect(SKY_FS).toContain('shadeColour(uGroundRamp, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), tempC)');
+    // Open water gets its haze after the glints, exactly once.
+    expect(SKY_FS).toContain('shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC)');
+    expect(SKY_FS).toContain('oColor.rgb = hazeMix(water, haze, fog);');
     // the haze is smooth, as over the world's faces (no 12 steps: a face's haze would jump as the eye moves)
     expect(SKY_FS).toContain('float fog = fogAt(dir * t, uCamPos.y);');
     expect(SKY_FS).not.toContain('floor(fog');

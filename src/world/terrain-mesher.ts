@@ -16,6 +16,7 @@ import { VEGETATION, type Vegetation } from '../engine/grass';
 import { drapeEdges, groundEdges, type GroundEdgeSurface } from './ground-transitions';
 import { isPaving, pavingRamp } from './surface-materials';
 import { landZone, TOWN_ZONES } from './way-styles';
+import { shoreDistance } from './shore-distance';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
 const SHADOW_TERRAIN_MAX_EDGE_M = 160;
@@ -487,11 +488,14 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let i = skirtFirst; i < nearCount; i++) shadowCorners[shadow.length + i - skirtFirst] = i;
   }
 
+  const halfSide = tileSizeMeters(tile) * 0.503 + 2;
+  const shore = !opts.liveAreaColours && faces.some(f => f.water)
+    ? shoreDistance(tile, halfSide, opts.coast, opts.pads) : undefined;
   if (!opts.cover) return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri,
     morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
     slopeAspect: slopeAspect.subarray(0, ri),
-    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2) : undefined,
+    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, undefined, shore) : undefined,
   };
 
   // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
@@ -548,7 +552,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
-    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, tileSizeMeters(tile) * 0.503 + 2, drapes) : undefined,
+    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, drapes, shore) : undefined,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
     slopeAspect: slopeAspect.subarray(0, ri),
   };

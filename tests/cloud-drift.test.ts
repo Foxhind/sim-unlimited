@@ -1,5 +1,8 @@
-import { mat4 } from 'gl-matrix';
+import { mat4, vec3 } from 'gl-matrix';
 import { describe, expect, it } from 'vitest';
+import type { Mesh } from '../src/engine/renderer';
+import { WaterView } from '../src/engine/water-view';
+import { frustumPlanes } from '../src/world/geometry-bounds';
 import { CloudField } from '../src/world/cloud-field';
 import { cloudLayers } from '../src/world/clouds';
 
@@ -72,5 +75,39 @@ describe('cloud altitude', () => {
     expect(field.current[0]).toMatchObject({ base: 1100, top: 1700 });
     expect(field.density(at, 1200)).toBeGreaterThan(0);
     expect(field.density(at, 800)).toBe(0);
+  });
+});
+
+describe('reflected clouds', () => {
+  it('submits a deck outside the main frustum only when water is in view', () => {
+    const at = { lat: 36.64513, lon: 29.12124 };
+    const field = new CloudField(fakeGl, at);
+    field.setLayers(cloudLayers({ cloudPct: 100, baseAgl: 1200, elevation: 0 }));
+    const eye = vec3.fromValues(0, 51, 0);
+    const view = mat4.lookAt(mat4.create(), eye, [0, 0, -1], [0, 1, 0]);
+    const proj = mat4.perspective(mat4.create(), Math.PI / 3, 16 / 9, 1, 100000);
+    for (let i = 0; i < 20; i++) field.update(at, at, view, proj);
+    const skyline = new WaterView();
+    skyline.update(view, eye);
+    const main = new Set<Mesh>();
+    const reflected = new Set<Mesh>();
+    const renderer: Parameters<CloudField['draw']>[0] = {
+      waterInView: false, bare: false, underDeck: false,
+      drawWorld(mesh: Mesh) { main.add(mesh); },
+      drawSkyline(_view, _eye, _sun, _start, _end, submit) {
+        submit(frustumPlanes(skyline.viewProj), mesh => {
+          expect(renderer.underDeck).toBe(true);
+          reflected.add(mesh);
+        });
+      },
+    };
+    const draw = () => field.draw(renderer, view, proj, eye, vec3.fromValues(0, 1, 0), 1000, 12000);
+    draw();
+    expect(reflected.size).toBe(0);
+    renderer.waterInView = true;
+    draw();
+    expect([...reflected].some(mesh => !main.has(mesh))).toBe(true);
+    expect(renderer.underDeck).toBe(false);
+    expect(renderer.bare).toBe(false);
   });
 });

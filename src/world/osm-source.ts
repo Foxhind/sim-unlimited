@@ -101,7 +101,8 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
   // Detailed OSM tiles include ground vegetation and snow-cleared airport pavement.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
-  return raw ? dem + `/${detailed ? 25 : 10}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
+  // The ground edge texture also carries distance to mapped shores.
+  return raw ? dem + `/${detailed ? 28 : 13}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */
@@ -124,7 +125,7 @@ export async function coarsePadInputs(tile: Tile): Promise<{ areas: OsmArea[]; f
     if (!water.length && !footings.length && !riversAndLakes.length) return undefined;
     const areas: OsmArea[] = water.map((area) => ({ rings: area.rings, tags: { ...area.tags, [STANDING_WATER_TAG]: area.id } }));
     areas.push(...riversAndLakes);
-    return { areas, foundations: foundationFootprints(footings), cacheSuffix: `/water-profiles@${await source.stamp()}` };
+    return { areas, foundations: foundationFootprints(footings), cacheSuffix: `/water-shores@${await source.stamp()}` };
   } catch {
     // Coarse terrain remains available while OSM is unreachable.
     return undefined;

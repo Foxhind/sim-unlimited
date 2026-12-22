@@ -70,7 +70,7 @@ export interface TerrainTin {
    * `edges` — bits of the edges the vertex lies on that are also the parent's boundary
    * (1 n, 2 s, 4 w, 8 e); `dh` — metres from the vertex to the parent's border line there (both
    * clamped to sea level). The renderer adds `dh` on the edges whose neighbour is coarser.
-   * Vertices on an aerodrome pad get neither (TinOptions.pads): the pad stays flat.
+   * Vertices on pads and mapped sea get neither, keeping their fitted heights.
    */
   coarse?: { dh: number[]; edges: number[] };
   /** Faces inside an inland water pad, including at the terrain-only zoom. */
@@ -1171,11 +1171,25 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     return result;
   };
   const ownCuts = outlineCuts(tile);
+  // Use the same vertex precision for border crossings and the TIN, including at corners.
+  const quantize = (cell: number) => Math.round(cell * 4096);
   /** simplified profile per edge: fraction along the edge and height */
   const simplified = profiles.map((prof, e) => {
     const edgeLen = tileRowMeters(tile.z, e === 0 ? tile.y : e === 1 ? tile.y + 1 : tile.y + 0.5);
     const pts: Pt[] = Array.from(prof, (h, k) => ({ x: (k / (prof.length - 1)) * edgeLen, y: h }));
-    return padProfile(pts, ownCuts, e, edgeLen, borderTol).map((q) => ({ f: q.x / edgeLen, h: q.y }));
+    const line = padProfile(pts, ownCuts, e, edgeLen, borderTol).map((q) => ({ f: q.x / edgeLen, h: q.y }));
+    // Pin the mapped shore before interpolating any border heights. A cover edge
+    // can share the coast's vertex or end between it and the first sea sample.
+    // Inserting the coast later cannot correct a height already assigned by vid.
+    for (const piece of coastPieces) for (const p of [piece[0], piece[piece.length - 1]]) {
+      if ((e < 2 ? p.y : p.x) !== (e % 2 ? grid : 0)) continue;
+      const f = (e < 2 ? p.x : p.y) / grid;
+      const key = quantize(f * grid);
+      const i = line.findIndex(q => quantize(q.f * grid) >= key);
+      if (quantize(line[i].f * grid) === key) line[i].h = 0;
+      else line.splice(i, 0, { f, h: 0 });
+    }
+    return line;
   });
   const lineAt = (line: Array<{ f: number; h: number }>, f: number): number => {
     let k = 1;
@@ -1264,7 +1278,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     const vh: number[] = [];
     const ids = new Map<number, number>();
     /** a point to 1/4096 cell as one number (exact below 2^53 for any tile's lattice) */
-    const keyOf = (p: Pt) => (Math.round(p.x * 4096) + 16777216) * 67108864 + Math.round(p.y * 4096) + 16777216;
+    const keyOf = (p: Pt) => (quantize(p.x) + 16777216) * 67108864 + quantize(p.y) + 16777216;
     const vid = (p: Pt, h: number): number => {
       const key = keyOf(p);
       let id = ids.get(key);
@@ -1298,15 +1312,6 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
         const e = edgeOf(p);
         if (e < 0) continue;
         vid(p, c.level === COAST_LEVEL ? 0 : borderHeight(p));
-        onBorder[e].push(p);
-      }
-    }
-    // the OSM coastline ends on the border at sea level, like the DEM's
-    for (const piece of coastPieces) {
-      for (const p of [piece[0], piece[piece.length - 1]]) {
-        const e = edgeOf(p);
-        if (e < 0) continue;
-        vid(p, 0);
         onBorder[e].push(p);
       }
     }
@@ -1632,11 +1637,16 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   // a road's edge past the coastline) is put down to it. Its faces were tilted water, and the
   // ground round it is not: every vertex a land face shares with the sea is on the coastline, at
   // 0 m already. The border's stay, as the neighbour draws them.
+  const pinnedSea = opts.coast && coarseLines.some(Boolean) ? new Uint8Array(vx.length) : undefined;
   for (const [ti, t] of tris.entries()) {
     if (!sea[ti]) continue;
+    if (pinnedSea) pinnedSea[t.a] = pinnedSea[t.b] = pinnedSea[t.c] = 1;
     for (const k of [t.a, t.b, t.c]) {
-      if (vh[k] > 0 && vx[k] !== 0 && vx[k] !== grid && vy[k] !== 0 && vy[k] !== grid &&
-          !(standingWater && padAt({ x: vx[k], y: vy[k] })?.pad.water)) vh[k] = 0;
+      if (vh[k] <= 0 || vx[k] === 0 || vx[k] === grid || vy[k] === 0 || vy[k] === grid) continue;
+      // A channel's last station may stop short of its mouth. Where its
+      // outline meets mapped sea, only the shared vertices descend to zero.
+      const pad = standingWater && padAt({ x: vx[k], y: vy[k] })?.pad;
+      if (!pad?.water || (pad.profile && coastPieces.length)) vh[k] = 0;
     }
   }
   if (opts.debug) {
@@ -1650,9 +1660,9 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   if (!coarseLines.some((l) => l)) return result;
   const dh = vx.map(() => 0), edges = vx.map(() => 0);
   for (let k = 0; k < vx.length; k++) {
-    // an aerodrome pad is not bent towards a coarser neighbour (by metres where the parent's line
-    // misses the pad): it stays flat, and the skirts close the seam
-    if (padAt({ x: vx[k], y: vy[k] }) !== undefined) continue;
+    // The parent's DEM can miss the mapped shore by metres. Keep the sea
+    // and pads level and let the skirts close the seam with the coarser tile.
+    if (pinnedSea?.[k] || padAt({ x: vx[k], y: vy[k] }) !== undefined) continue;
     const on = [vy[k] === 0, vy[k] === grid, vx[k] === 0, vx[k] === grid];
     for (let e = 0; e < 4; e++) {
       const line = coarseLines[e];

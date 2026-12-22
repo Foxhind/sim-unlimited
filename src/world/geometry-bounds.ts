@@ -5,6 +5,8 @@ const EARTH_DIAMETER_M = 2 * 6371000;
 
 /** Limit the animated reflection pass to tiles with nearby water in the view. */
 export const WATER_REFLECTION_M = 800;
+/** Maximum length of a water ray to a distant hill or cloud. */
+export const WATER_TRACE_M = 12000;
 
 /** Six frustum planes from a view-projection matrix (Gribble–Hartmann). */
 export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {

@@ -689,6 +689,7 @@ function frame(now: number): void {
   const framePalette = flash > 0 ? brighter(palette, flash * (wetHere > 0.5 ? 0.9 : 0.4)) : palette;
   const lighting = flash > 0 ? frameLighting(framePalette, state.sunEl, sunny, CLOUD, moonLight) : { lut, light };
   renderer.beginFrame(lighting.lut, lighting.light);
+  renderer.setWaterWind(activeWeather?.windFromDeg, activeWeather?.windMs);
   renderer.setSunMoon(sunDir, moonDir);
   renderer.cloudGlow.update(night && osmOn && fly.on && clouds.current.length > 0, cam.latLon, chunks.origin, shadowGroundY, now);
   renderer.rim = rimFrame(rim, framePalette, sunColour(state.sunEl), state.sunEl);

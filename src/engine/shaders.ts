@@ -5,16 +5,17 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
 import { PUDDLE_PERIOD_M } from '../world/precipitation';
-import { WATER_REFLECTION_M } from '../world/geometry-bounds';
+import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
+import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
 import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
@@ -64,16 +65,14 @@ export function depthPull(level: number, dist: number, sin: number, orthoFar = 0
   const unit = orthoFar > 0 ? Math.max(DEPTH_PULL.M, orthoFar * DEPTH_PULL.ORTHO) : DEPTH_PULL.M + DEPTH_PULL.PER_M * dist;
   return (level * unit) / Math.max(Math.abs(sin), DEPTH_PULL.SIN_MIN);
 }
-/** sunset glow round the sun (SKY_FS): its radius in radians (~29°) and how many rings it steps in */
+/** sunset glow round the sun (SKY_FS): its radius in radians (~29°) */
 const GLOW_RADIUS = 0.5;
-const GLOW_RINGS = 4;
 /**
  * the sky on the side away from the sun (SKY_FS): how far it goes toward ANTISUN_TINT (a darker,
- * bluer copy of the band, the Earth's shadow) by day and at dusk, and in how many steps
+ * bluer copy of the band, the Earth's shadow) by day and at dusk
  */
 const ANTISUN_DAY = 0.12;
 const ANTISUN_DUSK = 1.0;
-const ANTISUN_STEPS = 4;
 /** the far side stays dark through the dusk: in full down to the sun this far under the horizon (the sine), gone by the night (-8°) */
 const ANTISUN_FULL = 0.08;
 const ANTISUN_END = 0.14;
@@ -126,9 +125,7 @@ float fogAt(vec3 rel, float camY) {
 /**
  * The day's aureole (aureoleAt): the haze scatters sunlight mostly forward, so in clear weather the
  * sky pales to a cyan white toward the sun, broadly and most near the horizon — as an aerial
- * panorama of a clear afternoon shows it (palette.ts SUNNY_DAY). Strength a = ring · (HIGH + (LOW − HIGH)(1 − sin el)²),
- * ring = min(1, GAIN · ((1 + cos θ)/2)^POW) in STEPS steps: θ the angle from the sun, el the elevation.
- * Only the ring is stepped, so the steps are circles round the sun.
+ * panorama of a clear afternoon shows it (palette.ts SUNNY_DAY).
  */
 const AUREOLE = {
   RGB: 'vec3(0.886, 0.973, 1.0)',
@@ -137,12 +134,11 @@ const AUREOLE = {
   /** the glow's factor straight up and at the horizon */
   HIGH: 0.45,
   LOW: 1.4,
-  STEPS: 8,
   /** how much of the aureole the haze in front of the ground takes (hazeAt) */
   HAZE: 0.5,
 } as const;
-/** how much of the sky near the horizon water mirrors at a grazing look (waterSurface; Fresnel, stepped) */
-const WATER_SKY_MIRROR = 0.3;
+/** how much of the sky near the horizon water mirrors at a grazing look (waterSurface) */
+const WATER_SKY_MIRROR = 0.58;
 /** how far the dusk haze is lifted from the sky's colour toward white (hazeAt) */
 const HAZE_LIFT = 0.3;
 /** Earth radius of the curvature drop in the world shaders (wp.y -= d^2 / 2R) and the base ground */
@@ -180,8 +176,19 @@ vec3 emitLight(vec3 c, float g) {
   return linearToSrgb(emissionLinear(c, g));
 }
 `;
-const COLOUR_GLSL = `${EMIT_GLSL}
+const RAMP_GLSL = `
 uniform sampler2D uLut;
+// The 16 entries of each material ramp lie in one texture row. The lit range ends at entry 11.
+vec3 litRamp(uint base, float light) {
+  vec2 texel = vec2(float(base & 255u) + light, float(base >> 8u)) + 0.5;
+  return textureLod(uLut, texel / vec2(textureSize(uLut, 0)), 0.0).rgb;
+}
+vec3 skyGradient(float up) {
+  float level = pow(1.0 - clamp(up, 0.0, 1.0), 1.6) * ${SKY_BANDS - 1}.0;
+  return litRamp(${MAT.SKY * 16}u, level);
+}
+`;
+const COLOUR_GLSL = `${EMIT_GLSL}${RAMP_GLSL}
 uniform vec3 uLight[${GLOW_LEVELS + 1}];
 uniform vec3 uHaze;
 uniform float uSat;
@@ -201,11 +208,11 @@ vec3 seasonal(vec3 c) {
   float green = clamp(6.0 * (c.g - max(c.r, c.b)) / max(c.g, 1e-3), 0.0, 1.0);
   return c * (1.0 + mix(uEarthShift, uGreenShift, green));
 }
-vec3 imageryShade(vec3 c, float s, uint lvl) { return vivid(min(seasonal(c) * (0.4 + 0.8 * s / 11.0), 1.0)) * uLight[lvl]; }
-// The 16 entries of each material ramp lie in one texture row. The lit range ends at entry 11.
-vec3 litRamp(uint base, float light) {
-  vec2 texel = vec2(float(base & 255u) + light, float(base >> 8u)) + 0.5;
-  return textureLod(uLut, texel / vec2(textureSize(uLut, 0)), 0.0).rgb;
+vec3 imageryShade(vec3 c, float s, uint lvl) {
+  // Compress bright diffuse paint before clipping, leaving headroom for reflections.
+  vec3 lit = seasonal(c) * (0.4 + 0.8 * s / 11.0);
+  vec3 excess = max(lit - ${DIFFUSE_KNEE}, 0.0);
+  return vivid(lit - excess + excess / (1.0 + ${DIFFUSE_ROLLOFF} * excess)) * uLight[lvl];
 }
 `;
 /**
@@ -316,7 +323,7 @@ vec3 sunDiscColour(float sunY, float winterSun) {
 }
 `;
 /**
- * The drawn sky in direction dir (SKY_FS), the sun toward sun: its bands, the sunset glow's rings
+ * The drawn sky in direction dir (SKY_FS), the sun toward sun: the sky gradient, the sunset halo
  * round the sun, the far side darker and bluer. uSunGlow: the glow's strength (palette.ts glow).
  */
 const SKY_COLOUR_GLSL = `
@@ -342,14 +349,11 @@ vec3 winterSkyAt(vec3 dir, vec3 sun) {
   vec3 core = mix(gold, vec3(1.0, 0.98, 0.92), white);
   return mix(base, core, 0.68 * exp(-290.0 * separation));
 }
-// the day's aureole round the sun (uAureole, palette.ts aureole), 0..1: rings by the angle from the
-// sun alone, in steps like the bands, so they are circles centred on it; within them the glow is
-// stronger low down, where the ray crosses the most haze (smoothly, not moving the rings); faded
-// out as the sun sets
+// Forward scattering strengthens low in the sky and fades as the sun sets.
 float aureoleAt(vec3 dir, vec3 sun) {
   if (uAureole <= 0.0) return 0.0;
-  float phase = pow(0.5 + 0.5 * dot(dir, sun), ${AUREOLE.POW.toFixed(1)});
-  float ring = floor(min(${AUREOLE.GAIN.toFixed(2)} * phase, 1.0) * ${AUREOLE.STEPS}.0 + 0.5) / ${AUREOLE.STEPS}.0;
+  float phase = pow(max(0.0, 0.5 + 0.5 * dot(dir, sun)), ${AUREOLE.POW.toFixed(1)});
+  float ring = min(${AUREOLE.GAIN.toFixed(2)} * phase, 1.0);
   float low = 1.0 - clamp(dir.y, 0.0, 1.0);
   float up = clamp((sun.y - 0.02) / 0.15, 0.0, 1.0);
   return min(uAureole * up * ring * (${AUREOLE.HIGH.toFixed(2)} + ${(AUREOLE.LOW - AUREOLE.HIGH).toFixed(2)} * low * low), 1.0);
@@ -360,25 +364,19 @@ vec3 sunHalo(vec3 sky, float cosine) {
   if (uSunGlow <= 0.0 || cosine <= ${Math.cos(GLOW_RADIUS).toFixed(6)}) return sky;
   float ang = acos(min(cosine, 1.0));
   float f = clamp((${GLOW_RADIUS.toFixed(2)} - ang) / ${(GLOW_RADIUS - 0.03).toFixed(2)}, 0.0, 1.0);
-  float band = ceil(f * ${GLOW_RINGS}.0);
-  uint ring = ${SKY_BANDS - 1 - GLOW_RINGS}u + uint(band);
-  float strength = mix(f, band / ${GLOW_RINGS}.0, 0.18) * f;
-  return mix(sky, lutColor(${MAT.SKY_GLOW * 16}u + ring), min(1.0, strength * uSunGlow * 1.16));
+  vec3 glow = litRamp(${MAT.SKY_GLOW * 16}u, mix(4.0, ${SKY_BANDS - 1}.0, f));
+  return mix(sky, glow, min(1.0, f * f * uSunGlow * 1.16));
 }
 vec3 skyAt(vec3 dir, vec3 sun) {
   if (uWinterSun >= 1.0) return winterSkyAt(dir, sun);
   float t = clamp(dir.y, 0.0, 1.0);
-  float h = pow(1.0 - t, 1.6) * ${SKY_BANDS}.0;
-  uint band = uint(min(floor(h), ${SKY_BANDS - 1}.0));
-  vec3 col = sunHalo(lutColor(${MAT.SKY * 16}u + band), dot(dir, sun));
-  // The far side: the sky turns darker and bluer the further round from the sun's azimuth, most
-  // low down (the zenith stays as it is), strongest at dusk, in steps like the bands.
+  vec3 col = sunHalo(skyGradient(t), dot(dir, sun));
+  // The far side darkens most at the horizon around dusk.
   vec2 dh = dir.xz, sh = sun.xz;
   if (dot(dh, dh) > 1e-8 && dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
     float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
-    float d = away * pow(1.0 - t, 0.8);
-    d = floor(d * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
+    float d = away * pow(1.0 - t, 0.8) * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
   col = mix(col, ${AUREOLE.RGB}, aureoleAt(dir, sun));
@@ -423,7 +421,7 @@ vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
   if (dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(dh, normalize(sh)));
     float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
-    float d = floor(away * ${ANTISUN_STEPS}.0 + 0.5) / ${ANTISUN_STEPS}.0 * most;
+    float d = away * most;
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
   return mix(col, ${AUREOLE.RGB}, aureole);
@@ -562,77 +560,28 @@ vec3 rimLight(vec3 n, vec3 wp, float fog) {
 `;
 
 /**
- * Glitter path (synthwave): under a low sun the water below it breaks into horizontal stripes of
- * light, a column on the sun's azimuth that is a thin line at the horizon, widest a little nearer
- * and fades toward the eye. The stripes are spaced by the log of the depression angle (thinner
- * toward the horizon, as in perspective), creep toward the eye, and each flickers in width a few
- * times a second. Stepped: a near-white core and edges in the glow's colour, no blending.
+ * At low sun the reflection stretches across the water along the sun's azimuth.
  * uGlitter strength 0..1 (0: off), uGlitterSun the true sun direction (the world passes' uSunDir is
  * the terrain's light, which leans toward the moon at dusk), uGlitterCore / uGlitterEdge rgb (palette.ts LightUniforms.glitter), uTime s.
  */
 const GLITTER_GLSL = `
 uniform float uTime;
-// x: the dusk glow 0..1 (glitter path, synthwave look), y: 1 open water, 0 frozen (no effects)
+// x: the dusk glow 0..1 (glitter path), y: 1 open water, 0 frozen (no effects)
 uniform vec2 uGlitter;
 uniform vec3 uGlitterSun;
 uniform vec3 uGlitterCore;
 uniform vec3 uGlitterEdge;
 float glitterHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-// the glitter colour along the view ray d (unit, from the eye), alpha 1 where it lights the water
-vec4 glitter(vec3 d) {
-  if (uGlitter.x * uGlitter.y <= 0.0 || d.y >= 0.0) return vec4(0.0);
-  vec3 sun = uGlitterSun;
-  float k = uGlitter.x * uGlitter.y * clamp((sun.y + 0.02) / 0.03, 0.0, 1.0);
-  if (k <= 0.0 || dot(d.xz, sun.xz) <= 0.0) return vec4(0.0);
-  vec2 dh = normalize(d.xz), sh = normalize(sun.xz);
-  float lat = abs(dh.x * sh.y - dh.y * sh.x);
-  float e = -d.y;
-  float fall = 1.0 - e / (0.24 + max(sun.y, 0.0));
-  if (fall <= 0.0) return vec4(0.0);
-  float w = k * (0.01 + 0.22 * e) * sqrt(fall);
-  float u = log2(e + 0.04) * 16.0 + uTime * 1.5;
-  // thin lines, never under a pixel: toward the horizon, where they crowd, they merge into one
-  float duty = max(0.25, fwidth(u));
-  if (fract(u) > duty) return vec4(0.0);
-  float wi = w * (0.35 + 0.9 * glitterHash(vec2(floor(u), floor(uTime * 7.0))));
-  if (lat > wi) return vec4(0.0);
-  return vec4(lat < wi * 0.4 ? uGlitterCore : uGlitterEdge, 1.0);
-}
 `;
 
 
-/**
- * The water surface (WORLD_FS water faces, SKY_FS base sea), over its flat lit colour:
- * - the sky mirrored by the flat surface: the haze (uHaze) lightening toward the horizon in 3 steps
- *   (Fresnel). Not by the wave normals: their stepped interference read as a wavy moiré.
- * - waves: a few swells and chop moving at their deep-water speed (sqrt(g/k)), each faded out once
- *   its wavelength nears a pixel, tilt the normal the glints mirror.
- * - glints: the sun (and the moon at night) mirrored by those normals: a stepped hot spot, and
- *   twinkling cells, world-anchored, each lit for a moment, densest round the mirrored sun, fainter
- *   than the hot spot. Under overcast the sun's glints dim but stay.
- * - dusk (uGlitter.x, the sky glow): synthwave: the sky's bands mirrored, then the glitter path.
- * d: unit ray from the eye; p: the point's world xz; fw: fwidth(p), taken by the caller outside any
- * branch; dist: the point's distance; c: the flat lit colour.
- * Needs uCamPos, uFogStart/End, uHaze, uMoon, uDirect, lutColor, uTime, uGlitter*.
- */
-/** how far a water glint goes from the water's colour toward the glint colour, by step (WATER_GLSL) */
-const GLINT_CORE = 0.6;
 const GLINT_MID = 0.3;
 const GLINT_SHEEN = 0.1;
 /**
- * Speckles on the ground (WORLD_FS, renderer.speckle: terrain and OSM areas): world dots (worldDot)
- * in their face's colour, lighter: about one per SPECKLE_PER_PX dot pixels on screen, no more
- * than one per SPECKLE_BASE_M² of ground.
- */
-const SPECKLE_PER_PX = 120;
-const SPECKLE_BASE_M = 1;
-const SPECKLE_LIFT = 1.3;
-/**
- * Glass (WORLD_FS uGloss, greenhouses): the sky's sheen toward grazing angles in GLASS_SHEEN_STEPS
- * steps up to GLASS_SHEEN_MAX of the way to the haze, and the sun's glint in three rings by the cosine
+ * Glass (WORLD_FS uGloss, greenhouses): sky sheen up to GLASS_SHEEN_MAX at grazing
+ * angles, and the sun's glint in three rings by the cosine
  * between the mirrored view ray and the sun (core, mid, rim): a flat pane mirrors the sun as a spot.
  */
-const GLASS_SHEEN_STEPS = 4;
 const GLASS_SHEEN_MAX = 0.7;
 const GLASS_GLINT = ['0.9995', '0.998', '0.992'] as const;
 const GLASS_SUN_GLSL = `
@@ -647,12 +596,6 @@ vec3 glassSunCore(vec3 glass, float strength) {
   return linearToSrgb(mix(srgbToLinear(glass), emissionLinear(sun, uSunEmit), 0.90 * strength));
 }
 `;
-/** the water's twinkles: candidate dots (worldDot), one per TWINKLE_PER_PX dot pixels, each lit now and then */
-const TWINKLE_PER_PX = 40;
-const TWINKLE_BASE_M = 0.25;
-/** the same for the twinkling cells: their brighter and dimmer step */
-const TWINKLE_BRIGHT = 0.25;
-const TWINKLE_DIM = 0.12;
 const WATER_HASH_GLSL = `
 uint waterHash(uvec3 v) {
   v = v * 1664525u + 1013904223u;
@@ -666,194 +609,144 @@ float waterRand(vec2 cell, float salt) {
 }
 `;
 
-const WATER_DOTS_GLSL = `
-// one dot pixel in device pixels: the device pixel ratio (rounded), × 2 with supersampling (worldDot)
-uniform float uDotPx;
-${WATER_HASH_GLSL}
-// a light integer hash (a few multiplies) of a cell and a salt (worldDot)
-uint dotHash(ivec2 cell, int salt) {
-  uvec2 q = uvec2(cell);
-  uint h = (q.x * 0x8da6b343u) ^ (q.y * 0xd8163841u) ^ (uint(salt) << 24u);
-  h ^= h >> 15u; h *= 0x2c1b3c6du; h ^= h >> 13u;
-  return h;
-}
-/**
- * Which of its 4 children (bit 0: +x, bit 1: +y) a cell of level l (>= 1) hands its dot down to
- * (worldDot). The levels go in threes: one hash of the cell at the top of the three (level g, a
- * multiple of 3: dotTop) holds the choice of that cell (2 bits), of its 4 children (8 bits) and of
- * its 16 grandchildren (32 bits, the second word), so the descent takes three levels per hash.
- * words: dotWords(the top cell, g); n: the cell, d = g - l its depth below the top.
- */
-// (no integer division: slow on a GPU)
-int dotTop(int l) { return int(float(l + 2) * (1.0 / 3.0) + 0.01) * 3; }
-uvec2 dotWords(ivec2 top, int g) {
-  uint h = dotHash(top, g);
-  uint h2 = h * 0x297a2d39u;
-  return uvec2(h, h2 ^ (h2 >> 16u));
-}
-// the child of n (d levels below the top of words: 0, 1 or 2) by the bits of its choice: 0..1 for
-// the top, 2..9 by its index under the top, the second word by its parent's and its own index
-uint dotIndex(ivec2 n) { return uint((n.x & 1) | ((n.y & 1) << 1)); }
-ivec2 dotTo(ivec2 n, uint ch) { return (n << 1) + ivec2(int(ch & 1u), int((ch >> 1u) & 1u)); }
-ivec2 dotStep0(uvec2 w, ivec2 n) { return dotTo(n, w.x); }
-ivec2 dotStep1(uvec2 w, ivec2 n) { return dotTo(n, w.x >> (2u + 2u * dotIndex(n))); }
-ivec2 dotStep2(uvec2 w, ivec2 n) { return dotTo(n, w.y >> (2u * (4u * dotIndex(n >> 1) + dotIndex(n)))); }
-// from cell n at level l down to the next multiple of 3 below (or 0): the rest of its three levels
-ivec2 dotDescend(ivec2 n, int l, int g) {
-  uvec2 w = dotWords(n >> (g - l), g);
-  int d = g - l;
-  if (d == 0) n = dotStep0(w, n);
-  if (d <= 1) n = dotStep1(w, n);
-  return dotStep2(w, n);
-}
-// the child a cell of level l hands its dot down to
-ivec2 dotChild(ivec2 cell, int l) {
-  int g = dotTop(l);
-  uvec2 w = dotWords(cell >> (g - l), g);
-  int d = g - l;
-  return d == 0 ? dotStep0(w, cell) : d == 1 ? dotStep1(w, cell) : dotStep2(w, cell);
-}
-/**
- * World dots: one fixed set of points on the ground, each drawn as a square uDotPx device pixels
- * across (one CSS pixel, 2 or 3 on a dense screen), about one per perPx dot pixels on screen.
- * The set is nested by levels: a cell of level L (side base * 2^L) has one dot, that of one of its
- * 4 children (dotChild) and so down to level 0, where it sits at random in its cell. Farther (a
- * pixel covering more ground) the level rises smoothly: the dots of level L that are not also of
- * level L + 1 go out one by one, so the dots never jump with the scale.
- * The dot is always inside the child it is handed to: the descent (three levels a step) stops as
- * soon as that child is out of reach of the pixel, for most pixels after a step, not L levels.
- * p: the world xz; jac: (dFdx(p), dFdy(p)). In a dot: true, and id its level-0 cell (the dot's
- * identity at every level).
- */
-bool worldDot(vec2 p, vec4 jac, float perPx, float base, out vec2 id) {
-  id = vec2(0.0);
-  float det = abs(jac.x * jac.w - jac.y * jac.z);
-  if (det < 1e-10) return false;
-  // the level whose cell holds about perPx dot pixels
-  float lv = 0.5 * log2(det * uDotPx * uDotPx * perPx / (base * base));
-  int L = int(max(floor(lv), 0.0));
-  float f = lv < 0.0 ? 0.0 : fract(lv);
-  float size = base * exp2(float(L));
-  // the ground a dot under this pixel may sit in: within half a dot of it
-  vec2 reach = (abs(jac.xy) + abs(jac.zw)) * uDotPx * 0.5;
-  vec2 lo = p - reach, hi = p + reach;
-  ivec2 c0 = ivec2(floor(lo / size));
-  ivec2 c1 = min(ivec2(floor(hi / size)), c0 + 1);
-  for (int cy = c0.y; cy <= c1.y; cy++) {
-    for (int cx = c0.x; cx <= c1.x; cx++) {
-      ivec2 cell = ivec2(cx, cy);
-      // the level-0 cell of this cell's dot, while it can still be in reach
-      ivec2 cc = cell;
-      int l = L;
-      bool lost = false;
-      while (l >= 1) {
-        int g = dotTop(l);
-        cc = dotDescend(cc, l, g);
-        l = g - 3;
-        float side = base * exp2(float(l));
-        vec2 a = vec2(cc) * side;
-        if (any(greaterThan(a, hi)) || any(lessThan(a + side, lo))) { lost = true; break; }
-      }
-      if (lost) continue;
-      uint hc = dotHash(cc, 1);
-      vec2 q = (vec2(cc) + vec2(float(hc & 0xffffu), float(hc >> 16u)) / 65535.0) * base;
-      vec2 s = inverse(mat2(jac.xy, jac.zw)) * (q - p);
-      if (any(greaterThanEqual(abs(s), vec2(uDotPx * 0.5)))) continue;
-      // fading out with the level's fraction, unless the dot is also its parent's
-      if (f > 0.0 && dotChild(cell >> 1, L + 1) != cell && float(dotHash(cc, 5) & 0xffffu) / 65535.0 < f) continue;
-      id = vec2(cc);
-      return true;
-    }
-  }
-  return false;
+const SURFACE_NOISE_GLSL = `
+uniform highp sampler2D uEdgeNoise;
+// Explicit LOD keeps sampling valid inside material-dependent branches.
+vec2 surfaceNoise(vec2 uv, float span, float footprint) {
+  float mip = log2(max(1.0, footprint * (${EDGE_NOISE_SIZE}.0 / span)));
+  return textureLod(uEdgeNoise, uv, mip).rg - 0.5;
 }
 `;
+
+/**
+ * The water surface (WORLD_FS water faces and SKY_FS base sea). The wave normals
+ * steer both skylight and direct reflections. Filter out unresolved wavelengths
+ * before computing the reflection to avoid moire at grazing angles.
+ */
 const WATER_SLOPE_GLSL = `
-// slope (d height / d xz) of the waves at p, the swells' wavelengths over fp (m per pixel)
-vec2 waterSlope(vec2 p, float fp) {
-  const vec4 L = vec4(71.0, 29.0, 11.0, 4.3);
-  const vec4 A = vec4(0.07, 0.06, 0.07, 0.08);
-  vec2 dirs[4] = vec2[4](vec2(0.8, 0.6), vec2(-0.45, 0.89), vec2(0.97, -0.24), vec2(0.2, 0.98));
-  vec2 g = vec2(0.0);
-  for (int i = 0; i < 4; i++) {
-    float k = 6.2832 / L[i];
-    float fade = clamp(L[i] / (fp * 8.0) - 1.0, 0.0, 1.0);
-    if (fade <= 0.0) continue;
-    float ph = dot(dirs[i], p) * k - sqrt(9.81 * k) * uTime;
-    g += dirs[i] * (A[i] * fade * cos(ph + 1.7 * float(i)));
-  }
-  return g;
+${SURFACE_NOISE_GLSL}
+// XY is downwind in world XZ. The unresolved normal distribution widens
+// with wind speed, even when the waves themselves are smaller than a pixel.
+uniform vec3 uWaterWind;
+float waterChop() { return smoothstep(0.0, 10.0, uWaterWind.z); }
+mat2 waveAxes() {
+  vec2 w = uWaterWind.z < 0.05 ? vec2(0.8, 0.6) : uWaterWind.xy;
+  return mat2(w, -w.y, w.x);
 }
-// Buildings follow the same swells as solar glints, with a narrower range of
-// slopes so the opposite bank stays legible. Short ripples break up lamp paths.
+// Crossing wave trains with spatially varying phase. A long straight sine
+// wave reads as a row of identical bright bars in an aerial reflection.
+vec2 waterSlope(vec2 p, float fp) {
+  mat2 axes = waveAxes();
+  vec2 q = p * axes;
+  float t = uTime * (0.8 + 0.06 * min(uWaterWind.z, 12.0));
+  float a = surfaceNoise((q - vec2(4.0, 0.3) * t) * vec2(1.0, 0.56) / 1024.0, 1024.0, fp).r;
+  float b = surfaceNoise((q.yx - vec2(1.3, 2.6) * t) / 512.0, 512.0, fp).r;
+  vec2 g = vec2(a, b) * 0.12;
+  if (fp < 6.0) {
+    vec2 front = vec2(q.x + a * 3.0 - 1.6 * t, q.y + b * 2.0);
+    float crest = surfaceNoise(front * vec2(1.0, 0.32) / 128.0, 128.0, fp).r;
+    float crossSea = surfaceNoise((q.yx - vec2(0.5, 1.1) * t) / 80.0, 80.0, fp).r;
+    g += vec2(crest, crossSea) * 0.22 * (1.0 - smoothstep(1.0, 6.0, fp));
+    if (fp < 0.8) {
+      vec2 cap = (front + vec2(1.04, -0.11) * t) * vec2(1.0, 0.30);
+      g += vec2(surfaceNoise(cap / 18.0, 18.0, fp).r, surfaceNoise(cap.yx / 12.0, 12.0, fp).r)
+        * 0.24 * (1.0 - smoothstep(0.15, 0.8, fp));
+    }
+  }
+  return axes * g * (0.78 + 0.90 * waterChop());
+}
 vec2 mirrorSlope(vec2 p, float fp) {
-  vec2 swell = waterSlope(p, fp);
-  vec2 ripple = sin(vec2(dot(p, vec2(5.1, 13.0)), dot(p, vec2(9.0, -4.1))) + uTime * vec2(4.2, 3.7));
-  return 0.055 * swell + 0.003 * ripple * (1.0 - smoothstep(0.05, 0.35, fp));
+  return 0.11 * waterSlope(p, fp);
 }
 `;
 const WATER_GLSL = `
-${WATER_DOTS_GLSL}${WATER_SLOPE_GLSL}
-// sky: the sky's colour at the horizon along the look (hazeAt: the aureole toward the sun), which the water mirrors
-vec3 waterSurface(vec3 d, vec2 p, vec4 jac, float dist, vec3 c, vec3 sky) {
-  vec2 fw = abs(jac.xy) + abs(jac.zw);
+${WATER_HASH_GLSL}${WATER_SLOPE_GLSL}
+// Sample a succession of world-space scales. Blend between adjacent
+// octaves as the projected pixel grows, keeping glints attached to the water.
+float glintFacets(vec2 q, float fp) {
+  float level = clamp(log2(max(fp, 0.04) * 16.0), 0.0, 10.0);
+  float span = 4.0 * exp2(floor(level));
+  vec2 uv = q * vec2(1.15, 0.68) - vec2(0.72, 0.11) * uTime;
+  float a = surfaceNoise(uv / span, span, 0.65 * fp).r;
+  float b = surfaceNoise(uv / (2.0 * span), 2.0 * span, 0.65 * fp).r;
+  return mix(a, b, smoothstep(0.0, 1.0, fract(level)));
+}
+vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, float shore, float visibility) {
   if (uGlitter.y <= 0.0 || d.y >= 0.0) return c;
-  float fog = fogAt(d * dist, uCamPos.y);
-  float near = 1.0 - fog;
-  if (near <= 0.0) return c;
-  // metres per pixel along the ground here
-  float fp = max(length(fw), 1e-3);
+  float fp = max(length(abs(jac.xy) + abs(jac.zw)), 1e-3);
+  float footprint = max(sqrt(abs(jac.x * jac.w - jac.y * jac.z)), 1e-3);
   vec2 g = waterSlope(p, fp);
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
   vec3 r = reflect(d, n);
   r.y = abs(r.y);
-  float dusk = uGlitter.x * clamp((uGlitterSun.y + 0.12) / 0.1, 0.0, 1.0);
-
-  // the sky mirrored by the flat surface: at dusk its bands (the synthwave gradient), by day the
-  // sky near the horizon in 3 steps, pale toward the sun
-  float fres = pow(1.0 - clamp(-d.y, 0.0, 1.0), 4.0);
-  float fq = floor(fres * 3.0 + 0.5) / 3.0;
-  c = mix(c, sky, fq * ${WATER_SKY_MIRROR.toFixed(2)} * near);
-  if (dusk > 0.0) {
-    float h = pow(1.0 - clamp(-d.y, 0.0, 1.0), 1.6) * ${SKY_BANDS}.0;
-    vec3 sky = lutColor(${MAT.SKY * 16}u + uint(min(floor(h), ${SKY_BANDS - 1}.0)));
-    c = mix(c, sky * 0.8, 0.75 * dusk);
-  }
-
-  // glints: the sun, else the moon, mirrored in the waves
   vec3 sun = uGlitterSun;
-  float sunUp = clamp((sun.y + 0.01) / 0.05, 0.0, 1.0);
-  float sunny = mix(0.35, 1.0, uDirect.x) * sunUp;
-  vec3 src = sunUp > 0.0 ? sun : uMoon;
-  float power = sunUp > 0.0 ? sunny : uDirect.y * 0.8;
-  vec3 hot = sunUp > 0.0 ? uGlitterCore : vec3(0.82, 0.88, 1.0);
-  if (power > 0.0 && src.y > -0.02) {
-    float m = max(dot(r, src), 0.0);
-    float spot = pow(m, 600.0) * power;
-    float sheen = pow(m, 60.0) * power;
-    // twinkles: world dots (worldDot), each lit for a moment now and then
-    vec2 ci;
-    float tw = 1.0;
-    if (worldDot(p, jac, ${TWINKLE_PER_PX}.0, ${TWINKLE_BASE_M}, ci)) {
-      float rate = 3.0 + 4.0 * waterRand(ci, 7.0);
-      float tick = floor(uTime * rate + 13.0 * waterRand(ci, 3.0));
-      tw = waterRand(ci + vec2(tick * 131.0, 0.0), 11.0);
-    }
-    // none near the horizon, where a pixel is many times longer than wide
-    float chance = min(0.16 * near + 2.0 * sheen, 1.0) * smoothstep(0.06, 0.14, -d.y);
-    // stepped, never the full glint colour: the hot spot ${GLINT_CORE}, then ${GLINT_MID}, ${GLINT_SHEEN};
-    // the twinkles fainter, ${TWINKLE_BRIGHT} and ${TWINKLE_DIM}
-    if (spot > 0.35) c = mix(c, hot, ${GLINT_CORE});
-    else if (spot > 0.08) c = mix(c, hot, ${GLINT_MID});
-    else if (tw < chance * 0.5) c = mix(c, hot, ${TWINKLE_BRIGHT});
-    else if (sheen > 0.25) c = mix(c, hot, ${GLINT_SHEEN});
-    else if (tw < chance) c = mix(c, hot, ${TWINKLE_DIM});
+  float day = smoothstep(-0.04, 0.30, sun.y);
+  float dusk = uGlitter.x * smoothstep(-0.12, -0.02, sun.y);
+  float wind = waterChop();
+  vec2 q = p * waveAxes();
+  // Broad patches of suspended sediment and narrower wind streaks.
+  float drift = surfaceNoise(p / 32768.0, 32768.0, fp).r;
+  float band = surfaceNoise((q * vec2(0.32, 1.0) + 240.0 * drift) / 8192.0, 8192.0, fp).r;
+  float streak = surfaceNoise(q * vec2(0.24, 1.0) / 1536.0, 1536.0, fp).r;
+  float current = clamp(0.68 * drift + 0.24 * band + 0.08 * streak, -0.5, 0.5);
+  float shelf = 0.0;
+  if (shore < 1.0) {
+    float shoal = surfaceNoise(p / 384.0, 384.0, fp).r;
+    float width = 0.40 + 0.70 * band + 0.28 * streak + 0.32 * shoal;
+    shelf = 1.0 - smoothstep(0.0, clamp(width, 0.12, 0.98), shore);
   }
+  float silt = smoothstep(0.015, 0.21, current + 0.08 * shelf);
+  vec3 deep = sea ? mix(vec3(0.66, 0.88, 1.04), vec3(0.94, 0.96, 1.11), smoothstep(0.5, 0.95, -d.y))
+                  : vec3(0.69, 0.98, 0.86);
+  vec3 body = c * deep * (1.0 + 0.30 * current);
+  body = mix(body, c.b * vec3(0.52, 0.98, 0.94), 0.84 * silt);
+  // A sandy bed contributes most near the waterline and disappears
+  // quickly at grazing angles as the underwater optical path grows.
+  vec3 shallows = c.b * (sea ? vec3(0.26, 1.40, 1.34) : vec3(0.42, 1.13, 0.94));
+  shallows += c.b * vec3(0.54, 0.23, 0.07) * (shelf * shelf);
+  shallows = mix(shallows, c.b * vec3(0.62, 0.93, 0.90), wind * 0.85);
+  body = mix(body, shallows, shelf * smoothstep(0.04, 0.74, -d.y));
+  c = mix(c, body, day);
+  float facet = glintFacets(q, footprint);
+  c *= 1.0 + 0.36 * dot(g, vec2(0.6, 0.8)) + (0.11 + 0.13 * wind) * facet;
+  // Short wind waves tilt the sky reflection most in the foreground.
+  float resolved = wind * (1.0 - smoothstep(0.08, 0.85, fp));
+  float facing = clamp(mix(-d.y, dot(-d, n), 0.48 + 0.5 * resolved) + 0.26 * resolved * facet, 0.0, 1.0);
+  float fres = pow(1.0 - facing, 4.0);
+  vec3 dome = skyGradient(r.y);
+  vec3 reflected = mix(sky, dome, smoothstep(0.0, 0.55, r.y));
+  c = mix(c, reflected, 0.034 + ${WATER_SKY_MIRROR.toFixed(2)} * fres * (0.86 + 0.26 * band));
+  if (dusk > 0.0) c = mix(c, dome * 0.8, 0.65 * dusk);
 
-  // dusk: the glitter path over it all
-  if (dusk > 0.0) {
-    vec4 gp = glitter(d);
-    if (gp.a > 0.0) c = gp.rgb;
+  // The half-vector gives the slope a facet needs to reflect the light.
+  // Its probability replaces isolated white dots and a circular sun spot.
+  float sunUp = smoothstep(-0.02, 0.04, sun.y);
+  vec3 src = sunUp > 0.0 ? sun : uMoon;
+  float power = sunUp > 0.0 ? sunUp * uDirect.x * visibility : uDirect.y * 0.44;
+  if (power > 0.0 && src.y > -0.02) {
+    vec3 h = src - d;
+    vec2 required = -h.xz / max(h.y, 0.04);
+    vec2 delta = required - g * (0.70 + 0.25 * wind);
+    float rough = (0.068 + 0.042 * wind) * (1.0 + band * 0.38 + streak * 0.16);
+    vec2 axis = src.xz / max(length(src.xz), 0.001);
+    float across = dot(delta, vec2(-axis.y, axis.x));
+    float error = (dot(delta, delta) + 0.48 * across * across) / (rough * rough);
+    if (error < 28.0) {
+      float streaks = clamp(1.0 + 4.2 * facet, 0.04, 3.0);
+      float core = exp(-0.50 * error);
+      float halo = exp(-0.14 * error);
+      float peak = sunUp > 0.0 ? 6.0 - 2.0 * wind : 2.0;
+      float radiance = power * (peak * core * streaks + 0.25 * halo);
+      vec3 hot = sunUp > 0.0 ? mix(vec3(1.0, 0.99, 0.98), uGlitterCore, dusk) : vec3(0.82, 0.88, 1.0);
+      c = mix(c, hot, 1.0 - exp(-radiance));
+    }
+  }
+  if (dusk > 0.0 && sun.y > -0.02) {
+    float across = dot(r.xz, vec2(-sun.z, sun.x));
+    float along = r.y - max(sun.y, 0.0);
+    float path = exp(-480.0 * across * across - 12.0 * along * along);
+    float gain = dusk * sunUp * max(0.0, dot(r.xz, sun.xz)) * visibility * uDirect.x;
+    c = mix(c, mix(uGlitterEdge, uGlitterCore, path), gain * path * 0.8);
   }
   return c;
 }
@@ -1002,7 +895,10 @@ vec3 gWinN;
 vec3 gWinRef;
 float gWinSun;
 ${GLASS_TINT}
-// glass mirrors: the haze at a grazing look, and by day the sun as a stepped glint. Each pane leans a
+vec3 glassEnvironment(float up) {
+  return mix(uHaze * 0.38, skyGradient(up), smoothstep(-0.18, 0.14, up));
+}
+// Each pane reflects a different elevation of the sky. The pane leans a
 // little its own way (by r), so a facade flashes window by window, not all at once
 vec3 glassShine(vec3 g, float r, float fog) {
   vec3 up = vec3(0.0, 1.0, 0.0);
@@ -1010,11 +906,13 @@ vec3 glassShine(vec3 g, float r, float fog) {
   t = dot(t, t) > 1e-6 ? normalize(t) : vec3(1.0, 0.0, 0.0);
   vec3 n = normalize(gWinN + t * (fract(r * 31.0) - 0.5) * 0.06 + up * (fract(r * 53.0) - 0.5) * 0.06);
   float fres = pow(1.0 - clamp(dot(-gWinD, n), 0.0, 1.0), 4.0);
-  g = mix(g, uHaze, (floor(fres * 3.0 + 0.5) / 3.0) * 0.35 * (1.0 - fog));
+  vec3 reflected = reflect(gWinD, n);
+  vec3 sky = glassEnvironment(reflected.y);
+  g = mix(g, sky, (0.09 + 0.56 * fres) * (1.0 - fog));
   float sunlight = sunAboveHorizon() * gWinSun;
   float power = sunlight * (1.0 - fog);
   if (power > 0.0) {
-    float m = max(dot(reflect(gWinD, n), uGlitterSun), 0.0);
+    float m = max(dot(reflected, uGlitterSun), 0.0);
     float spot = pow(m, 300.0) * power;
     float sheen = pow(m, 30.0) * power;
     if (spot > 0.35) g = glassSunCore(g, sunlight);
@@ -1315,7 +1213,21 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
   float hw = pano ? min(max(min(1.3, 0.44 * cw), 0.6 * fw.x), 0.46 * cw) : min(max(min(0.7, 0.3 * cw), 0.6 * fw.x), 0.45 * cw);
   float hh = pano ? max(0.43 * fh, 0.6 * fw.y) : min(max(min(0.75, 0.27 * fh), 0.6 * fw.y), 0.4 * fh);
   float dy = dv - (pano ? 0.51 : 0.55) * fh;
-  if (abs(du) > hw || abs(dy) > hh) return false;
+  vec2 inset = vec2(hw, hh) - abs(vec2(du, dy));
+  float pixel = max(fw.x, fw.y);
+  float detail = (1.0 - smoothstep(0.18, 0.58, pixel)) * (1.0 - fog);
+  if (min(inset.x, inset.y) < 0.0) {
+    // The projecting sill catches light along its top and has a darker lower lip.
+    if (!pano && dy < -hh && inset.x > -0.09) {
+      float sill = 1.0 - smoothstep(0.05, 0.12 + fw.y, -inset.y);
+      float lip = 1.0 - smoothstep(0.12, 0.21 + fw.y, -inset.y);
+      c *= 1.0 + detail * (0.44 * sill - 0.26 * lip);
+    }
+    return false;
+  }
+  float jamb = 1.0 - smoothstep(0.03, 0.16 + fw.x, inset.x);
+  float head = 1.0 - smoothstep(0.04, 0.26 + fw.y, hh - dy);
+  float reveal = 1.0 - detail * (0.22 * jamb + 0.34 * head);
   // the frame: its true width where that is about a pixel or more, else a pixel wide round a pane of
   // 6 pixels or more; the bars across the pane only where they are wider than about a pixel
   uint fs = winHash(ws * 13u + 5u);
@@ -1328,10 +1240,10 @@ bool windowAt(inout vec3 c, vec3 wallBase, vec2 uv, vec3 edge, vec2 fw, float fo
     bool inFrame = hw - abs(du) < max(bar, fw.x) || hh - abs(dy) < max(bar, fw.y)
       || (real && bars >= 1u && hw > 0.45 && abs(du) < 0.5 * bar)
       || (real && bars == 2u && abs(dy - 0.33 * hh) < 0.5 * bar);
-    if (inFrame) { c = mix(gWinRef * frameColour(fs), c, fog); return false; }
+    if (inFrame) { c = mix(gWinRef * frameColour(fs) * reveal, c, fog); return false; }
   }
   if (lit) { c = light; return true; }
-  c = glass;
+  c = glass * reveal;
   return false;
 }
 `;
@@ -1418,6 +1330,15 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
   float vl = uv.y, a = 0.0;
   float lanes = float(code & ${ROAD_MARK.LANES}u);
   float lw = full / max(lanes, 1.0);
+  // Wheel paths polish two strips per lane. Fade the wear at junctions and
+  // before a pixel spans a tyre, leaving the marking coverage independent.
+  if (lanes > 0.0 && lw > 2.1 && lw < 5.0 && fw.y < 0.85) {
+    float across = abs(mod(vl, lw) - 0.5 * lw);
+    float rubber = 1.0 - smoothstep(0.10, 0.38 + fw.y, abs(across - 0.76));
+    float verge = 1.0 - smoothstep(0.0, 0.48 + fw.y, min(vl, w - vl));
+    float detail = smoothstep(gap, gap + 3.0, d) * (1.0 - smoothstep(0.22, 0.85, fw.y));
+    c *= 1.0 + (0.10 * verge - 0.105 * rubber) * detail * (1.0 - fog);
+  }
   float dash = roadDash(d, fw.x);
   if ((code & ${ROAD_MARK.EDGES}u) != 0u) {
     float inner = mix((code & ${ROAD_FORK_MARK.DOUBLE}u) != 0u ? 0.15 : 0.0, 0.35, clamp(d / 6.0, 0.0, 1.0));
@@ -1893,6 +1814,11 @@ float depthPullM(vec3 wp, vec3 n) {
 }
 `;
 const GROUND_MATERIAL_GLSL = `
+bool groundIsPaved(uint ramp) {
+  uint id = ramp & ${PAYLOAD_MASK}u;
+  return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
+    || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
+}
 bool groundIsAsphalt(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u & ~${PAVED_PARKING_FLAG}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
@@ -2006,7 +1932,9 @@ flat out float vGroundSnow;
 flat out vec4 vGroundLight;
 flat out vec4 vGroundShade;
 uniform bool uSnowEdge;
+#endif
 ${GROUND_MATERIAL_GLSL}
+#if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
 ${EDGE_NOISE_UV_GLSL}
 #endif
 #ifdef BUILDING_SPILL
@@ -2028,6 +1956,7 @@ uniform float uFogEnd;
 ${FOG_GLSL}uniform int uTwoSided;
 #ifdef CITY_SURFACE
 flat out float vCityFog;
+flat out vec2 vCitySurface;
 #endif
 flat out vec3 vColor;
 out float vLogW;
@@ -2095,8 +2024,8 @@ void main() {
   vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vElevated = (ramp & ${ELEVATED_SURFACE_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
-#ifdef GROUND_TRANSITIONS
-  vEdgeNoiseUV = uEdgeNoiseTextured ? edgeNoiseUV(wp.xz) : vec2(0.0);
+#if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
+  vEdgeNoiseUV = edgeNoiseUV(wp.xz);
 #endif
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
@@ -2138,7 +2067,7 @@ void main() {
   vCropXZ = aPos.xz;
   vCrop = vec2(snowCover && !surfaceSnow ? 0.0 : aCropRows.z, aCropRows.w);
 #endif
-  vSurfaceTexture = snowCover ? 0 : int(aSurfaceTexture);
+  vSurfaceTexture = snowCover ? -1 : int(aSurfaceTexture);
   vSurfaceUV = aWinUV;
   if (vSurfaceTexture >= ${BUILDING_TEXTURE.ROOF_TILE} && vSurfaceTexture <= ${BUILDING_TEXTURE.SHUTTER}) {
     // Project onto the roof plane: u along the eave and v down the slope, in tile coordinates.
@@ -2149,8 +2078,10 @@ void main() {
   vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
-  bool paved = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
-    || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
+  bool paved = groundIsPaved(ramp);
+#ifdef CITY_SURFACE
+  vCitySurface = vec2(float(paved), snowCover ? 0.18 : 1.0);
+#endif
   bool paint = id == ${ZEBRA_WHITE}u || id == ${ZEBRA_YELLOW}u;
   // Untextured roofs carry the height above the building foot just as tiled roofs do.
   bool roof = aWinEdge == vec3(0.0) && aWinUV.y > 0.0 && n.y > 0.0;
@@ -2233,12 +2164,27 @@ float puddleNoise(vec2 p) { return periodicPuddleNoise(p, ${PUDDLE_PERIOD_M}.0 /
 
 const EDGE_NOISE_SAMPLE_GLSL = `
 uniform bool uEdgeNoiseTextured;
-uniform highp sampler2D uEdgeNoise;
 vec2 edgeNoiseAt(vec2 uv, float footprint) {
-  // The edge tests diverge within a fragment quad. Use the footprint measured before them.
-  const float texelsPerMetre = ${(5 * EDGE_NOISE_SIZE / EDGE_NOISE_UV_SPAN).toFixed(6)};
-  float mip = log2(max(1.0, footprint * texelsPerMetre));
-  return textureLod(uEdgeNoise, uv, mip).rg - 0.5;
+  return surfaceNoise(uv, ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)}, footprint);
+}
+`;
+
+// Share the edge texture with the ground and buildings. Integer multiples of
+// 1/8 repeat exactly when the 8192 m weather frame wraps. Mips average out
+// smaller features independently at oblique angles and at altitude.
+const GROUND_DETAIL_GLSL = `
+vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved) {
+  float broad = edgeNoiseAt(uv * 0.125, footprint * 0.125).r;
+  float patches = edgeNoiseAt(mat2(0.5, -0.5, 0.5, 0.5) * uv, footprint * 0.707).r;
+  float grit = edgeNoiseAt(uv * 4.0, footprint * 4.0).r;
+  float grain = footprint < 0.5 ? edgeNoiseAt(uv * 32.0, footprint * 32.0).r : 0.0;
+  if (paved) {
+    return c * (1.0 + clear * (0.055 * broad + 0.11 * patches + 0.18 * grit + 0.25 * grain));
+  }
+  // Dry patches are warmer and paler. Keep the hue of bare rock and snow.
+  float green = smoothstep(0.0, 0.12, c.g - c.b) * smoothstep(-0.05, 0.04, c.g - c.r);
+  vec3 dry = green * (broad + 0.6 * patches) * vec3(0.16, 0.02, -0.08);
+  return c * (1.0 + clear * (dry + 0.20 * broad + 0.18 * patches + 0.23 * grit + 0.21 * grain));
 }
 `;
 
@@ -2539,6 +2485,7 @@ in float vGroundTemperature;
 in float vHeight;
 uniform int uCapture;
 out uvec2 oSurface;
+${SURFACE_NOISE_GLSL}
 ${GLITTER_GLSL}${WATER_HASH_GLSL}${PUDDLE_NOISE_GLSL}${PUDDLE_AXES_GLSL}${EDGE_NOISE_SAMPLE_GLSL}${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}${CROP_BED_GLSL}
 void main() {
   vec2 cropWidth = fwidth(vCropUV);
@@ -2734,17 +2681,24 @@ in vec2 vWinUV;
 flat in vec3 vWinEdge;
 flat in vec3 vRef;
 flat in float vCityFog;
+flat in vec2 vCitySurface;
 out vec4 oColor;
 uniform float uOutlined;
-${LOG_DEPTH_FS}${SHADOW_RECEIVE_FS}${FACADE_PANES}
+in vec2 vEdgeNoiseUV;
+flat in float vWater;
+${SURFACE_NOISE_GLSL}
+${LOG_DEPTH_FS}${SHADOW_RECEIVE_FS}${FACADE_PANES}${EDGE_NOISE_SAMPLE_GLSL}${GROUND_DETAIL_GLSL}
 void main() {
   if (vIceThaw > 0.0) discard;
   writeLogDepth();
   float visibility = sunLit();
   vec3 colour = sunShaded(visibility);
+  vec2 fw = fwidth(vEdgeNoiseUV) * ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
   if (uOutlined > 0.0) {
     vec3 white = visibility < 1.0 ? vRef * colour / max(vColor, vec3(0.001)) : vRef;
     colour = facadePanes(colour, white, vWinUV, vWinEdge, vCityFog);
+  } else if (vWater < 0.5) {
+    colour = groundDetail(colour, vEdgeNoiseUV, max(fw.x, fw.y), (1.0 - vCityFog) * vCitySurface.y, vCitySurface.x > 0.5);
   }
   oColor = vec4(colour, visibility * vDirectSun * uOutlined);
 }
@@ -2813,6 +2767,7 @@ void main() {
 
 // Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
 const LAMP_LENS_ALPHA = 121;
+const CLOUD_ALPHA = 122;
 const WATER_ALPHA = 253;
 
 /** Shared rain-film normals and reflection weights for the world and post passes. */
@@ -2859,7 +2814,7 @@ float wetFresnel(float facing, float wet) {
 
 /**
  * The world's faces. One source, compiled in variants (renderer WorldVariant) that leave out what a
- * kind of face never has (NO_WATER, NO_SPECKLE, NO_ROADS, NO_WINDOWS): a lighter shader runs
+ * kind of face never has (NO_WATER, NO_ROADS, NO_WINDOWS): a lighter shader runs
  * faster for every face it draws, the code it never runs included.
  */
 export const WORLD_FS = `#version 300 es
@@ -2877,8 +2832,10 @@ in vec2 vForkSize;
 flat in vec3 vWinEdge;
 flat in highp uint vGroundMaterial;
 uniform vec4 uOffset;
-#ifndef NO_WET
+#if !defined(NO_WET) || defined(CLOUD_GLOW)
 uniform vec2 uWetness;
+#endif
+#ifndef NO_WET
 flat in float vWet;
 #endif
 #ifndef NO_WINDOWS
@@ -2944,7 +2901,7 @@ uniform float uEmit;
 uniform float uClear;
 // Glass (renderer.gloss): the strength of the reflection and sky sheen.
 uniform float uGloss;
-// 1: rare lighter dots on the ground (renderer.speckle: terrain and OSM areas)
+// 1: the ground pass (renderer.speckle: terrain and OSM areas)
 uniform int uSpeckle;
 // wireframe (renderer.wire): 0 off; 1 edges in the face's colour, 2 in uWireColor; the faces filled
 // with uWireFill (hidden edges stay hidden); uWireWidth: the edge's width in target pixels (one CSS pixel)
@@ -2966,7 +2923,7 @@ uniform vec4 uDirect;
 ${COLOUR_GLSL}${CLIMATE_GLSL}${FACE_COLOUR_GLSL}
 #else
 uniform vec3 uHaze;
-uniform sampler2D uLut;
+${RAMP_GLSL}
 vec3 lutColor(uint i) { return texelFetch(uLut, ivec2(int(i & 255u), int(i >> 8u)), 0).rgb; }
 ${EMIT_GLSL}
 #endif
@@ -3074,6 +3031,9 @@ ${PUDDLE_NOISE_GLSL}
 #if defined(CROP_ROWS) || defined(GROUND_TRANSITIONS)
 ${EDGE_NOISE_SAMPLE_GLSL}
 #endif
+#ifdef GROUND_TRANSITIONS
+${GROUND_DETAIL_GLSL}
+#endif
 #ifdef CROP_ROWS
 ${CROP_BED_GLSL}
 #endif
@@ -3104,6 +3064,22 @@ float pavingGrout(float distance, float pixelWidth) {
 }
 #ifdef GROUND_TRANSITIONS
 ${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}
+// Each RGBA32UI texel holds sixteen bank distances packed into four words.
+float bankDistance(uint base, uvec2 p) {
+  uint at = p.y * ${SHORE_GRID}u + p.x;
+  uint word = groundEdgeTexel(base + (at >> 4u))[(at >> 2u) & 3u];
+  return float((word >> ((at & 3u) * 8u)) & 255u) / 255.0;
+}
+float shoreDistance(vec2 local) {
+  if (!uGroundBlend) return 1.0;
+  uvec4 header = groundEdgeTexel(0u);
+  if (header.z == 0u) return 1.0;
+  vec2 uv = clamp(0.5 + 0.5 * local / uintBitsToFloat(header.x), 0.0, 1.0) * ${SHORE_GRID-1}.0;
+  uvec2 a = min(uvec2(uv), uvec2(${SHORE_GRID-2}u));
+  vec2 f = uv - vec2(a);
+  return mix(mix(bankDistance(header.z, a), bankDistance(header.z, a + uvec2(1, 0)), f.x),
+             mix(bankDistance(header.z, a + uvec2(0, 1)), bankDistance(header.z, a + uvec2(1)), f.x), f.y);
+}
 float pavingEdgeGrout(vec2 local, vec4 jac) {
   if (!uGroundBlend) return 0.0;
   uvec3 candidates = groundEdgeCandidates(local);
@@ -3255,6 +3231,12 @@ void main() {
   float snowFree = 1.0;
 #ifdef GROUND_TRANSITIONS
   c = coverTransition(c, wxz, max(fw.x, fw.y), visibility, groundOriginal, snowFree);
+  bool paved = groundIsPaved(vGroundRamp);
+  if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
+    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
+    float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
+    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), clear, paved);
+  }
 #endif
   float wet = 0.0;
   vec3 filmNormal = vStreetNormal;
@@ -3328,7 +3310,7 @@ void main() {
   }
 #endif
   uint groundMaterial = vGroundMaterial & ~${PAVING_DIRECTION_MASK}u;
-  if (groundMaterial != 0u) {
+  if (groundMaterial != 0u && groundMaterial != ${TAGGED_ASPHALT_ID}u) {
     vec2 size = vec2(0.24);
     bool laid = false;
     bool paving = groundMaterial == ${PAVING_STONES_ID}u;
@@ -3418,28 +3400,15 @@ void main() {
   if (fence && !fenceBars(vWinUV, vWinEdge)) discard;
 #ifndef NO_WATER
   if (vWater > 0.5) {
-    float dist = length(vRay);
-    c = waterSurface(gWinD, wxz, jac, dist, c, vHaze);
-    // The post pass reflects the lamp lens from scene geometry.
-    // the haze over it, per pixel (WORLD_VS leaves it out of open water's face colour)
+    float shore = 1.0;
+    bool sea = true;
+#ifdef GROUND_TRANSITIONS
+    sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
+    shore = shoreDistance(vGroundXZ);
+#endif
+    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, shore, visibility);
+    // Apply haze once, after reflections, just as for the base sea.
     c = hazeMix(c, vHaze, fogAt(vRay, uCamPos.y));
-  }
-#endif
-#ifndef NO_SPECKLE
-  if (vWater <= 0.5 && uSpeckle == 1) {
-    // speckles: world dots in the face's colour, lighter; fewer into the haze
-    float fog = fogAt(vRay, uCamPos.y);
-    vec2 id;
-#ifdef VEGETATION_TEXTURE
-    float speckle = 1.0 - vegetationWeight * fade.x * planting;
-    if (speckle > 0.0 && fog < 1.0 && worldDot(wxz, jac, ${SPECKLE_PER_PX}.0, ${SPECKLE_BASE_M}.0, id) && waterRand(id, 23.0) >= fog) {
-      c = mix(c, min(c * ${SPECKLE_LIFT.toFixed(2)} + 0.02, 1.0), speckle);
-    }
-#else
-    if (fog < 1.0 && worldDot(wxz, jac, ${SPECKLE_PER_PX}.0, ${SPECKLE_BASE_M}.0, id) && waterRand(id, 23.0) >= fog) {
-      c = min(c * ${SPECKLE_LIFT.toFixed(2)} + 0.02, 1.0);
-    }
-#endif
   }
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
@@ -3464,6 +3433,27 @@ void main() {
   }
 #endif
 #ifndef NO_WINDOWS
+  if (uWindows > 0 && vSurfaceTexture >= 0 && vSurfaceTexture != ${BUILDING_TEXTURE.GLASS}) {
+    float clear = 1.0 - fogAt(vRay, uCamPos.y);
+    if (vWinEdge.x > 0.0 && vWinEdge.y > 0.0) {
+      // Rain streaks run down the wall. Splash marks collect just above the footing.
+      vec2 wall = vWinUV * vec2(3.0, 0.42);
+      float streak = surfaceNoise(wall / 200.0, 200.0, max(3.0 * winFw.x, 0.42 * winFw.y)).r;
+      float base = 1.0 - smoothstep(0.04, 1.35 + streak, vWinUV.y);
+      float corner = 1.0 - smoothstep(0.0, 0.36, min(vWinUV.x, vWinEdge.x - vWinUV.x));
+      c *= 1.0 + clear * (0.105 * streak - 0.22 * base - 0.08 * corner);
+    } else if (vWinEdge == vec3(0.0) && vWinUV.y > 0.0 && vStreetNormal.y > 0.0) {
+      // Weathering crosses the individual triangles of the roof, even on untagged buildings.
+      float pixel = max(fw.x, fw.y);
+      float patina = 0.22 * surfaceNoise(puddlePos / 256.0, 256.0, pixel).r
+        + 0.16 * surfaceNoise(puddlePos / 32.0, 32.0, pixel).r;
+      c *= 1.0 + clear * patina;
+      if (vSurfaceTexture == ${BUILDING_TEXTURE.ROOF_METAL}) {
+        float gloss = pow(max(0.0, dot(reflect(gWinD, gWinN), uSun)), 42.0);
+        c = mix(c, uGlitterCore, 0.38 * gloss * clear * gWinSun * sunAboveHorizon());
+      }
+    }
+  }
   vec3 wallBase = c;
   // wooden boards on walls and pitched roofs, under the windows
   if (fence && vWinEdge.z == ${WOOD_FENCE.SURFACE}.0) {
@@ -3518,6 +3508,10 @@ void main() {
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
 #endif
+#ifdef CLOUD_GLOW
+  // Clouds share the same range on both sides of the main frame.
+  if (uWetness.y > 0.0) alpha = ${CLOUD_ALPHA}.0 / 255.0;
+#endif
   if (selfLit > 0.5) c = emitLight(c, uEmit);
   // see-through: the blend's source alpha (the target's own alpha is kept, renderer.drawWorld)
   if (uClear > 0.0) alpha = 1.0 - uClear;
@@ -3526,13 +3520,13 @@ void main() {
 #endif
 #ifndef NO_WINDOWS
   if (uGloss > 0.0) {
-    // glass: toward grazing angles it mirrors the sky (Fresnel) and hides what is behind it; stepped
-    float fres = pow(1.0 - abs(dot(gWinN, gWinD)), 5.0);
-    fres = floor(fres * ${GLASS_SHEEN_STEPS}.0 + 0.5) / ${GLASS_SHEEN_STEPS}.0 * ${GLASS_SHEEN_MAX.toFixed(2)} * uGloss;
-    c = mix(c, uHaze, fres);
+    // The pane becomes more reflective and less transparent at grazing angles.
+    float fres = pow(max(0.0, 1.0 - abs(dot(gWinN, gWinD))), 5.0) * ${GLASS_SHEEN_MAX.toFixed(2)} * uGloss;
+    vec3 reflected = reflect(gWinD, gWinN);
+    c = mix(c, glassEnvironment(reflected.y), fres);
     alpha = mix(alpha, 1.0, fres);
     // the sun mirrored to the eye: a stepped hot spot, opaque at its core
-    float s = dot(reflect(gWinD, gWinN), uGlitterSun);
+    float s = dot(reflected, uGlitterSun);
     float g = s > ${GLASS_GLINT[0]} ? 1.0 : s > ${GLASS_GLINT[1]} ? 0.55 : s > ${GLASS_GLINT[2]} ? 0.25 : 0.0;
     if (g > 0.0) {
       float sunlight = sunAboveHorizon() * gWinSun * uGloss * (1.0 - fogAt(vRay, uCamPos.y));
@@ -4557,8 +4551,13 @@ void main() {
       vec4 lit = sceneLight(vec3(0.0, 1.0, 0.0), uCamPos.y - uGroundH);
       // the base ground's climate: at the camera's latitude, at the ground's height
       float tempC = climateTemp(vec3(uCamPos.x, uCamPos.y - uGroundH, uCamPos.z));
-      oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), tempC), 1.0);
-      if (uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC)) oColor.rgb = waterSurface(dir, seaXZ, seaJac, t, oColor.rgb, hazeAt(dir));
+      bool ocean = uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC);
+      vec3 haze = hazeAt(dir);
+      oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC), 1.0);
+      if (ocean) {
+        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, true, 1.0, 1.0);
+        oColor.rgb = hazeMix(water, haze, fog);
+      }
       return;
     }
   }
@@ -4651,6 +4650,11 @@ void main() {
   oColor = vec4(vColor, 0.0);
 }
 `;
+
+// The shortest first step needs the most iterations to reach the far shore.
+const REFLECTION_FIRST_M = 0.6;
+const REFLECTION_GROWTH = 1.5;
+const REFLECTION_STEPS = 1 + Math.ceil(Math.log(WATER_TRACE_M / REFLECTION_FIRST_M) / Math.log(REFLECTION_GROWTH));
 
 /**
  * World → screen-sized colour (colorTex), run when the world needs a pass of its own: 2x
@@ -4804,18 +4808,25 @@ vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, in
 }
 vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float depth = dist(q);
-  float reach = water ? ${WATER_REFLECTION_M}.0 : 450.0;
+  // Nearby water activates this pass, but the reflected terrain in the
+  // main depth buffer can be kilometres beyond the point of reflection.
+  const float localReach = ${WATER_REFLECTION_M}.0;
+  float reach = water ? min(uFogEnd, ${WATER_TRACE_M}.0) : 450.0;
   if (depth >= reach) return vec3(0.0);
   vec3 p = viewPoint(q, depth);
   float range = water ? length(p) : depth;
   if (range >= reach) return vec3(0.0);
+  float waterHeight = 0.0;
   vec3 dx, dy, n;
   if (water) {
     // The mesh follows terrain. Reflect about world up at the fragment's height,
     // and measure the wave footprint on that same horizontal tangent plane.
     n = viewColumn(uViewProj[1]);
     vec2 stepXY = (2.0 * depth) / (vec2(worldSize) * uWetReflection.xy);
-    vec3 along = p / min(dot(p, n), -1e-4);
+    // Fade with altitude before the nearby-water pass switches off.
+    waterHeight = -dot(p, n);
+    if (waterHeight >= localReach) return vec3(0.0);
+    vec3 along = p / min(-waterHeight, -1e-4);
     dx = (vec3(1, 0, 0) - n.x * along) * stepXY.x;
     dy = (vec3(0, 1, 0) - n.y * along) * stepXY.y;
   } else {
@@ -4839,19 +4850,22 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   }
   vec3 ray = reflect(eyeRay, filmNormal);
   if (dot(ray, n) <= 0.0) return vec3(0.0);
-  float lo = 0.0, hi = max(0.6, range * 0.015);
+  float lo = 0.0, hi = max(${REFLECTION_FIRST_M}, range * 0.015);
   float limit = water ? reach : 260.0;
   float traceLimit = limit;
   vec3 lampColour = vec3(0.0);
-  if (water && uStreetGain.r > 0.0) lampColour = waterLamp(p, ray, xz, n, origin, world, traceLimit);
+  if (water && range < localReach && uStreetGain.r > 0.0) lampColour = waterLamp(p, ray, xz, n, origin, world, traceLimit);
   float waterWeight = water ? 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0) : 0.0;
+  waterWeight *= 1.0 - smoothstep(0.6 * localReach, localReach, waterHeight);
   hi = min(hi, traceLimit);
   ivec2 hit;
   float edge;
   bool skyline;
-  for (int i = 0; i < 20; ++i) {
+  for (int i = 0; i < ${REFLECTION_STEPS}; ++i) {
     float delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
-    if (edge <= 0.0) break;
+    // When looking down, a ray can cross a gap between the two frusta
+    // before it climbs into the part of the sky visible to the second camera.
+    if (edge <= 0.0 && !skyline) break;
     if (delta > 0.0) {
       // Refine the crossing, rejecting foreground occluders and depth discontinuities.
       for (int j = 0; j < 5; ++j) {
@@ -4861,21 +4875,27 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
       }
       delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
       if (abs(delta) > 0.5 + hi * 0.035) break;
-      float fade = water && uHasSkyline && !skyline ? 1.0 : smoothstep(0.0, 0.06, edge);
+      vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
+      bool cloud = round(sampleHit.a * 255.0) == ${CLOUD_ALPHA}.0;
+      float fade = smoothstep(0.0, 0.06, edge);
+      if (water && uHasSkyline && !skyline) {
+        // Only distant terrain is missing from the auxiliary view.
+        fade = cloud ? 1.0 : mix(1.0, smoothstep(0.0, 0.16, edge), smoothstep(0.65 * localReach, localReach, max(hi, range)));
+      }
+      if (skyline && !cloud) reach = limit = localReach;
       fade *= 1.0 - smoothstep(water ? 0.6 * reach : 200.0, reach, range);
       fade *= 1.0 - smoothstep(water ? 0.65 * limit : 160.0, limit, hi);
       // Keep the source silhouette sharp, even for a single-pixel light.
-      vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
       vec3 source = min(sampleHit.rgb, vec3(1.6));
       if (water) return (source - base) * (fade * waterWeight);
       return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
     }
     if (hi >= traceLimit) break;
     lo = hi;
-    hi = min(traceLimit, hi * 1.5);
+    hi = min(traceLimit, hi * ${REFLECTION_GROWTH});
   }
   if (traceLimit < limit) {
-    float fade = 1.0 - smoothstep(0.6 * reach, reach, range);
+    float fade = 1.0 - smoothstep(0.6 * localReach, localReach, range);
     return (lampColour - base) * (fade * waterWeight);
   }
   return vec3(0.0);
@@ -4887,7 +4907,7 @@ vec3 px(ivec2 q) {
     float mask = round(t.a * 255.0);
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
-    if (mask == ${LAMP_LENS_ALPHA}.0) return t.rgb;
+    if (mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0) return t.rgb;
     if (mask == ${WATER_ALPHA}.0) return t.rgb + wetReflectionDelta(q, false, true, t.rgb);
     if (mask >= 128.0) {
       bool rippling = mask >= 192.0;

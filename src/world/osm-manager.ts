@@ -1189,8 +1189,7 @@ export class OsmManager {
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     // The main frustum may miss buildings and lamp lenses whose reflections are still in view.
-    if (renderer.waterInView && !renderer.cityFlight) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (vp, draw) => {
-      const planes = frustumPlanes(vp);
+    if (renderer.waterInView && !renderer.cityFlight) renderer.drawSkyline(view, camPos, sunDir, fogStart, fogEnd, (planes, draw) => {
       renderer.rimWeight = houseRim;
       for (const c of this.shownList) {
         const lens = lights ? c.lampLenses : undefined;

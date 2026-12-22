@@ -83,6 +83,28 @@ describe('shared water surface across clipped tile polygons', () => {
     expect(Math.abs(mesh(...point(0.6, 0.65)) - mesh(...point(0.8, 0.65)))).toBeGreaterThan(5);
   });
 
+  it('meets the sea at zero even when the mapped channel stops short of the mouth', async () => {
+    const channel = { ...area(0.4, 0.6), waterReference: {
+      samples: [], axes: [[point(0.5, 0.1), point(0.5, 0.875)]], mouths: [],
+    } };
+    const pads = await loadPads({ areas: [channel], lines: [] });
+    // The last station is still a metre above sea level, 60 m before the outlet.
+    const run = pads[0].profile![0];
+    run.forEach((s, i) => { s.h = 1 + 5 * (1 - i / (run.length - 1)); });
+    const grid = 32, heights = new Float32Array((grid + 1) ** 2).fill(6);
+    applyPads({ heights }, west, grid, pads);
+    const coast = [[point(-0.1, 0.9), point(1.1, 0.9)]];
+    const tin = buildSurfaceTin(west, grid, heights, { pads, coast });
+    const sample = tinSampler(tin, west);
+    expect(sample(...point(0.5, 0.2))).toBeGreaterThan(sample(...point(0.5, 0.75)) + 2);
+    expect(sample(...point(0.5, 0.875))).toBeCloseTo(1, 2);
+    expect(sample(...point(0.5, 0.9))).toBeCloseTo(0, 3);
+    expect(tin.sea?.some(Boolean)).toBe(true);
+    tin.tris.forEach(({ a, b, c }, i) => {
+      if (tin.sea?.[i]) expect(Math.max(tin.vh[a], tin.vh[b], tin.vh[c])).toBe(0);
+    });
+  });
+
   it('clips a sparse centreline at the banks and stops it at an island and a culvert', () => {
     const outer = ring(0.1, 0.9);
     const hole = [point(0.4, 0.4), point(0.6, 0.4), point(0.6, 0.6), point(0.4, 0.6), point(0.4, 0.4)];

@@ -2,13 +2,13 @@ import { mat4, vec3 } from 'gl-matrix';
 import { must } from './gl';
 import { DEPTH_FAR, REVERSED_NEAR } from './shaders';
 
-/** A second depth image from the same eye, covering the skyline up to the zenith.
- * Only yaw follows the camera. A downward pitch must not crop the upper floors. */
+/** Keep the skyline stable as the eye pitches. Cover elevations from -15° to
+ * 125° so even a 60° view straight down can reflect past the zenith. */
 export class WaterView {
   readonly width = 1280;
   readonly height = 1024;
   readonly view = mat4.create();
-  readonly proj = mat4.perspective(mat4.create(), 2 * Math.PI / 3, this.width / this.height, REVERSED_NEAR, DEPTH_FAR);
+  readonly proj = mat4.perspective(mat4.create(), 140 * Math.PI / 180, this.width / this.height, REVERSED_NEAR, DEPTH_FAR);
   readonly viewProj = mat4.create();
   readonly fromEye = mat4.create();
 
@@ -16,7 +16,7 @@ export class WaterView {
     const forward = vec3.fromValues(-view[2], 0, -view[10]);
     if (vec3.length(forward) < 1e-4) vec3.set(forward, view[8], 0, -view[0]);
     vec3.normalize(forward, forward);
-    forward[1] = Math.tan(Math.PI / 6);
+    forward[1] = Math.tan(55 * Math.PI / 180);
     mat4.lookAt(this.view, [0, 0, 0], forward, [0, 1, 0]);
     // Rotate eye-relative samples directly, avoiding a round trip through large world coordinates.
     mat4.transpose(this.fromEye, view);
@@ -41,7 +41,7 @@ export class WaterTarget {
     this.depth = must(gl.createTexture(), 'skyline depth');
   }
 
-  begin(gl: WebGL2RenderingContext, camera: WaterView, hdr: boolean, reversedZ: boolean): void {
+  begin(gl: WebGL2RenderingContext, camera: WaterView, hdr: boolean, reversedZ: boolean, clearDepth: boolean): void {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     if (this.hdr !== hdr) {
       const attach = (texture: WebGLTexture, attachment: number, internal: number, format: number, type: number) => {
@@ -58,6 +58,6 @@ export class WaterTarget {
     }
     gl.viewport(0, 0, camera.width, camera.height);
     gl.depthMask(true);
-    gl.clearBufferfv(gl.DEPTH, 0, [reversedZ ? 0 : 1]);
+    if (clearDepth) gl.clearBufferfv(gl.DEPTH, 0, [reversedZ ? 0 : 1]);
   }
 }

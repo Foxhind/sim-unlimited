@@ -29,3 +29,24 @@ it('keeps a reflected tower at the same skyline coordinates as the main view pit
     for (const axis of [0, 1]) expect(pixel[axis]).toBeCloseTo(texel[axis], 3);
   }
 });
+
+it('covers reflected cloud directions up to and past the zenith at every camera pitch', () => {
+  const camera = new WaterView();
+  const eye = vec3.create();
+  const halfHeight = Math.tan(Math.PI / 6);
+  for (const degrees of [0, -5.4, -36, -60, -84, -89.9]) {
+    const pitch = degrees * Math.PI / 180;
+    const forward = vec3.fromValues(0, Math.sin(pitch), -Math.cos(pitch));
+    const view = mat4.lookAt(mat4.create(), eye, forward, [0, 1, 0]);
+    camera.update(view, eye);
+    for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) {
+      const direction = vec4.fromValues(x * halfHeight * 16 / 9, y * halfHeight, -1, 0);
+      vec4.transformMat4(direction, direction, mat4.transpose(mat4.create(), view));
+      if (direction[1] >= 0) continue;
+      direction[1] *= -1;
+      const clip = vec4.transformMat4(vec4.create(), direction, camera.viewProj);
+      // A six percent strip along the auxiliary frame fades to the sky.
+      expect(Math.max(Math.abs(clip[0]), Math.abs(clip[1]))).toBeLessThan(0.88 * clip[3]);
+    }
+  }
+});

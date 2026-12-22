@@ -33,7 +33,8 @@ describe('autumn under cloud', () => {
 
   it('the shader shifts what is green by one and the rest by the other, in the rgb face colours', () => {
     expect(WORLD_VS).toContain('return c * (1.0 + mix(uEarthShift, uGreenShift, green));');
-    expect(WORLD_VS).toContain('vivid(min(seasonal(c) * (0.4 + 0.8 * s / 11.0), 1.0))');
+    expect(WORLD_VS).toContain('vec3 lit = seasonal(c) * (0.4 + 0.8 * s / 11.0);');
+    expect(WORLD_VS).toContain('return vivid(lit - excess + excess /');
   });
 });
 

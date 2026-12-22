@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildLUT, canopyColour, colour, FLASH_LIGHT, glowParams, greenColour, isGreen, isMaterial, isWater, lightUniforms, LUT_ENTRIES, LUT_SIZE, LUT_TOTAL, MAT,
+  buildLUT, canopyColour, colour, FLASH_LIGHT, glowParams, greenColour, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, imageryShade, isGreen, isMaterial, isWater, lightUniforms, LUT_ENTRIES, LUT_SIZE, LUT_TOTAL, MAT,
   material, OVERLAY_LUT_BASE, paletteAt, saturate, sunColour, sunlight, sunniness, pointValue, RAMP, RAMP_STEPS, rampGlowLevel, rampIndex, rgbOf, shadeColour, snowy, SNOW_FLAG, withGlow,
 } from '../src/engine/palette';
 import { RESOLVE_FS } from '../src/engine/shaders';
@@ -15,6 +15,26 @@ function luminance(c: [number, number, number]): number {
 
 describe('buildLUT', () => {
   const lut = buildLUT(paletteAt(45));
+
+  it('matches tagged asphalt to adjoining generic asphalt across light and fog levels', () => {
+    const tagged = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('asphalt');
+    for (const table of [lut, buildLUT(paletteAt(-18))]) {
+      for (let base = 0; base < LUT_TOTAL; base += LUT_SIZE) {
+        for (let step = 0; step < RAMP_STEPS; step++) {
+          expect(entry(table, base + tagged * RAMP_STEPS + step))
+            .toEqual(entry(table, base + MAT.ASPHALT * RAMP_STEPS + step));
+        }
+      }
+    }
+  });
+
+  it('retains differences between bright paints in full sun and preserves midtones', () => {
+    const [white, cream, grey] = imageryShade([255, 235, 120], 11);
+    expect(white).toBeLessThan(255);
+    expect(white).toBeGreaterThan(cream);
+    expect(cream).toBeGreaterThan(grey);
+    expect(grey).toBeCloseTo(144);
+  });
 
   it('holds the material ramps, plain and per glow level, in whole 256-entry rows', () => {
     expect(LUT_TOTAL % LUT_SIZE).toBe(0);

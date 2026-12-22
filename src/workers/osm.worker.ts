@@ -148,7 +148,9 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 228: clear snow from paved aerodrome surfaces.
 // 229: raise surface pipe crossings above carriageways.
 // 230: skip synthetic worship structures and finials on ruins.
-export const OSM_MESH_SCHEMA = 230;
+// 231: drape coastal features on the corrected sea-level border profile.
+// 232: join channel mouths to mapped sea even when the centreline ends inland.
+export const OSM_MESH_SCHEMA = 232;
 
 export interface OsmRequest {
   drawLayout?: boolean;

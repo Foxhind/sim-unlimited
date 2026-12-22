@@ -87,7 +87,6 @@ export class Renderer {
   groundTransitions = true;
   snowTransitions = true;
   texturedEdgeNoise = false;
-  private edgeNoiseTexture?: WebGLTexture;
   private vegetationTexture?: WebGLTexture;
   private foliageTexture?: WebGLTexture;
   private grass?: ReturnType<Renderer['createGrass']>;
@@ -214,6 +213,12 @@ export class Renderer {
   /** Strength of the rain film on paved roads, car parks and roofs, 0..1. */
   wetness = 0;
   readonly puddles = new PuddleFrame();
+  private readonly waterWind = vec3.fromValues(0, 1, 0);
+
+  setWaterWind(fromDeg = 0, speedMs = 0): void {
+    const angle = fromDeg * Math.PI / 180;
+    vec3.set(this.waterWind, -Math.sin(angle), Math.cos(angle), speedMs);
+  }
   waterInView = false;
   private readonly wetReflection = vec3.create();
   private get reflecting(): boolean {
@@ -276,9 +281,9 @@ export class Renderer {
    * 'glass' dark panes, 'lit' at night with some of them lit, 'off' for every other mesh
    */
   windows: 'off' | 'glass' | 'lit' = 'off';
-  /** rare lighter dots on what drawWorld draws next (WORLD_FS uSpeckle): the terrain and OSM areas */
+  /** ground detail on what drawWorld draws next (WORLD_FS uSpeckle): the terrain and OSM areas */
   speckle = false;
-  /** what drawWorld draws next has no water, dots, road marks or windows (clouds): a lighter shader */
+  /** what drawWorld draws next has no water, ground detail, road marks or windows (clouds): a lighter shader */
   bare = false;
   /** the world's faces and trees as an opaque wireframe (relief inspector); undefined: shaded as usual */
   wire?: Wireframe;
@@ -395,7 +400,7 @@ export class Renderer {
     if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
     this.world = { citySurface: worldVariant('citySurface'), full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
     this.emptyCropEdges = uploadCropEdges(gl, new Float32Array(CROP_EDGE_TEXTURE_WIDTH * 4));
-    for (const { prog, u } of [this.world.full, this.world.ground]) {
+    for (const { prog, u } of [this.world.citySurface, this.world.houses, this.world.full, this.world.ground]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
       gl.uniform1i(u.uGroundEdges, GROUND_EDGE_UNIT);
@@ -480,8 +485,14 @@ export class Renderer {
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uWorldTex', 'uDepthTex', 'uScale', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uWorldTex', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
+    // The same mip chain stays bound for ground cover, weathering and waves.
+    this.initSurfaceNoise();
+    for (const prog of [this.skyProg, this.dsProg]) {
+      gl.useProgram(prog);
+      gl.uniform1i(gl.getUniformLocation(prog, 'uEdgeNoise'), EDGE_NOISE_UNIT);
+    }
     this.veilProg = createProgram(gl, FULLSCREEN_VS, VEIL_FS);
     this.veilU = uniformMap(gl, this.veilProg, ['uDensity', 'uColor', 'uScale']);
     this.precipProg = createProgram(gl, depthed(PRECIP_VS), depthed(PRECIP_FS));
@@ -1225,8 +1236,8 @@ export class Renderer {
     if (u.uCropEdges) {
       this.bindCropEdges(mesh.cropEdges);
       gl.uniform1i(u.uGroundPatterns, this.groundTransitions ? 1 : 0);
-      this.bindEdgeNoise(u);
     }
+    if (u.uEdgeNoiseTextured) gl.uniform1i(u.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
     if (u.uGroundBlend) this.bindGroundEdges(u, mesh, this.snowTransitions && !this.wire && (this.speckle || this.roads));
     if (this.bare && !this.cloudGlowUploaded) {
       this.setCloudGlow(u);
@@ -1273,7 +1284,7 @@ export class Renderer {
     gl.uniform1i(u.uSpeckle, this.speckle ? 1 : 0);
     const wet = this.roads || this.windows !== 'off' || this.speckle ? this.wetness : 0;
     gl.uniform2f(u.uWetness, wet, this.reflecting ? 1 : 0);
-    if (wet > 0) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
+    if (u.uPuddleFrame) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
     gl.uniform1i(u.uEaveShading, this.eaveShading ? 1 : 0);
     // light sources and glints are not shaded
     this.setShadow(u, !this.selfLit && !this.additive);
@@ -1422,10 +1433,8 @@ export class Renderer {
     this.boundCropEdges = edges;
   }
 
-  private bindEdgeNoise(u: Uniforms): void {
+  private initSurfaceNoise(): void {
     const gl = this.gl;
-    gl.uniform1i(u.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
-    if (!this.texturedEdgeNoise || this.edgeNoiseTexture) return;
     const tex = must(gl.createTexture(), 'ground edge noise');
     gl.activeTexture(gl.TEXTURE0 + EDGE_NOISE_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1437,7 +1446,6 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE0);
-    this.edgeNoiseTexture = tex;
   }
 
   private bindGroundEdges(u: Uniforms, mesh: Mesh, snow: boolean): void {
@@ -1445,7 +1453,6 @@ export class Renderer {
     const edges = this.wire || !this.groundTransitions ? undefined : mesh.groundEdges;
     gl.uniform1i(u.uGroundBlend, edges ? 1 : 0);
     gl.uniform1i(u.uSnowEdge, snow ? 1 : 0);
-    if (edges || snow) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
     if (!edges) return;
     gl.uniform1i(u.uGroundDrape, mesh.groundDrape ? 1 : 0);
     if (edges === this.boundGroundEdges) return;
@@ -1550,7 +1557,8 @@ export class Renderer {
     gl.uniform1f(surfaceU.uOriginLat, this.originLat);
     gl.uniform1f(surfaceU.uSeason, this.season);
     gl.uniform1i(surfaceU.uGroundPatterns, this.groundTransitions ? 1 : 0);
-    this.bindEdgeNoise(surfaceU);
+    gl.uniform4fv(surfaceU.uPuddleFrame, this.puddles.transform);
+    gl.uniform1i(surfaceU.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
     for (let next: IteratorResult<GrassSurface> = first; !next.done; next = surfaces.next()) {
       const { mesh, offset, coarse } = next.value;
       gl.uniform1i(surfaceU.uCapture, mesh.groundDrape ? GRASS_CAPTURE.drape : GRASS_CAPTURE.terrain);
@@ -1878,22 +1886,28 @@ export class Renderer {
   /** Extend water rays past the screen. Only allocate and clear if geometry is submitted. */
   drawSkyline(
     view: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
-    draw: (viewProj: mat4, tile: (mesh: Mesh, offset: vec4) => void) => void,
+    draw: (planes: Float32Array[], tile: (mesh: Mesh, offset: vec4) => void) => void,
   ): void {
     if (!this.waterInView || !this.reflecting || this.orthoFar > 0) return;
     const gl = this.gl, camera = this.skyline;
-    camera.update(view, eye);
-    this.skylinePlanes = frustumPlanes(camera.viewProj);
+    if (!this.skylinePlanes) {
+      camera.update(view, eye);
+      this.skylinePlanes = frustumPlanes(camera.viewProj);
+    }
+    // Buildings and clouds submit separately. Keep the first pass's depth
+    // so the skyline still occludes clouds when both are outside the frame.
     const triangles = this.trianglesDrawn;
-    draw(camera.viewProj, (mesh, offset) => {
-      if (!this.skylineDrawn) {
+    let bound = false;
+    draw(this.skylinePlanes, (mesh, offset) => {
+      if (!bound) {
         this.skylineTarget ??= new WaterTarget(gl);
-        this.skylineTarget.begin(gl, camera, this.hdr, this.reversedZ);
+        this.skylineTarget.begin(gl, camera, this.hdr, this.reversedZ, !this.skylineDrawn);
+        bound = true;
         this.skylineDrawn = true;
       }
       this.drawWorld(mesh, offset, camera.view, camera.proj, eye, sunDir, fogStart, fogEnd);
     });
-    if (!this.skylineDrawn) return;
+    if (!bound) return;
     this.trianglesDrawn = triangles;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     const s = this.msaa ? 2 : 1;
@@ -1938,6 +1952,7 @@ export class Renderer {
         gl.uniform3fv(this.dsU.uPrecipColor, this.precipColor);
         gl.uniform4fv(this.dsU.uPuddleFrame, this.puddles.transform);
         gl.uniform1f(this.dsU.uTime, this.time);
+        gl.uniform3fv(this.dsU.uWaterWind, this.waterWind);
       }
       gl.uniform3fv(this.dsU.uHaze, this.light?.haze ?? NO_SHIFT);
       // the band's width: CSS pixels (rim.ts outlineCss) → device pixels of this screen (the shader adds the supersampling)
@@ -2041,8 +2056,7 @@ export class Renderer {
     this.gl.uniform3f(u.uGlitterCore, g[1], g[2], g[3]);
     this.gl.uniform3f(u.uGlitterEdge, g[4], g[5], g[6]);
     this.gl.uniform1f(u.uTime, this.time);
-    // world dots (shaders.ts worldDot): one CSS pixel, 2 or 3 device pixels on a dense screen
-    this.gl.uniform1f(u.uDotPx, Math.max(1, Math.round(this.dpr)) * (this.msaa ? 2 : 1));
+    this.gl.uniform3fv(u.uWaterWind, this.waterWind);
   }
 }
 
@@ -2093,7 +2107,7 @@ type HdrGl = WebGL2RenderingContext & {
 
 /**
  * The world shader's variants (shaders.ts WORLD_FS): what each leaves out. ground: the terrain and
- * the OSM areas (water and dots); houses: the buildings (windows); bare: no surface effects (clouds,
+ * the OSM areas (water and ground detail); houses: the buildings (windows); bare: no surface effects (clouds,
  * trees); full: the rest (roads, OSM water, aircraft).
  */
 type WorldVariant = 'citySurface' | 'full' | 'ground' | 'houses' | 'bare';
@@ -2101,8 +2115,8 @@ const WORLD_VARIANTS: Record<WorldVariant, readonly string[]> = {
   citySurface: [],
   full: [],
   ground: ['NO_ROADS', 'NO_WINDOWS'],
-  houses: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS'],
-  bare: ['NO_WATER', 'NO_SPECKLE', 'NO_ROADS', 'NO_WINDOWS', 'NO_WET'],
+  houses: ['NO_WATER', 'NO_ROADS'],
+  bare: ['NO_WATER', 'NO_ROADS', 'NO_WINDOWS', 'NO_WET'],
 };
 
 /** EXT_clip_control (not in TypeScript's DOM lib) */
@@ -2114,7 +2128,7 @@ interface ClipControl {
 
 /** the glitter path's uniforms (shaders.ts GLITTER_GLSL), set with the light */
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
-const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uDotPx'];
+const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uWaterWind'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
 const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];

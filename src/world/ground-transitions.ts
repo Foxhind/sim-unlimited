@@ -105,7 +105,7 @@ export function uploadGroundEdges(gl: WebGL2RenderingContext, data: Uint32Array<
 
 /** Shared edges of the actual terrain faces, indexed by the cells their blend band reaches. */
 export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurface[], x: readonly number[], z: readonly number[], halfSide: number,
-  drapes?: Iterable<DrapeEdge>,
+  drapes?: Iterable<DrapeEdge>, shore?: Uint8Array,
 ): Uint32Array<ArrayBuffer> | undefined {
   const size = 2 * halfSide / GROUND_EDGE_GRID;
   const subSize = size / GROUND_EDGE_SUBGRID;
@@ -164,15 +164,20 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
     edge(c, a, b, face);
   });
   if (drapes) for (const { a, b, left, right, inside } of drapes) add(a[0], a[1], b[0], b[1], left, right, inside);
-  if (!entries) return;
+  if (!entries && !shore) return;
 
   const firstEdge = 1 + cells.length;
-  const firstRef = firstEdge + lines.length / 2;
+  const firstShore = firstEdge + lines.length / 2;
+  const firstRef = firstShore + (shore ? shore.length / 16 : 0);
   const height = Math.ceil((firstRef + Math.ceil(entries / 4)) / EDGE_TEXTURE_WIDTH);
   const data = new Uint32Array(height * EDGE_TEXTURE_WIDTH * 4);
   const floats = new Float32Array(data.buffer);
   floats[0] = halfSide;
   data[1] = firstRef;
+  if (shore) {
+    data[2] = firstShore;
+    new Uint8Array(data.buffer, firstShore * 16, shore.length).set(shore);
+  }
   for (let i = 0; i < lines.length / 4; i++) {
     const at = (firstEdge + i * 2) * 4;
     for (let j = 0; j < 4; j++) floats[at + j] = lines[i * 4 + j];
