@@ -1,7 +1,7 @@
 import { mat4, vec3 } from 'gl-matrix';
 import { describe, expect, it } from 'vitest';
 import type { Mesh } from '../src/engine/renderer';
-import { WaterView } from '../src/engine/water-view';
+import { CloudMirrorView } from '../src/engine/water-view';
 import { frustumPlanes } from '../src/world/geometry-bounds';
 import { CloudField } from '../src/world/cloud-field';
 import { cloudLayers } from '../src/world/clouds';
@@ -84,23 +84,24 @@ describe('reflected clouds', () => {
     const field = new CloudField(fakeGl, at);
     field.setLayers(cloudLayers({ cloudPct: 100, baseAgl: 1200, elevation: 0 }));
     const eye = vec3.fromValues(0, 51, 0);
-    const view = mat4.lookAt(mat4.create(), eye, [0, 0, -1], [0, 1, 0]);
+    const view = mat4.lookAt(mat4.create(), eye, [0, 0, -28], [0, 1, 0]);
     const proj = mat4.perspective(mat4.create(), Math.PI / 3, 16 / 9, 1, 100000);
     for (let i = 0; i < 20; i++) field.update(at, at, view, proj);
-    const skyline = new WaterView();
-    skyline.update(view, eye);
+    const mirror = new CloudMirrorView();
+    mirror.update(view, proj, eye, 0);
     const main = new Set<Mesh>();
     const reflected = new Set<Mesh>();
-    const renderer: Parameters<CloudField['draw']>[0] = {
-      waterInView: false, bare: false, underDeck: false,
+    const renderer = {
+      waterInView: false as boolean, bare: false, underDeck: false,
+      finishClouds() {},
       drawWorld(mesh: Mesh) { main.add(mesh); },
-      drawSkyline(_view, _eye, _sun, _start, _end, submit) {
-        submit(frustumPlanes(skyline.viewProj), mesh => {
+      drawCloudMirror(_view, _proj, _eye, _sun, _start, _end, submit) {
+        submit(frustumPlanes(mirror.viewProj), mirror.eye, mesh => {
           expect(renderer.underDeck).toBe(true);
           reflected.add(mesh);
         });
       },
-    };
+    } satisfies Parameters<CloudField['draw']>[0];
     const draw = () => field.draw(renderer, view, proj, eye, vec3.fromValues(0, 1, 0), 1000, 12000);
     draw();
     expect(reflected.size).toBe(0);

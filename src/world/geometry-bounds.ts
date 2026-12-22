@@ -29,15 +29,16 @@ export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {
 }
 
 /** Terrain interleaves land and water. The separate OSM water mesh needs no ramp filter. */
-export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer): GeometryBounds | undefined {
+export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer): WaterBounds | undefined {
   const v = new Float32Array(vertices), r = ramps && new Uint32Array(ramps);
-  let bounds: GeometryBounds | undefined;
+  let bounds: WaterBounds | undefined;
   for (let i = 0; i < v.length; i += 6) {
     if (r) {
       const material = r[i / 6] & (MATERIAL_FLAG | PAYLOAD_MASK);
       if (material !== RAMP.WATER && material !== RAMP.SEA) continue;
+      if (material === RAMP.SEA) (bounds ??= new WaterBounds()).sea = true;
     }
-    (bounds ??= new GeometryBounds()).include(v[i], v[i + 1], v[i + 2]);
+    (bounds ??= new WaterBounds()).include(v[i], v[i + 1], v[i + 2]);
   }
   return bounds;
 }
@@ -99,5 +100,15 @@ export class GeometryBounds {
       if (distance < (fullyInside ? pull + tolerance + 1 : -pull - tolerance)) return false;
     }
     return true;
+  }
+}
+
+export class WaterBounds extends GeometryBounds {
+  sea = false;
+
+  /** Reference plane for the shared mirror. Coastal tiles can include inland
+   * waterways and vertical terrain skirts inherit the water material. */
+  get level(): number {
+    return this.sea ? 0 : this.maxY;
   }
 }

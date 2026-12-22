@@ -1,5 +1,5 @@
 import { type mat3, mat4, vec3, vec4 } from 'gl-matrix';
-import { WaterTarget, WaterView } from './water-view';
+import { CloudMirrorView, WaterTarget, WaterView } from './water-view';
 import { installUniformCache } from './uniform-cache';
 import { isIndexed } from './indexed';
 import { createProgram, must, uniformMap, type Uniforms } from './gl';
@@ -9,7 +9,9 @@ import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
 import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
-import { directSunAt, type CloudLayer } from '../world/clouds';
+import { CloudTarget } from './cloud-target';
+import { CLOUD_NOISE_SIZE, cloudNoisePixels } from './cloud-noise';
+import { CLOUD_PROXY, directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { AIRFIELD_LIGHT_GEOMETRY } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
@@ -17,7 +19,7 @@ import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
 import { CROP_EDGE_TEXTURE_WIDTH, uploadCropEdges } from '../world/crop-edges';
-import { CITY_SURFACE_FS, GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
+import { CLOUD_FS, CLOUD_VS, CLOUD_COMPOSE_FS, CLOUD_MASK_MAX, CITY_SURFACE_FS, GRASS_FS, GRASS_SURFACE_FS, GRASS_SURFACE_VS, GRASS_VS } from './shaders';
 import { GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_CAPACITY, GRASS_PATCH_INSTANCES, GRASS_RANGE_M, grassPatchIndices, writeGrassPatches } from './grass';
 import { BUILDING_LOD, BUILDING_BOX_INDEX } from '../world/building-silhouettes';
 import { CellBatch } from './cell-batch';
@@ -38,6 +40,7 @@ export interface Mesh {
   /** Index of the first cell in a shared element buffer. */
   cellBase?: number;
   lampLens?: true;
+  cloud?: { count: number; x: number; z: number; thickness: number };
   cropEdges?: WebGLTexture;
   groundEdges?: WebGLTexture;
   groundDrape?: true;
@@ -89,6 +92,16 @@ export class Renderer {
   texturedEdgeNoise = false;
   private vegetationTexture?: WebGLTexture;
   private foliageTexture?: WebGLTexture;
+  private cloudNoise?: WebGLTexture;
+  private cloudTarget?: CloudTarget;
+  private cloudMirror?: CloudTarget;
+  private readonly mirrorView = new CloudMirrorView();
+  private mirrorDrawn = false;
+  private readonly cloudTiles: { mesh: Mesh; offset: vec3 | vec4; sun: number }[] = [];
+  private cloudTileCount = 0;
+  private hasPuffs = false;
+  private readonly cloudCompose: { prog: WebGLProgram; u: Uniforms };
+  private readonly cloudProgram: { prog: WebGLProgram; u: Uniforms };
   private grass?: ReturnType<Renderer['createGrass']>;
 
   private fbo: WebGLFramebuffer;
@@ -219,7 +232,10 @@ export class Renderer {
     const angle = fromDeg * Math.PI / 180;
     vec3.set(this.waterWind, -Math.sin(angle), Math.cos(angle), speedMs);
   }
-  waterInView = false;
+  waterLevel?: number;
+  get waterInView(): boolean {
+    return this.waterLevel !== undefined;
+  }
   private readonly wetReflection = vec3.create();
   private get reflecting(): boolean {
     return this.wetReflection[0] > 0 && (this.waterInView || this.wetReflection[2] > 0);
@@ -399,6 +415,10 @@ export class Renderer {
     };
     if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
     this.world = { citySurface: worldVariant('citySurface'), full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
+    const compose = createProgram(gl, FULLSCREEN_VS, depthed(CLOUD_COMPOSE_FS));
+    this.cloudCompose = { prog: compose, u: uniformMap(gl, compose, ['uCloudColour', 'uCloudDepth']) };
+    const cloudProg = createProgram(gl, depthed(CLOUD_VS), depthed(CLOUD_FS));
+    this.cloudProgram = { prog: cloudProg, u: uniformMap(gl, cloudProg, [...worldNames, 'uCloudTile', 'uCloudNoise']) };
     this.emptyCropEdges = uploadCropEdges(gl, new Float32Array(CROP_EDGE_TEXTURE_WIDTH * 4));
     for (const { prog, u } of [this.world.citySurface, this.world.houses, this.world.full, this.world.ground]) {
       gl.useProgram(prog);
@@ -484,6 +504,7 @@ export class Renderer {
     ]);
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
+      'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', 'uStreetMap', 'uStreet', 'uStreetGain',
       'uWorldTex', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
@@ -1051,9 +1072,10 @@ export class Renderer {
     const gl = this.gl;
     this.light = light;
     this.cloudGlowUploaded = false;
-    this.waterInView = false;
+    this.waterLevel = undefined;
     this.grassInView = false;
     this.skylineDrawn = false;
+    this.mirrorDrawn = false;
     this.mainPlanes = this.skylinePlanes = undefined;
     vec3.zero(this.wetReflection);
     this.trianglesDrawn = 0;
@@ -1223,6 +1245,45 @@ export class Renderer {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(depthWrite);
+    if (mesh.cloud && !this.wire) {
+      const { prog, u } = this.cloudProgram, cloud = mesh.cloud;
+      if (!this.cloudTileCount) {
+        const mirror = view === this.mirrorView.view;
+        const target = mirror ? this.cloudMirror ??= new CloudTarget(gl) : this.cloudTarget ??= new CloudTarget(gl);
+        target.begin(gl, this.width, this.height, this.reversedZ, mirror);
+        this.hasPuffs = false;
+        gl.useProgram(prog);
+        if (!this.cloudNoise) {
+          const n = CLOUD_NOISE_SIZE;
+          this.cloudNoise = must(gl.createTexture(), 'cloud noise');
+          gl.activeTexture(gl.TEXTURE0 + CLOUD_NOISE_UNIT);
+          gl.bindTexture(gl.TEXTURE_3D, this.cloudNoise);
+          gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, cloudNoisePixels());
+          gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.generateMipmap(gl.TEXTURE_3D);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.uniform1i(u.uCloudNoise, CLOUD_NOISE_UNIT);
+          gl.uniform1i(u.uLut, LUT_UNIT);
+        }
+        gl.uniformMatrix4fv(u.uView, false, view);
+        gl.uniformMatrix4fv(u.uProj, false, proj);
+        gl.uniform3fv(u.uCamPos, camPos);
+        gl.uniform1f(u.uFogStart, fogStart);
+        gl.uniform1f(u.uFogEnd, fogEnd);
+        gl.uniform1f(u.uHazeK, this.hazeK());
+        this.setLight(u);
+        this.setCloudGlow(u);
+      }
+      // Keep the tile placements for the back layer, reusing slots across frames.
+      const sun = this.underDeck ? this.deckSun : 0;
+      const tile = this.cloudTiles[this.cloudTileCount++] ??= { mesh, offset, sun };
+      tile.mesh = mesh;
+      tile.offset = offset;
+      tile.sun = sun;
+      this.hasPuffs ||= cloud.count > 0;
+      this.drawCloudTile(mesh, offset, sun);
+      return;
+    }
     // the lightest variant that has what these faces need
     const citySurface = this.cityFlight && mesh.citySurface && !this.wire && !this.wetness && !this.streetGain[0] && this.windows !== 'lit';
     const { prog, u } = this.world[citySurface ? 'citySurface' : this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
@@ -1883,6 +1944,79 @@ export class Renderer {
     gl.depthMask(true);
   }
 
+  private drawCloudTile(mesh: Mesh, offset: vec3 | vec4, sun: number): void {
+    const gl = this.gl, { u } = this.cloudProgram, cloud = mesh.cloud!;
+    gl.uniform1f(u.uCloudSun, sun);
+    gl.uniform4f(u.uCloudTile, cloud.x, cloud.z, cloud.thickness, cloud.count);
+    setPlacement(gl, u.uOffset, offset);
+    gl.bindVertexArray(mesh.vao);
+    if (cloud.count) {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.FRONT);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, CLOUD_PROXY.length, cloud.count);
+      gl.cullFace(gl.BACK);
+      gl.disable(gl.CULL_FACE);
+      this.trianglesDrawn += cloud.count * CLOUD_PROXY.length / 3;
+    } else {
+      gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
+      this.trianglesDrawn += mesh.vertexCount / 3;
+    }
+  }
+
+  private readonly replayCloudTiles = () => {
+    for (let i = 0; i < this.cloudTileCount; i++) {
+      const { mesh, offset, sun } = this.cloudTiles[i];
+      this.drawCloudTile(mesh, offset, sun);
+    }
+  };
+
+  finishClouds(mirror = false): void {
+    if (!this.cloudTileCount) return;
+    const gl = this.gl, { prog, u } = this.cloudCompose;
+    const target = mirror ? this.cloudMirror! : this.cloudTarget!;
+    // A continuous deck is opaque, so it never needs a second pass on its own.
+    if (this.hasPuffs) target.fillBehind(gl, this.reversedZ, this.replayCloudTiles);
+    this.cloudTileCount = 0;
+    const s = this.msaa ? 2 : 1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.viewport(0, 0, this.width * s, this.height * s);
+    if (mirror) {
+      // The water pass samples the premultiplied layer directly.
+      this.mirrorDrawn = true;
+      return;
+    }
+    gl.enable(gl.BLEND);
+    gl.blendColor(0, 0, 0, this.reflecting ? CLOUD_MASK_MAX / 255 : 0);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ZERO);
+    gl.useProgram(prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, target.colour);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, target.depth);
+    gl.uniform1i(u.uCloudColour, 0);
+    gl.uniform1i(u.uCloudDepth, 1);
+    gl.bindVertexArray(this.triVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.disable(gl.BLEND);
+  }
+
+  drawCloudMirror(
+    view: mat4, proj: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
+    draw: (planes: Float32Array[], mirrorEye: vec3, tile: (mesh: Mesh, offset: vec4) => void) => void,
+  ): void {
+    if (this.waterLevel === undefined || !this.reflecting || this.orthoFar > 0 || this.wire) return;
+    const m = this.mirrorView, triangles = this.trianglesDrawn;
+    m.update(view, proj, eye, this.waterLevel);
+    draw(frustumPlanes(m.viewProj), m.eye, (mesh, offset) => {
+      this.drawWorld(mesh, offset, m.view, m.proj, m.eye, sunDir, fogStart, fogEnd);
+    });
+    this.finishClouds(true);
+    this.trianglesDrawn = triangles;
+  }
+
   /** Extend water rays past the screen. Only allocate and clear if geometry is submitted. */
   drawSkyline(
     view: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
@@ -1894,8 +2028,6 @@ export class Renderer {
       camera.update(view, eye);
       this.skylinePlanes = frustumPlanes(camera.viewProj);
     }
-    // Buildings and clouds submit separately. Keep the first pass's depth
-    // so the skyline still occludes clouds when both are outside the frame.
     const triangles = this.trianglesDrawn;
     let bound = false;
     draw(this.skylinePlanes, (mesh, offset) => {
@@ -1933,6 +2065,16 @@ export class Renderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(this.dsU.uWorldTex, 0);
       gl.uniform1i(this.dsU.uDepthTex, 1);
+      if (this.mirrorDrawn && this.cloudMirror) {
+        const m = this.mirrorView;
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, this.cloudMirror.colour);
+        gl.activeTexture(gl.TEXTURE15);
+        gl.bindTexture(gl.TEXTURE_2D, this.cloudMirror.depth);
+        gl.uniform1i(this.dsU.uMirrorColour, 4);
+        gl.uniform1i(this.dsU.uMirrorDepth, 15);
+        gl.uniform3f(this.dsU.uMirrorView, m.proj[0], -m.proj[5], m.height);
+      } else gl.uniform3f(this.dsU.uMirrorView, 0, 0, 0);
       const skyline = this.skylineDrawn && this.skylineTarget;
       gl.uniform1i(this.dsU.uHasSkyline, skyline ? 1 : 0);
       if (skyline) {
@@ -1969,6 +2111,12 @@ export class Renderer {
       gl.uniform1f(this.dsU.uHazeK, this.hazeK());
       gl.bindVertexArray(this.triVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (this.mirrorDrawn) {
+        gl.activeTexture(gl.TEXTURE15);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
       if (skyline) {
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, null);
@@ -2146,6 +2294,7 @@ const VEGETATION_UNIT = 10;
 const FOLIAGE_UNIT = 11;
 const GROUND_EDGE_UNIT = 12;
 const EDGE_NOISE_UNIT = 13;
+const CLOUD_NOISE_UNIT = 14;
 const FOLIAGE_LAYER: Partial<Record<number, number>> = {
   [TREE.BROADLEAF]: 0,
   [TREE.SPRUCE]: 1,

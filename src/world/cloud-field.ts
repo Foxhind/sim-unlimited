@@ -166,7 +166,7 @@ export class CloudField {
   }
 
   draw(
-    r: Pick<Renderer, 'bare' | 'underDeck' | 'waterInView' | 'drawWorld' | 'drawSkyline'>,
+    r: Pick<Renderer, 'bare' | 'underDeck' | 'waterInView' | 'drawWorld' | 'drawCloudMirror' | 'finishClouds'>,
     view: mat4, proj: mat4, camPos: vec3, lightDir: vec3, fogStart: number, fogEnd: number,
   ): void {
     this.drawCalls = 0;
@@ -178,17 +178,18 @@ export class CloudField {
       r.drawWorld(t.mesh, t.offset, view, proj, camPos, lightDir, fogStart, fogEnd);
       this.drawCalls++;
     }
+    r.finishClouds();
     // A reflected ray may leave the main view before reaching the cloud base.
     // Cull against the wider camera, including tiles behind the main frustum.
-    if (r.waterInView) r.drawSkyline(view, camPos, lightDir, fogStart, fogEnd, (planes, draw) => {
+    if (r.waterInView) r.drawCloudMirror(view, proj, camPos, lightDir, fogStart, fogEnd, (planes, eye, draw) => {
       const reach = 2 * Math.min(fogEnd, WATER_TRACE_M);
       for (const t of this.tiles.values()) {
         if (!t.mesh.vertexCount) continue;
         const radius = TILE_M * 0.75 + (t.layer.top - t.layer.base);
         vec3.set(this.center, t.offset[0], (t.layer.base + t.layer.top) / 2, t.offset[2]);
-        if (vec3.squaredDistance(this.center, camPos) > (reach + radius) ** 2) continue;
+        if (vec3.squaredDistance(this.center, eye) > (reach + radius) ** 2) continue;
         if (!sphereInFrustum(planes, this.center, radius)) continue;
-        r.underDeck = t.layer.kind === 'deck' && t.layer.base > camPos[1];
+        r.underDeck = t.layer.kind === 'deck' && t.layer.base > eye[1];
         draw(t.mesh, t.offset);
         this.drawCalls++;
       }
@@ -250,10 +251,32 @@ export class CloudField {
     gl.bufferData(gl.ARRAY_BUFFER, m.ramps, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(2);
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 4, 0);
+    const buffers = [vbo, rbo];
+    if (m.puffs.length) {
+      // Per-puff data for the visible and reflected passes only. The existing
+      // position stream remains the caster for the sun's shadow map.
+      const data = new Float32Array(m.puffs.length * 7);
+      for (let i = 0; i < m.puffs.length; i++) {
+        const p = m.puffs[i];
+        data.set(p.c, 7 * i);
+        data[7 * i + 3] = p.floor;
+        data.set(p.r, 7 * i + 4);
+      }
+      const instances = must(gl.createBuffer(), 'cloud puffs');
+      buffers.push(instances);
+      gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      for (const loc of [9, 10]) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, loc === 9 ? 4 : 3, gl.FLOAT, false, 28, loc === 9 ? 0 : 16);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+    }
     gl.bindVertexArray(null);
+    const cloud = { count: m.puffs.length, x: ti * TILE_M, z: -tj * TILE_M, thickness: l.top - l.base };
     this.tiles.set(key, {
-      layer: l, ti, tj, puffs: m.puffs, buffers: [vbo, rbo],
-      mesh: { vao, vertexCount: m.verts.length / 6 }, offset: vec4.create(), visible: false,
+      layer: l, ti, tj, puffs: m.puffs, buffers,
+      mesh: { vao, vertexCount: m.verts.length / 6, cloud }, offset: vec4.create(), visible: false,
     });
   }
 

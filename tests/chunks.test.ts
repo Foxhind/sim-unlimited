@@ -48,6 +48,18 @@ describe('geometry bounds at the edge of the view', () => {
     expect(waterBounds(vertices, ramps.fill(RAMP.GRASS).buffer)).toBeUndefined();
   });
 
+  it('keeps the reflection plane on the water above terrain skirts and at sea level on mixed coasts', () => {
+    const vertices = new Float32Array([
+      0, 320, -10, 0, 1, 0,
+      0, -680, -10, 0, 1, 0,
+      0, 0, -20, 0, 1, 0,
+    ]).buffer;
+    const ramps = new Uint32Array([RAMP.WATER, RAMP.WATER, RAMP.GRASS]);
+    expect(waterBounds(vertices, ramps.buffer)?.level).toBe(320);
+    ramps[2] = RAMP.SEA;
+    expect(waterBounds(vertices, ramps.buffer)?.level).toBe(0);
+  });
+
   it('keeps dedicated water meshes in range only inside the view and close to the camera', () => {
     const water = waterBounds(new Float32Array([0, 0, -20, 0, 1, 0]).buffer)!;
     expect(water.intersects(planes, offset, eye, undefined, WATER_REFLECTION_M)).toBe(true);

@@ -1,6 +1,6 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { expect, it } from 'vitest';
-import { WaterView } from '../src/engine/water-view';
+import { CloudMirrorView, WaterView } from '../src/engine/water-view';
 
 it('keeps a reflected tower at the same skyline coordinates as the main view pitches down', () => {
   const camera = new WaterView();
@@ -48,5 +48,25 @@ it('covers reflected cloud directions up to and past the zenith at every camera 
       // A six percent strip along the auxiliary frame fades to the sky.
       expect(Math.max(Math.abs(clip[0]), Math.abs(clip[1]))).toBeLessThan(0.88 * clip[3]);
     }
+  }
+});
+
+it('projects reflected clouds continuously through cloud-base altitude at sea and on elevated lakes', () => {
+  const mirror = new CloudMirrorView();
+  const projection = mat4.perspective(mat4.create(), Math.PI / 3, 16 / 9, 0.1, 100000);
+  for (const level of [0, 1270]) for (const altitude of [493, 500, 507]) {
+    const eye = vec3.fromValues(140, level + altitude, -350);
+    const view = mat4.lookAt(mat4.create(), eye, [640, level, -1100], [0.05, 1, 0.08]);
+    mirror.update(view, projection, eye, level);
+    expect(mirror.eye[1]).toBe(level - altitude);
+    // The cloud and its virtual image under the water lie on corresponding rays.
+    const cloud = vec4.fromValues(870, level + 500, -1920, 1);
+    const image = vec4.fromValues(870, level - 500, -1920, 1);
+    const reflected = vec4.transformMat4(vec4.create(), cloud, mirror.viewProj);
+    const camera = vec4.transformMat4(vec4.create(), image, view);
+    expect(reflected[3]).toBeGreaterThan(0);
+    expect(reflected[3]).toBeCloseTo(-camera[2], 2);
+    expect(reflected[0]).toBeCloseTo(camera[0] * mirror.proj[0], 2);
+    expect(reflected[1]).toBeCloseTo(-camera[1] * mirror.proj[5], 2);
   }
 });

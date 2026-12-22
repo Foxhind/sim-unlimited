@@ -1,9 +1,9 @@
 /**
- * Clouds (Q46): the weather's cloud layers as flat-shaded geometry in the game's style.
+ * Clouds (Q46): the weather's cloud layers as tiles of puffs or a continuous blanket.
  *
  * Two looks, picked by how much of the sky a layer covers:
- *  - cumulus (scattered and broken): each cloud is a heap of a few jittered icosahedra ("puffs")
- *    cut flat at the layer's base, lit in steps like everything else: white tops, grey bellies;
+ *  - cumulus (scattered and broken): each cloud is a cluster of rounded puffs
+ *    cut at the layer's base. The shadow pass keeps the coarse mesh.
  *  - deck (overcast, DECK_COVER and above): a continuous slab, a bumpy faceted top seen from above
  *    (a sea of clouds) and a grey ceiling seen from below.
  * Inside a cloud the view is whited out with a dither veil (renderer.drawVeil), its density from
@@ -244,6 +244,10 @@ const ICO_F = [
   [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
   [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
 ];
+
+// Circumscribe the unit sphere, leaving room for the noise on the silhouette.
+// Outward winding lets the shader see one fragment per ray, even inside a puff.
+export const CLOUD_PROXY = ICO_F.flatMap(face => face.map(i => ICO_V[i].map(x => x * 1.48)));
 
 function addPuff(b: Builder, p: Puff, yaw: number, rand: () => number): void {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);

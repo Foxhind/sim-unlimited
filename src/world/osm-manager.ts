@@ -11,7 +11,7 @@ import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
-import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
+import { GeometryBounds, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
@@ -113,7 +113,7 @@ interface OsmChunk {
   mediumSurfaces?: boolean;
   /** water areas and river ribbons: drawn after every drape */
   wmesh?: Mesh;
-  waterBounds?: GeometryBounds;
+  waterBounds?: WaterBounds;
   roadLines?: PropSet;
   /** pitch markings (near) */
   pitchLines?: PropSet;
@@ -1185,7 +1185,9 @@ export class OsmManager {
     // water over every tile's drape; nothing overlaps it any more (the ground leaves it out), so it writes depth
     for (const c of this.renderList) {
       if (!c.wmesh || !L.water) continue;
-      if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) renderer.waterInView = true;
+      if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) {
+        renderer.waterLevel = c.offset[1] + c.waterBounds.level;
+      }
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     // The main frustum may miss buildings and lamp lenses whose reflections are still in view.

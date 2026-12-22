@@ -21,6 +21,8 @@ import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_I
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
+import { CLOUD_PROXY } from '../world/clouds';
+import { CLOUD_NOISE_SIZE } from './cloud-noise';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SLOPE_ASPECT_ATTR, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
@@ -2768,6 +2770,9 @@ void main() {
 // Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
 const LAMP_LENS_ALPHA = 121;
 const CLOUD_ALPHA = 122;
+// Blended wisps use the low end of the dry outline range. The blend
+// constant scales opacity into tags 1..7 without touching the RGB weights.
+export const CLOUD_MASK_MAX = 7;
 const WATER_ALPHA = 253;
 
 /** Shared rain-film normals and reflection weights for the world and post passes. */
@@ -3503,7 +3508,8 @@ void main() {
   // Wet pixels reserve bit 6 for a moving normal. Higher tags are water, drops and sky.
   if (uWetness.y > 0.0) {
     float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
-    alpha = (wet > 0.0 ? flag + 60.0 * alpha : 120.0 * alpha) / 255.0;
+    float dry = alpha > 0.0 ? max(${CLOUD_MASK_MAX + 1}.0, 120.0 * alpha) : 0.0;
+    alpha = (wet > 0.0 ? flag + 60.0 * alpha : dry) / 255.0;
     if (vWater > 0.5 && gWinD.y < 0.0) alpha = ${WATER_ALPHA}.0 / 255.0;
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
@@ -4756,19 +4762,33 @@ uniform vec3 uStreet;
 uniform vec3 uStreetGain;
 // Signed distance behind the sampled surface, measured along the selected camera's axis.
 // March and refine in the same ray parameter even when a step crosses the frame edge.
-float rayDepth(vec3 v, bool water, out ivec2 pixel, out float edge, out bool skyline) {
+float rayDepth(vec3 v, bool water, float minDepth, out ivec2 pixel, out float edge, out bool skyline) {
   vec3 clip = vec3(v.xy * uWetReflection.xy, -v.z);
-  skyline = water && uHasSkyline && (clip.z < 0.5 || any(greaterThanEqual(abs(clip.xy), vec2(clip.z))));
-  if (skyline) clip = (uSkylineProj * vec4(v, 0.0)).xyw;
+  skyline = false;
+  if (clip.z >= 0.5 && all(lessThan(abs(clip.xy), vec2(clip.z)))) {
+    vec2 uv = 0.5 + 0.5 * clip.xy / clip.z;
+    vec2 margin = min(uv, 1.0 - uv);
+    edge = min(margin.x, margin.y);
+    pixel = ivec2(uv * vec2(worldSize));
+    float d = dist(pixel);
+    // A sloping river mesh can cross the horizontal mirror ray. Keep looking past the water.
+    if (water && clip.z > d && round(texelFetch(uWorldTex, pixel, 0).a * 255.0) == ${WATER_ALPHA}.0) return -1e9;
+    if (d >= minDepth) return clip.z - d;
+    // A foreground silhouette hides the background only from the main camera.
+    // Sample the skyline at this same point, then retry the main view next step.
+    if (!uHasSkyline) return -1e9;
+  } else if (!water || !uHasSkyline) {
+    edge = -1.0;
+    return -1e9;
+  }
+  skyline = true;
+  clip = (uSkylineProj * vec4(v, 0.0)).xyw;
   vec2 uv = 0.5 + 0.5 * clip.xy / max(clip.z, 0.5);
   vec2 margin = min(uv, 1.0 - uv);
   edge = clip.z < 0.5 ? -1.0 : min(margin.x, margin.y);
   if (edge <= 0.0) return -1e9;
-  pixel = ivec2(uv * vec2(skyline ? textureSize(uSkylineDepth, 0) : worldSize));
-  float d = skyline ? eyeDepth(texelFetch(uSkylineDepth, pixel, 0).r) : dist(pixel);
-  // A sloping river mesh can cross the horizontal mirror ray. Keep looking past the water.
-  if (water && !skyline && clip.z > d && round(texelFetch(uWorldTex, pixel, 0).a * 255.0) == ${WATER_ALPHA}.0) return -1e9;
-  return clip.z - d;
+  pixel = ivec2(uv * vec2(textureSize(uSkylineDepth, 0)));
+  return clip.z - eyeDepth(texelFetch(uSkylineDepth, pixel, 0).r);
 }
 // A thin lens can fall entirely between the main march's depth samples. The street grid
 // locates each candidate, while the rendered lens still supplies its coverage and colour.
@@ -4795,7 +4815,7 @@ vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, in
       ivec2 pixel;
       float edge;
       bool skyline;
-      float delta = rayDepth(p + ray * t, true, pixel, edge, skyline);
+      float delta = rayDepth(p + ray * t, true, 0.0, pixel, edge, skyline);
       if (abs(delta) > 0.16) continue;
       vec4 hit = skyline ? texelFetch(uSkylineColor, pixel, 0) : texelFetch(uWorldTex, pixel, 0);
       if (round(hit.a * 255.0) != ${LAMP_LENS_ALPHA}.0) continue;
@@ -4805,6 +4825,29 @@ vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, in
     }
   }
   return colour;
+}
+// Reflected clouds have their own planar view. At cloud-base altitude the
+// main eye sees the underside edge-on, making its depth unusable for SSR.
+uniform sampler2D uMirrorColour;
+uniform highp sampler2D uMirrorDepth;
+uniform vec3 uMirrorView; // projection scale (inverted Y), eye height over water
+vec3 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, vec3 base, float reach) {
+  // Fold the reflected ray back into the main camera basis. A flat sea
+  // maps to the original pixel, with waves shifting the lookup by slope.
+  vec3 dir = reflect(ray, up);
+  if (dir.z >= -0.001) return vec3(0.0);
+  vec3 start = p + 2.0 * (height - uMirrorView.z) * up;
+  vec2 uv = 0.5 - 0.5 * uMirrorView.xy * dir.xy / dir.z;
+  float depth = eyeDepth(textureLod(uMirrorDepth, uv, 0.0).r);
+  float travel = max(0.0, (depth + start.z) / -dir.z);
+  vec3 hit = start + travel * dir;
+  if (hit.z >= -0.001) return vec3(0.0);
+  uv = 0.5 - 0.5 * uMirrorView.xy * hit.xy / hit.z;
+  vec2 margin = min(uv, 1.0 - uv);
+  float fade = smoothstep(0.0, 0.04, min(margin.x, margin.y));
+  vec4 cloud = textureLod(uMirrorColour, uv, 0.0);
+  fade *= 1.0 - smoothstep(0.65 * reach, reach, travel);
+  return (cloud.rgb - base * cloud.a) * fade;
 }
 vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float depth = dist(q);
@@ -4858,11 +4901,14 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   float waterWeight = water ? 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0) : 0.0;
   waterWeight *= 1.0 - smoothstep(0.6 * localReach, localReach, waterHeight);
   hi = min(hi, traceLimit);
+  // A ray moving away from the eye cannot intersect anything in front of
+  // the reflecting water. Steep downward views can reverse this direction.
+  float minDepth = water && ray.z <= 0.0 ? depth : 0.0;
   ivec2 hit;
   float edge;
   bool skyline;
   for (int i = 0; i < ${REFLECTION_STEPS}; ++i) {
-    float delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
+    float delta = rayDepth(p + ray * hi, water, minDepth, hit, edge, skyline);
     // When looking down, a ray can cross a gap between the two frusta
     // before it climbs into the part of the sky visible to the second camera.
     if (edge <= 0.0 && !skyline) break;
@@ -4870,19 +4916,20 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
       // Refine the crossing, rejecting foreground occluders and depth discontinuities.
       for (int j = 0; j < 5; ++j) {
         float t = 0.5 * (lo + hi);
-        if (rayDepth(p + ray * t, water, hit, edge, skyline) > 0.0) hi = t;
+        if (rayDepth(p + ray * t, water, minDepth, hit, edge, skyline) > 0.0) hi = t;
         else lo = t;
       }
-      delta = rayDepth(p + ray * hi, water, hit, edge, skyline);
-      if (abs(delta) > 0.5 + hi * 0.035) break;
+      delta = rayDepth(p + ray * hi, water, minDepth, hit, edge, skyline);
       vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
-      bool cloud = round(sampleHit.a * 255.0) == ${CLOUD_ALPHA}.0;
+      float tag = round(sampleHit.a * 255.0);
+      bool cloud = tag == ${CLOUD_ALPHA}.0 || (tag >= 1.0 && tag <= ${CLOUD_MASK_MAX}.0);
+      if (water && cloud) break;
+      if (abs(delta) > 0.5 + hi * 0.035) break;
       float fade = smoothstep(0.0, 0.06, edge);
       if (water && uHasSkyline && !skyline) {
-        // Only distant terrain is missing from the auxiliary view.
-        fade = cloud ? 1.0 : mix(1.0, smoothstep(0.0, 0.16, edge), smoothstep(0.65 * localReach, localReach, max(hi, range)));
+        fade = mix(1.0, smoothstep(0.0, 0.16, edge), smoothstep(0.65 * localReach, localReach, max(hi, range)));
       }
-      if (skyline && !cloud) reach = limit = localReach;
+      if (skyline) reach = limit = localReach;
       fade *= 1.0 - smoothstep(water ? 0.6 * reach : 200.0, reach, range);
       fade *= 1.0 - smoothstep(water ? 0.65 * limit : 160.0, limit, hi);
       // Keep the source silhouette sharp, even for a single-pixel light.
@@ -4898,6 +4945,10 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
     float fade = 1.0 - smoothstep(0.6 * localReach, localReach, range);
     return (lampColour - base) * (fade * waterWeight);
   }
+  if (water && uMirrorView.x > 0.0) {
+    float fade = 1.0 - smoothstep(0.6 * reach, reach, range);
+    return reflectedClouds(p, ray, n, waterHeight, base, reach) * (fade * waterWeight);
+  }
   return vec3(0.0);
 }
 vec3 px(ivec2 q) {
@@ -4907,7 +4958,7 @@ vec3 px(ivec2 q) {
     float mask = round(t.a * 255.0);
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
-    if (mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0) return t.rgb;
+    if (mask <= ${CLOUD_MASK_MAX}.0 || mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0) return t.rgb;
     if (mask == ${WATER_ALPHA}.0) return t.rgb + wetReflectionDelta(q, false, true, t.rgb);
     if (mask >= 128.0) {
       bool rippling = mask >= 192.0;
@@ -4975,5 +5026,216 @@ void main() {
   uint coverage = texelFetch(uAtlas, ivec2(floor(vUV)), 0).r;
   if (coverage == 0u) discard;
   oIndex = uIndex;
+}
+`;
+
+// The visible cumulus surface is the first intersection with a noisy ellipsoid.
+// A single instanced convex hull bounds the work. No volume ray march or sorting.
+export const CLOUD_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=9) in vec4 aCentre;
+layout(location=10) in vec3 aRadius;
+uniform mat4 uView, uProj;
+uniform vec3 uCamPos;
+uniform vec4 uOffset, uCloudTile;
+${PLACE_VS}${ORTHO_VS}${HAZE_VS}
+out vec3 vRay, vLocal, vHaze;
+flat out vec4 vSunlight;
+flat out vec3 vEye;
+flat out vec4 vCentre;
+flat out vec3 vRadius;
+const vec3 hull[${CLOUD_PROXY.length}] = vec3[](
+  ${CLOUD_PROXY.map(v => 'vec3(' + v.map(x => x.toFixed(6)).join(',') + ')').join(',\n  ')});
+void main() {
+  bool puff = uCloudTile.w > 0.0;
+  vec3 p = aPos;
+  vCentre = aCentre;
+  vRadius = aRadius;
+  if (puff) p = aCentre.xyz + hull[gl_VertexID] * aRadius;
+  vec3 wp = toWorld(p);
+  vec3 centre = toWorld(puff ? aCentre.xyz : p);
+  vec2 delta = centre.xz - uCamPos.xz;
+  float drop = dot(delta, delta) / (2.0 * ${EARTH_R.toFixed(1)});
+  vSunlight = sunlightAt(centre.y);
+  wp.y -= drop;
+  centre.y -= drop;
+  vRay = wp - uCamPos;
+  vEye = uCamPos - centre;
+  vLocal = p;
+  vHaze = hazeAt(vRay);
+  gl_Position = uProj * uView * vec4(wp, 1.0);
+  gl_Position.z = depthZ(gl_Position);
+}
+`;
+
+export const CLOUD_FS = `#version 300 es
+precision highp float;
+uniform highp sampler3D uCloudNoise;
+uniform vec4 uCloudTile, uOffset;
+uniform vec3 uCamPos, uSun, uMoon;
+uniform vec4 uSky, uDirect;
+uniform float uFogStart, uFogEnd;
+in vec3 vRay, vLocal, vHaze;
+flat in vec3 vEye;
+flat in vec4 vCentre, vSunlight;
+flat in vec3 vRadius;
+${COLOUR_GLSL}${FOG_GLSL}${CLOUD_SUN_GLSL}${CLOUD_GLOW_GLSL}
+out vec4 oColor;
+
+// Coordinates in the drifting cloud frame are common to adjacent tiles
+// and to both views. Explicit LOD avoids derivatives across discarded edges.
+vec4 billows(vec3 p, float scale, float pixel) {
+  vec3 uv = p + vec3(uCloudTile.x, 0.0, uCloudTile.y);
+  float mip = max(0.0, log2(pixel * ${CLOUD_NOISE_SIZE}.0 / scale));
+  return textureLod(uCloudNoise, uv / scale, mip) - vec4(0.5, 0.5, 0.5, 0.62);
+}
+void main() {
+  vec3 ray = normalize(vRay);
+  // Use angular footprint so mip selection is independent of hull facets.
+  float pixel = max(length(dFdx(ray)), length(dFdy(ray))) * max(1.0, length(vEye));
+  float depth = 1.0 / gl_FragCoord.w;
+  float cosine = dot(ray, uSun);
+  vec3 col;
+  float under;
+  float opacity = 1.0;
+  vec3 rel = vRay;
+  if (uCloudTile.w > 0.0) {
+    // Transform the eye ray to a unit sphere. Measure the closest point
+    // before looking up any density, so empty pixels exit cheaply.
+    float cs = cos(uOffset.w), sn = sin(uOffset.w);
+    mat2 turn = mat2(cs, sn, -sn, cs);
+    vec3 eye = vEye;
+    eye.xz = eye.xz * turn;
+    eye /= vRadius;
+    vec3 stepRay = ray;
+    stepRay.xz = stepRay.xz * turn;
+    stepRay /= vRadius;
+    float rate = length(stepRay);
+    vec3 axis = stepRay / rate;
+    float mid = -dot(eye, axis);
+    vec3 closest = eye + mid * axis;
+    float r2 = dot(closest, closest);
+    if (r2 > 1.30 || mid < -1.15) discard;
+
+    // A broad lobe and progressively smaller lobes on its outer skin.
+    vec3 guess = closest - axis * sqrt(max(0.02, 0.92 - 0.85 * r2));
+    vec3 p = vCentre.xyz + guess * vRadius;
+    float scale = clamp(vRadius.x * 3.2, 520.0, 2500.0);
+    vec4 big = billows(p, scale, pixel);
+    vec4 small = billows(p + 65.0 * big.a, scale * 0.29, pixel);
+    float detail = 1.0 - smoothstep(2.0, 7.0, pixel);
+    vec4 fine = vec4(0.0);
+    if (detail > 0.0) fine = billows(p - 14.0 * small.a, scale * 0.072, pixel) * detail;
+    float noise = big.a + 0.49 * small.a + 0.21 * fine.a;
+    float radius = clamp(0.94 + 0.55 * noise, 0.48, 1.14);
+    float h2 = radius * radius - r2;
+    if (h2 <= 0.0) discard;
+    float h = sqrt(h2);
+    float front = max(-h, -mid);
+    float back = h;
+    float floorY = (vCentre.w - vCentre.y) / vRadius.y + 0.23 * noise;
+    float cut = (floorY - closest.y) / max(abs(axis.y), 0.0001);
+    if (axis.y > 0.0) front = max(front, cut);
+    else back = min(back, -cut);
+    float path = back - front;
+    opacity = smoothstep(0.01, 1.03, path + 0.10 * small.a);
+    if (opacity < 0.02) discard;
+    // From inside a puff the visible boundary is the exit. Writing the
+    // near plane here would occlude the cockpit and nearby geometry.
+    float surface = mid + front > 0.0 ? front : back;
+    float distanceM = max(0.15, (mid + surface) / rate);
+    depth *= distanceM / length(vRay);
+    rel = ray * distanceM;
+    vec3 hit = closest + surface * axis;
+    float belly = 1.0 - smoothstep(0.0, 0.44, hit.y - floorY);
+    float altitude = clamp((vCentre.y + hit.y * vRadius.y) / uCloudTile.z, 0.0, 1.0);
+    vec3 slope = 0.92 * big.rgb + 0.51 * small.rgb + 0.24 * fine.rgb;
+    vec3 n = normalize(mix(hit, vec3(0.0,-1.0,0.0), belly) + slope);
+    n.xz = turn * n.xz;
+    float thin = exp(-1.80 * path);
+    float side = clamp(0.46 + 0.54 * dot(n, uSun), 0.0, 1.0);
+    float rim = pow(max(0.0, cosine), 12.0);
+    float direct = (0.09 + 0.91 * side * side) * (0.46 + 0.64 * altitude) + thin * (0.18 + 1.18 * rim);
+    float ambient = 0.53 + 0.16 * altitude + 0.045 * n.y - 0.19 * noise;
+    vec3 light = vSunlight.rgb * vSunlight.a * (0.60 + 0.40 * uDirect.x);
+    col = uLight[0] * (ambient * uSky.rgb + light * (0.62 * direct + 0.12 * rim));
+    col += vec3(0.14, 0.17, 0.23) * uDirect.y * max(0.0, dot(n, uMoon));
+    under = max(0.0, -n.y);
+  } else {
+    // A continuous deck uses the same volume, stretched into banks.
+    vec3 p = vLocal * vec3(1.0, 0.5, 1.0);
+    vec4 bank = billows(p, 16000.0, pixel);
+    vec4 wave = billows(p + 460.0 * bank.a, 4000.0, pixel);
+    vec4 detail = billows(p - 160.0 * wave.a, 1000.0, pixel);
+    float density = bank.a + 0.52 * wave.a + 0.23 * detail.a;
+    under = float(vLocal.y < 0.5 * uCloudTile.z);
+    vec3 n = normalize(vec3(0.0, 1.0, 0.0) + bank.rgb + 0.75 * wave.rgb + 0.38 * detail.rgb);
+    float brightness = 0.90 + 0.23 * dot(n, uSun) + 0.24 * density;
+    col = uLight[0] * mix(vec3(brightness), vec3(0.74 - 0.60 * density) * uSky.rgb, under);
+    if (under > 0.0) col = mix(col, ${glslRgb(CLOUD_SUN.RGB)}, cloudSunGlow(ray, uSun) * clamp(1.0 - density, 0.0, 1.0));
+  }
+  if (uCloudGlowCount > 0 && under > 0.0 && ray.y > 0.0)
+    col += cloudGlow(uCamPos.xz + rel.xz, uCamPos.y + rel.y) * under;
+  // Compress highlights before display so sunlit tops retain their relief.
+  vec3 excess = max(col - 0.84, 0.0);
+  col = col - excess + excess / (1.0 + 5.0 * excess);
+  col = hazeMix(col, vHaze, fogAt(rel, uCamPos.y));
+#ifdef REVERSED_Z
+  gl_FragDepth = ${REVERSED_NEAR.toFixed(2)} / max(depth, ${REVERSED_NEAR.toFixed(2)});
+#else
+  gl_FragDepth = log2(1.0 + depth) / log2(1.0 + ${DEPTH_FAR.toFixed(1)});
+#endif
+  oColor = vec4(col * opacity, opacity);
+}
+`;
+
+export const CLOUD_COMPOSE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uCloudColour;
+uniform highp sampler2D uCloudDepth;
+in vec2 vNdc;
+out vec4 oColor;
+void main() {
+  vec2 uv = vNdc * 0.5 + 0.5;
+  // Separable quadratic B-spline. Each pair of hardware-linear samples
+  // folds the three weights into two equal contributions along one axis.
+  vec2 size = vec2(textureSize(uCloudColour, 0));
+  vec2 centre = floor(uv * size) + 0.5;
+  vec2 t = uv * size - centre;
+  vec2 left = (0.5 - t) * (0.5 - t);
+  vec2 right = (0.5 + t) * (0.5 + t);
+  vec2 lo = (centre - left) / size;
+  vec2 hi = (centre + right) / size;
+  vec4 cloud = 0.25 * (texture(uCloudColour, lo) + texture(uCloudColour, hi)
+    + texture(uCloudColour, vec2(lo.x, hi.y)) + texture(uCloudColour, vec2(hi.x, lo.y)));
+  if (cloud.a < 0.02) discard;
+
+  // Interpolating depth across empty sky breaks occlusion. Keep the centre
+  // depth where possible, borrowing a covered neighbour only on the fringe.
+  float depth = texture(uCloudDepth, uv).r;
+#ifdef REVERSED_Z
+  const float clearDepth = 0.0;
+#else
+  const float clearDepth = 1.0;
+#endif
+  if (depth == clearDepth) {
+    // Match the strongest occupied sample in the same 3x3 footprint.
+    vec2 weights[3] = vec2[](left, 2.0 - left - right, right);
+    float best = 0.0;
+    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+      if (x == 1 && y == 1) continue;
+      float weight = weights[x].x * weights[y].y;
+      vec2 at = (centre + vec2(x - 1, y - 1)) / size;
+      float d = textureLod(uCloudDepth, at, 0.0).r;
+      if (d != clearDepth && weight > best) {
+        depth = d;
+        best = weight;
+      }
+    }
+    if (depth == clearDepth) discard;
+  }
+  gl_FragDepth = depth;
+  oColor = cloud;
 }
 `;

@@ -13,7 +13,7 @@ import type { MeshResponse, TileRequest } from '../workers/terrain.worker';
 import type { PlantSoundMaps } from './sound-map';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
-import { frustumPlanes, GeometryBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
+import { frustumPlanes, GeometryBounds, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import {
   enuToLatLon,
   frameYaw,
@@ -185,7 +185,7 @@ export interface Chunk {
   plants?: PlantSoundMaps;
   grass?: { mesh: Mesh; bounds: GeometryBounds };
   bounds?: GeometryBounds;
-  water?: GeometryBounds;
+  water?: WaterBounds;
   buffers: WebGLBuffer[];
   vao?: WebGLVertexArrayObject;
   /** xyz: tile centre in the world; w: yaw of the tile frame (see frameYaw) */
@@ -565,7 +565,9 @@ export class ChunkManager {
     for (const c of this.renderList) {
       if (!c.mesh) continue;
       const mesh = osmRadius === undefined ? c.mesh : drawnRun(c, camPos, osmRadius);
-      if (!renderer.waterInView && c.water?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) renderer.waterInView = true;
+      if (!renderer.waterInView && c.water?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) {
+        renderer.waterLevel = c.offset[1] + c.water.level;
+      }
       renderer.drawWorld(mesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, this.stitch ? c.coarse : 0);
     }
     renderer.speckle = false;

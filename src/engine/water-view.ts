@@ -2,6 +2,33 @@ import { mat4, vec3 } from 'gl-matrix';
 import { must } from './gl';
 import { DEPTH_FAR, REVERSED_NEAR } from './shaders';
 
+/** Planar reflection of the main camera with a margin for wave slopes.
+ * Flip camera Y as well as world Y to preserve triangle winding. */
+export class CloudMirrorView {
+  readonly eye = vec3.create();
+  readonly view = mat4.create();
+  readonly proj = mat4.create();
+  readonly viewProj = mat4.create();
+  height = 0;
+
+  update(view: mat4, proj: mat4, eye: vec3, waterLevel: number): void {
+    this.height = Math.max(0, eye[1] - waterLevel);
+    vec3.set(this.eye, eye[0], eye[1] - 2 * this.height, eye[2]);
+    mat4.copy(this.view, view);
+    for (let i = 0; i < 3; i++) {
+      this.view[4 + i] *= -1;
+      this.view[4 * i + 1] *= -1;
+    }
+    for (let i = 0; i < 3; i++) {
+      this.view[12 + i] = -(this.view[i] * this.eye[0] + this.view[4 + i] * this.eye[1] + this.view[8 + i] * this.eye[2]);
+    }
+    mat4.copy(this.proj, proj);
+    this.proj[0] *= 0.9;
+    this.proj[5] *= 0.9;
+    mat4.multiply(this.viewProj, this.proj, this.view);
+  }
+}
+
 /** Keep the skyline stable as the eye pitches. Cover elevations from -15° to
  * 125° so even a 60° view straight down can reflect past the zenith. */
 export class WaterView {
