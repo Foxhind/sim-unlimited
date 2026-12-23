@@ -57,3 +57,29 @@ describe('a short passage mapped as a tunnel under ways (the East London line un
     expect(underbridges(lines)).toBe(lines);
   });
 });
+
+describe('bridge landings over a covered road', () => {
+  const lower = { tags: { highway: 'primary_link', lanes: '2', covered: 'yes' }, points: [at(-60, 0), at(60, 0)] };
+  const span = { tags: { highway: 'primary', lanes: '4', bridge: 'yes', layer: '2' }, points: [at(-25, -25), at(8, 8)] };
+  it.each([false, true])('carries a skew approach beyond the lower road in either direction (reverse: %s)', reverse => {
+    const points = [at(8, 8), at(11, 11), at(40, 40)];
+    const bank = { tags: { highway: 'primary', lanes: '4' }, points: reverse ? points.reverse() : points };
+    const result = underbridges([lower, span, bank]);
+    expect(result).toHaveLength(4);
+    expect(result[0]).toBe(lower);
+    const [deck, ground] = reverse ? result.slice(2).reverse() : result.slice(2);
+    expect(deck.tags.layer).toBe('2');
+    expect(deck.tags.bridge).toBe('yes');
+    expect(ground.tags.bridge).toBeUndefined();
+    expect(ground.underpassApproach).toBe(true);
+    const seam = reverse ? deck.points[0] : deck.points.at(-1)!;
+    expect(seam).toEqual(reverse ? ground.points.at(-1) : ground.points[0]);
+    expect(metres(seam)[1]).toBeGreaterThan(15);
+    expect(metres(seam)[1]).toBeLessThan(20);
+  });
+  it('leaves a nearby at-grade connection alone', () => {
+    const bank = { tags: { highway: 'primary' }, points: [at(8, 8), at(60, 0)] };
+    const lines = [lower, span, bank];
+    expect(underbridges(lines)).toBe(lines);
+  });
+});

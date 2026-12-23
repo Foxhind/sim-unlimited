@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ELEVATED_SURFACE_FLAG, TIMBER_DECK_UV, TIMBER_RAILING, withGlow } from '../src/engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
+import { underbridges } from '../src/world/underbridge';
 import type { PackedMesh } from '../src/world/mesh-buffers';
 import { data, M, osmMeshOf, road, TILE } from './roads-helpers';
 
@@ -77,6 +78,21 @@ const crossing = road({ highway: 'residential' }, [at(-30, 10), at(30, 10)]);
 const flat = () => 100;
 
 describe('bridge shell in the final tile buffers', () => {
+  it('keeps the entire deck above a covered slip road at a skew landing', () => {
+    const low = road({ highway: 'primary_link', lanes: '2', covered: 'yes' }, [at(-60, 0), at(60, 0)]);
+    const sidewalk = road({ highway: 'footway', layer: '-1', covered: 'yes' }, [at(-60, 6), at(60, 6)]);
+    const street = { highway: 'primary', lanes: '4' };
+    const span = road({ ...street, bridge: 'yes', layer: '1' }, [at(-25, -25), at(8, 8)]);
+    const bank = road(street, [at(8, 8), at(38, 38)]);
+    const { opts, cover } = osmMeshOf(data(underbridges([low, sidewalk, span, bank])), flat);
+    const mesh = buildOsmMesh({ ...opts, cover });
+    const deck = faces(mesh.roads, i => !!(mesh.roads.ramps[i] & ELEVATED_SURFACE_FLAG)).flat();
+    const over = deck.filter(([, , z]) => Math.abs(z) < 9);
+    expect(over.length).toBeGreaterThan(0);
+    for (const [, y] of over) expect(y).toBeGreaterThan(104);
+    for (const p of sidewalk.points) expect(opts.sampleHeight(...p)).toBeCloseTo(100, 1);
+  });
+
   it.each([false, true])('keeps both side paths open on a short promenade bridge (reversed: %s)', reversed => {
     // Fethiye: the two paths along the canal join the promenade on the same side.
     const promenade = { highway: 'pedestrian', surface: 'unhewn_cobblestone', width: '5' };

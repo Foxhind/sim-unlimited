@@ -116,6 +116,36 @@ it('outlines the roads before the rivers when the vertices run short', () => {
 
 const coverSurface = (d: { lines: OsmLine[]; areas: OsmArea[]; points: OsmPoint[] }) => coverTin(d, (x, y) => 500 + 0.2 * x + 0.05 * y);
 
+it('keeps both underpass outlines when the surface budget drops ordinary roads', () => {
+  const street = road({ highway: 'primary_link', covered: 'yes' }, [[25, 32], [39, 32]]);
+  const walk = road({ highway: 'footway', covered: 'yes', layer: '-1' }, [[25, 32.3], [39, 32.3]]);
+  const other = Array.from({ length: 40 }, (_, i) => road({ highway: 'primary' }, [[10, 1 + i * 0.7], [54, 1 + i * 0.7]]));
+  const d = data([...other, street, walk]);
+  const net = buildRoadNet(d.lines), roads = { net, z: new Float64Array(net.samples.length).fill(100) };
+  const cover = buildGroundCover(TILE, GRID, d, roads);
+  const tin = buildSurfaceTin(TILE, GRID, lattice(() => 100), { roads, cover, maxSurfaceVerts: 1200 });
+  expect(other.some(line => tin.loose?.has(line))).toBe(true);
+  expect(tin.loose?.has(street)).toBe(false);
+  expect(tin.loose?.has(walk)).toBe(false);
+});
+
+it('keeps a covered slip road level under a skew bridge landing and its approach', () => {
+  const flat = () => 100;
+  const low = road({ highway: 'primary_link', lanes: '2', covered: 'yes' }, [[27, 32], [37, 32]]);
+  const north: P2 = [32, 32 - 9 * M], south: P2 = [32, 32 + 9 * M];
+  const bridge = road({ highway: 'primary', lanes: '4', bridge: 'yes', layer: '1' }, [north, south]);
+  const bank = road({ highway: 'primary', lanes: '4' }, [south, [32 + 22 * M, 32 + 12 * M], [37, 33]]);
+  const d = data([low, bridge, bank]);
+  const net = buildRoadNet(d.lines);
+  const roads = roadSurfaceOf(TILE, d, net, demOf(net, flat));
+  const cover = buildGroundCover(TILE, GRID, d, roads);
+  const tin = buildSurfaceTin(TILE, GRID, lattice(flat), { roads, cover });
+  for (let x = -5; x <= 20; x++) for (const y of [-3, 0, 3]) {
+    expect(at(tin, SIZE / 2 + x, SIZE / 2 + y)).toBeCloseTo(flat(), 1);
+  }
+  expect(at(tin, SIZE / 2 + 12, SIZE / 2 + 11)).toBeGreaterThan(flat() + 1);
+});
+
 /**
  * a TIN edge passes this close to a point of a cover edge it carries, lattice cells: the fixed lines
  * snap to a vertex or an edge within 1e-3 (terrain-tin.ts insertFixedLines, a few centimetres)

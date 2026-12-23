@@ -18,6 +18,7 @@
 import { classifyLine, isTunnel, roadLayer } from './osm-mesher';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { RoadSurface } from './road-pull';
+import { isCoveredSidewalk } from './road-net';
 import { isWetDock } from './way-styles';
 import { SLAB_THICK_M } from './bridge-mesher';
 
@@ -113,7 +114,11 @@ interface Way {
 
 /** Staircases tagged bridge=yes without a crossing of their own descend at path grade instead of holding deck height. */
 const isStepsApproach = (w: Way): boolean => w.line.tags.highway === 'steps' && !w.asks.length;
-const pathSlope = (w: Way): number => (w.path && (!w.bridge || isStepsApproach(w)) ? PATH_GRADE : 0);
+const pathSlope = (w: Way): number => {
+  // A raised sidewalk follows the roadway to the stairs. Only the stairs descend steeply.
+  if (w.line.tags.highway === 'footway' && w.level > 0) return 0;
+  return w.path && (!w.bridge || isStepsApproach(w)) ? PATH_GRADE : 0;
+};
 
 /** something a bridge may cross: one segment of it */
 interface Under {
@@ -375,6 +380,14 @@ export function buildRoadLevels(
   if (!bridges.some((w) => w.asks.length)) return NONE;
 
   // --- the graph: the ways' points (shared by their coordinates) and the points that ask ---
+  // A covered sidewalk can share a projected vertex with the middle of a footbridge.
+  // Keep its grade independent of the deck, including at the neighbouring kerbs.
+  const below = new Set<string>();
+  for (const w of ways) if (isCoveredSidewalk(w.line.tags)) for (const p of w.line.points) below.add(key(p));
+  const nodeKey = (w: Way, i: number, k: string): string => {
+    const over = w.path && w.bridge && i > 0 && i + 1 < w.p.length && below.has(k);
+    return `${over ? 'deck' : w.net}:${k}`;
+  };
   const nodeOf = new Map<string, number>();
   /** per node its neighbours: the node, the metres to it, and the least grade the lift falls at on the way (a path's: PATH_GRADE; else 0) */
   const adj: [number, number, number][][] = [];
@@ -395,7 +408,8 @@ export function buildRoadLevels(
   const landingStations = new Map<Way, number[]>();
   ways.forEach((w, wi) => {
     w.stops = w.line.points.map((p, i) => {
-      const k = key(p), d = w.cum[i], n = node(`${w.net}:${k}`);
+      const k = key(p), d = w.cum[i];
+      const n = node(nodeKey(w, i, k));
       if (w.path && landings.has(k)) {
         grounded.add(n);
         const stations = landingStations.get(w);
@@ -565,7 +579,7 @@ export function buildRoadLevels(
   const legsAt = new Map<number, Array<{ w: Way; i: number; dir: 1 | -1 }>>();
   for (const w of ways) {
     w.line.points.forEach((pt, i) => {
-      const n = nodeOf.get(`${w.net}:${key(pt)}`)!;
+      const n = nodeOf.get(nodeKey(w, i, key(pt)))!;
       let list = legsAt.get(n);
       if (!list) legsAt.set(n, list = []);
       if (i > 0) list.push({ w, i, dir: -1 });
@@ -602,7 +616,7 @@ export function buildRoadLevels(
       }
       if (s >= length) break;
       // on through the node, the straightest way on
-      const node = nodeOf.get(`${w.net}:${key(w.line.points[i])}`)!;
+      const node = nodeOf.get(nodeKey(w, i, key(w.line.points[i])))!;
       const back: XZ = legDir({ w, i, dir: (-dir) as 1 | -1 });
       let best: Leg | undefined, bestTurn = FORK_ON_TURN;
       for (const o of legsAt.get(node) ?? []) {

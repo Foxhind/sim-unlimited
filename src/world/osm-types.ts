@@ -12,6 +12,8 @@ export interface OsmArea {
 }
 
 export interface OsmLine {
+  /** Ground section at a reconstructed underpass landing. Keep its edges in the terrain mesh. */
+  underpassApproach?: boolean;
   points: LonLat[];
   tags: Record<string, string>;
 }

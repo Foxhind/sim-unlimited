@@ -18,7 +18,7 @@ import { signedOutlineDistance } from './level-outline';
 import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
 import { bridgeOutlineAtEnds } from './bridge-outlines';
 import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
-import { buildRoadNet, isUrbanPath, type NetWay, type RoadNet } from './road-net';
+import { buildRoadNet, hasCoveredBed, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { lowerTunnelApproaches } from './road-tunnels';
 import { BED_MARGIN_M, BED_PLAN_TOL_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
 import { buildTerrainTin, type SurfacePlan, type TerrainTin, type TinOptions } from './terrain-tin';
@@ -357,6 +357,15 @@ function coverUnits(
     u.shapes.push(si);
     if (RIBBON_KINDS.has(s.kind) && !s.junction) u.way = s.source as OsmLine;
   });
+  // Reserve both sides of an underpass before ordinary roads. Otherwise a
+  // dropped sidewalk or service road follows the steep bank between levels.
+  for (const w of ways) if (w.line.underpassApproach || hasCoveredBed(w)) {
+    const unit = bySource.get(w.line);
+    if (unit) {
+      unit.rank = COVER_RANK.carriageway;
+      unit.prio = Number.MAX_SAFE_INTEGER;
+    }
+  }
   units.sort(byPlace);
   /** each shape's unit's place */
   const place = new Int32Array(cover.shapes.length).fill(0x7fffffff);
@@ -391,6 +400,8 @@ function coverUnits(
     const own = bySource.get(line);
     if (own) {
       profiles.set(own, [...(profiles.get(own) ?? []), ...b.edges]);
+      // Keep the underpass boundaries even where an upper approach covers them in plan.
+      if (hasCoveredBed(ways[b.way])) own.lines.push(...b.edges);
       return;
     }
     const road = !ways[b.way].water;

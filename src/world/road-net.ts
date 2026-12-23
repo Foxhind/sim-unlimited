@@ -84,6 +84,17 @@ export function isCarriageway(tags: Record<string, string>): boolean {
   return !!style && !style.path && !style.rail;
 }
 
+export function isCoveredSidewalk(tags: Record<string, string>): boolean {
+  return tags.covered === 'yes' && Number(tags.layer) < 0 && isUrbanPath(tags) && !isBridge(tags);
+}
+
+/** A mapped lower carriageway or sidewalk which continues under a structure. */
+export function hasCoveredBed({ line: { tags }, bridge, tunnel }: NetWay): boolean {
+  return !bridge && !tunnel && tags.covered === 'yes' && (
+    isCarriageway(tags) || isCoveredSidewalk(tags)
+  );
+}
+
 /**
  * A railway with a bed or a deck of its own: by the roads' rules, its
  * ballast a bed with a height of its own. Left on the raw DEM it took every bump of it, and the
@@ -211,7 +222,8 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
     next[i].push([j, m]);
     next[j].push([i, m]);
   };
-  const pathApproaches = bridgeApproaches(lines.filter((l) => !isIceRoad(l.tags) && (isUrbanPath(l.tags) || isTrail(l.tags))));
+  const pathApproaches = bridgeApproaches(lines.filter(({ tags }) =>
+    !isIceRoad(tags) && (isUrbanPath(tags) || isTrail(tags)) && !isCoveredSidewalk(tags)));
   // Approaches carry the bridge's grade on the terrain; ordinary street tracks drape on it.
   const tramApproaches = bridgeApproaches(lines.filter((l) => !l.tags.highway && l.tags.railway === 'tram'));
   for (const line of lines) {

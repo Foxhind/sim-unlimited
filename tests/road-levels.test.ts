@@ -14,6 +14,18 @@ const LOWER_HALF = 5.5;
 const lowerRoad = (x: number, tags: Record<string, string> = { highway: 'secondary' }) => way(tags, [x, -100], [x, 100]);
 
 describe('road levels', () => {
+  it('keeps a covered sidewalk below a shared vertex and the upper walkway level up to its stairs', () => {
+    const street = lowerRoad(0);
+    const span = way({ highway: 'footway', bridge: 'yes', layer: '1' }, [-8, 0], [7, 0], [9, 0]);
+    const under = way({ highway: 'footway', covered: 'yes', layer: '-1' }, [7, -40], [7, 0], [7, 40]);
+    const walk = way({ highway: 'footway', layer: '1' }, [9, 0], [14, 0]);
+    const stairs = way({ highway: 'steps' }, [14, 0], [14, 15]);
+    const l = levels([street, span, under, walk, stairs]);
+    expect(l.maxLift(under)).toBe(0);
+    expect(l.liftAt(walk, 5)).toBeGreaterThan(5);
+    expect(l.liftAt(stairs, 15)).toBe(0);
+  });
+
   it('no bridge, no lift', () => {
     const a = way({ highway: 'primary' }, [0, 0], [400, 0]), b = lowerRoad(200);
     const l = levels([a, b]);

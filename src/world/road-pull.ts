@@ -19,7 +19,7 @@ import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
 import { EARTH_R, mercatorYToLat, type Tile } from './geodesy';
 import { ROAD_WINDOW_M, roadWindow } from './road-heights';
-import { isCarriageway, isUrbanPath, NET_STEP_M, projectedStations, type NetWay, type RoadNet } from './road-net';
+import { hasCoveredBed, isCarriageway, isUrbanPath, NET_STEP_M, projectedStations, type NetWay, type RoadNet } from './road-net';
 import { classifyLine, isBridge, isOnewayRoad, isTunnel } from './way-styles';
 import type { TunnelApproaches } from './road-tunnels';
 
@@ -310,6 +310,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   /** the ways: the network's, and after them the low stretches of its bridges (covered: liftDecks) */
   // (without the covers no deck is told from a low stretch: a footbridge's approach is a way on the ground, pulling it)
   const ways: NetWay[] = covered ? [...net.ways] : net.ways.map((w) => (w.approach ? { ...w, bridge: false } : w));
+  const coveredBeds = net.ways.map(hasCoveredBed);
   /** each sample's height (the low stretches' after the network's) */
   let z: Float64Array = roads.z;
   const n = 2 ** tile.z;
@@ -484,7 +485,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   const outOfReach = (q: number, x: number, y: number): boolean => x < gX0[q] || x > gX1[q] || y < gY0[q] || y > gY1[q];
   // seniority: priority, then the order in the network (only the outlines' cutting uses the order;
   // heights never do: two tiles may list the ways differently)
-  const senior = (a: number, b: number) => ways[a].prio > ways[b].prio || (ways[a].prio === ways[b].prio && a < b);
+  const senior = (a: number, b: number) => !!coveredBeds[a] !== !!coveredBeds[b] ? !!coveredBeds[a]
+    : ways[a].prio > ways[b].prio || (ways[a].prio === ways[b].prio && a < b);
 
   // A way's end at a bridge or a tunnel (a sample shared with one): nothing of it reaches past that
   // end, into the bridge's span — not its bed, not its band (faded out over STRUCTURE_FADE_M before
@@ -537,7 +539,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
 
   /** the weight, whether on a bed and whether that is a river's (no road's reaches there), the height (or the roads' in a band) */
-  interface Eval { w: number; bed: boolean; water?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
+  interface Eval { w: number; bed: boolean; water?: boolean; coveredBed?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
   const raisedRailAt = ({ i, j }: Seg, t: number): boolean => {
     const a = roads.lift?.[i] ?? 0, b = roads.lift?.[j] ?? 0;
     return a + (b - a) * Math.max(0, Math.min(1, t)) >= DECK_CLEAR_M;
@@ -549,7 +551,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const m = mpc(y), scale = bandScale(y);
     if (scale === 0) return { w: 0, bed: false, r: NaN };
     const list = skip?.size ? near(x, y).filter((si) => !skip.has(segs[si].way)) : near(x, y);
-    let topRoad = -Infinity, topWater = -Infinity, topMargin = -Infinity;
+    let topRoad = -Infinity, topWater = -Infinity, topMargin = -Infinity, topCovered = -Infinity;
     let groundRail = false, groundRailCore = false, raisedRailCore = false;
     let wR = 0, scR = 0, sczR = 0, wW = 0, scW = 0, sczW = 0;
     for (const si of list) {
@@ -564,6 +566,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       // does not take the outline down to the water
       if (d <= way.half + (way.water ? WATER_BED_REACH_M : ROAD_BED_REACH_M)) {
         if (way.water) topWater = Math.max(topWater, way.prio);
+        else if (coveredBeds[s.way]) topCovered = Math.max(topCovered, way.prio);
         // covered: past its cover's edge (ROAD_EDGE_M) a road's bed gives way to a river's water
         else if (covered && d > way.half + ROAD_EDGE_M) topMargin = Math.max(topMargin, way.prio);
         else {
@@ -595,7 +598,10 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         sczR += c * zz;
       }
     }
-    if (topRoad === -Infinity && topWater === -Infinity) topRoad = topMargin;
+    // The embankment's road class must not override the lower pavement where their beds overlap.
+    const coveredBed = topCovered > -Infinity;
+    if (coveredBed) topRoad = topCovered;
+    else if (topRoad === -Infinity && topWater === -Infinity) topRoad = topMargin;
     const top = topRoad > -Infinity ? topRoad : topWater;
     if (top === -Infinity) {
       if (wR > 0) return { w: wR, bed: false, r: sczR / scR };
@@ -612,7 +618,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       if (outOfReach(si, x, y)) continue;
       const s = segs[si];
       const way = ways[s.way];
-      if (way.prio !== top || reachOf(s.way, x, y, m) < 0) continue;
+      if (way.prio !== top || (coveredBed && !coveredBeds[s.way]) || reachOf(s.way, x, y, m) < 0) continue;
       project(si, x, y);
       if ((groundRail || raisedRailCore) && way.line.tags.railway && raisedRailAt(s, pRaw) === keepLower) continue;
       const d = pDist * m;
@@ -621,7 +627,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       kz += wk * zAlong(si, pRaw, m);
       k += wk;
     }
-    return { w: 1, bed: true, water: topRoad === -Infinity, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
+    return { w: 1, bed: true, water: topRoad === -Infinity, coveredBed, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
   };
 
   const weight = (x: number, y: number) => evaluate(x, y).w;
@@ -638,6 +644,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const h = e.bed
       ? e.water && roadAt?.(x, y) ? height(x, y, base, rivers) : e.r
       : e.w > 0 ? base + e.w * (e.r - base) : base;
+    if (e.coveredBed) return h;
     const nearby = landings.get(ckey(Math.floor(x / CELL), Math.floor(y / CELL)));
     if (!nearby) return h;
     let amount = 0, target = h, distance = Infinity;

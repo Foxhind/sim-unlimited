@@ -150,7 +150,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 231: drape coastal features on the corrected sea-level border profile.
 // 232: join channel mouths to mapped sea even when the centreline ends inland.
 // 233: key detailed meshes to the exact raw input shared with the terrain worker.
-export const OSM_MESH_SCHEMA = 233;
+// 237: separate covered roads and sidewalks from overlapping bridge landings.
+export const OSM_MESH_SCHEMA = 237;
 
 export interface OsmRequest {
   drawLayout?: boolean;
