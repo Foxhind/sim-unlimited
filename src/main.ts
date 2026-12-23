@@ -148,6 +148,7 @@ chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
 renderer.vegetationEnabled = chunks.grassEnabled;
 renderer.foliageEnabled = renderQuery.get('foliage') === '1';
 const osm = new OsmManager(gl, start.latLon);
+chunks.osmTerrainSource = (key) => osm.terrainSource(key);
 osm.grassEnabled = chunks.grassEnabled;
 let rotorSpeed = 0;
 function turbineStep(previous: vec3, attitude: quat, dt: number): void {
@@ -423,17 +424,15 @@ async function ingestAerowayTile(tile: Tile): Promise<void> {
 }
 
 // Q40: a fresh aerodrome/runway tile invalidates nearby terrain so its pad is applied
-osm.onTileReady = (tile, runways, coast, roads) => {
+osm.onTileReady = (tile, runways) => {
   // every long paved runway gets an ILS on each end, and nearby airports build their taxiway graph
   if (runways > 0 || airTraffic.airports.hasAirportNear(tileCenter(tile), 4500)) {
     void ingestAerowayTile(tile);
   }
   // the collision surface is built from the tile's own OSM like the mesh: rebuild it too
   ground.refresh(tile);
-  // aerodrome pads flatten the terrain, the OSM coastline reshapes the shore and the ground is
-  // built under the roads: rebuild with the OSM
+  // Runway pads also affect the neighbouring tiles.
   if (runways > 0) chunks.invalidateNear(tileCenter(tile), 2500, 12);
-  else if (coast || roads) chunks.rebuild(tile); // only this tile changes
 };
 
 type SimState = 'menu' | 'loading' | 'flying' | 'paused' | 'crashed';

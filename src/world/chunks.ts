@@ -10,6 +10,7 @@ import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
 import { uploadGroundEdges } from './ground-transitions';
 import type { MeshResponse, TileRequest } from '../workers/terrain.worker';
+import type { OsmTerrainSource } from './osm-source';
 import type { PlantSoundMaps } from './sound-map';
 import { TileWorker } from './tile-worker';
 import { SHADOW_TERRAIN_TOL_M } from './far-lod';
@@ -174,6 +175,7 @@ export interface Chunk {
   key: string;
   grid: number;
   status: ChunkStatus;
+  terrainSource?: OsmTerrainSource;
   mesh?: Mesh;
   /** vertices drawn near (ground and skirts) and far (also road and rail faces); undefined: all of the mesh */
   nearCount?: number;
@@ -271,6 +273,8 @@ export class ChunkManager {
   grade: ColourGrade = NEUTRAL_GRADE;
   /** Keep editable area colours for the editor's shader. */
   liveAreaColours = false;
+  /** Source snapshot of the OSM mesh paired with a detailed terrain tile. */
+  osmTerrainSource?: (key: string) => OsmTerrainSource | undefined;
   grassEnabled = false;
   /** z14 leaves wanted this frame: the detailed tiles whose OSM must load */
   detailTiles: Tile[] = [];
@@ -365,6 +369,15 @@ export class ChunkManager {
         const key = `${tile.z}/${tile.x}/${tile.y}`;
         needed.add(key);
         let chunk = this.chunks.get(key);
+        const terrainSource = tile.z === DETAIL_Z ? this.osmTerrainSource?.(key) : undefined;
+        if (chunk && terrainSource !== undefined && (chunk.terrainSource === undefined || chunk.terrainSource?.ts !== terrainSource?.ts)) {
+          if (chunk.awaitingDetail) chunk.terrainSource = terrainSource;
+          else {
+            // Keep a terrain mesh built before OSM arrived out of the detailed render pass.
+            this.invalidate(tile);
+            chunk = undefined;
+          }
+        }
         if (chunk?.status === 'error' && now - chunk.lastAttempt > RETRY_DELAY_MS) {
           // imagery or DEM was unreachable: try again
           this.chunks.delete(key);
@@ -376,6 +389,7 @@ export class ChunkManager {
             key,
             grid: gridForZoom(tile.z),
             status: 'pending',
+            terrainSource,
             buffers: [],
             offset: vec4.create(),
             centerEnu: vec3.create(),
@@ -453,7 +467,7 @@ export class ChunkManager {
 
   private buildInWorker(chunk: Chunk): Promise<MeshResponse> {
     const slot = this.workers[this.rr++ % this.workers.length];
-    return slot.request({ type: 'tile', drawLayout: true, tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours });
+    return slot.request({ type: 'tile', drawLayout: true, tile: chunk.tile, grid: chunk.grid, grade: this.grade, liveAreaColours: this.liveAreaColours, terrainSource: chunk.terrainSource });
   }
 
   private upload(chunk: Chunk, data: MeshResponse): void {

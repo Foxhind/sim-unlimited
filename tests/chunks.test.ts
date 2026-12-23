@@ -336,6 +336,24 @@ describe('ChunkManager.update: a z14 tile built once its OSM is ready', () => {
     expect(mgr.detailTiles.length).toBeGreaterThan(0);
     expect(mgr.detailTiles.every((t) => asked.includes(`${t.z}/${t.x}/${t.y}`))).toBe(true);
   });
+
+  it('replaces a detailed terrain request started before the matching OSM arrives', async () => {
+    const { mgr } = manager();
+    mgr.update(cam, mat4.create(), proj, 0);
+    const tile = mgr.detailTiles[0];
+    const key = `${tile.z}/${tile.x}/${tile.y}`;
+    const original = mgr.chunks.get(key);
+    expect(original).toBeDefined();
+
+    const snapshot = { ts: 42, json: '{"elements":[]}' };
+    mgr.osmTerrainSource = (candidate) => candidate === key ? snapshot : undefined;
+    mgr.update(cam, mat4.create(), proj, 1);
+
+    const replacement = mgr.chunks.get(key);
+    expect(replacement).not.toBe(original);
+    expect(replacement?.terrainSource).toBe(snapshot);
+    await flush();
+  });
 });
 
 describe('a tile’s heights for its shadow', () => {

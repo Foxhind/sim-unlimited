@@ -4,7 +4,7 @@ import { buildLandUse } from '../world/landuse-mesher';
 import { CROP_ROWS_SIZE } from '../world/crop-rows';
 import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
-import { SCHEMA_VERSION, getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
+import { SCHEMA_VERSION, getCachedMesh, putCachedMesh } from '../world/tile-cache';
 import { partitionIndex, roadPasses, type OsmDrawLayout } from '../world/draw-cells';
 import { tileKey, tileLattice, tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
@@ -35,8 +35,7 @@ import { buildCranes } from '../world/crane-mesher';
 import { buildDocks } from '../world/dock-mesher';
 import { buildMinarets, isMappedMinaret, minaretSites } from '../world/minaret-mesher';
 import { buildPower } from '../world/power-mesher';
-import { OsmSource, osmRawKey, osmSourceMode, terrainMeshKey } from '../world/osm-source';
-import { parseOverpass } from '../world/overpass';
+import { OsmSource, osmSourceMode, parseOsmTile, terrainMeshKey, type OsmTerrainSource } from '../world/osm-source';
 import type { OsmDetail, OsmTileData } from '../world/osm-types';
 import { demHeights, instancesSlopeAspect, latticeSlopeAspect, loadTileDem, verticesSlopeAspect, type HeightSampler } from '../world/terrain-source';
 import { COAST_LEVEL, tinLocator, tinSampler } from '../world/terrain-tin';
@@ -150,7 +149,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 230: skip synthetic worship structures and finials on ruins.
 // 231: drape coastal features on the corrected sea-level border profile.
 // 232: join channel mouths to mapped sea even when the centreline ends inland.
-export const OSM_MESH_SCHEMA = 232;
+// 233: key detailed meshes to the exact raw input shared with the terrain worker.
+export const OSM_MESH_SCHEMA = 233;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -251,6 +251,7 @@ export interface OsmMeshResponse {
   /** cars on the roads (traffic.ts): way pieces and lanes */
   trafficWays: ArrayBuffer;
   trafficCars: ArrayBuffer;
+  terrainSource?: OsmTerrainSource;
   runways: number;
   /**
    * The tile's OSM, just downloaded, decides its shore (a coastline, or DEM sea without one): its
@@ -298,9 +299,9 @@ function terrainFlags(data: Pick<OsmTileData, 'areas' | 'lines'>, lattice?: Floa
 }
 
 /** Recover the runway count from raw OSM for meshes cached before the count was saved. */
-function cachedRunways(raw?: { json: string }): number {
+function cachedRunways(raw: OsmTerrainSource): number {
   try {
-    return raw ? neighbourPads(parseOverpass(JSON.parse(raw.json))).length : 0;
+    return raw ? neighbourPads(parseOsmTile(raw)).length : 0;
   } catch {
     return 0;
   }
@@ -330,9 +331,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   // and near ('full': on the surface built under its roads and covers) for the raw OSM it was built
   // from, by its download time (`raw`), as the terrain worker's mesh is: a raw fetched anew by
   // whoever is another surface
-  const keyOf = (raw?: { ts: number }) =>
+  const keyOf = (raw: OsmTerrainSource) =>
     `${tileKey(osmSourceMode() === 'pmtiles' ? 'osmmesh-pm' : 'osmmesh', tile, OSM_MESH_SCHEMA)}/t${SCHEMA_VERSION}/${detail}${detail === 'full' && raw ? `@${raw.ts}` : ''}${colourSuffix}`;
-  const rawNow = () => (detail === 'full' ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : Promise.resolve(undefined));
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     const transfers: ArrayBuffer[] = [];
@@ -380,10 +380,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   };
   const empty = () => new ArrayBuffer(0);
   try {
-    // the cached drape lies on a surface built under the roads of the tile's raw OSM; once that has
-    // expired the terrain and the collision ground are built without them: build again (the OSM is
-    // fetched anew, and the terrain rebuilt on the 'roads' flag)
-    const raw = useCache ? await rawNow() : undefined;
+    const raw = detail === 'full' ? await source.fetchRaw(tile, detail) : null;
+    const terrainSource = detail === 'full' ? raw : undefined;
     const cached = useCache && (detail !== 'full' || raw) ? await getCachedMesh(keyOf(raw)) : undefined;
     if (cached) {
       const upgrade = detail === 'full' && cached.surfaceLodVersion !== SURFACE_LOD_VERSION;
@@ -417,13 +415,14 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
         lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), railWires: cached.railWires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
         trafficWays: cached.trafficWays ?? empty(), trafficCars: cached.trafficCars ?? empty(),
+        terrainSource,
         runways: cached.runways ?? cachedRunways(raw),
         coast: false,
         roads: false,
       });
       return;
     }
-    const data = await source.fetch(tile, detail);
+    const data = detail === 'full' ? parseOsmTile(raw) : await source.fetch(tile, detail);
     const grid = gridForZoom(tile.z);
     // Q40: one shared lattice surface (aerodromes on their pads for 'full') → the same isoline TIN the terrain mesh renders
     const dem = await loadTileDem(tile, grid);
@@ -438,7 +437,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the same TIN as the terrain worker builds from the same OSM: coastline and roads included
     const roads = detail === 'full' ? await fetchRoadSurface(tile, data, pads) : undefined;
     // and the covers the terrain worker builds (z14 with its OSM, roads or not): the drape is on the same faces
-    const cover = detail === 'full' && tile.z === DETAIL_Z ? await loadGroundCover(tile, grid, data, roads) : undefined;
+    const cover = detail === 'full' && tile.z === DETAIL_Z ? await loadGroundCover(tile, grid, raw ? data : undefined, roads) : undefined;
     const tin = buildSurfaceTin(tile, grid, lattice, { borders, coast: coastlineWays(data.lines), pads, roads, cover });
     const drape = tinSampler(tin, tile);
     // foliage: the colour of the land face under the tree, pulled to the nearest green land colour
@@ -551,11 +550,10 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the z14 terrain mesh on this same surface, into the terrain worker's cache (as it would build it
     // from the same raw OSM): the terrain tile rebuilt once this OSM is in finds it there, instead of
     // loading the pads, the road surface, the covers and the TIN again. Before the reply, which triggers that rebuild
-    if (cover && isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles))) {
+    if (raw && cover && isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles))) {
       try {
-        const raw = await rawNow();
-        const key = raw && terrainMeshKey(tile, raw) + colourSuffix;
-        if (key && !(await getCachedMesh(key))) {
+        const key = terrainMeshKey(tile, raw) + colourSuffix;
+        if (!(await getCachedMesh(key))) {
           const terrain = buildTerrainMesh({
             tile, grid, heights: lattice, borders, aspect: dem.aspect, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
             glow: () => levels, surface: tin,
@@ -682,11 +680,11 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // under the raw it was built from (just fetched, or kept)
     // a cache that cannot take it (the quota) fails no tile: it is built again next time
     const flags = detail === 'full' ? terrainFlags(data, lattice) : { runways: 0, coast: false };
-    if (useCache) {
-      const key = keyOf(await rawNow());
+    if (useCache && (detail !== 'full' || raw)) {
+      const key = keyOf(raw);
       await putCachedMesh({ key, ts: Date.now(), surfaceLodVersion: SURFACE_LOD_VERSION, runways: flags.runways, ...out }).catch((err) => console.warn(`[osm] ${key} not cached: ${err}`));
     }
-    send({ ...out, ...flags, roads: cover !== undefined });
+    send({ ...out, ...flags, terrainSource, roads: cover !== undefined });
   } catch (err) {
     const res: OsmErrorResponse = {
       type: 'error',

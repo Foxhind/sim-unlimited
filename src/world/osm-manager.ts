@@ -6,7 +6,7 @@ import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } fr
 import type { OsmDrawLayout } from './draw-cells';
 import type { OsmRequest } from '../workers/osm.worker';
 import { TileWorker } from './tile-worker';
-import { osmSourceMode } from './osm-source';
+import { osmSourceMode, type OsmTerrainSource } from './osm-source';
 import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
@@ -105,6 +105,7 @@ interface OsmChunk {
   tile: Tile;
   key: string;
   status: 'pending' | 'ready' | 'error';
+  terrainSource?: OsmTerrainSource;
   /** drape: areas, roads, points */
   mesh?: SurfaceMesh;
   /** road ribbons (near) and their far 1 px lines */
@@ -189,6 +190,7 @@ interface OsmChunk {
 }
 
 interface MeshPayload {
+  terrainSource?: OsmTerrainSource;
   sound?: OsmSoundMaps;
   layout?: OsmDrawLayout;
   vertices: ArrayBuffer;
@@ -435,6 +437,10 @@ export class OsmManager {
     return this.chunks.get(key)?.status === 'ready';
   }
 
+  terrainSource(key: string): OsmTerrainSource | undefined {
+    return this.chunks.get(key)?.terrainSource;
+  }
+
   private refreshOffset(c: OsmChunk): void {
     const center = tileCenter(c.tile);
     const [e, n] = latLonToEnu(this.origin, center.lat, center.lon, 0);
@@ -541,7 +547,7 @@ export class OsmManager {
       railGround: buf(msg.railGround),
       wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
       lamps: buf(msg.lamps), trafficWays: buf(msg.trafficWays), trafficCars: buf(msg.trafficCars),
-      runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
+      terrainSource: msg.terrainSource, runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
     };
   }
 
@@ -977,6 +983,7 @@ export class OsmManager {
       chunk.trees = sets;
     }
     if (turbines) this.turbineTiles.set(chunk.key, { offset: chunk.offset, turbines });
+    chunk.terrainSource = data.terrainSource;
     chunk.status = 'ready';
     if (!this.readyFired.has(chunk.key)) {
       this.readyFired.add(chunk.key);

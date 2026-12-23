@@ -3,6 +3,8 @@ import { BARRIER_TEXTURE, BUILDING_TEXTURE, rgbOf } from '../src/engine/palette'
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
 import type { SurfaceTin } from '../src/world/surface-tin';
+import { PmtilesOsm } from '../src/world/osm-pmtiles';
+import type { OsmTerrainSource } from '../src/world/osm-source';
 import { INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { tileBounds, tileCenter } from '../src/world/geodesy';
 import { shownRanges, STRUCTURE } from '../src/world/structure-kinds';
@@ -26,6 +28,9 @@ vi.mock('../src/world/tile-cache', () => ({
     store.set(r.key, r);
   },
   getOsmRaw: async () => (osmJson ? { key: 'raw', ts: osmTs, json: osmJson } : undefined),
+  putOsmRaw: async () => {
+    if (cacheFull) throw new DOMException('quota', 'QuotaExceededError');
+  },
 }));
 vi.mock('../src/world/terrain-source', async (orig) => ({
   ...(await orig<typeof import('../src/world/terrain-source')>()),
@@ -51,9 +56,9 @@ const terrain = await load('../src/workers/terrain.worker');
 const osm = await load('../src/workers/osm.worker');
 const { OSM_MESH_SCHEMA } = await import('../src/workers/osm.worker');
 
-async function terrainTin(): Promise<SurfaceTin> {
+async function terrainTin(terrainSource?: OsmTerrainSource): Promise<SurfaceTin> {
   posted.length = 0; tins.length = 0;
-  await terrain({ data: { type: 'tile', id: 1, tile: TILE, grid: GRID } });
+  await terrain({ data: { type: 'tile', id: 1, tile: TILE, grid: GRID, terrainSource } });
   expect(posted[0].type).toBe('mesh');
   return tins[0];
 }
@@ -216,6 +221,28 @@ describe('the OSM worker with the covers', () => {
     expect(store.size).toBe(0);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('builds identical road surfaces when IndexedDB cannot store the downloaded OSM or terrain', async () => {
+    const json = townOverpassJson();
+    osmJson = undefined;
+    cacheFull = true;
+    const download = vi.spyOn(PmtilesOsm.prototype, 'fetchJson').mockResolvedValue(json);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { res, tin } = await osmReply();
+      expect(res.terrainSource?.json).toBe(json);
+      expect(tin?.cover).toBeDefined();
+      const terrain = await terrainTin(res.terrainSource);
+      expect(terrain.cover).toEqual(tin!.cover);
+      expect(terrain.tris).toEqual(tin!.tris);
+      expect(terrain.vh).toEqual(tin!.vh);
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(store.size).toBe(0);
+    } finally {
+      download.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('leaves the z14 terrain mesh on its surface in the terrain\'s cache: the same bytes, no surface built again', async () => {

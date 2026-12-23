@@ -5,7 +5,7 @@ import { partitionIndex, type DrawCells } from '../world/draw-cells';
 import { groundEdgeTexture } from '../world/ground-transitions';
 import { tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
-import { coarsePadInputs, osmRawKey, terrainMeshKey } from '../world/osm-source';
+import { coarsePadInputs, osmRawKey, terrainMeshKey, type OsmTerrainSource } from '../world/osm-source';
 import { loadTerrainInputs } from '../world/terrain-inputs';
 import { isDefaultAreaStyles, LIVE_AREA_COLOUR_CACHE_SUFFIX, type AreaStyles } from '../world/area-styles';
 import { isNeutralGrade, NEUTRAL_GRADE, type ColourGrade } from '../world/landsat-process';
@@ -15,6 +15,8 @@ export interface TileRequest {
   id: number;
   tile: Tile;
   grid: number;
+  /** For detailed tiles, the exact raw input used by the paired OSM mesh. */
+  terrainSource?: OsmTerrainSource;
   /** Landsat colour correction (relief inspector); a graded mesh is neither read from nor written to the cache */
   grade?: ColourGrade;
   /** the area filters (area styles editor); not the defaults: the mesh is neither read from nor written to the cache */
@@ -45,17 +47,19 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope;
 
 ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
-  const { id, tile, grid, liveAreaColours } = e.data;
+  const { id, tile, grid, liveAreaColours, terrainSource } = e.data;
   const grade = e.data.grade ?? NEUTRAL_GRADE;
   const areaStyles = e.data.areaStyles;
   const useCache = isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles));
   try {
-    // Q40: when OSM is cached for this tile, build with the aerodromes on their pads;
-    // the '/o' suffix keeps pre-OSM and flattened meshes in separate cache slots
-    const [osmRaw, coarsePads] = await Promise.all([
-      tile.z >= 12 ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : undefined,
+    // Detailed terrain shares the drape's raw input. Standalone and coarser requests
+    // can still use locally cached OSM for pads and other ground features.
+    const [raw, coarsePads] = await Promise.all([
+      terrainSource !== undefined ? terrainSource
+        : tile.z >= 12 ? getOsmRaw(osmRawKey(tile)).catch(() => undefined) : undefined,
       coarsePadInputs(tile),
     ]);
+    const osmRaw = raw ?? undefined;
     // meshes flattened by our own tiles' aerodromes (M6) are kept apart from Overpass-flattened ones;
     // and a mesh is of the raw OSM that built it (its download time): once that has expired and was
     // fetched anew the OSM mesh is built from the new one, on a surface this mesh must share face for

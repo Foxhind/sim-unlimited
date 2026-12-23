@@ -1,7 +1,7 @@
 import { RetryableError } from '../engine/queue';
 import { tileBounds, tileKey, type Tile } from './geodesy';
 import { fetchOsmApiTile } from './osm-api';
-import { getOsmRaw, putOsmRaw, SCHEMA_VERSION, setOsmRawStamp } from './tile-cache';
+import { getOsmRaw, putOsmRaw, SCHEMA_VERSION, setOsmRawStamp, type CachedOsmRaw } from './tile-cache';
 import { overpassQuery, parseOverpass, type OverpassJson } from './overpass';
 import { foundationFootprints, PmtilesOsm } from './osm-pmtiles';
 import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDetail, type OsmTileData, type TileSource } from './osm-types';
@@ -78,6 +78,13 @@ async function fetchOsmApi(tile: Tile, detail: OsmDetail): Promise<string | null
 
 const EMPTY: OsmTileData = { areas: [], lines: [], points: [], buildings: [] };
 
+/** The raw data used to build the detailed drape. Null records missing source coverage. */
+export type OsmTerrainSource = Pick<CachedOsmRaw, 'ts' | 'json'> | null;
+
+export function parseOsmTile(raw: OsmTerrainSource): OsmTileData {
+  return raw ? parseOverpass(JSON.parse(raw.json) as OverpassJson) : EMPTY;
+}
+
 export function osmSourceMode(): OsmSourceMode {
   const v = import.meta.env.VITE_OSM_SOURCE as string | undefined;
   return v === 'auto' || v === 'overpass' || v === 'osm-api' ? v : 'pmtiles';
@@ -100,8 +107,8 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
   // Seasonal grass shading needs vegetation classes in the coarse meshes, too.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
-  // The ground edge texture also carries distance to mapped shores.
-  return raw ? dem + `/${detailed ? 29 : 14}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 8 : 6}`;
+  // Detailed meshes built before sharing the raw snapshot may carry a mismatched surface.
+  return raw ? dem + `/${detailed ? 30 : 14}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 8 : 6}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */
@@ -145,13 +152,18 @@ export class OsmSource implements TileSource {
   }
 
   async fetch(tile: Tile, detail: OsmDetail): Promise<OsmTileData> {
+    return parseOsmTile(await this.fetchRaw(tile, detail));
+  }
+
+  async fetchRaw(tile: Tile, detail: OsmDetail): Promise<OsmTerrainSource> {
     const key = osmRawKey(tile, detail, this.mode);
     const cached = await getOsmRaw(key);
-    if (cached) return parseOverpass(JSON.parse(cached.json) as OverpassJson);
+    if (cached) return cached;
     const json = await this.fetchJson(tile, detail);
-    if (json === null) return EMPTY;
-    await putOsmRaw({ key, ts: Date.now(), json }).catch(() => {});
-    return parseOverpass(JSON.parse(json) as OverpassJson);
+    if (json === null) return null;
+    const raw = { key, ts: Date.now(), json };
+    await putOsmRaw(raw).catch(() => {});
+    return raw;
   }
 
   private async fetchJson(tile: Tile, detail: OsmDetail): Promise<string | null> {

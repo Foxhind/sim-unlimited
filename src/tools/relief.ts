@@ -193,6 +193,7 @@ let clouds = new CloudField(renderer.gl, state.centre);
 const shadowElevation = new FarElevation(DEM_MAX_Z);
 const cloudGroundAt = (lon: number, lat: number) => shadowElevation.heightAt(lon, lat);
 const osm = new OsmManager(renderer.gl, state.centre);
+chunks.osmTerrainSource = (key) => osm.terrainSource(key);
 osm.grassEnabled = chunks.grassEnabled;
 const trafficSeedParam = renderQuery.get('trafficSeed');
 const trafficSeed = trafficSeedParam !== null && Number.isFinite(Number(trafficSeedParam))
@@ -259,13 +260,12 @@ async function ingestAerowayTile(tile: Tile): Promise<void> {
 }
 /** the far ring round the simulator camera, as in flight: building silhouettes by day, window lights by night */
 const farOsm = new FarOsmManager(renderer.gl, state.centre);
-osm.onTileReady = (tile, runways, coast, roads) => {
+osm.onTileReady = (tile, runways) => {
   if (runways > 0 || airTraffic.airports.hasAirportNear(tileCenter(tile), 4500)) {
     void ingestAerowayTile(tile);
   }
-  // as in the simulator: terrain under a runway, by the coast or under roads is rebuilt once its OSM is known
+  // Runway pads also affect the neighbouring tiles.
   if (runways > 0) chunks.invalidateNear(tileCenter(tile), 2500, 12);
-  else if (coast || roads) chunks.invalidate(tile); // only this tile changes
 };
 
 const view = mat4.create();
