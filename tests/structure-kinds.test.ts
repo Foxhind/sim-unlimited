@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import { buildBuildingMesh } from '../src/world/building-mesher';
 import type { OsmBuilding } from '../src/world/osm-types';
-import { ALL_STRUCTURES, KindRuns, shownRanges, STRUCTURE, structureKind } from '../src/world/structure-kinds';
+import { ALL_STRUCTURES, KindRuns, shownRanges, STRUCTURE, structureBatches, structureKind } from '../src/world/structure-kinds';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
 
@@ -48,6 +48,27 @@ describe('shownRanges', () => {
   it('no runs: all of it is buildings', () => {
     expect(shownRanges([], 12, 1 << STRUCTURE.BUILDING)).toEqual([[0, 12]]);
     expect(shownRanges([], 12, 1 << STRUCTURE.MAST)).toEqual([]);
+  });
+});
+
+describe('structureBatches', () => {
+  const runs = [0, STRUCTURE.BUILDING, 12, STRUCTURE.BRIDGE, 18, STRUCTURE.WALL, 24, STRUCTURE.BUILDING];
+
+  it('keeps cutouts together and splits a single kind at the detail boundary', () => {
+    expect(structureBatches(runs, 42, 30, ALL_STRUCTURES)).toEqual([
+      { first: 0, vertexCount: 12, cutout: false, detail: false },
+      { first: 12, vertexCount: 12, cutout: true, detail: false },
+      { first: 24, vertexCount: 6, cutout: false, detail: false },
+      { first: 30, vertexCount: 12, cutout: false, detail: true },
+    ]);
+  });
+
+  it('respects hidden walls and does not trim bridge railings or duplicate the core', () => {
+    const parts = structureBatches(runs, 42, 24, ALL_STRUCTURES & ~(1 << STRUCTURE.WALL));
+    expect(parts.filter(p => !p.detail).map(p => [p.first, p.vertexCount])).toEqual([[0, 12], [12, 6]]);
+    expect(structureBatches([], 9, 9, ALL_STRUCTURES)).toEqual([
+      { first: 0, vertexCount: 9, cutout: false, detail: false },
+    ]);
   });
 });
 

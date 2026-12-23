@@ -1300,11 +1300,13 @@ vec3 trackAt(vec3 c, vec2 uv, vec2 fw, float fog, bool sleepersOnly, inout float
   float k = 1.0 - fog;
   float fade = clamp(2.0 - 4.0 * fw.x / 0.55, 0.0, 1.0);
   float sleeper = mix(0.4, step(fract(uv.x / 0.55), 0.4), fade);
+#ifndef OPAQUE
   if (sleepersOnly) {
     if (v >= 1.35 || sleeper <= 0.0) discard;
     alpha = sleeper;
     return min(c * (1.0 + 0.4 * k), 1.0);
   }
+#endif
   c *= mix(1.0, 0.8, smoothstep(1.7, 3.0, v) * k);
   if (v < 1.35) c = min(mix(c, c * 1.4, sleeper * k), 1.0);
   return c;
@@ -1439,7 +1441,9 @@ const SHADOW_RECEIVE_VS = `
 uniform mat4 uShadowMat;
 uniform float uShadowOn;
 uniform float uShadowNormal;
-flat out vec3 vShade;
+// Bounded colours and unit normals can use half-width varying storage on tile GPUs.
+// Geometry, UVs, material codes and all depth calculations stay at high precision.
+flat out mediump vec3 vShade;
 out vec3 vShadow;
 void shadowCoord(vec3 wp, vec3 n) {
   // the more a face slants from the sun, the further its texels reach in depth: nudged further
@@ -1462,7 +1466,7 @@ uniform float uShadowBias;
 uniform float uShadowSoft;
 uniform vec4 uPenumbra;
 uniform float uPenumbraSat;
-flat in vec3 vShade;
+flat in mediump vec3 vShade;
 in vec3 vShadow;
 const float SHADOW_BAYER[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
 float sunLit() {
@@ -2015,8 +2019,8 @@ layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
 #ifdef VEGETATION_TEXTURE
 flat out float vVegetation;
-flat out vec3 vGrassLit;
-flat out vec3 vGrassShade;
+flat out mediump vec3 vGrassLit;
+flat out mediump vec3 vGrassShade;
 uniform bool uVegetationEnabled;
 #endif
 #ifdef CROP_ROWS
@@ -2031,8 +2035,8 @@ flat out highp uint vGroundRamp;
 out float vGroundTemperature;
 flat out float vGroundSnow;
 flat out float vGrassAutumn;
-flat out vec4 vGroundLight;
-flat out vec4 vGroundShade;
+flat out mediump vec4 vGroundLight;
+flat out mediump vec4 vGroundShade;
 uniform bool uSnowEdge;
 #endif
 ${GROUND_MATERIAL_GLSL}
@@ -2060,7 +2064,7 @@ ${FOG_GLSL}uniform int uTwoSided;
 flat out float vCityFog;
 flat out vec3 vCitySurface;
 #endif
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 out float vLogW;
 // water (WATER, SEA material ramps, not snowed over) and the ray from the eye: the glitter path
 flat out float vWater;
@@ -2083,7 +2087,7 @@ out float vEaveShade;
 flat out float vWood;
 flat out float vSelfLit;
 flat out float vElevated;
-flat out vec3 vStreetNormal;
+flat out mediump vec3 vStreetNormal;
 // buildings with windows: a near-white RGB face shaded in this face's light (glow level kept), for
 // what the facade paints in its own colours (WORLD_FS windowAt: the signs)
 flat out vec3 vRef;
@@ -2655,7 +2659,7 @@ uniform float uTime;
 uniform vec3 uWind;
 uniform float uFogStart;
 uniform float uFogEnd;
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 flat out float vCoverage;
 flat out float vDitherOffset;
 out float vLogW;
@@ -2798,7 +2802,7 @@ vec3 facadePanes(vec3 colour, vec3 white, vec2 metres, vec3 edge, float fog) {
 export const CITY_SURFACE_FS = `#version 300 es
 precision highp int;
 precision highp float;
-flat in vec3 vColor;
+flat in mediump vec3 vColor;
 in float vIceThaw;
 in float vDirectSun;
 in vec2 vWinUV;
@@ -2834,7 +2838,7 @@ void main() {
 export const GRASS_FS = `#version 300 es
 precision highp float;
 uniform bool uNear;
-flat in vec3 vColor;
+flat in mediump vec3 vColor;
 flat in float vCoverage;
 flat in float vDitherOffset;
 in float vBlade;
@@ -2950,7 +2954,7 @@ float wetFresnel(float facing, float wet) {
 export const WORLD_FS = `#version 300 es
 precision highp float;
 precision highp int;
-flat in vec3 vColor;
+flat in mediump vec3 vColor;
 flat in float vWater;
 in float vIceThaw;
 #if !defined(NO_WATER) || defined(GROUND_TRANSITIONS)
@@ -2980,7 +2984,7 @@ in vec3 vBuildingLight;
 flat in float vWood;
 flat in float vSelfLit;
 flat in float vElevated;
-flat in vec3 vStreetNormal;
+flat in mediump vec3 vStreetNormal;
 flat in vec3 vRef;
 flat in float vCloudSun;
 #ifdef GROUND_TRANSITIONS
@@ -2989,8 +2993,8 @@ flat in highp uint vGroundRamp;
 in float vGroundTemperature;
 flat in float vGroundSnow;
 flat in float vGrassAutumn;
-flat in vec4 vGroundLight;
-flat in vec4 vGroundShade;
+flat in mediump vec4 vGroundLight;
+flat in mediump vec4 vGroundShade;
 #endif
 #ifdef CROWN_FOLIAGE
 ${TREE_CUTOUT_GLSL}
@@ -3001,8 +3005,8 @@ uniform highp sampler2DArray uFoliage;
 #endif
 #ifdef VEGETATION_TEXTURE
 flat in float vVegetation;
-flat in vec3 vGrassLit;
-flat in vec3 vGrassShade;
+flat in mediump vec3 vGrassLit;
+flat in mediump vec3 vGrassShade;
 uniform sampler2D uVegetationTexture;
 uniform float uVegetationBlend;
 uniform bool uVegetationEnabled;
@@ -3328,7 +3332,10 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
 }
 out vec4 oColor;
 void main() {
+#if !defined(NO_ROADS) && !defined(OPAQUE)
+  // Only the separate road ribbons can contain thawing ice crossings.
   if (vIceThaw > 0.0) discard;
+#endif
 #ifdef CROWN_FOLIAGE
   float leaf = 0.0;
   if (texturedTree() && vLeafFace > 0.0) leaf = spraySample(vCrownPos.xy);
@@ -3553,9 +3560,14 @@ void main() {
   vec3 faceN = cross(dFdx(vRay), dFdy(vRay));
   gWinN = dot(faceN, faceN) > 1e-12 ? normalize(faceN) : -gWinD;
   if (dot(gWinN, gWinD) > 0.0) gWinN = -gWinN;
-  // Gaps leave the colour and the depth buffer open to the scene behind the fence.
+#if !defined(NO_WINDOWS) || !defined(NO_ROADS)
+#ifdef OPAQUE
+  const bool fence = false;
+#else
   bool fence = fencePanel(vWinEdge.xy);
   if (fence && !fenceBars(vWinUV, vWinEdge)) discard;
+#endif
+#endif
 #ifndef NO_WATER
   if (vWater > 0.5) {
     float shore = 1.0;
@@ -3576,11 +3588,15 @@ void main() {
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (!fence && vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);
+#ifndef OPAQUE
     if (vWinEdge.x == ${APRON_ROAD_PAINT.EDGE}) {
       apronCoverage = apronPaintAt(vWinUV, winFw, vWinEdge.y, vWinEdge.z > 0.5);
       if (apronCoverage <= 0.0) discard;
-    } else if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
+    } else
+#endif
+    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
     else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
+#ifndef OPAQUE
     else {
       // The rail band writes only pixels covered by steel.
       float a = railCover(vWinUV, winFw);
@@ -3588,6 +3604,7 @@ void main() {
       c = railsAt(c);
       alpha = a * (1.0 - fog);
     }
+#endif
   }
 #endif
 #ifndef NO_WINDOWS
@@ -3731,7 +3748,7 @@ uniform vec3 uSunDir;
 uniform float uFogStart;
 uniform float uFogEnd;
 ${FOG_GLSL}uniform int uTwoSided;
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 out float vLogW;
 flat out float vWater;
 out vec3 vRay;
@@ -3743,7 +3760,7 @@ flat out highp uint vGroundMaterial;
 flat out float vWood;
 flat out float vSelfLit;
 flat out float vElevated;
-flat out vec3 vStreetNormal;
+flat out mediump vec3 vStreetNormal;
 flat out vec3 vRef;
 flat out float vCloudSun;
 out float vDirectSun;
@@ -3863,7 +3880,7 @@ uniform float uFogEnd;
 ${FOG_GLSL}uniform float uCarTime;
 // Zero for triangles, positive for lamps, negative for a single daytime point.
 uniform float uCarPoint;
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 out float vLogW;
 flat out float vWater;
 out vec3 vRay;
@@ -3872,7 +3889,7 @@ flat out vec3 vWinEdge;
 flat out highp uint vGroundMaterial;
 flat out float vSelfLit;
 flat out float vElevated;
-flat out vec3 vStreetNormal;
+flat out mediump vec3 vStreetNormal;
 flat out float vCloudSun;
 out float vDirectSun;
 out float vIceThaw;
@@ -3998,7 +4015,7 @@ uniform vec3 uSunDir;
 uniform float uFogStart;
 uniform float uFogEnd;
 ${FOG_GLSL}uniform int uTwoSided;
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 out float vLogW;
 flat out float vWater;
 out vec3 vRay;
@@ -4007,7 +4024,7 @@ flat out vec3 vWinEdge;
 flat out highp uint vGroundMaterial;
 flat out float vSelfLit;
 flat out float vElevated;
-flat out vec3 vStreetNormal;
+flat out mediump vec3 vStreetNormal;
 flat out float vCloudSun;
 out float vDirectSun;
 out float vIceThaw;
@@ -4090,7 +4107,7 @@ uniform bool uRoofLights;
 // drawn there, metres; 0: every lamp is drawn (near: the buildings' bodies hide what they hide)
 uniform float uLampFree;
 uniform float uLampRange;
-${FOG_GLSL}flat out vec3 vColor;
+${FOG_GLSL}flat out mediump vec3 vColor;
 flat out float vAircraftOpacity;
 out float vLogW;
 out float vIceThaw;
@@ -4245,7 +4262,7 @@ void main() {
 
 export const POINTS_FS = `#version 300 es
 precision highp float;
-flat in vec3 vColor;
+flat in mediump vec3 vColor;
 flat in float vAircraftOpacity;
 in float vIceThaw;
 uniform mediump int uOn;
@@ -4793,7 +4810,7 @@ uniform float uPx;
 uniform float uGroundH;
 uniform float uDeckUp;
 uniform float uDeckDown;
-flat out vec3 vColor;
+flat out mediump vec3 vColor;
 // the ray meets a surface uH below the eye on the curved Earth (SKY_FS)
 bool hits(vec3 d, float uH) {
   float a = max(1.0 - d.y * d.y, 0.0) / ${EARTH_R.toFixed(1)};
@@ -4823,7 +4840,7 @@ void main() {
 
 export const STARS_FS = `#version 300 es
 precision highp float;
-flat in vec3 vColor;
+flat in mediump vec3 vColor;
 out vec4 oColor;
 void main() {
   oColor = vec4(vColor, 0.0);
@@ -4835,8 +4852,19 @@ const REFLECTION_FIRST_M = 0.6;
 const REFLECTION_GROWTH = 1.5;
 const REFLECTION_STEPS = 1 + Math.ceil(Math.log(WATER_TRACE_M / REFLECTION_FIRST_M) / Math.log(REFLECTION_GROWTH));
 
+const OVERLAY_GLSL = `
+uniform highp usampler2D uOverlayTex;
+uniform sampler2D uLut;
+bool overlayAt(ivec2 p, out vec4 colour) {
+  uint o = texelFetch(uOverlayTex, p, 0).r;
+  if (o == 0u) return false;
+  colour = vec4(texelFetch(uLut, ivec2(int(o), ${OVERLAY_LUT_BASE / 256}), 0).rgb, 1.0);
+  return true;
+}
+`;
+
 /**
- * World → screen-sized colour (colorTex), run when the world needs a pass of its own: 2x
+ * World and overlay → canvas, with 2x
  * supersampling (uScale 2: the mean of each 2×2 block), wet reflections or the silhouette rim light.
  *
  * Silhouette rim (rim.ts, контровой свет по силуэту): a pixel lights up when, walking from it on
@@ -4848,6 +4876,7 @@ const REFLECTION_STEPS = 1 + Math.ceil(Math.log(WATER_TRACE_M / REFLECTION_FIRST
 export const WORLD_POST_FS = `#version 300 es
 precision highp float;
 precision highp int;
+${OVERLAY_GLSL}
 uniform sampler2D uWorldTex;
 uniform highp sampler2D uDepthTex;
 uniform int uScale;
@@ -5146,6 +5175,7 @@ vec3 px(ivec2 q) {
   return t.rgb;
 }
 void main() {
+  if (overlayAt(ivec2(gl_FragCoord.xy), oColor)) return;
   worldSize = textureSize(uWorldTex, 0);
   ivec2 p = ivec2(gl_FragCoord.xy) * uScale;
   vec3 c = px(p);
@@ -5157,22 +5187,12 @@ void main() {
 export const RESOLVE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uWorldTex;
-uniform highp usampler2D uOverlayTex;
-uniform sampler2D uColorTex;
-uniform sampler2D uLut;
-// 1: the world went through WORLD_POST_FS into uColorTex (supersampling or the silhouette rim)
-uniform int uMsaa;
+${OVERLAY_GLSL}
 out vec4 oColor;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  uint o = texelFetch(uOverlayTex, p, 0).r;
-  if (o > 0u) {
-    oColor = vec4(texelFetch(uLut, ivec2(int(o), ${OVERLAY_LUT_BASE / 256}), 0).rgb, 1.0); // overlay: its own row (palette.ts)
-  } else if (uMsaa == 1) {
-    oColor = vec4(texelFetch(uColorTex, p, 0).rgb, 1.0);
-  } else {
-    oColor = vec4(texelFetch(uWorldTex, p, 0).rgb, 1.0);
-  }
+  if (overlayAt(p, oColor)) return;
+  oColor = vec4(texelFetch(uWorldTex, p, 0).rgb, 1.0);
 }
 `;
 

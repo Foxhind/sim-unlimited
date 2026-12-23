@@ -154,3 +154,22 @@ export function shownRanges(runs: ArrayLike<number>, vertexCount: number, mask: 
   }
   return out;
 }
+
+/** Draw the facade, fence and detail passes in their original index order. */
+export function structureBatches(runs: ArrayLike<number>, count: number, core: number, mask: number) {
+  // Only walls and bridge railings can include fence panels (osm.worker).
+  const fences = (1 << STRUCTURE.WALL) | (1 << STRUCTURE.BRIDGE);
+  const batches: { first: number; vertexCount: number; cutout: boolean; detail: boolean }[] = [];
+  for (const kinds of [mask & ~fences, mask & fences]) {
+    const cutout = (kinds & fences) !== 0;
+    for (const [first, length] of shownRanges(runs, count, kinds)) {
+      const end = first + length;
+      if (first < core) batches.push({ first, vertexCount: Math.min(end, core) - first, cutout, detail: false });
+      if (end > core) {
+        const start = Math.max(first, core);
+        batches.push({ first: start, vertexCount: end - start, cutout, detail: true });
+      }
+    }
+  }
+  return batches.sort((a, b) => a.first - b.first);
+}

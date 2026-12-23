@@ -37,7 +37,7 @@ import { SOURCE } from './presets';
 import { WorldAudio } from '../flight/audio';
 import { AirTrafficManager } from '../flight/air-traffic';
 import { AirportGroundCollector } from '../flight/air-traffic-ground';
-import { AirTrafficRenderer } from '../flight/air-traffic-renderer';
+import { AirTrafficRenderer, castsTrafficShadow } from '../flight/air-traffic-renderer';
 import { DEFAULT_TRAFFIC_SEED } from '../flight/air-traffic-types';
 import { NavDb } from '../flight/navaids';
 import { AIRFIELDS } from '../ui/minimap';
@@ -680,11 +680,12 @@ function frame(now: number): void {
     airTrafficLast = 0;
   }
   // Fit the shadow map to the local ground under the flying camera.
-  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, !airTrafficOn)) {
+  const movingShadows = airTrafficOn && airTraffic.aircraft.some(castsTrafficShadow);
+  if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, !movingShadows)) {
     chunks.drawShadows(renderer, cam.pos);
     if (osmOn) osm.drawShadows(renderer, cam.pos);
     if (fly.on) clouds.drawShadows(renderer);
-    if (airTrafficOn) airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
+    if (movingShadows) airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
     renderer.endShadows();
   }
   const flash = fly.on && activeWeather?.thunder ? lightning.flash(now / 1000) : 0;

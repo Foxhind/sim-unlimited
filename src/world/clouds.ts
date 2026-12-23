@@ -247,7 +247,8 @@ const ICO_F = [
 
 // Circumscribe the unit sphere, leaving room for the noise on the silhouette.
 // Outward winding lets the shader see one fragment per ray, even inside a puff.
-export const CLOUD_PROXY = ICO_F.flatMap(face => face.map(i => ICO_V[i].map(x => x * 1.48)));
+export const CLOUD_PROXY = ICO_V.map(v => v.map(x => x * 1.48));
+export const CLOUD_PROXY_INDEX = new Uint16Array(ICO_F.flat());
 
 function addPuff(b: Builder, p: Puff, yaw: number, rand: () => number): void {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);

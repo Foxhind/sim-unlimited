@@ -34,6 +34,10 @@ const DISTANT_STROBE_FLASH_S = 0.14;
 const ZERO_OFFSET = vec3.create();
 const CONTRAIL_RAMP = CLOUD_RGB;
 
+export function castsTrafficShadow(ac: TrafficAircraft): boolean {
+  return !ac.destroyed && ac.distM <= SHADOW_RANGE_M;
+}
+
 interface BakedLight {
   pos: vec3;
   def: LightDef;
@@ -277,7 +281,7 @@ export class AirTrafficRenderer {
 
   drawShadows(renderer: Renderer, aircraft: readonly TrafficAircraft[]): void {
     for (const ac of aircraft) {
-      if (ac.destroyed || ac.distM > SHADOW_RANGE_M) continue;
+      if (!castsTrafficShadow(ac)) continue;
       if (!renderer.shadowSees(ac.pos[0], ac.pos[2], 50, ac.pos[1] - 25, ac.pos[1] + 25)) continue;
       const baked = this.getBaked(ac.aircraftId, ac.insigniaId);
       const pose = ac.gear > 0.5 ? baked.landing : baked.clean;

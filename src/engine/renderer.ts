@@ -14,7 +14,7 @@ import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
 import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { CloudTarget } from './cloud-target';
 import { CLOUD_NOISE_SIZE, cloudNoisePixels } from './cloud-noise';
-import { CLOUD_PROXY, directSunAt, type CloudLayer } from '../world/clouds';
+import { CLOUD_PROXY_INDEX, directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { AIRFIELD_LIGHT_GEOMETRY } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
@@ -40,6 +40,8 @@ export interface Mesh {
   vao: WebGLVertexArrayObject;
   cells?: DrawCells;
   citySurface?: boolean;
+  /** A batch known to have no cutouts. Enables early visibility testing on tile GPUs. */
+  opaque?: 'ground' | 'solid' | 'roads';
   /** Index of the first cell in a shared element buffer. */
   cellBase?: number;
   lampLens?: true;
@@ -47,6 +49,8 @@ export interface Mesh {
   cropEdges?: WebGLTexture;
   groundEdges?: WebGLTexture;
   groundDrape?: true;
+  /** Slant range for the small parts of buildings, evaluated per cell. */
+  detailRange?: number;
   /** vertices drawn: a triangle list's, or an indexed VAO's indices (markIndexed) */
   vertexCount: number;
   /** the first vertex drawn (0 when absent): a run of a shared VAO; of an indexed VAO, the first index */
@@ -97,6 +101,7 @@ export class Renderer {
   private foliageTexture?: WebGLTexture;
   private treeAtlas?: WebGLTexture;
   private cloudNoise?: WebGLTexture;
+  private cloudIndex?: WebGLBuffer;
   private cloudTarget?: CloudTarget;
   private cloudMirror?: CloudTarget;
   private readonly mirrorView = new CloudMirrorView();
@@ -118,8 +123,6 @@ export class Renderer {
   private skylineDrawn = false;
   private overlayFbo: WebGLFramebuffer;
   private overlayTex: WebGLTexture;
-  private colorFbo: WebGLFramebuffer;
-  private colorTex: WebGLTexture;
   private lutTex: WebGLTexture;
   private readonly emptyCropEdges: WebGLTexture;
   private boundCropEdges?: WebGLTexture;
@@ -207,8 +210,6 @@ export class Renderer {
   /** this frame's sun direction and fog (drawSky), for the silhouette rim */
   private sunDir = vec3.create();
   private fog = new Float32Array(2);
-  /** the world went through the post pass into colorTex this frame (beginOverlay) */
-  private posted = false;
   /** lighting of RGB face colours this frame (beginFrame) */
   private light: LightUniforms | undefined;
   sunDeck?: CloudLayer;
@@ -379,13 +380,10 @@ export class Renderer {
     this.fbo = must(gl.createFramebuffer(), 'world framebuffer');
     this.overlayTex = must(gl.createTexture(), 'overlay texture');
     this.overlayFbo = must(gl.createFramebuffer(), 'overlay framebuffer');
-    this.colorTex = must(gl.createTexture(), 'resolve color texture');
-    this.colorFbo = must(gl.createFramebuffer(), 'resolve color framebuffer');
     this.lutTex = must(gl.createTexture(), 'LUT texture');
     for (const [tex, internal, format, type] of [
       [this.worldTex, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
       [this.overlayTex, gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE],
-      [this.colorTex, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
       [this.lutTex, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
       [this.depthTex, gl.DEPTH24_STENCIL8, gl.DEPTH_STENCIL, gl.UNSIGNED_INT_24_8],
     ] as [WebGLTexture, number, number, number][]) {
@@ -413,27 +411,30 @@ export class Renderer {
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
-      const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
-      if (!liveAreaColours && (v === 'full' || v === 'ground')) defs.push('GROUND_TRANSITIONS');
+      const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' || v === 'solid' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
+      if (!liveAreaColours && (v === 'full' || v === 'ground' || v === 'roads')) defs.push('GROUND_TRANSITIONS');
       if (v === 'ground') defs.push('VEGETATION_TEXTURE');
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
       const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(v === 'citySurface' ? CITY_SURFACE_FS : WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };
     };
     if (liveAreaColours) worldNames.push('uAreaFilters[0]', 'uAreaModes[0]');
-    this.world = { citySurface: worldVariant('citySurface'), full: worldVariant('full'), ground: worldVariant('ground'), houses: worldVariant('houses'), bare: worldVariant('bare') };
+    this.world = {
+      citySurface: worldVariant('citySurface'), full: worldVariant('full'), ground: worldVariant('ground'),
+      houses: worldVariant('houses'), solid: worldVariant('solid'), roads: worldVariant('roads'), bare: worldVariant('bare'),
+    };
     const compose = createProgram(gl, FULLSCREEN_VS, depthed(CLOUD_COMPOSE_FS));
     this.cloudCompose = { prog: compose, u: uniformMap(gl, compose, ['uCloudColour', 'uCloudDepth']) };
     const cloudProg = createProgram(gl, depthed(CLOUD_VS), depthed(CLOUD_FS));
     this.cloudProgram = { prog: cloudProg, u: uniformMap(gl, cloudProg, [...worldNames, 'uCloudTile', 'uCloudNoise']) };
     this.emptyCropEdges = uploadCropEdges(gl, new Float32Array(CROP_EDGE_TEXTURE_WIDTH * 4));
-    for (const { prog, u } of [this.world.citySurface, this.world.houses, this.world.full, this.world.ground]) {
+    for (const { prog, u } of Object.values(this.world)) {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
       gl.uniform1i(u.uGroundEdges, GROUND_EDGE_UNIT);
       gl.uniform1i(u.uEdgeNoise, EDGE_NOISE_UNIT);
+      gl.uniform1i(u.uVegetationTexture, VEGETATION_UNIT);
     }
-    gl.uniform1i(this.world.ground.u.uVegetationTexture, VEGETATION_UNIT);
     gl.activeTexture(gl.TEXTURE0 + VEGETATION_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, this.emptyCropEdges);
     gl.activeTexture(gl.TEXTURE0);
@@ -514,7 +515,7 @@ export class Renderer {
     this.dsU = uniformMap(gl, this.dsProg, [
       'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uWorldTex', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     // The same mip chain stays bound for ground cover, weathering and waves.
     this.initSurfaceNoise();
@@ -559,13 +560,13 @@ export class Renderer {
     }
     gl.bindVertexArray(null);
     this.resolveProg = createProgram(gl, FULLSCREEN_VS, RESOLVE_FS);
-    this.resolveU = uniformMap(gl, this.resolveProg, ['uWorldTex', 'uOverlayTex', 'uColorTex', 'uLut', 'uMsaa']);
+    this.resolveU = uniformMap(gl, this.resolveProg, ['uWorldTex', 'uOverlayTex', 'uLut']);
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
       ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.carProg, this.carU], [this.aircraftProg, this.aircraftU], [this.pointsProg, this.pointsU],
       [this.buildingSilhouette.prog, this.buildingSilhouette.u],
       [this.lighthouseBeam.prog, this.lighthouseBeam.u], [this.wiresProg, this.wiresU],
-      [this.skyProg, this.skyU], [this.resolveProg, this.resolveU],
+      [this.skyProg, this.skyU], [this.resolveProg, this.resolveU], [this.dsProg, this.dsU],
     ] as [WebGLProgram, Uniforms][]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uLut, LUT_UNIT);
@@ -626,7 +627,7 @@ export class Renderer {
    * with square texels on level ground. The square's half-width grows with the camera's height over
    * that ground, in steps, and its centre snaps to whole texels in light space.
    * Returns true when casters must be drawn. Without moving aircraft the inspector
-   * can briefly reuse a nearby horizon map, including its original receiver transform.
+   * can briefly reuse a nearby map, including its original receiver transform.
    */
   beginShadows(camPos: vec3, groundY: number, view: mat4, sunDir: vec3, staticScene = false): boolean {
     const horizon = sunDir[1] < HORIZON_SUN_Y;
@@ -650,9 +651,9 @@ export class Renderer {
     // and immediately on a rebase, turn, scale change or change in lighting.
     const age = now - this.shadowDrawnAt;
     const reuseCity = this.cityFlight && age < 32 && vec3.squaredDistance(this.shadowSun, sunDir) < 1e-8;
-    const reuseInspector = staticScene && horizon && age < 100 && vec3.exactEquals(this.shadowSun, sunDir);
+    const reuseInspector = staticScene && age < (horizon ? 100 : 50) && vec3.exactEquals(this.shadowSun, sunDir);
     if (reuse && r === this.shadowR && (reuseCity || reuseInspector)
-      && vec3.distance(ground, this.lastShadowGround) < r * (reuseCity ? 0.01 : 0.04)) {
+      && vec3.distance(ground, this.lastShadowGround) < r * (reuseInspector && horizon ? 0.04 : 0.01)) {
       this.shadowsOn = true;
       return false;
     }
@@ -1034,13 +1035,6 @@ export class Renderer {
       throw new Error('Overlay framebuffer incomplete');
     }
 
-    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, cInternal, this.width, this.height, 0, gl.RGBA, cType, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.colorFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.colorTex, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      throw new Error('Resolve color framebuffer incomplete');
-    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -1321,7 +1315,9 @@ export class Renderer {
     }
     // the lightest variant that has what these faces need
     const citySurface = this.cityFlight && mesh.citySurface && !this.wire && !this.wetness && !this.streetGain[0] && this.windows !== 'lit';
-    const { prog, u } = this.world[citySurface ? 'citySurface' : this.bare ? 'bare' : this.speckle ? 'ground' : this.windows !== 'off' ? 'houses' : 'full'];
+    const variant = citySurface ? 'citySurface' : this.bare ? 'bare' : this.speckle ? 'ground'
+      : mesh.opaque ?? (this.windows !== 'off' ? 'houses' : 'full');
+    const { prog, u } = this.world[variant];
     gl.useProgram(prog);
     if (u.uVegetationBlend) {
       const enabled = this.vegetationEnabled && !this.wire;
@@ -1391,7 +1387,8 @@ export class Renderer {
     const skyline = view === this.skyline.view;
     if (mesh.cells && !skyline) this.mainPlanes ??= frustumPlanes(mat4.multiply(this.cellVP, proj, view));
     const range = skyline ? 2 * WATER_REFLECTION_M
-      : this.cityFlight && mesh.groundDrape && this.speckle ? CITY_DRAPE_M : undefined;
+      : this.cityFlight && mesh.groundDrape && this.speckle ? CITY_DRAPE_M
+      : this.orthoFar === 0 ? mesh.detailRange : undefined;
     this.trianglesDrawn += this.drawMesh(mesh, this.wire !== undefined, offset, camPos,
       skyline ? this.skylinePlanes : this.mainPlanes, range, skyline ? this.mainPlanes : undefined) / 3;
     if (blend) gl.disable(gl.BLEND);
@@ -1995,10 +1992,16 @@ export class Renderer {
     if (cloud.count) {
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.FRONT);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, CLOUD_PROXY.length, cloud.count);
+      // Reuse the 12 lit vertices across all 20 faces, in both depth passes and both views.
+      if (!this.cloudIndex) {
+        this.cloudIndex = must(gl.createBuffer(), 'cloud proxy index');
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.cloudIndex);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, CLOUD_PROXY_INDEX, gl.STATIC_DRAW);
+      } else gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.cloudIndex);
+      gl.drawElementsInstanced(gl.TRIANGLES, CLOUD_PROXY_INDEX.length, gl.UNSIGNED_SHORT, 0, cloud.count);
       gl.cullFace(gl.BACK);
       gl.disable(gl.CULL_FACE);
-      this.trianglesDrawn += cloud.count * CLOUD_PROXY.length / 3;
+      this.trianglesDrawn += cloud.count * CLOUD_PROXY_INDEX.length / 3;
     } else {
       gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
       this.trianglesDrawn += mesh.vertexCount / 3;
@@ -2094,18 +2097,33 @@ export class Renderer {
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.viewport(0, 0, this.width, this.height);
-    // the silhouette rim reads perspective log depth: none in orthographic views
-    const outline = this.orthoFar === 0 && this.rim.outline[0] > 0;
-    this.posted = this.msaa || outline || this.reflecting;
-    if (this.posted) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.colorFbo);
-      gl.useProgram(this.dsProg);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.worldTex);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.overlayFbo);
+    gl.clearBufferuiv(gl.COLOR, 0, CLEAR_OVERLAY);
+  }
+
+  /** Resolve the HUD and the world together. Opaque HUD pixels never need reflections or a rim. */
+  resolve(): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.disable(gl.DEPTH_TEST);
+    const m = this.viewProj, sun = this.sunDir;
+    const sunW = m[3] * sun[0] + m[7] * sun[1] + m[11] * sun[2];
+    const outline = this.orthoFar === 0 && this.rim.outline[0] > 0 && sunW > 1e-4;
+    const post = this.msaa || outline || this.reflecting;
+    const u = post ? this.dsU : this.resolveU;
+    gl.useProgram(post ? this.dsProg : this.resolveProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.worldTex);
+    gl.uniform1i(u.uWorldTex, 0);
+    gl.activeTexture(gl.TEXTURE0 + OVERLAY_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, this.overlayTex);
+    gl.uniform1i(u.uOverlayTex, OVERLAY_UNIT);
+    gl.bindVertexArray(this.triVao);
+    if (post) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
       gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(this.dsU.uWorldTex, 0);
       gl.uniform1i(this.dsU.uDepthTex, 1);
       if (this.mirrorDrawn && this.cloudMirror) {
         const m = this.mirrorView;
@@ -2151,7 +2169,6 @@ export class Renderer {
       gl.uniform1f(this.dsU.uFogStart, this.fog[0]);
       gl.uniform1f(this.dsU.uFogEnd, this.fog[1]);
       gl.uniform1f(this.dsU.uHazeK, this.hazeK());
-      gl.bindVertexArray(this.triVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (this.mirrorDrawn) {
         gl.activeTexture(gl.TEXTURE15);
@@ -2168,31 +2185,11 @@ export class Renderer {
       // the depth texture is the world's attachment again next frame: no sampler may keep it bound
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.activeTexture(gl.TEXTURE0);
+    } else {
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    // overlay index 0 is the "transparent" sentinel: HUD/menu ramps never use it
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.overlayFbo);
-    gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array([0, 0, 0, 0]));
-  }
-
-  resolve(): void {
-    const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.width, this.height);
-    gl.disable(gl.DEPTH_TEST);
-    gl.useProgram(this.resolveProg);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.worldTex);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, this.overlayTex);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
-    gl.uniform1i(this.resolveU.uWorldTex, 0);
-    gl.uniform1i(this.resolveU.uOverlayTex, 2);
-    gl.uniform1i(this.resolveU.uColorTex, 3);
-    gl.uniform1i(this.resolveU.uMsaa, this.posted ? 1 : 0);
-    gl.bindVertexArray(this.triVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE0 + OVERLAY_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -2295,16 +2292,14 @@ type HdrGl = WebGL2RenderingContext & {
   drawingBufferToneMapping?: (mapping: { mode: 'standard' | 'extended' }) => void;
 };
 
-/**
- * The world shader's variants (shaders.ts WORLD_FS): what each leaves out. ground: the terrain and
- * the OSM areas (water and ground detail); houses: the buildings (windows); bare: no surface effects (clouds,
- * trees); full: the rest (roads, OSM water, aircraft).
- */
-type WorldVariant = 'citySurface' | 'full' | 'ground' | 'houses' | 'bare';
-const WORLD_VARIANTS: Record<WorldVariant, readonly string[]> = {
+// Only full and houses need the cutout paths for ice roads, rail overlays and fences.
+type WorldVariant = keyof typeof WORLD_VARIANTS;
+const WORLD_VARIANTS = {
+  roads: ['NO_WINDOWS', 'NO_WATER', 'OPAQUE'],
+  solid: ['NO_ROADS', 'NO_WATER', 'OPAQUE'],
   citySurface: [],
   full: [],
-  ground: ['NO_ROADS', 'NO_WINDOWS'],
+  ground: ['NO_ROADS', 'NO_WINDOWS', 'OPAQUE'],
   houses: ['NO_WATER', 'NO_ROADS'],
   bare: ['NO_WATER', 'NO_ROADS', 'NO_WINDOWS', 'NO_WET'],
 };
@@ -2322,6 +2317,7 @@ const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEd
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
 const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];
+const CLEAR_OVERLAY = new Uint32Array(4);
 const NO_SHIFT = [0, 0, 0];
 
 const TREE_ATLAS_UNIT = 4; // Water uses only the 2D binding on this unit.
@@ -2338,6 +2334,7 @@ const FOLIAGE_UNIT = 11;
 const GROUND_EDGE_UNIT = 12;
 const EDGE_NOISE_UNIT = 13;
 const CLOUD_NOISE_UNIT = 14;
+const OVERLAY_UNIT = 14; // The persistent cloud binding is 3D, independent of the 2D HUD.
 const FOLIAGE_LAYER: Partial<Record<number, number>> = {
   [TREE.BROADLEAF]: 0,
   [TREE.SPRUCE]: 1,

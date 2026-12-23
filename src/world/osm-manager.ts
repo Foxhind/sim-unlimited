@@ -1,7 +1,7 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL } from './detail';
 import type { LampSet } from './street-light';
-import { FAR_LAMP_FREE_PATH_M, RAMP, rampIndex, SLOPE_ASPECT_ATTR } from '../engine/palette';
+import { FAR_LAMP_FREE_PATH_M, ICE_ROAD_RAMP, RAMP, rampIndex, SLOPE_ASPECT_ATTR } from '../engine/palette';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { OsmDrawLayout } from './draw-cells';
 import type { OsmRequest } from '../workers/osm.worker';
@@ -32,7 +32,7 @@ import { CAR_GEOMETRY, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, TRAFFIC_
 import { TRAFFIC_HZ } from './traffic-flow';
 import { type CarBatch, TrafficScene, TrafficTile } from './traffic-scene';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
-import { ALL_STRUCTURES, shownRanges, STRUCTURE } from './structure-kinds';
+import { ALL_STRUCTURES, shownRanges, STRUCTURE, structureBatches } from './structure-kinds';
 import { TURBINE_TOWER } from './wind-turbine';
 import type { TurbineCollider, TurbineTile } from '../flight/turbine-collision';
 
@@ -138,7 +138,7 @@ interface OsmChunk {
   /** the structure kind of each building vertex (structure-kinds KindRuns pairs) */
   bKinds?: Uint32Array;
   /** bmesh and bcore cut to the shown structure kinds, for the mask they were cut for */
-  bParts?: { mask: number; near: Mesh[]; far: Mesh[] };
+  bParts?: { mask: number; range: number; near: Mesh[]; far: Mesh[] };
   rocks?: Mesh[];
   silhouettes?: PropSet;
   /** one set per tree type present */
@@ -642,6 +642,11 @@ export class OsmManager {
       };
     };
     chunk.rmesh = range(0);
+    // The separate coverage passes and thawing ice roads still need fragment discard.
+    if (chunk.rmesh && !new Uint32Array(data.rRamps).includes(ICE_ROAD_RAMP)) {
+      chunk.rmesh.opaque = 'roads';
+      if (chunk.rmesh.medium) chunk.rmesh.medium.opaque = 'roads';
+    }
     chunk.sleepers = range(1);
     chunk.rails = range(2);
     chunk.apronPaint = range(3);
@@ -902,6 +907,7 @@ export class OsmManager {
     this.uploadRoadSurfaces(chunk, data);
     chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
+    if (chunk.wmesh) chunk.wmesh.opaque = 'ground';
     chunk.waterBounds = waterBounds(data.wVertices);
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
@@ -1089,18 +1095,22 @@ export class OsmManager {
 
   /** a tile's buildings (near: with their small parts; far: the core) cut to the shown structure kinds */
   private houseParts(c: OsmChunk, near: boolean, airborne = false): Mesh[] {
-    const mesh = near ? c.bmesh : c.bcore;
+    const mesh = c.bmesh;
     if (!mesh) return [];
     // simple props (detail.ts): the masts and the power supports are drawn as lines instead
     let mask = detail.simpleProps ? this.structures & ~((1 << STRUCTURE.MAST) | (1 << STRUCTURE.POWER)) : this.structures;
     if (!this.layers.roads) mask &= ~(1 << STRUCTURE.RAIL_INFRASTRUCTURE);
     if (!this.layers.props) mask &= ~((1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER) | (1 << STRUCTURE.BUS_SHELTER));
     if (airborne) mask &= ~((1 << STRUCTURE.WALL) | (1 << STRUCTURE.BILLBOARD) | (1 << STRUCTURE.WASTE_CONTAINER) | (1 << STRUCTURE.BUS_SHELTER));
-    if (mask === ALL_STRUCTURES) return [mesh];
-    if (c.bParts?.mask !== mask) {
-      const cut = (m: Mesh | undefined): Mesh[] =>
-        m ? shownRanges(c.bKinds ?? [], m.vertexCount, mask).map(([first, vertexCount]) => ({ vao: m.vao, cells: m.cells, first, vertexCount })) : [];
-      c.bParts = { mask, near: cut(c.bmesh), far: cut(c.bcore) };
+    const range = detail.buildingDetailM;
+    if (c.bParts?.mask !== mask || c.bParts.range !== range) {
+      const core = c.bcore?.vertexCount ?? mesh.vertexCount;
+      const batches = structureBatches(c.bKinds ?? [], mesh.vertexCount, core, mask);
+      const parts = batches.map(({ first, vertexCount, cutout, detail }): Mesh => ({
+        vao: mesh.vao, cells: mesh.cells, first, vertexCount,
+        opaque: cutout ? undefined : 'solid', detailRange: detail ? range : undefined,
+      }));
+      c.bParts = { mask, range, near: parts, far: parts.filter(p => p.detailRange === undefined) };
     }
     return near ? c.bParts.near : c.bParts.far;
   }

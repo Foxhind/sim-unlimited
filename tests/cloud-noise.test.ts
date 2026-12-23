@@ -1,7 +1,7 @@
 import { vec3 } from 'gl-matrix';
 import { describe, expect, it } from 'vitest';
 import { CLOUD_NOISE_SIZE, cloudNoisePixels } from '../src/engine/cloud-noise';
-import { CLOUD_PROXY } from '../src/world/clouds';
+import { CLOUD_PROXY, CLOUD_PROXY_INDEX } from '../src/world/clouds';
 
 describe('cloud rendering', () => {
   it('wraps density gradients across every face of the repeating volume', () => {
@@ -25,9 +25,11 @@ describe('cloud rendering', () => {
   });
 
   it('winds all proxy faces outwards and encloses the largest noisy silhouette', () => {
-    expect(CLOUD_PROXY).toHaveLength(60);
-    for (let i = 0; i < CLOUD_PROXY.length; i += 3) {
-      const [a, b, c] = CLOUD_PROXY.slice(i, i + 3).map(v => vec3.fromValues(v[0], v[1], v[2]));
+    expect(CLOUD_PROXY).toHaveLength(12);
+    const faces = Array.from(CLOUD_PROXY_INDEX, index => CLOUD_PROXY[index]);
+    expect(faces).toHaveLength(60);
+    for (let i = 0; i < faces.length; i += 3) {
+      const [a, b, c] = faces.slice(i, i + 3).map(v => vec3.fromValues(v[0], v[1], v[2]));
       const normal = vec3.cross(vec3.create(), vec3.sub(b, b, a), vec3.sub(c, c, a));
       expect(vec3.dot(a, vec3.normalize(normal, normal))).toBeGreaterThanOrEqual(1.14);
     }
