@@ -41,8 +41,8 @@ describe('autumn under cloud', () => {
     expect(seasonShift(1, 0).earth).toEqual(AUTUMN_OVERCAST.EARTH);
     for (const s of [seasonShift(1, 1), seasonShift(0, 0)]) for (const v of [...s.green, ...s.earth]) expect(Math.abs(v)).toBe(0);
     expect(seasonShift(0.5, 0.5).green[2]).toBeCloseTo(AUTUMN_OVERCAST.GREEN[2] / 4);
-    // what grows turns yellower (blue falls most), the rest of the ground darker
-    expect(AUTUMN_OVERCAST.GREEN[2]).toBeLessThan(AUTUMN_OVERCAST.GREEN[0]);
+    // Overcast darkens existing foliage evenly. Yellowing is driven by the climate.
+    expect(new Set(AUTUMN_OVERCAST.GREEN).size).toBe(1);
     for (const v of AUTUMN_OVERCAST.EARTH) expect(v).toBeLessThan(0);
   });
 

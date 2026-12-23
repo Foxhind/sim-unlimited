@@ -800,7 +800,7 @@ export class OsmManager {
     const inst = new Float32Array(data.trees);
     chunk.sound = data.sound;
     let turbines: TurbineCollider[] | undefined;
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, this.grassEnabled ? data.vegetation : undefined, data.slopeAspect);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, data.vegetation, data.slopeAspect);
     if (chunk.mesh && data.layout) {
       chunk.mesh.cells = data.layout.ground;
       if (chunk.mesh.medium) {

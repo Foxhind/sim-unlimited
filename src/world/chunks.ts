@@ -485,7 +485,7 @@ export class ChunkManager {
       gl.vertexAttribPointer(location, size, gl.FLOAT, false, size * 4, 0);
       chunk.buffers.push(buffer);
     }
-    if (this.grassEnabled && data.vegetation) {
+    if (data.vegetation) {
       const buffer = must(gl.createBuffer(), 'terrain vegetation');
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data.vegetation, gl.STATIC_DRAW);

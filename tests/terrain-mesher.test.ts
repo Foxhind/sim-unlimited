@@ -64,6 +64,15 @@ function split(ts: ReturnType<typeof tris>) {
 }
 
 describe('buildTerrainMesh (isoline belts)', () => {
+  it('keeps the grass material classification in coarse tiles without blade geometry', () => {
+    const lowland = buildTerrainMesh({ tile: TILE, grid: GRID, heights: heights(() => 100) });
+    const alpine = buildTerrainMesh({ tile: TILE, grid: GRID, heights: heights(() => 3000) });
+    expect(lowland.grassCorners).toHaveLength(0);
+    expect(lowland.vegetation).toHaveLength(lowland.vertexCount);
+    expect(lowland.vegetation?.every((plants) => plants === VEGETATION.grass)).toBe(true);
+    expect(alpine.vegetation).toBeUndefined();
+  });
+
   it('keeps crop rows aligned across tiles and leaves setbacks at parcels, ways, water and houses', () => {
     const outer: [number, number][] = [[70, 14], [72, 45], [10, 40], [12, 8]];
     const allotments = { ...park(outer, square(23, 25, 3)), tags: { landuse: 'allotments' } };

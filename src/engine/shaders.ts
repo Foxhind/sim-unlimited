@@ -12,7 +12,7 @@ import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SC
 import { STREET_LIGHT } from '../world/street-light';
 import { LANDSCAPE_MASK_SCALE, PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
-import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
+import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_GROUND, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { SPRAY, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
@@ -218,6 +218,10 @@ vec3 imageryShade(vec3 c, float s, uint lvl) {
   vec3 excess = max(lit - ${DIFFUSE_KNEE}, 0.0);
   return vivid(lit - excess + excess / (1.0 + ${DIFFUSE_ROLLOFF} * excess)) * uLight[lvl];
 }
+vec3 dryGrassTint(vec3 c, float amount) {
+  vec3 straw = vec3(max(c.r, c.g * 1.15), c.g * 0.98, c.b * 0.58);
+  return mix(c, straw, amount * 0.74);
+}
 `;
 /**
  * The light on a face (palette.ts sunlight, lightUniforms): skylight from every side in the sky's
@@ -414,9 +418,31 @@ float climateTemp(vec3 p, float aspect) {
 }
 float iceThaw(float tempC) { return tempC - (${CLIMATE.ICE_C.toFixed(1)}); }
 `;
+const AUTUMN_GLSL = `
+uniform float uSeasonCooling;
+float autumnWeight(float tempC, float z, float onset) {
+  if (tempC >= ${FOLIAGE_AUTUMN.START_C}.0 || uSeasonCooling == 0.0) return 0.0;
+  float lat = climateLat(z);
+  float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
+  float cooling = ${CLIMATE.SEASON_AMP}.0 * k * sin(lat) * uSeasonCooling;
+  float below = ${FOLIAGE_AUTUMN.START_C}.0 - tempC - ${FOLIAGE_AUTUMN.ONSET_SPREAD_C} * onset;
+  return smoothstep(0.0, ${FOLIAGE_AUTUMN.TRANSITION_C}, below) * smoothstep(0.0, ${FOLIAGE_AUTUMN.COOLING_C}, cooling);
+}
+float grassAutumnWeight(uint ramp, float up, float tempC, float z) {
+  float autumn = autumnWeight(tempC, z, 0.5);
+  if (autumn <= 0.0) return 0.0;
+  // Fade the colour near the same rock and vegetation thresholds used in the mesh.
+  float grass = smoothstep(${GRASS_GROUND.MIN_UP}, 0.91, up);
+  if ((ramp & ${MATERIAL_FLAG}u) == 0u) {
+    vec3 rgb = rgbOf(ramp) * 255.0;
+    grass *= smoothstep(${GRASS_GROUND.GREEN_OVER_RED}.0, 9.0, rgb.g - rgb.r)
+           * smoothstep(${GRASS_GROUND.GREEN_OVER_BLUE}.0, 18.0, rgb.g - rgb.b);
+  }
+  return autumn * grass;
+}
+`;
 const HAZE_VS = `
-${CLIMATE_GLSL}
-${COLOUR_GLSL}${SUNLIGHT_GLSL}${SUN_DISC_GLSL}${SKY_COLOUR_GLSL}
+${CLIMATE_GLSL}${COLOUR_GLSL}${AUTUMN_GLSL}${SUNLIGHT_GLSL}${SUN_DISC_GLSL}${SKY_COLOUR_GLSL}
 // skyAt for a level look (dir.y 0) toward the unit dh, its aureole there given: the lowest band, the
 // powers of the look's height gone (they are 1); run for every vertex (hazeAt)
 vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
@@ -499,7 +525,8 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
 // The same face in two lights at once (in the sun and in a cast shadow: WORLD_VS, TREE_VS): what
 // shadeColour gives for each (a: litA, tintA; b: litB, tintB), the face's own part — its ramp, the
 // snow and ice on it, the haze over it — worked out once. both false: b is not wanted (left as a).
-void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tintB, bool both, float fog, vec3 haze, float tempC, out vec3 a, out vec3 b) {
+void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tintB, bool both, float fog, vec3 haze, float tempC,
+                  float grassAutumn, out vec3 a, out vec3 b) {
   if ((packedRamp & ${SELF_LIT_FLAG}u) != 0u) { a = b = mix(rgbOf(packedRamp), haze, 0.5 * fog); return; }
   uint id = packedRamp & ${PAYLOAD_MASK}u;
   bool material = (packedRamp & ${MATERIAL_FLAG}u) != 0u;
@@ -519,12 +546,18 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   if (lvl > 0u) litA = max(litA, ${GLOW_STEP_BASE}.0 + float(lvl));
   float sa = clamp(litA, 0.0, 11.0);
   vec3 la = ramped ? litRamp(ramp, sa) * (1.0 + uRampShift) : imageryShade(rgb, sa, lvl);
+  if (grassAutumn > 0.0 && !snow) la = dryGrassTint(la, grassAutumn);
   a = min(mix(la, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintA, vec3(1.0), f)), 1.0);
   if (!both) { b = a; return; }
   if (lvl > 0u) litB = max(litB, ${GLOW_STEP_BASE}.0 + float(lvl));
   float sb = clamp(litB, 0.0, 11.0);
   vec3 lb = ramped ? litRamp(ramp, sb) * (1.0 + uRampShift) : imageryShade(rgb, sb, lvl);
+  if (grassAutumn > 0.0 && !snow) lb = dryGrassTint(lb, grassAutumn);
   b = min(mix(lb, haze, w) * (lvl > 0u ? vec3(1.0) : mix(tintB, vec3(1.0), f)), 1.0);
+}
+void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tintB, bool both, float fog, vec3 haze, float tempC,
+                  out vec3 a, out vec3 b) {
+  shadeColours(packedRamp, litA, tintA, litB, tintB, both, fog, haze, tempC, 0.0, a, b);
 }`;
 const GLOW_VS = HAZE_VS + FACE_COLOUR_GLSL;
 
@@ -1937,12 +1970,13 @@ vec3 litGrass(vec3 leaf, vec4 light, float fog, vec3 haze) {
   vec3 colour = imageryShade(leaf, light.a * 11.0, 0u);
   return min(hazeMix(colour, haze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
 }
-void grassColours(uint surfaceRamp, bool crop, bool wood, float variation, float height,
+void grassColours(uint surfaceRamp, bool crop, bool wood, float variation, float height, float grassAutumn,
                   float fog, vec3 haze, out vec3 colour, out vec3 shadow) {
   vec3 ground = (surfaceRamp & ${MATERIAL_FLAG}u) != 0u ? vec3(0.31, 0.43, 0.18) : rgbOf(surfaceRamp);
   vec3 base = crop ? vec3(0.48, 0.45, 0.20) : wood ? vec3(0.18, 0.29, 0.12) : vec3(0.28, 0.41, 0.14);
   vec3 tip = crop ? vec3(0.76, 0.67, 0.34) : wood ? vec3(0.36, 0.49, 0.22) : vec3(0.52, 0.60, 0.26);
   vec3 leaf = mix(ground, mix(base, tip, variation), crop || wood ? 0.74 : 0.54);
+  if (grassAutumn > 0.0) leaf = dryGrassTint(leaf, grassAutumn);
   const vec3 n = vec3(0.0, 1.0, 0.0);
   colour = litGrass(leaf, sceneLight(n, height), fog, haze);
   shadow = uShadowOn > 0.5 ? litGrass(leaf, sceneShade(n, directSunAt(height)), fog, haze) : colour;
@@ -1978,8 +2012,8 @@ layout(location=7) in float aSurfaceTexture;
 // Position in the fade below a roof eave (zero for other surfaces).
 layout(location=8) in float aEaveShade;
 layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
-#ifdef VEGETATION_TEXTURE
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
+#ifdef VEGETATION_TEXTURE
 flat out float vVegetation;
 flat out vec3 vGrassLit;
 flat out vec3 vGrassShade;
@@ -1996,6 +2030,7 @@ out vec2 vGroundXZ;
 flat out highp uint vGroundRamp;
 out float vGroundTemperature;
 flat out float vGroundSnow;
+flat out float vGrassAutumn;
 flat out vec4 vGroundLight;
 flat out vec4 vGroundShade;
 uniform bool uSnowEdge;
@@ -2117,12 +2152,15 @@ void main() {
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);
   float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);
+  float grassAutumn = uSpeckle == 1 && aVegetation == ${VEGETATION.grass}.0 && vElevated < 0.5
+    ? grassAutumnWeight(ramp, n.y, tempC, climatePos.z) : 0.0;
   vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   bool surfaceSnow = false;
 #ifdef GROUND_TRANSITIONS
   vGroundTemperature = tempC;
   vGroundSnow = snowCover ? 1.0 : 0.0;
+  vGrassAutumn = grassAutumn;
   surfaceSnow = uSnowEdge && vElevated <= 0.5 && groundCanSnow(ramp);
 #endif
 #ifdef VEGETATION_TEXTURE
@@ -2166,7 +2204,7 @@ void main() {
   if (uVegetationEnabled && vVegetation > 0.0) {
     // Taller, lighter blades cover more of a pixel than short ones.
     grassColours(ramp, vVegetation == ${VEGETATION.crop}.0, vVegetation == ${VEGETATION.woodland}.0,
-      0.59, height, fog, vHaze, vGrassLit, vGrassShade);
+      0.59, height, vVegetation == ${VEGETATION.grass}.0 ? grassAutumn : 0.0, fog, vHaze, vGrassLit, vGrassShade);
   }
 #endif
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
@@ -2177,7 +2215,7 @@ void main() {
   vGroundShade = shaded ? shade : light;
 #endif
   vec3 lit, dim;
-  shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, lit, dim);
+  shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, grassAutumn, lit, dim);
 #ifdef BUILDING_SPILL
   vBuildingLight = vec3(0.0);
   if (uWindows == 2 && any(greaterThan(aBuildingLight, vec2(0.0)))) {
@@ -2706,7 +2744,9 @@ void main() {
   // Only even vertices above the root supply flat colours (grassPatchIndices).
   if (vertex < 2 || (vertex & 1) != 0) return;
   vec3 rel = root - uCamPos;
-  grassColours(surface.g, crop, wood, variation, root.y, fogAt(rel, uCamPos.y), hazeAt(rel), vColor, vShade);
+  vec3 ground = vec3(xz.x, uCamPos.y + y, xz.y);
+  float grassAutumn = plants == ${VEGETATION.grass}u && uSeasonCooling != 0.0 ? grassAutumnWeight(surface.g, 1.0, climateTemp(ground), ground.z) : 0.0;
+  grassColours(surface.g, crop, wood, variation, root.y, grassAutumn, fogAt(rel, uCamPos.y), hazeAt(rel), vColor, vShade);
 }
 `;
 
@@ -2948,6 +2988,7 @@ in vec2 vGroundXZ;
 flat in highp uint vGroundRamp;
 in float vGroundTemperature;
 flat in float vGroundSnow;
+flat in float vGrassAutumn;
 flat in vec4 vGroundLight;
 flat in vec4 vGroundShade;
 #endif
@@ -3011,7 +3052,7 @@ ${FOG_GLSL}
 uniform vec3 uMoon;
 uniform vec4 uDirect;
 #ifdef GROUND_TRANSITIONS
-${COLOUR_GLSL}${CLIMATE_GLSL}${FACE_COLOUR_GLSL}
+${COLOUR_GLSL}${CLIMATE_GLSL}${AUTUMN_GLSL}${FACE_COLOUR_GLSL}
 #else
 uniform vec3 uHaze;
 ${RAMP_GLSL}
@@ -3196,11 +3237,11 @@ float pavingEdgeGrout(vec2 local, vec4 jac) {
   }
   return grout;
 }
-vec3 groundShade(uint ramp, float temperature, float visibility) {
+vec3 groundShade(uint ramp, float temperature, float visibility, float grassAutumn) {
   vec4 lit = vGroundLight, dim = vGroundShade;
   vec3 inSun, inShade;
   shadeColours(ramp, lit.a * 11.0, lit.rgb, dim.a * 11.0, dim.rgb, visibility < 1.0 && lit.a > dim.a,
-    fogAt(vRay, uCamPos.y), vHaze, temperature, inSun, inShade);
+    fogAt(vRay, uCamPos.y), vHaze, temperature, grassAutumn, inSun, inShade);
   return shadowColour(inSun, inShade, visibility);
 }
 
@@ -3216,22 +3257,24 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float visibility, o
     snowFree = 1.0 - snow;
     // Reuse the lit face colour unless the sample disagrees with its provoking vertex.
     float snowBlend = abs(snow - vGroundSnow);
-    if (snowBlend > 0.0) colour = mix(colour, groundShade(vGroundRamp, vGroundSnow > 0.0 ? bareTemp : snowTemp, visibility), snowBlend);
+    if (snowBlend > 0.0) colour = mix(colour, groundShade(vGroundRamp, vGroundSnow > 0.0 ? bareTemp : snowTemp, visibility, vGrassAutumn), snowBlend);
   }
 
   uint other, otherPlants;
   float blend = groundMask(vGroundXZ, wxz, vGroundRamp, footprint, other, otherPlants);
   if (blend <= 0.0) return colour;
   original -= blend;
+  float grassAutumn = uSpeckle == 1 && otherPlants == ${VEGETATION.grass}u
+    ? grassAutumnWeight(other, vStreetNormal.y, vGroundTemperature, wxz.y) : 0.0;
   if (uSnowEdge && groundCanSnow(other)) {
     if (snow < 0.0) snow = groundSnowMask(wxz, vGroundTemperature, footprint);
     if (snow > 0.0 && snow < 1.0) {
-      vec3 dry = groundShade(other, bareTemp, visibility);
-      return mix(colour, mix(dry, groundShade(other, snowTemp, visibility), snow), blend);
+      vec3 dry = groundShade(other, bareTemp, visibility, grassAutumn);
+      return mix(colour, mix(dry, groundShade(other, snowTemp, visibility, grassAutumn), snow), blend);
     }
-    return mix(colour, groundShade(other, snow == 1.0 ? snowTemp : bareTemp, visibility), blend);
+    return mix(colour, groundShade(other, snow == 1.0 ? snowTemp : bareTemp, visibility, grassAutumn), blend);
   }
-  return mix(colour, groundShade(other, vGroundTemperature, visibility), blend);
+  return mix(colour, groundShade(other, vGroundTemperature, visibility, grassAutumn), blend);
 }
 #endif
 vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
@@ -3708,19 +3751,12 @@ out vec3 vBary;
 out vec3 vCrownPos;
 flat out float vLeafFace;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
-uniform float uSeasonCooling;
 uniform float uAutumnCrown;
 out float vIceThaw;
 uint autumnColour(uint packed, float tempC, float z) {
-  if (tempC >= ${FOLIAGE_AUTUMN.START_C}.0 || uSeasonCooling == 0.0) return packed;
-  float lat = climateLat(z);
-  float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
-  float cooling = ${CLIMATE.SEASON_AMP}.0 * k * sin(lat) * uSeasonCooling;
-  if (cooling <= 0.0) return packed;
   // Instance yaw is stable through tile rebuilds and all geometry levels.
   float seed = aInstYaw / 6.2831853;
-  float below = ${FOLIAGE_AUTUMN.START_C}.0 - tempC - ${FOLIAGE_AUTUMN.ONSET_SPREAD_C} * seed;
-  float yellow = smoothstep(0.0, ${FOLIAGE_AUTUMN.TRANSITION_C}, below) * smoothstep(0.0, ${FOLIAGE_AUTUMN.COOLING_C}, cooling);
+  float yellow = autumnWeight(tempC, z, seed);
   if (yellow <= 0.0) return packed;
   vec3 base = (packed & ${MATERIAL_FLAG}u) != 0u ? ${glslRgb(CANOPY.RGB)} : rgbOf(packed);
   vec3 tint = mix(${glslRgb(FOLIAGE_AUTUMN.OCHRE)}, ${glslRgb(FOLIAGE_AUTUMN.GOLD)}, fract(seed * 5.37));

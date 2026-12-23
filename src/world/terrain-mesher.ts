@@ -12,7 +12,7 @@ import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-ti
 import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { DETAIL_Z } from './chunks';
-import { VEGETATION, type Vegetation } from '../engine/grass';
+import { GRASS_GROUND, VEGETATION, type Vegetation } from '../engine/grass';
 import { drapeEdges, groundEdges, type GroundEdgeSurface } from './ground-transitions';
 import { isPaving, pavingRamp } from './surface-materials';
 import { landZone, TOWN_ZONES } from './way-styles';
@@ -156,13 +156,13 @@ export function vegetationCover(shape: CoverShape): Vegetation | undefined {
 /** The same planting rules apply to a whole terrain face and a cover clipped to part of it. */
 export function faceVegetation(cover: Vegetation | undefined, ny: number, groundRamp: number): Vegetation {
   const plants = cover ?? (greenGround(groundRamp) ? VEGETATION.grass : VEGETATION.none);
-  return plants === VEGETATION.grass && ny < 0.82 ? VEGETATION.none : plants;
+  return plants === VEGETATION.grass && ny < GRASS_GROUND.MIN_UP ? VEGETATION.none : plants;
 }
 
 function greenGround(ramp: number): boolean {
   if (isMaterial(ramp)) return (ramp & (MATERIAL_FLAG | PAYLOAD_MASK)) === RAMP.GRASS;
   const [r, g, b] = rgbOf(ramp);
-  return g > r + 4 && g > b + 10;
+  return g > r + GRASS_GROUND.GREEN_OVER_RED && g > b + GRASS_GROUND.GREEN_OVER_BLUE;
 }
 
 /**
@@ -363,7 +363,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     ramps[ri++] = ramp;
   };
 
-  const edgeInfo = new Map<number, { n: [number, number, number]; ramp: number }>();
+  const edgeInfo = new Map<number, { n: [number, number, number]; ramp: number; plants: Vegetation }>();
   const ekey = (u: number, v: number) => (u < v ? u * vx.length + v : v * vx.length + u);
   const tin = { vx, vy, vh, tris, grid, sea };
   const levels = opts.glow?.(surface);
@@ -378,7 +378,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const GROUND = 0, ROAD = 1, WATER = 2;
   const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
   const grassDetail = tile.z === DETAIL_Z;
-  const plantCovers = grassDetail ? opts.cover?.shapes.map(vegetationCover) : undefined;
+  const plantCovers = opts.cover?.shapes.map(vegetationCover);
   const faces: (GroundEdgeSurface & { n: [number, number, number]; group: number; crop?: CropRows; plants: Vegetation })[] = [];
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
@@ -404,7 +404,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       }
     }
     let plants: Vegetation = VEGETATION.none;
-    if (grassDetail && group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
+    if (group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
       const coverPlants = plantCovers?.[surface.cover?.[ti] ?? -1];
       plants = faceVegetation(coverPlants, ay, groundRamp);
     }
@@ -453,7 +453,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
         [wx[b], yb - skirt, wz[b], b], [wx[a], ya, wz[a], a], [wx[b], yb, wz[b], b],
         [wx[a], ya - skirt, wz[a], a], [wx[b], yb - skirt, wz[b], b], [wx[a], ya, wz[a], a],
       ];
-      for (const [x, y, z, k] of quad) pushV(x, y, z, n, ramp, k);
+      for (const [x, y, z, k] of quad) pushV(x, y, z, n, ramp, k, undefined, info?.plants);
     }
   }
   };

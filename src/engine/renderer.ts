@@ -409,7 +409,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
-      'uLandscapeShift',
+      'uLandscapeShift', 'uSeasonCooling',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -1352,6 +1352,7 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
+    if (u.uSeasonCooling) gl.uniform1f(u.uSeasonCooling, this.seasonCooling);
     this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0);
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
     this.setLight(u, this.speckle, this.underDeck ? this.deckSun : 0);
@@ -1565,7 +1566,7 @@ export class Renderer {
     const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
     const surface = createProgram(gl, depth(GRASS_SURFACE_VS), GRASS_SURFACE_FS);
     const u = uniformMap(gl, blades, [
-      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationBlend',
+      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uSeasonCooling', 'uVegetationBlend',
       'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(blades);
@@ -1692,6 +1693,7 @@ export class Renderer {
     gl.uniform3f(u.uWind, -Math.sin(wind), Math.cos(wind), windMs);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
+    gl.uniform1f(u.uSeasonCooling, this.seasonCooling);
     gl.uniform1f(u.uFogStart, fogStart);
     gl.uniform1f(u.uFogEnd, fogEnd);
     gl.uniform1f(u.uHazeK, this.hazeK());

@@ -158,12 +158,12 @@ export const WINTER_ROAD: RGB = [-0.5, -0.5, -0.46];
 /**
  * The ground under the cloud of an autumn day, matched to a photograph of Fethiye from a hill
  * (1 Dec, 11:18, broken overcast, after rain): how far the ground's own colours move, as a share of
- * each channel (0: as they are). GREEN: what grows — the grass deeper and yellower, the crowns
- * darker; EARTH: the rest of the ground — wet soil, paving and gravel darker and a little cooler.
+ * each channel (0: as they are). GREEN darkens vegetation under cloud; autumn yellowing follows
+ * the local climate separately. EARTH makes wet soil, paving and gravel darker and a little cooler.
  * Both in full at autumnOf 1 under overcast (seasonShift).
  */
 export const AUTUMN_OVERCAST = {
-  GREEN: [-0.1, -0.12, -0.35] as RGB,
+  GREEN: [-0.12, -0.12, -0.12] as RGB,
   EARTH: [-0.15, -0.12, -0.1] as RGB,
 } as const;
 

@@ -97,12 +97,11 @@ export function osmRawKey(tile: Tile, detail: OsmDetail = 'full', mode: OsmSourc
  * OSM worker writes the z14 terrain mesh it builds on its own surface (osm.worker), so both must agree.
  */
 export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSourceMode = osmSourceMode()): string {
-  // Ground cover transitions are stored beside the terrain triangles.
-  // Detailed OSM tiles include ground vegetation and snow-cleared airport pavement.
+  // Seasonal grass shading needs vegetation classes in the coarse meshes, too.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
   // The ground edge texture also carries distance to mapped shores.
-  return raw ? dem + `/${detailed ? 28 : 13}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 7 : 5}`;
+  return raw ? dem + `/${detailed ? 29 : 14}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 8 : 6}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */

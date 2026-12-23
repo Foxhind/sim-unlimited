@@ -184,10 +184,10 @@ describe('the z14 terrain mesh built once, on the OSM worker\'s surface', () => 
 
   it('one cache key for both workers: the DEM schema and terrain revision, then the raw OSM source and time', () => {
     const tile = { z: 14, x: 9903, y: 5121 };
-    expect(terrainMeshKey(tile, undefined, 'pmtiles')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/7`);
-    expect(terrainMeshKey(tile, { ts: 42 }, 'pmtiles')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/28/op@42`);
-    expect(terrainMeshKey(tile, { ts: 42 }, 'overpass')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/28/o@42`);
+    expect(terrainMeshKey(tile, undefined, 'pmtiles')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/8`);
+    expect(terrainMeshKey(tile, { ts: 42 }, 'pmtiles')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/29/op@42`);
+    expect(terrainMeshKey(tile, { ts: 42 }, 'overpass')).toBe(`dem/14/9903/5121/${SCHEMA_VERSION}/29/o@42`);
     const parent = { z: 13, x: tile.x >> 1, y: tile.y >> 1 };
-    expect(terrainMeshKey(parent, { ts: 42 }, 'pmtiles')).toBe(`dem/13/4951/2560/${SCHEMA_VERSION}/13/op@42`);
+    expect(terrainMeshKey(parent, { ts: 42 }, 'pmtiles')).toBe(`dem/13/4951/2560/${SCHEMA_VERSION}/14/op@42`);
   });
 });
