@@ -1,9 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { AUTUMN_OVERCAST, CLOUD_SUN, autumnOf, cloudSun, seasonShift } from '../src/engine/palette';
+import { AUTUMN_OVERCAST, CLIMATE, CLOUD_SUN, FOLIAGE_AUTUMN, autumnOf, climateTemperature, cloudSun, seasonCoolingOf, seasonOf, seasonShift } from '../src/engine/palette';
 import { SKY_FS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 import { DECK_UNDER_MEAN, DECK_UNDER_RGB, CLOUD_RGB, deckTile, deckUnderRgb, type CloudLayer } from '../src/world/clouds';
 
 const day = (m: number, d: number) => new Date(Date.UTC(2026, m - 1, d, 9));
+
+describe('seasonal cooling for foliage', () => {
+  it('matches the change in the local daily mean with opposite seasons across the equator', () => {
+    for (const lat of [47, -47]) {
+      const autumn = lat > 0 ? day(10, 28) : day(4, 28);
+      const spring = lat > 0 ? day(3, 26) : day(9, 26);
+      const amplitude = CLIMATE.SEASON_AMP * Math.sin(lat * Math.PI / 180) * (lat < 0 ? CLIMATE.SEASON_SOUTH : 1);
+      const temp = (date: Date, lag = 0) => climateTemperature(lat, 850, seasonOf(date, lag));
+      expect(amplitude * seasonCoolingOf(autumn)).toBeCloseTo(temp(autumn, FOLIAGE_AUTUMN.COOLING_DAYS) - temp(autumn));
+      expect(amplitude * seasonCoolingOf(autumn)).toBeGreaterThan(0);
+      expect(amplitude * seasonCoolingOf(spring)).toBeLessThan(0);
+      expect(temp(autumn)).toBeLessThan(FOLIAGE_AUTUMN.START_C);
+    }
+  });
+});
 
 describe('autumn under cloud', () => {
   it('autumn runs from late September to early December in the north, half a year off in the south, never in the tropics', () => {

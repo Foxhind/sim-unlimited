@@ -10,14 +10,15 @@ import { BUILDING_LOD } from '../world/building-silhouettes';
 import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
-import { PUDDLE_PERIOD_M } from '../world/precipitation';
+import { LANDSCAPE_MASK_SCALE, PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
-import { SPRAY, TREE_DETAIL } from './tree-detail';
+import { SPRAY, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
+import { CANOPY, FOLIAGE_AUTUMN } from './palette';
 import { EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
@@ -1548,27 +1549,35 @@ void main() {
   gl_Position = shadowClip(wp);
 }
 `;
+const TREE_LOD_GLSL = `
+uniform int uTreeLod;
+bool texturedTree() { return uTreeLod >= ${TREE_LOD.middle}; }
+`;
+
 /**
  * Thinning of the far trees (props-mesher TREE_THIN): the scale of this instance, x across and y
- * up; x 0: not drawn. uThinCount: the instances of the whole run (0: not thinned, as the lamp
- * posts and the yachts drawn with the trees).
+ * up; x 0: not drawn. uThinCount is the size of the whole run, or 0 for unthinned props.
  */
 const TREE_THIN_GLSL = `
-// 0: original run, -1: distant part of a split run, positive: spray layer + 1.
-uniform int uTreeDetail;
+${TREE_LOD_GLSL}
 layout(location=8) in vec3 aSpray;
 layout(location=9) in float aOriginalIndex;
-flat out float vNearTree;
+flat out vec2 vTreeCoverage;
 uniform float uThinCount;
 vec2 treeThin(vec3 at, float widthLimit) {
-  vNearTree = 0.0;
-  if (uTreeDetail != 0) {
-    vNearTree = 1.0 - smoothstep(${TREE_DETAIL.full}.0, ${TREE_DETAIL.end}.0, length(at - uCamPos));
-    if (uTreeDetail < 0 && vNearTree >= 1.0) return vec2(0.0);
+  float distanceM = length(at - uCamPos);
+  vTreeCoverage = vec2(0.0, 1.0);
+  if (uTreeLod != ${TREE_LOD.original}) {
+    float nearWeight = 1.0 - smoothstep(${TREE_DETAIL.full}.0, ${TREE_DETAIL.end}.0, distanceM);
+    float middleWeight = 1.0 - smoothstep(${TREE_DETAIL.middleFull}.0, ${TREE_DETAIL.middleEnd}.0, distanceM);
+    if (uTreeLod == ${TREE_LOD.near}) vTreeCoverage.y = nearWeight;
+    else if (uTreeLod == ${TREE_LOD.middle}) vTreeCoverage = vec2(nearWeight, middleWeight);
+    else vTreeCoverage.x = middleWeight;
+    if (vTreeCoverage.x >= vTreeCoverage.y) return vec2(0.0);
   }
   if (uThinCount <= 0.0) return vec2(min(1.0, widthLimit), 1.0);
-  float keep = mix(1.0, ${TREE_THIN.KEEP.toFixed(3)}, clamp((length(at - uCamPos) - ${TREE_THIN.NEAR_M.toFixed(1)}) / ${(TREE_THIN.FAR_M - TREE_THIN.NEAR_M).toFixed(1)}, 0.0, 1.0));
-  float index = uTreeDetail > 0 ? aOriginalIndex : float(gl_InstanceID);
+  float keep = mix(1.0, ${TREE_THIN.KEEP.toFixed(3)}, clamp((distanceM - ${TREE_THIN.NEAR_M.toFixed(1)}) / ${(TREE_THIN.FAR_M - TREE_THIN.NEAR_M).toFixed(1)}, 0.0, 1.0));
+  float index = texturedTree() ? aOriginalIndex : float(gl_InstanceID);
   float rank = (index + 0.5) / uThinCount;
   float grow = clamp((keep - rank) / (${TREE_THIN.GROW.toFixed(3)} * keep), 0.0, 1.0);
   float wide = inversesqrt(keep);
@@ -1599,19 +1608,20 @@ vec3 propLocal(vec3 p, bool normal) {
 `;
 
 const TREE_CUTOUT_GLSL = `
+${TREE_LOD_GLSL}
 uniform highp sampler2DArray uTreeAtlas;
-uniform int uTreeDetail;
-flat in float vNearTree;
+uniform int uTreeLayer;
+flat in vec2 vTreeCoverage;
 void treeTransition() {
-  // Complementary coverage in the transition band, independent of draw order.
-  if (uTreeDetail == 0) return;
+  // Adjacent levels use complementary screen coverage, independent of draw order.
+  if (uTreeLod == ${TREE_LOD.original} || vTreeCoverage == vec2(0.0, 1.0)) return;
   float threshold = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  if ((threshold < vNearTree) != (uTreeDetail > 0)) discard;
+  if (threshold < vTreeCoverage.x || threshold >= vTreeCoverage.y) discard;
 }
 float spraySample(vec2 uv) {
-  vec4 leaf = texture(uTreeAtlas, vec3(uv, float(uTreeDetail - 1)), -0.55);
-  if (leaf.a < 0.41) discard;
-  return leaf.r / leaf.a;
+  vec2 leaf = texture(uTreeAtlas, vec3(uv, float(uTreeLayer)), -0.55).rg;
+  if (leaf.g < 0.41) discard;
+  return leaf.r / leaf.g;
 }
 `;
 
@@ -1622,8 +1632,8 @@ in vec2 vSprayUV;
 flat in float vPart;
 ${TREE_CUTOUT_GLSL}
 void main() {
+  if (texturedTree() && vPart == 0.0) spraySample(vSprayUV);
   treeTransition();
-  if (uTreeDetail > 0 && vPart == 0.0) spraySample(vSprayUV);
 }
 `;
 
@@ -1643,6 +1653,7 @@ ${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
 out vec2 vSprayUV;
 flat out float vPart;
 void main() {
+  vTreeCoverage = vec2(0.0, 1.0);
   vSprayUV = aSpray.xy;
   vPart = aPart;
   vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
@@ -1861,6 +1872,15 @@ float depthPullM(vec3 wp, vec3 n) {
 }
 `;
 const GROUND_MATERIAL_GLSL = `
+bool groundIsNatural(uint ramp) {
+  // Raw terrain and filtered ground covers carry the snow flag, unlike paint and pool colours.
+  if ((ramp & ${MATERIAL_FLAG}u) == 0u) return (ramp & ${SNOW_FLAG}u) != 0u;
+  uint id = ramp & ${PAYLOAD_MASK}u;
+  return id == ${MAT.GRASS}u || id == ${MAT.FOREST}u || id == ${MAT.SAND}u || id == ${MAT.ROCK}u
+    || id == ${MAT.SNOW}u || id == ${MAT.FIELD}u || id == ${MAT.GLACIER}u || id == ${MAT.PISTE}u
+    || (id >= ${MAT.TULIP_RED}u && id <= ${MAT.TULIP_VIOLET}u)
+    || ${(['earth', 'gravel', 'fine_gravel', 'pebblestone', 'compacted', 'grass', 'sand'] as const).map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')};
+}
 bool groundIsPaved(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
@@ -2003,7 +2023,7 @@ uniform float uFogEnd;
 ${FOG_GLSL}uniform int uTwoSided;
 #ifdef CITY_SURFACE
 flat out float vCityFog;
-flat out vec2 vCitySurface;
+flat out vec3 vCitySurface;
 #endif
 flat out vec3 vColor;
 out float vLogW;
@@ -2127,7 +2147,8 @@ void main() {
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = groundIsPaved(ramp);
 #ifdef CITY_SURFACE
-  vCitySurface = vec2(float(paved), snowCover ? 0.18 : 1.0);
+  bool natural = uSpeckle == 1 && groundIsNatural(ramp) && vSelfLit < 0.5 && vElevated < 0.5 && n.y > 0.0;
+  vCitySurface = vec3(float(paved), snowCover ? 0.18 : 1.0, float(natural));
 #endif
   bool paint = id == ${ZEBRA_WHITE}u || id == ${ZEBRA_YELLOW}u;
   // Untextured roofs carry the height above the building foot just as tiled roofs do.
@@ -2220,6 +2241,22 @@ vec2 edgeNoiseAt(vec2 uv, float footprint) {
 // 1/8 repeat exactly when the 8192 m weather frame wraps. Mips average out
 // smaller features independently at oblique angles and at altitude.
 const GROUND_DETAIL_GLSL = `
+uniform vec2 uLandscapeShift;
+vec3 landscapeColour(vec3 c, vec2 uv, float footprint, float clear) {
+  // Undo the small-scale 3-4-5 rotation and sample a single repeat per
+  // world-frame period. With 64 cells, the broad spots are about 100 m wide.
+  vec2 regionUV = mat2(4, -3, 3, 4) * uv * ${(EDGE_NOISE_UV_SPAN / (25 * PUDDLE_PERIOD_M)).toFixed(6)};
+  float spots = surfaceNoise(regionUV + vec2(0.17, 0.62), ${PUDDLE_PERIOD_M}.0, footprint).r;
+  // A kilometre-scale mask groups the spots into irregular patches of coverage.
+  vec2 maskUV = (regionUV + uLandscapeShift) / ${LANDSCAPE_MASK_SCALE}.0 + vec2(0.42, 0.27);
+  float mask = surfaceNoise(maskUV, ${PUDDLE_PERIOD_M * LANDSCAPE_MASK_SCALE}.0, footprint).r;
+  float coverage = mix(0.16, 1.0, smoothstep(-0.19, 0.22, mask));
+  // Reduce the contrast of individual spots as each pixel covers more ground.
+  float spotStrength = mix(1.0, 0.32, smoothstep(3.0, 14.0, footprint));
+  float region = spots * coverage * spotStrength + 0.22 * mask;
+  float green = smoothstep(0.0, 0.10, c.g - c.b) * smoothstep(-0.05, 0.04, c.g - c.r);
+  return c * (1.0 + clear * region * (vec3(0.66) + green * vec3(0.22, 0.0, -0.20)));
+}
 vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved) {
   float broad = edgeNoiseAt(uv * 0.125, footprint * 0.125).r;
   float patches = edgeNoiseAt(mat2(0.5, -0.5, 0.5, 0.5) * uv, footprint * 0.707).r;
@@ -2728,7 +2765,7 @@ in vec2 vWinUV;
 flat in vec3 vWinEdge;
 flat in vec3 vRef;
 flat in float vCityFog;
-flat in vec2 vCitySurface;
+flat in vec3 vCitySurface;
 out vec4 oColor;
 uniform float uOutlined;
 in vec2 vEdgeNoiseUV;
@@ -2745,7 +2782,10 @@ void main() {
     vec3 white = visibility < 1.0 ? vRef * colour / max(vColor, vec3(0.001)) : vRef;
     colour = facadePanes(colour, white, vWinUV, vWinEdge, vCityFog);
   } else if (vWater < 0.5) {
-    colour = groundDetail(colour, vEdgeNoiseUV, max(fw.x, fw.y), (1.0 - vCityFog) * vCitySurface.y, vCitySurface.x > 0.5);
+    float footprint = max(fw.x, fw.y);
+    float clear = (1.0 - vCityFog) * vCitySurface.y;
+    colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5);
+    if (vCitySurface.z > 0.5) colour = landscapeColour(colour, vEdgeNoiseUV, footprint, clear);
   }
   oColor = vec4(colour, visibility * vDirectSun * uOutlined);
 }
@@ -3246,6 +3286,11 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
 out vec4 oColor;
 void main() {
   if (vIceThaw > 0.0) discard;
+#ifdef CROWN_FOLIAGE
+  float leaf = 0.0;
+  if (texturedTree() && vLeafFace > 0.0) leaf = spraySample(vCrownPos.xy);
+  treeTransition();
+#endif
   writeLogDepth();
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
   float visibility = sunLit();
@@ -3268,13 +3313,11 @@ void main() {
   vec3 eye = toEye(uCamPos + vRay);
   gWinD = -eye / max(length(eye), 1e-4);
 #ifdef CROWN_FOLIAGE
-  treeTransition();
   float foliage = 0.0;
-  if (uTreeDetail > 0) {
+  if (texturedTree()) {
     if (vLeafFace > 0.0) {
-      float leaf = spraySample(vCrownPos.xy);
       float back = pow(max(0.0, dot(gWinD, uSun)), 4.0) * vDirectSun;
-      // Use the same instance colour and climate shading at both distances.
+      // Use the same instance colour and climate shading at every distance.
       foliage = 0.65 * (leaf - 0.55) + 0.72 * (vCrownPos.z - 0.75);
       foliage += 0.28 * back * leaf * visibility;
     } else {
@@ -3448,6 +3491,14 @@ void main() {
     vec3 grass = shadowColour(vGrassLit, vGrassShade, visibility) * mix(0.88, 0.90, smoothstep(3.0, 18.0, slope));
     vec3 field = mix(c, grass, cover) * (1.0 + detail * fade.x * min(1.0, planting * 2.0));
     c = mix(c, field, vegetationWeight * (1.0 - fogAt(vRay, uCamPos.y)));
+  }
+#endif
+#ifdef GROUND_TRANSITIONS
+  if (uWire == 0 && uSpeckle == 1 && vWater < 0.5 && vSelfLit < 0.5 && vElevated < 0.5 && vStreetNormal.y > 0.0
+    && groundIsNatural(vGroundRamp)) {
+    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
+    float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
+    c = landscapeColour(c, vEdgeNoiseUV, max(fw.x, fw.y), clear);
   }
 #endif
   vec2 winFw = fwidth(vWinUV);
@@ -3657,9 +3708,28 @@ out vec3 vBary;
 out vec3 vCrownPos;
 flat out float vLeafFace;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
+uniform float uSeasonCooling;
+uniform float uAutumnCrown;
 out float vIceThaw;
+uint autumnColour(uint packed, float tempC, float z) {
+  if (tempC >= ${FOLIAGE_AUTUMN.START_C}.0 || uSeasonCooling == 0.0) return packed;
+  float lat = climateLat(z);
+  float k = lat < 0.0 ? ${CLIMATE.SEASON_SOUTH} : 1.0;
+  float cooling = ${CLIMATE.SEASON_AMP}.0 * k * sin(lat) * uSeasonCooling;
+  if (cooling <= 0.0) return packed;
+  // Instance yaw is stable through tile rebuilds and all geometry levels.
+  float seed = aInstYaw / 6.2831853;
+  float below = ${FOLIAGE_AUTUMN.START_C}.0 - tempC - ${FOLIAGE_AUTUMN.ONSET_SPREAD_C} * seed;
+  float yellow = smoothstep(0.0, ${FOLIAGE_AUTUMN.TRANSITION_C}, below) * smoothstep(0.0, ${FOLIAGE_AUTUMN.COOLING_C}, cooling);
+  if (yellow <= 0.0) return packed;
+  vec3 base = (packed & ${MATERIAL_FLAG}u) != 0u ? ${glslRgb(CANOPY.RGB)} : rgbOf(packed);
+  vec3 tint = mix(${glslRgb(FOLIAGE_AUTUMN.OCHRE)}, ${glslRgb(FOLIAGE_AUTUMN.GOLD)}, fract(seed * 5.37));
+  uvec3 rgb = uvec3(round(255.0 * mix(base, tint, yellow * uAutumnCrown * mix(0.71, 0.95, seed))));
+  return (packed & ~${MATERIAL_FLAG | PAYLOAD_MASK}u) | (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+}
 void main() {
   vIceThaw = 0.0;
+  vTreeCoverage = vec2(0.0, 1.0);
   // a far tree thinned out (TREE_THIN): off the screen, before any of the lighting
   vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
@@ -3678,8 +3748,8 @@ void main() {
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
   // Anchor the material to the instance, even when the world origin moves.
-  vLeafFace = (uTreeDetail > 0 || uFoliageLayer >= 0) && aPart == 0.0 ? 1.0 : 0.0;
-  vCrownPos = uTreeDetail > 0 ? aSpray : vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
+  vLeafFace = (texturedTree() || uFoliageLayer >= 0) && aPart == 0.0 ? 1.0 : 0.0;
+  vCrownPos = texturedTree() ? aSpray : vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
   // widened more than raised: the normal by the inverse
   vec3 ln = propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
@@ -3696,7 +3766,7 @@ void main() {
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
-  if (uTreeDetail > 0 && aPart == 0.0) {
+  if (texturedTree() && aPart == 0.0) {
     // Light the volume of the crown. A flat spray normal alone lights every
     // needle in a cluster identically and gives away the supporting quad.
     vec3 canopy = normalize(toWorldDir(vec3(lp.x, 0.11, lp.z)));
@@ -3710,6 +3780,7 @@ void main() {
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);
+  if (aPart == 0.0 && uAutumnCrown > 0.0) packed = autumnColour(packed, tempC, toWorld(aInstPos).z);
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;

@@ -93,11 +93,27 @@ export const CLIMATE = {
 
 const YEAR_DAYS = 365.2425;
 
-/** the season factor of a moment: cos(2π(d − COLDEST_DAY)/year), 1 in the northern midwinter */
-export function seasonOf(date: Date): number {
+/** The season factor, 1 in the northern midwinter. A lag samples the same seasonal cycle earlier. */
+export function seasonOf(date: Date, daysAgo = 0): number {
   const jan1 = Date.UTC(date.getUTCFullYear(), 0, 1);
-  const d = (date.getTime() - jan1) / 86400000;
+  const d = (date.getTime() - jan1) / 86400000 - daysAgo;
   return Math.cos((2 * Math.PI * (d - CLIMATE.COLDEST_DAY)) / YEAR_DAYS);
+}
+
+/** Yellowing under the falling daily mean, with tree-to-tree variation in onset and hue. */
+export const FOLIAGE_AUTUMN = {
+  START_C: 10,
+  ONSET_SPREAD_C: 1.3,
+  TRANSITION_C: 4.5,
+  COOLING_DAYS: 30,
+  COOLING_C: 1.5,
+  GOLD: [182, 148, 52] as RGB,
+  OCHRE: [148, 96, 36] as RGB,
+} as const;
+
+/** Multiply by the local signed seasonal amplitude to get cooling over the past month in °C. */
+export function seasonCoolingOf(date: Date): number {
+  return seasonOf(date) - seasonOf(date, FOLIAGE_AUTUMN.COOLING_DAYS);
 }
 
 /** the middle of the northern autumn, day of the year (1 Nov), the days round it that are autumn in full, and the days it fades over on either side */

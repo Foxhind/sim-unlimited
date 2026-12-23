@@ -7,7 +7,7 @@
 import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
-import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
+import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonCoolingOf, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
 import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
@@ -514,6 +514,7 @@ function updateLight(): void {
     if (sw + mw < 1e-3) vec3.copy(lightDir, sunDir);
     else vec3.normalize(lightDir, vec3.scaleAndAdd(lightDir, vec3.scale(lightDir, sunDir, sw), moonDir, mw));
     renderer.season = seasonOf(t);
+    renderer.seasonCooling = seasonCoolingOf(t);
     winter = winterOf(t, state.centre.lat);
     autumn = autumnOf(t, state.centre.lat);
     hourShare = litShare(solarHour(t, state.centre.lon));
@@ -524,6 +525,7 @@ function updateLight(): void {
     vec3.copy(moonDir, NO_MOON);
     vec3.copy(lightDir, sunDir);
     renderer.season = 0;
+    renderer.seasonCooling = 0;
     hourShare = WINDOWS.LIT_SHARE;
     sunRateDegH = HAND_SUN_RATE_DEG_H;
   }

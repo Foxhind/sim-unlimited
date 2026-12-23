@@ -298,10 +298,11 @@ function thinRun(t: TreeSet): number {
 }
 
 /** Distance to vegetation must use the tile's elevation, including in the mountains. */
-function nearTreeTile(c: OsmChunk, eye: vec3): boolean {
+function detailedTreeTile(c: OsmChunk, eye: vec3): boolean {
+  const distance = TREE_DETAIL.middleEnd + 0.1;
   const y = eye[1] - c.offset[1];
-  return y >= (c.yMin ?? -Infinity) - TREE_DETAIL.end && y <= (c.yMax ?? Infinity) + TREE_DETAIL.end
-    && Math.hypot(eye[0] - c.centerEnu[0], eye[2] - c.centerEnu[2]) < c.radius * 0.71 + TREE_DETAIL.end;
+  return y >= (c.yMin ?? -Infinity) - distance && y <= (c.yMax ?? Infinity) + distance
+    && Math.hypot(eye[0] - c.centerEnu[0], eye[2] - c.centerEnu[2]) <= c.radius * 0.71 + distance;
 }
 
 /** lamp posts and traffic lights drawn as lines (detail.ts simpleProps): the masts' grey */
@@ -384,7 +385,7 @@ export class OsmManager {
   private vp = mat4.create();
   private planes: Float32Array[] = [];
   private treeGeometry: WebGLBuffer;
-  private readonly nearTrees = new TreeBatch();
+  private readonly treeBatch = new TreeBatch();
   private airfieldLightGeometry?: WebGLBuffer;
   private traffic = new TrafficScene();
   private trafficTiles: TrafficTile[] = [];
@@ -1325,16 +1326,16 @@ export class OsmManager {
         }
       }
       if (c.trees) {
-        const detailed = !renderer.orthoFar && !renderer.wire && nearTreeTile(c, camPos);
+        const detailed = !renderer.orthoFar && !renderer.wire && detailedTreeTile(c, camPos);
         const nearProps = Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71;
         for (const t of c.trees) {
           if (!nearProps && t.type !== INSTANCE.TURBINE) continue;
           if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
-          const near = t.detail && detailed
-            ? this.nearTrees.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
-          renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t), near);
+          const meshes = t.detail && detailed
+            ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
+          renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t), meshes);
         }
       }
       if (c.lights && L.lights) {
@@ -1421,16 +1422,16 @@ export class OsmManager {
       if (!renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius * 0.71, c.yMin - curvatureDrop(c, camPos), c.yMax)) continue;
       for (const h of this.houseParts(c, !c.bcore, renderer.cityFlight)) renderer.shadowMesh(h, c.offset);
       if (!c.trees) continue;
-      const detailed = trees && !renderer.wire && nearTreeTile(c, camPos);
+      const detailed = trees && !renderer.orthoFar && !renderer.wire && detailedTreeTile(c, camPos);
       const slant = slantTo(c, camPos) - c.radius * 0.71;
       for (const t of c.trees) {
         if (!trees && t.type !== INSTANCE.TURBINE) continue;
         if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
         if (slant > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
         const n = thinned(t, c, camPos);
-        const near = t.detail && detailed
-          ? this.nearTrees.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
-        renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t), near);
+        const meshes = t.detail && detailed
+          ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
+        renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t), meshes);
       }
     }
   }

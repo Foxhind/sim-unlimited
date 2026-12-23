@@ -1,14 +1,22 @@
 import { mulberry32 } from '../world/props-mesher';
-import { SPRAY, TREE_DETAIL } from './tree-detail';
+import { SPRAY, TREE_ATLAS_LAYERS, TREE_DETAIL } from './tree-detail';
 
-/** Twig silhouettes with local brightness in red and coverage in alpha.
+/** Twig silhouettes with local brightness in red and coverage in green.
  * Premultiplied brightness keeps filtered cutout edges from darkening. */
 export function treeTexturePixels(): Uint8Array<ArrayBuffer> {
   const n = TREE_DETAIL.size;
-  const data = new Uint8Array(4 * n * n * (SPRAY.BARK + 1));
+  const data = new Uint8Array(2 * n * n * TREE_ATLAS_LAYERS);
   const random = mulberry32(7183);
   const ctx = new OffscreenCanvas(n, n).getContext('2d')!;
   ctx.lineCap = 'round';
+  const saveLayer = (layer: number) => {
+    const rgba = ctx.getImageData(0, 0, n, n).data;
+    const start = layer * n * n * 2;
+    for (let i = 0, j = start; i < rgba.length; i += 4, j += 2) {
+      data[j] = (rgba[i] * rgba[i + 3]) / 255;
+      data[j + 1] = rgba[i + 3];
+    }
+  };
   const line = (x: number, y: number, a: number, b: number, width: number, light: number) => {
     ctx.strokeStyle = `rgb(${Math.round(165 * light)},0,0)`;
     ctx.lineWidth = width;
@@ -47,15 +55,10 @@ export function treeTexturePixels(): Uint8Array<ArrayBuffer> {
         line(x, h, ex, ey, w * 0.23, tone * 1.15);
       }
     }
-    const rgba = ctx.getImageData(0, 0, n, n).data;
-    const start = layer * n * n * 4;
-    for (let i = 0; i < rgba.length; i += 4) {
-      data[start + i] = (rgba[i] * rgba[i + 3]) / 255;
-      data[start + i + 3] = rgba[i + 3];
-    }
+    saveLayer(layer);
   }
   // Periodic longitudinal ridges broken into fine, irregular bark plates.
-  const offset = SPRAY.BARK * n * n * 4,
+  const offset = SPRAY.BARK * n * n * 2,
     tau = Math.PI * 2;
   for (let y = 0; y < n; y++)
     for (let x = 0; x < n; x++) {
@@ -65,9 +68,50 @@ export function treeTexturePixels(): Uint8Array<ArrayBuffer> {
       const ridge = Math.abs(Math.sin(7 * grain + 0.48 * Math.sin(5 * u + 2 * v)));
       const crack = Math.abs(Math.sin(25 * grain + 0.73 * Math.sin(12 * u + 6 * v)));
       const value = 0.34 + 0.5 * ridge + 0.24 * crack + random() * 0.3;
-      const at = offset + 4 * (y * n + x);
+      const at = offset + 2 * (y * n + x);
       data[at] = 165 * value;
-      data[at + 3] = 255;
+      data[at + 1] = 255;
     }
+
+  // Overlapping sprays in one cutout approximate a volume of leaves on each
+  // pair of middle-distance cards. Leave gaps at the perimeter of each cluster.
+  for (const layer of [SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP]) {
+    ctx.clearRect(0, 0, n, n);
+    const broad = layer === SPRAY.LEAF_CLUMP;
+    for (let i = 0; i < 15; i++) {
+      const a = i * 2.399963;
+      const orbit = 0.31 * Math.sqrt(i / 14) * (0.83 + 0.17 * random());
+      const x = 0.50 + Math.cos(a) * orbit;
+      const y = 0.50 + Math.sin(a) * orbit;
+      const cluster = 0.109 + 0.042 * random();
+      const tone = 0.77 + 0.24 * random();
+      // Keep a solid core so the silhouette holds together when mipmapped.
+      ctx.fillStyle = `rgb(${Math.round(141 * tone)},0,0)`;
+      ctx.beginPath();
+      for (let k = 0; k < 20; k++) {
+        const turn = (k * tau) / 20;
+        const radius = cluster * (0.63 + 0.23 * random());
+        const px = (x + radius * Math.cos(turn)) * n;
+        const py = (y + radius * Math.sin(turn)) * n;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      for (let j = 0; j < 180; j++) {
+        const b = tau * random();
+        const spread = cluster * Math.sqrt(random());
+        const lx = x + spread * Math.cos(b);
+        const ly = y + spread * Math.sin(b);
+        const leaf = (0.007 + 0.016 * random()) * (1 - 0.33 * spread / cluster);
+        const light = tone * (0.71 + 0.5 * random());
+        ctx.fillStyle = `rgb(${Math.round(165 * light)},0,0)`;
+        ctx.beginPath();
+        ctx.ellipse(lx * n, ly * n, leaf * n, leaf * n * (broad ? 0.59 : 0.24), b + a, 0, tau);
+        ctx.fill();
+      }
+    }
+    saveLayer(layer);
+  }
   return data;
 }

@@ -64,6 +64,8 @@ it('keeps puddles on the same ground through changes of origin and texture wrapp
   expect(before[0]).toBeGreaterThan(PUDDLE_PERIOD_M);
   expect(after[0] + PUDDLE_PERIOD_M).toBeCloseTo(before[0], 1);
   expect(after[1]).toBeCloseTo(before[1], 1);
+  expect(after[0] + frame.landscapeShift[0] * PUDDLE_PERIOD_M).toBeCloseTo(before[0], 1);
+  expect(after[1] + frame.landscapeShift[1] * PUDDLE_PERIOD_M).toBeCloseTo(before[1], 1);
 });
 
 describe('particles', () => {

@@ -1,8 +1,11 @@
 import { mulberry32, TREE, TREE_RADII } from '../world/props-mesher';
 
-export const TREE_DETAIL = { full: 146, end: 208, stride: 10, size: 384 } as const;
-export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4 } as const;
+export const TREE_DETAIL = { full: 146, end: 208, middleFull: 350, middleEnd: 465, stride: 10, size: 384 } as const;
+export const TREE_LOD = { original: 0, far: 1, middle: 2, near: 3 } as const;
+export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CLUMP: 5, NEEDLE_CLUMP: 6 } as const;
+export const TREE_ATLAS_LAYERS = SPRAY.NEEDLE_CLUMP + 1;
 export const SPRAY_LAYER = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
+export const MIDDLE_SPRAY_LAYER = [SPRAY.NEEDLE_CLUMP, SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.FROND];
 
 type Point = [number, number, number];
 const tau = Math.PI * 2;
@@ -18,9 +21,9 @@ function cross(a: Point, b: Point): Point {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
-/** Unit-height branching models. The last three floats are UV and local light.
- * Branches and sprays share their attachment points in the tree's own frame. */
-export function detailedTree(type: number): Float32Array {
+/** Unit-height models with individual sprays up close and textured clumps at middle distance.
+ * The last three floats are UV and local light. */
+export function detailedTree(type: number, level: 'near' | 'middle' = 'near'): Float32Array {
   const random = mulberry32(991 + type);
   const out: number[] = [];
   const range = (a: number, b: number) => a + (b - a) * random();
@@ -55,6 +58,16 @@ export function detailedTree(type: number): Float32Array {
       vertex(b, tip, i + 1, length);
     }
   }
+  function clump(at: Point, yaw: number, width: number, height: number, tone: number) {
+    // Tilt the two cards differently to keep the clump visible from above and from the side.
+    for (let i = 0; i < 2; i++) {
+      const angle = yaw + i * 1.93;
+      const tilt = i === 0 ? 1.32 : 0.39;
+      const across = Math.cos(tilt) * height * 0.5;
+      const rise = Math.sin(tilt) * height * 0.5;
+      spray(step(at, angle, -across, -rise), step(at, angle, across, rise), width, i * 0.31, tone);
+    }
+  }
 
   // Two triangles across a twig. Tilt around the stem to break up parallel planes.
   function spray(a: Point, b: Point, width: number, roll: number, tone: number, v0 = 0, v1 = 1) {
@@ -86,13 +99,42 @@ export function detailedTree(type: number): Float32Array {
   const foot: Point = [0, -0.035, 0];
   if (type === TREE.PALM) {
     const heart: Point = [0.04, 0.84, 0];
-    wood(foot, heart, 0.03, 0.019, 10);
-    for (let i = 0; i < 20; i++) {
+    const middle = level === 'middle';
+    wood(foot, heart, 0.03, 0.019, middle ? 5 : 10);
+    const span = middle ? 3 : 5;
+    for (let i = 0; i < 20; i += middle ? 2 : 1) {
       const a = golden * i,
         r = 0.45 - 0.013 * i;
       const at = (t: number) => step(heart, a, r * t, t * (0.23 + 0.01 * i) - t * t * (0.47 - 0.01 * i));
-      for (let j = 0; j < 5; j++)
-        spray(at(j / 5), at((j + 1) / 5), 0.165, 0.22 * Math.sin(a), 0.78 + i * 0.018, j / 5, (j + 1) / 5);
+      for (let j = 0; j < span; j++)
+        spray(at(j / span), at((j + 1) / span), 0.165, 0.22 * Math.sin(a), 0.78 + i * 0.018, j / span, (j + 1) / span);
+    }
+  } else if (level === 'middle') {
+    const slim = type === TREE.CYPRESS;
+    const pine = type === TREE.PINE;
+    if (slim || type === TREE.SPRUCE) {
+      wood(foot, [0, 0.90, 0], slim ? 0.014 : 0.022, 0.004, 5);
+      for (let i = 0; i < 8; i++) {
+        const h = 0.19 + 0.099 * i;
+        const radius = (slim ? 0.11 : 0.35) * Math.pow(1 - h, slim ? 0.45 : 0.74);
+        for (let j = 0; j < 3; j++) {
+          const a = i * golden + (j * tau) / 3;
+          const at = step([0, h, 0], a, radius * 0.58, range(-0.024, 0.024));
+          clump(at, a, radius * 1.3 + 0.02, slim ? 0.24 : 0.13 + 0.19 * radius, range(0.81, 1.04));
+        }
+      }
+    } else {
+      wood(foot, [0, pine ? 0.90 : 0.70, 0], pine ? 0.028 : 0.038, 0.014, 5);
+      for (let i = 0; i < 3; i++) {
+        const count = [6, 5, 3][i];
+        const radius = (pine ? [0.30, 0.23, 0.07] : [0.22, 0.20, 0.095])[i];
+        const y = (pine ? [0.77, 0.85, 0.91] : [0.50, 0.71, 0.87])[i];
+        for (let j = 0; j < count; j++) {
+          const a = i * golden + (j * tau) / count + range(-0.25, 0.25);
+          const at = step([0, y, 0], a, radius * range(0.88, 1.09), range(-0.038, 0.035));
+          clump(at, a, range(0.26, 0.35), pine ? 0.19 : 0.32, range(0.83, 1.07));
+        }
+      }
     }
   } else if (type === TREE.SPRUCE || type === TREE.CYPRESS) {
     const slim = type === TREE.CYPRESS;

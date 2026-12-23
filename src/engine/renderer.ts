@@ -1,5 +1,5 @@
-import { type DetailDraw } from './tree-batch';
-import { TREE_DETAIL, SPRAY } from './tree-detail';
+import type { DetailDraw, DetailDraws } from './tree-batch';
+import { TREE_ATLAS_LAYERS, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { treeTexturePixels } from './tree-texture';
 import { type mat3, mat4, vec3, vec4 } from 'gl-matrix';
 import { CloudMirrorView, WaterTarget, WaterView } from './water-view';
@@ -218,6 +218,8 @@ export class Renderer {
   originLat = 0;
   /** season factor of the sim date (palette.ts seasonOf; 0: the annual mean) */
   season = 0;
+  /** Change in the season factor over the previous month (palette.ts seasonCoolingOf). */
+  seasonCooling = 0;
   /**
    * the season on the ground's own colours (palette.ts seasonShift; shaders.ts seasonal): the shift
    * of what is green and of the rest, on the terrain, the OSM areas and the trees only
@@ -407,6 +409,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
+      'uLandscapeShift',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -442,7 +445,8 @@ export class Renderer {
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, [...WORLD_VARIANTS.bare, 'CROWN_FOLIAGE']));
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeDetail', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uSeasonCooling', 'uAutumnCrown',
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeLayer', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.treeProg);
     gl.uniform1i(this.treeU.uFoliage, FOLIAGE_UNIT);
@@ -602,7 +606,7 @@ export class Renderer {
     this.shadowProg = createProgram(gl, depthed(SHADOW_VS), depthed(SHADOW_WORLD_FS));
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
     this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_TREE_FS));
-    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine', 'uTreeDetail', 'uTreeAtlas']);
+    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeLayer', 'uTreeAtlas']);
     this.shadowAircraftProg = createProgram(gl, depthed(SHADOW_AIRCRAFT_VS), depthed(SHADOW_FS));
     this.shadowAircraftU = uniformMap(gl, this.shadowAircraftProg, ['uShadowMat', 'uPos', 'uRot', 'uCamPos']);
     for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }, { prog: this.aircraftProg, u: this.aircraftU }]) {
@@ -826,36 +830,42 @@ export class Renderer {
     this.unweldedVaos.clear();
   }
 
-  private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number, near?: DetailDraw): void {
+  private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number, detail?: DetailDraws): void {
     const gl = this.gl;
-    if (near && !this.treeAtlas) {
+    if (detail && !this.treeAtlas) {
       this.treeAtlas = must(gl.createTexture(), 'tree sprays and bark');
       gl.activeTexture(gl.TEXTURE0 + TREE_ATLAS_UNIT);
       const target = gl.TEXTURE_2D_ARRAY, size = TREE_DETAIL.size;
       gl.bindTexture(target, this.treeAtlas);
-      gl.texImage3D(target, 0, gl.RGBA8, size, size, SPRAY.BARK + 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, treeTexturePixels());
+      gl.texImage3D(target, 0, gl.RG8, size, size, TREE_ATLAS_LAYERS, 0, gl.RG, gl.UNSIGNED_BYTE, treeTexturePixels());
       gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.generateMipmap(target);
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.uniform1i(u.uTreeAtlas, TREE_ATLAS_UNIT);
-    gl.uniform1i(u.uTreeDetail, near ? -1 : 0);
+    gl.uniform1i(u.uTreeLod, detail ? TREE_LOD.far : TREE_LOD.original);
     gl.bindVertexArray(vao);
     gl.drawArraysInstanced(gl.TRIANGLES, first, vertices, count);
-    if (!near) return;
-    gl.uniform1i(u.uTreeDetail, near.layer + 1);
-    gl.bindVertexArray(near.vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, near.first, near.vertices, near.count);
+    if (detail?.middle) this.drawTexturedTrees(u, detail.middle, TREE_LOD.middle);
+    if (detail?.near) this.drawTexturedTrees(u, detail.near, TREE_LOD.near);
+  }
+
+  private drawTexturedTrees(u: Uniforms, detail: DetailDraw, level: number): void {
+    const gl = this.gl;
+    gl.uniform1i(u.uTreeLod, level);
+    gl.uniform1i(u.uTreeLayer, detail.layer);
+    gl.bindVertexArray(detail.vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, detail.first, detail.vertices, detail.count);
   }
 
   /** Sun shadows, step 2: instanced trees, as drawTrees draws them. */
-  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4, thinCount = 0, near?: DetailDraw): void {
+  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4, thinCount = 0, detail?: DetailDraws): void {
     const gl = this.gl;
     gl.useProgram(this.shadowTreeProg);
     setPlacement(gl, this.shadowTreeU.uOffset, offset);
     gl.uniform1f(this.shadowTreeU.uThinCount, thinCount);
     gl.uniform2f(this.shadowTreeU.uTurbine, this.turbineAngle, this.turbineYaw);
-    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, near);
+    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, detail);
   }
 
   /** Sun shadows, step 3: the map is done; the world passes after beginFrame take shadows from it. */
@@ -1371,6 +1381,7 @@ export class Renderer {
     const wet = this.roads || this.windows !== 'off' || this.speckle ? this.wetness : 0;
     gl.uniform2f(u.uWetness, wet, this.reflecting ? 1 : 0);
     if (u.uPuddleFrame) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
+    if (u.uLandscapeShift) gl.uniform2fv(u.uLandscapeShift, this.puddles.landscapeShift);
     gl.uniform1i(u.uEaveShading, this.eaveShading ? 1 : 0);
     // light sources and glints are not shaded
     this.setShadow(u, !this.selfLit && !this.additive);
@@ -1722,7 +1733,7 @@ export class Renderer {
     type: number,
     /** the instances of the whole run, of which `count` are the first: far trees thinned (TREE_THIN); 0: all drawn as they are */
     thinCount = 0,
-    near?: DetailDraw,
+    detail?: DetailDraws,
   ): void {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
@@ -1745,6 +1756,8 @@ export class Renderer {
     gl.uniform1i(this.treeU.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(this.treeU.uOriginLat, this.originLat);
     gl.uniform1f(this.treeU.uSeason, this.season);
+    gl.uniform1f(this.treeU.uSeasonCooling, this.seasonCooling);
+    gl.uniform1f(this.treeU.uAutumnCrown, type === TREE.BROADLEAF ? 1 : type === TREE.PALM ? 0.5 : 0);
     this.setStreet(this.treeU, true);
     this.setLight(this.treeU, true);
     this.setRim(this.treeU, this.rimTreeWeight);
@@ -1752,8 +1765,10 @@ export class Renderer {
     gl.uniform1f(this.treeU.uOutlined, 0);
     this.setShadow(this.treeU, true);
     this.setWire(this.treeU);
-    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, near);
-    this.trianglesDrawn += (vertexCount * count + (near ? near.vertices * near.count : 0)) / 3;
+    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, detail);
+    this.trianglesDrawn += vertexCount * count / 3;
+    if (detail?.middle) this.trianglesDrawn += detail.middle.vertices * detail.middle.count / 3;
+    if (detail?.near) this.trianglesDrawn += detail.near.vertices * detail.near.count / 3;
   }
 
   /** Depth-tested light points, lines, and the solid fixtures that replace nearby aerodrome points. */

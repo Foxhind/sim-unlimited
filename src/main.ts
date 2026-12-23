@@ -8,7 +8,7 @@ import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
 import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
-import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, brighter, overcastSky, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness, tulipBloomOf } from './engine/palette';
+import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, brighter, overcastSky, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonCoolingOf, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness, tulipBloomOf } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
@@ -1308,6 +1308,7 @@ function frame(now: number): void {
   renderer.originLat = chunks.origin.lat;
   renderer.puddles.update(chunks.origin);
   renderer.season = seasonOf(simTime);
+  renderer.seasonCooling = seasonCoolingOf(simTime);
   {
     // autumn under cloud: the ground's own colours (palette.ts AUTUMN_OVERCAST); the sun through a deck overhead
     const shift = seasonShift(autumnOf(simTime, camLatLon.lat), sunnyNow());

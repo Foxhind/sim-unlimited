@@ -4,7 +4,7 @@
  * stops (the cloud base), how rough the air of a storm is. The particles are drawn by
  * Renderer.drawPrecip, the lightning comes from lightning.ts.
  */
-import { vec3, vec4 } from 'gl-matrix';
+import { vec2, vec3, vec4 } from 'gl-matrix';
 import { frameYaw, latLonToEnu, type LatLon } from './geodesy';
 import type { PrecipKind } from './weather';
 
@@ -66,10 +66,14 @@ export function rainWetness(kind: PrecipKind, mmH: number): number {
 
 /** Period of the rain texture in metres. Keep offsets small enough for centimetre detail. */
 export const PUDDLE_PERIOD_M = 8192;
+/** The landscape mask repeats once per this many surface texture periods. */
+export const LANDSCAPE_MASK_SCALE = 16;
 
-/** Keep the puddle pattern fixed when the world's east/south axes move and turn. */
+/** Keep surface patterns fixed when the world's east/south axes move and turn. */
 export class PuddleFrame {
   readonly transform = vec4.fromValues(0, 0, 1, 0);
+  /** Whole periods removed from transform.xy, retained for the larger landscape mask. */
+  readonly landscapeShift = vec2.create();
   private origin?: LatLon;
 
   update(origin: LatLon): void {
@@ -78,8 +82,13 @@ export class PuddleFrame {
       const [east, north] = latLonToEnu(this.origin, origin.lat, origin.lon, 0);
       const [x, z, c, s] = this.transform;
       const yaw = Math.atan2(s, c) + frameYaw(this.origin, origin);
-      vec4.set(this.transform, (x + c * east + s * north) % PUDDLE_PERIOD_M,
-        (z + s * east - c * north) % PUDDLE_PERIOD_M, Math.cos(yaw), Math.sin(yaw));
+      const nextX = x + c * east + s * north, nextZ = z + s * east - c * north;
+      const wrappedX = nextX % PUDDLE_PERIOD_M, wrappedZ = nextZ % PUDDLE_PERIOD_M;
+      const [wrapsX, wrapsZ] = this.landscapeShift;
+      vec2.set(this.landscapeShift,
+        (wrapsX + (nextX - wrappedX) / PUDDLE_PERIOD_M) % LANDSCAPE_MASK_SCALE,
+        (wrapsZ + (nextZ - wrappedZ) / PUDDLE_PERIOD_M) % LANDSCAPE_MASK_SCALE);
+      vec4.set(this.transform, wrappedX, wrappedZ, Math.cos(yaw), Math.sin(yaw));
     }
     this.origin = origin;
   }
