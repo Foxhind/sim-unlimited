@@ -1,3 +1,6 @@
+import { type DetailDraw } from './tree-batch';
+import { TREE_DETAIL, SPRAY } from './tree-detail';
+import { treeTexturePixels } from './tree-texture';
 import { type mat3, mat4, vec3, vec4 } from 'gl-matrix';
 import { CloudMirrorView, WaterTarget, WaterView } from './water-view';
 import { installUniformCache } from './uniform-cache';
@@ -8,7 +11,7 @@ import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
-import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { CloudTarget } from './cloud-target';
 import { CLOUD_NOISE_SIZE, cloudNoisePixels } from './cloud-noise';
 import { CLOUD_PROXY, directSunAt, type CloudLayer } from '../world/clouds';
@@ -92,6 +95,7 @@ export class Renderer {
   texturedEdgeNoise = false;
   private vegetationTexture?: WebGLTexture;
   private foliageTexture?: WebGLTexture;
+  private treeAtlas?: WebGLTexture;
   private cloudNoise?: WebGLTexture;
   private cloudTarget?: CloudTarget;
   private cloudMirror?: CloudTarget;
@@ -438,7 +442,7 @@ export class Renderer {
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, [...WORLD_VARIANTS.bare, 'CROWN_FOLIAGE']));
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeDetail', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.treeProg);
     gl.uniform1i(this.treeU.uFoliage, FOLIAGE_UNIT);
@@ -597,8 +601,8 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.shadowProg = createProgram(gl, depthed(SHADOW_VS), depthed(SHADOW_WORLD_FS));
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
-    this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_FS));
-    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine']);
+    this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_TREE_FS));
+    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine', 'uTreeDetail', 'uTreeAtlas']);
     this.shadowAircraftProg = createProgram(gl, depthed(SHADOW_AIRCRAFT_VS), depthed(SHADOW_FS));
     this.shadowAircraftU = uniformMap(gl, this.shadowAircraftProg, ['uShadowMat', 'uPos', 'uRot', 'uCamPos']);
     for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }, { prog: this.aircraftProg, u: this.aircraftU }]) {
@@ -822,15 +826,36 @@ export class Renderer {
     this.unweldedVaos.clear();
   }
 
+  private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number, near?: DetailDraw): void {
+    const gl = this.gl;
+    if (near && !this.treeAtlas) {
+      this.treeAtlas = must(gl.createTexture(), 'tree sprays and bark');
+      gl.activeTexture(gl.TEXTURE0 + TREE_ATLAS_UNIT);
+      const target = gl.TEXTURE_2D_ARRAY, size = TREE_DETAIL.size;
+      gl.bindTexture(target, this.treeAtlas);
+      gl.texImage3D(target, 0, gl.RGBA8, size, size, SPRAY.BARK + 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, treeTexturePixels());
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.generateMipmap(target);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    gl.uniform1i(u.uTreeAtlas, TREE_ATLAS_UNIT);
+    gl.uniform1i(u.uTreeDetail, near ? -1 : 0);
+    gl.bindVertexArray(vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, first, vertices, count);
+    if (!near) return;
+    gl.uniform1i(u.uTreeDetail, near.layer + 1);
+    gl.bindVertexArray(near.vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, near.first, near.vertices, near.count);
+  }
+
   /** Sun shadows, step 2: instanced trees, as drawTrees draws them. */
-  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4, thinCount = 0): void {
+  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4, thinCount = 0, near?: DetailDraw): void {
     const gl = this.gl;
     gl.useProgram(this.shadowTreeProg);
     setPlacement(gl, this.shadowTreeU.uOffset, offset);
     gl.uniform1f(this.shadowTreeU.uThinCount, thinCount);
     gl.uniform2f(this.shadowTreeU.uTurbine, this.turbineAngle, this.turbineYaw);
-    gl.bindVertexArray(vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, first, vertexCount, count);
+    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, near);
   }
 
   /** Sun shadows, step 3: the map is done; the world passes after beginFrame take shadows from it. */
@@ -1697,6 +1722,7 @@ export class Renderer {
     type: number,
     /** the instances of the whole run, of which `count` are the first: far trees thinned (TREE_THIN); 0: all drawn as they are */
     thinCount = 0,
+    near?: DetailDraw,
   ): void {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
@@ -1726,9 +1752,8 @@ export class Renderer {
     gl.uniform1f(this.treeU.uOutlined, 0);
     this.setShadow(this.treeU, true);
     this.setWire(this.treeU);
-    gl.bindVertexArray(vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, first, vertexCount, count);
-    this.trianglesDrawn += (vertexCount / 3) * count;
+    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, near);
+    this.trianglesDrawn += (vertexCount * count + (near ? near.vertices * near.count : 0)) / 3;
   }
 
   /** Depth-tested light points, lines, and the solid fixtures that replace nearby aerodrome points. */
@@ -2282,6 +2307,7 @@ const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWin
 const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];
 const NO_SHIFT = [0, 0, 0];
 
+const TREE_ATLAS_UNIT = 4; // Water uses only the 2D binding on this unit.
 /** texture unit the LUT stays bound to */
 const LUT_UNIT = 5;
 /** texture unit the shadow map stays bound to */

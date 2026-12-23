@@ -41,7 +41,7 @@ export interface PropsData {
   yachts: Float32Array;
 }
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -430,7 +430,7 @@ export const TREE_MESHES: { first: number; count: number }[] = (() => {
 })();
 
 /** Unit-height footprint radius of each silhouette, valid at any yaw. */
-const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }) => {
+export const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }) => {
   let radius = 0;
   for (let i = first * TREE_VERTEX_FLOATS; i < (first + count) * TREE_VERTEX_FLOATS; i += TREE_VERTEX_FLOATS) {
     radius = Math.max(radius, Math.hypot(TREE_GEOMETRY[i], TREE_GEOMETRY[i + 2]));

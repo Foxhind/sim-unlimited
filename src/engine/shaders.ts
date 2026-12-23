@@ -14,6 +14,7 @@ import { PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
+import { SPRAY, TREE_DETAIL } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
@@ -1553,11 +1554,22 @@ void main() {
  * posts and the yachts drawn with the trees).
  */
 const TREE_THIN_GLSL = `
+// 0: original run, -1: distant part of a split run, positive: spray layer + 1.
+uniform int uTreeDetail;
+layout(location=8) in vec3 aSpray;
+layout(location=9) in float aOriginalIndex;
+flat out float vNearTree;
 uniform float uThinCount;
 vec2 treeThin(vec3 at, float widthLimit) {
+  vNearTree = 0.0;
+  if (uTreeDetail != 0) {
+    vNearTree = 1.0 - smoothstep(${TREE_DETAIL.full}.0, ${TREE_DETAIL.end}.0, length(at - uCamPos));
+    if (uTreeDetail < 0 && vNearTree >= 1.0) return vec2(0.0);
+  }
   if (uThinCount <= 0.0) return vec2(min(1.0, widthLimit), 1.0);
   float keep = mix(1.0, ${TREE_THIN.KEEP.toFixed(3)}, clamp((length(at - uCamPos) - ${TREE_THIN.NEAR_M.toFixed(1)}) / ${(TREE_THIN.FAR_M - TREE_THIN.NEAR_M).toFixed(1)}, 0.0, 1.0));
-  float rank = (float(gl_InstanceID) + 0.5) / uThinCount;
+  float index = uTreeDetail > 0 ? aOriginalIndex : float(gl_InstanceID);
+  float rank = (index + 0.5) / uThinCount;
   float grow = clamp((keep - rank) / (${TREE_THIN.GROW.toFixed(3)} * keep), 0.0, 1.0);
   float wide = inversesqrt(keep);
   return vec2(min(wide, widthLimit), sqrt(wide)) * grow;
@@ -1586,6 +1598,35 @@ vec3 propLocal(vec3 p, bool normal) {
 }
 `;
 
+const TREE_CUTOUT_GLSL = `
+uniform highp sampler2DArray uTreeAtlas;
+uniform int uTreeDetail;
+flat in float vNearTree;
+void treeTransition() {
+  // Complementary coverage in the transition band, independent of draw order.
+  if (uTreeDetail == 0) return;
+  float threshold = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  if ((threshold < vNearTree) != (uTreeDetail > 0)) discard;
+}
+float spraySample(vec2 uv) {
+  vec4 leaf = texture(uTreeAtlas, vec3(uv, float(uTreeDetail - 1)), -0.55);
+  if (leaf.a < 0.41) discard;
+  return leaf.r / leaf.a;
+}
+`;
+
+export const SHADOW_TREE_FS = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vSprayUV;
+flat in float vPart;
+${TREE_CUTOUT_GLSL}
+void main() {
+  treeTransition();
+  if (uTreeDetail > 0 && vPart == 0.0) spraySample(vSprayUV);
+}
+`;
+
 /** a caster in the shadow map: instanced trees (TREE_VS) */
 export const SHADOW_TREE_VS = `#version 300 es
 precision highp float;
@@ -1599,7 +1640,11 @@ layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
 uniform vec4 uOffset;
 uniform vec3 uCamPos;
 ${PLACE_VS}${SHADOW_CLIP_GLSL}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
+out vec2 vSprayUV;
+flat out float vPart;
 void main() {
+  vSprayUV = aSpray.xy;
+  vPart = aPart;
   vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
   if (thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -2867,6 +2912,7 @@ flat in vec4 vGroundLight;
 flat in vec4 vGroundShade;
 #endif
 #ifdef CROWN_FOLIAGE
+${TREE_CUTOUT_GLSL}
 in vec3 vCrownPos;
 flat in float vLeafFace;
 uniform int uFoliageLayer;
@@ -3222,13 +3268,26 @@ void main() {
   vec3 eye = toEye(uCamPos + vRay);
   gWinD = -eye / max(length(eye), 1e-4);
 #ifdef CROWN_FOLIAGE
-  if (uFoliageLayer >= 0) {
+  treeTransition();
+  float foliage = 0.0;
+  if (uTreeDetail > 0) {
+    if (vLeafFace > 0.0) {
+      float leaf = spraySample(vCrownPos.xy);
+      float back = pow(max(0.0, dot(gWinD, uSun)), 4.0) * vDirectSun;
+      // Use the same instance colour and climate shading at both distances.
+      foliage = 0.65 * (leaf - 0.55) + 0.72 * (vCrownPos.z - 0.75);
+      foliage += 0.28 * back * leaf * visibility;
+    } else {
+      float grain = texture(uTreeAtlas, vec3(vCrownPos.xy, ${SPRAY.BARK}.0)).r;
+      c *= vec3(0.90,1.06,1.23) * vCrownPos.z * grain * 1.57;
+    }
+  } else if (uFoliageLayer >= 0) {
     vec3 crownDx = dFdx(vCrownPos), crownDy = dFdy(vCrownPos);
     if (vLeafFace > 0.0) {
-      float foliage = crownDetail(vCrownPos, crownDx, crownDy, -gWinD, visibility * vDirectSun);
-      c *= 1.0 + foliage * (1.0 - fogAt(vRay, uCamPos.y));
+      foliage = crownDetail(vCrownPos, crownDx, crownDy, -gWinD, visibility * vDirectSun);
     }
   }
+  if (vLeafFace > 0.0) c *= 1.0 + foliage * (1.0 - fogAt(vRay, uCamPos.y));
 #endif
   // Derivatives must be taken outside non-uniform control flow.
   vec2 fw = fwidth(wxz);
@@ -3619,8 +3678,8 @@ void main() {
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
   // Anchor the material to the instance, even when the world origin moves.
-  vLeafFace = uFoliageLayer >= 0 && aPart == 0.0 ? 1.0 : 0.0;
-  vCrownPos = vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
+  vLeafFace = (uTreeDetail > 0 || uFoliageLayer >= 0) && aPart == 0.0 ? 1.0 : 0.0;
+  vCrownPos = uTreeDetail > 0 ? aSpray : vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
   // widened more than raised: the normal by the inverse
   vec3 ln = propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
@@ -3637,6 +3696,13 @@ void main() {
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
+  if (uTreeDetail > 0 && aPart == 0.0) {
+    // Light the volume of the crown. A flat spray normal alone lights every
+    // needle in a cluster identically and gives away the supporting quad.
+    vec3 canopy = normalize(toWorldDir(vec3(lp.x, 0.11, lp.z)));
+    n = normalize(canopy * 0.74 + n * 0.26);
+    vStreetNormal = n;
+  }
   vec4 light = sceneLight(n, height);
   float fog = fogAt(rel, uCamPos.y);
   uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);
