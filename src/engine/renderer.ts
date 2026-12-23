@@ -705,6 +705,9 @@ export class Renderer {
   /** the shadow map's texel this frame, m (0: no shadows) */
   get shadowTexel(): number { return this.shadowR > 0 ? (2 * this.shadowR) / SHADOW_SIZE : 0; }
 
+  /** Keep off-camera trees whose shadows reach the visible ground. */
+  get shadowFrustum(): readonly Float32Array[] { return this.shadowPlanes; }
+
   /** Height error in metres that projects to at most one shadow texel at the current sun angle. */
   get shadowHeightTolerance(): number {
     if (this.horizonShadows) return this.shadowTexel * HORIZON_HEIGHT;
@@ -856,7 +859,7 @@ export class Renderer {
     gl.uniform1i(u.uTreeLod, level);
     gl.uniform1i(u.uTreeLayer, detail.layer);
     gl.bindVertexArray(detail.vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, detail.first, detail.vertices, detail.count);
+    gl.drawElementsInstanced(gl.TRIANGLES, detail.vertices, gl.UNSIGNED_INT, detail.first * 4, detail.count);
   }
 
   /** Sun shadows, step 2: instanced trees, as drawTrees draws them. */

@@ -14,7 +14,7 @@ import { LANDSCAPE_MASK_SCALE, PUDDLE_PERIOD_M } from '../world/precipitation';
 import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_GROUND, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
-import { SPRAY, TREE_DETAIL, TREE_LOD } from './tree-detail';
+import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
@@ -1605,7 +1605,8 @@ vec2 treeThin(vec3 at, float widthLimit) {
   float distanceM = length(at - uCamPos);
   vTreeCoverage = vec2(0.0, 1.0);
   if (uTreeLod != ${TREE_LOD.original}) {
-    float nearWeight = 1.0 - smoothstep(${TREE_DETAIL.full}.0, ${TREE_DETAIL.end}.0, distanceM);
+    float scale = clamp(aInstSR.x / ${TREE_BRANCH_RANGE.referenceHeight}.0, ${TREE_BRANCH_RANGE.minScale}, 1.0);
+    float nearWeight = 1.0 - smoothstep(${TREE_DETAIL.full}.0 * scale, ${TREE_DETAIL.end}.0 * scale, distanceM);
     float middleWeight = 1.0 - smoothstep(${TREE_DETAIL.middleFull}.0, ${TREE_DETAIL.middleEnd}.0, distanceM);
     if (uTreeLod == ${TREE_LOD.near}) vTreeCoverage.y = nearWeight;
     else if (uTreeLod == ${TREE_LOD.middle}) vTreeCoverage = vec2(nearWeight, middleWeight);

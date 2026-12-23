@@ -1,8 +1,10 @@
 import type { vec3, vec4 } from 'gl-matrix';
-import { TREE_STRIDE } from '../world/props-mesher';
+import { EARTH_R } from '../world/geodesy';
+import { TREE_RADII, TREE_STRIDE } from '../world/props-mesher';
+import { weld } from '../world/weld';
 import { SLOPE_ASPECT_ATTR } from './palette';
 import { must } from './gl';
-import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_DETAIL } from './tree-detail';
+import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_BRANCH_RANGE, TREE_DETAIL } from './tree-detail';
 
 export interface TreeRun {
   rows: Float32Array;
@@ -12,6 +14,7 @@ export interface TreeRun {
 
 export interface DetailDraw {
   vao: WebGLVertexArrayObject;
+  /** First element and element count in the shared triangle index. */
   first: number;
   vertices: number;
   count: number;
@@ -47,7 +50,8 @@ function copyTreeRow(run: TreeRun, out: TreeRows, start: number, index: number):
 }
 
 /** Partition the visible prefix in one scan, including both models in the transition band. */
-export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec3, near: TreeRows, middle: TreeRows): void {
+export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec3, near: TreeRows, middle: TreeRows,
+  planes?: readonly Float32Array[]): void {
   const c = Math.cos(offset[3]),
     s = Math.sin(offset[3]);
   const dx = eye[0] - offset[0],
@@ -57,11 +61,29 @@ export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec
     y = eye[1] - offset[1];
   near.count = middle.count = 0;
   const rows = run.rows;
-  for (let i = 0; i < count; i++) {
+  // Both textured levels end before tree thinning starts to widen the crown.
+  // Enclose the trunk below ground as well as the crown at every yaw.
+  const extent = Math.hypot(TREE_RADII[run.type], 0.6);
+  instances: for (let i = 0; i < count; i++) {
     const start = i * TREE_STRIDE;
-    const dist2 = (rows[start] - x) ** 2 + (rows[start + 1] - y) ** 2 + (rows[start + 2] - z) ** 2;
-    if (dist2 <= nearEnd2) copyTreeRow(run, near, start, i);
-    if (dist2 >= middleStart2 && dist2 <= middleEnd2) copyTreeRow(run, middle, start, i);
+    const horizontal2 = (rows[start] - x) ** 2 + (rows[start + 2] - z) ** 2;
+    const dist2 = horizontal2 + (rows[start + 1] - y) ** 2;
+    if (dist2 > middleEnd2) continue;
+    const h = rows[start + 3];
+    if (planes) {
+      const radius = h * extent + 0.05;
+      const wx = offset[0] + rows[start] * c - rows[start + 2] * s;
+      const wz = offset[2] + rows[start] * s + rows[start + 2] * c;
+      const wy = offset[1] + rows[start + 1] + h * 0.5 - horizontal2 / (2 * EARTH_R);
+      // Depth is assigned separately by the shaders. Only the side planes apply.
+      for (let j = 0; j < 4 && j < planes.length; j++) {
+        const p = planes[j];
+        if (p[0] * wx + p[1] * wy + p[2] * wz + p[3] < -radius) continue instances;
+      }
+    }
+    const scale = Math.min(1, Math.max(TREE_BRANCH_RANGE.minScale, h / TREE_BRANCH_RANGE.referenceHeight));
+    if (dist2 <= nearEnd2 * scale * scale) copyTreeRow(run, near, start, i);
+    if (dist2 >= middleStart2 * scale * scale) copyTreeRow(run, middle, start, i);
   }
 }
 
@@ -71,10 +93,10 @@ export class TreeBatch {
   private readonly middle: DetailBatch = { data: new Float32Array(0), count: 0, draws: [] };
   private readonly result: DetailDraws = {};
 
-  prepare(gl: WebGL2RenderingContext, run: TreeRun, count: number, offset: vec4, eye: vec3): DetailDraws | undefined {
+  prepare(gl: WebGL2RenderingContext, run: TreeRun, count: number, offset: vec4, eye: vec3, planes: readonly Float32Array[]): DetailDraws | undefined {
     if (this.near.data.length < count * stride) this.near.data = new Float32Array(count * stride);
     if (this.middle.data.length < count * stride) this.middle.data = new Float32Array(count * stride);
-    collectTrees(run, count, offset, eye, this.near, this.middle);
+    collectTrees(run, count, offset, eye, this.near, this.middle, planes);
     if (!this.near.count && !this.middle.count) return;
     this.result.near = this.upload(gl, this.near, run.type, 'near');
     this.result.middle = this.upload(gl, this.middle, run.type, 'middle');
@@ -116,8 +138,12 @@ export class TreeBatch {
         gl.vertexAttribDivisor(loc, divisor);
       }
     };
+    // Weld only identical corners so the UVs, lighting and provoking vertex stay intact.
+    const mesh = weld(geometry.length / TREE_DETAIL.stride, [{ data: geometry, size: TREE_DETAIL.stride }]);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, must(gl.createBuffer(), 'textured tree indices'));
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.index, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, must(gl.createBuffer(), 'textured tree geometry'));
-    gl.bufferData(gl.ARRAY_BUFFER, geometry, gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.streams[0], gl.STATIC_DRAW);
     attributes(
       [
         [0, 3, 0],

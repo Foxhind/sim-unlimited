@@ -72,4 +72,37 @@ describe('textured tree geometry', () => {
     expect(middle.data[TREE_STRIDE + 1 + 5]).toBe(3);
     expect(rows[TREE_STRIDE + 5]).toBe(TREE.PINE);
   });
+
+  it('culls rotated trees against each pass while keeping crowns that cross the frame edge', () => {
+    const row = (z: number) => [170, 0, z, 10, 17, TREE.BROADLEAF, 8, 0, 1];
+    const run = { rows: new Float32Array([...row(40), ...row(1), ...row(-40)]), type: TREE.BROADLEAF };
+    const near = { data: new Float32Array(3 * (TREE_STRIDE + 1)), count: 0 };
+    const middle = { data: new Float32Array(near.data.length), count: 0 };
+    const ranks = (batch: typeof near) => Array.from({ length: batch.count }, (_, i) => batch.data[i * (TREE_STRIDE + 1) + 5]);
+    // After a quarter turn, world X is 100 minus local Z. The second trunk
+    // is outside the camera but its crown reaches past X = 100.
+    collectTrees(run, 3, [100, 300, 0, Math.PI / 2], [100, 300, 0], near, middle, [new Float32Array([1, 0, 0, -100])]);
+    expect(ranks(near)).toEqual([1, 2]);
+    expect(ranks(middle)).toEqual([1, 2]);
+    collectTrees(run, 3, [100, 300, 0, Math.PI / 2], [100, 300, 0], near, middle, [new Float32Array([-1, 0, 0, 100])]);
+    expect(ranks(near)).toEqual([0, 1]);
+    expect(ranks(middle)).toEqual([0, 1]);
+  });
+
+  it('scales only the branch transition for short trees and keeps both meshes in the overlap', () => {
+    const levels = (height: number, distance: number) => {
+      const rows = new Float32Array([distance, 0, 0, height, 17, TREE.BROADLEAF, 8, 0, 1]);
+      const near = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
+      const middle = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
+      collectTrees({ rows, type: TREE.BROADLEAF }, 1, [0, 0, 0, 0], [0, 0, 0], near, middle);
+      return [near.count, middle.count];
+    };
+    expect(levels(3, 70)).toEqual([1, 0]);
+    expect(levels(4, 90)).toEqual([1, 1]);
+    expect(levels(4, 120)).toEqual([0, 1]);
+    expect(levels(10, 120)).toEqual([1, 0]);
+    expect(levels(10, 170)).toEqual([1, 1]);
+    expect(levels(4, TREE_DETAIL.middleEnd - 1)).toEqual([0, 1]);
+    expect(levels(4, TREE_DETAIL.middleEnd + 1)).toEqual([0, 0]);
+  });
 });

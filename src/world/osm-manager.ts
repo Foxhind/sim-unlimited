@@ -1351,7 +1351,7 @@ export class OsmManager {
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
           const meshes = t.detail && detailed
-            ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
+            ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, this.planes) : undefined;
           renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t), meshes);
         }
       }
@@ -1447,7 +1447,7 @@ export class OsmManager {
         if (slant > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
         const n = thinned(t, c, camPos);
         const meshes = t.detail && detailed
-          ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos) : undefined;
+          ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, renderer.shadowFrustum) : undefined;
         renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t), meshes);
       }
     }

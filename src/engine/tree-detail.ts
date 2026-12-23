@@ -1,6 +1,9 @@
 import { mulberry32, TREE, TREE_RADII } from '../world/props-mesher';
 
 export const TREE_DETAIL = { full: 146, end: 208, middleFull: 350, middleEnd: 465, stride: 10, size: 384 } as const;
+// Short orchard trees reach the same angular size sooner. Keep the close-up
+// model at least halfway out and leave the distant transition unchanged.
+export const TREE_BRANCH_RANGE = { referenceHeight: 8, minScale: 0.5 } as const;
 export const TREE_LOD = { original: 0, far: 1, middle: 2, near: 3 } as const;
 export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CLUMP: 5, NEEDLE_CLUMP: 6 } as const;
 export const TREE_ATLAS_LAYERS = SPRAY.NEEDLE_CLUMP + 1;
