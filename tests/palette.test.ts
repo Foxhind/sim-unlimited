@@ -154,7 +154,7 @@ describe('sunset sky', () => {
     expect(lightUniforms(paletteAt(45)).glitter[0]).toBe(0);
   });
 
-  it('keeps the horizon a line: the haze (fully fogged ground) stands apart from the lowest sky band', () => {
+  it('stores distinct palette colours for the haze and the low sky', () => {
     // from civil twilight on (at night everything is dark anyway), cloudy and sunny
     for (const sunny of [0, 1]) {
       for (let el = -4; el <= 20; el += 0.5) {

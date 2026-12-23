@@ -518,9 +518,7 @@ const NIGHT: PaletteParams = {
 /**
  * Sunset and sunrise (sun on the horizon): a violet zenith, dusty rose half-way down, coral
  * orange above the horizon, warm pink light on the ground, water mirroring the
- * violet and pink sky. The haze is a dusky mauve, darker than the bright sky above the horizon, so
- * fully fogged far ground (beyond the fog end, up to the true horizon from altitude) still reads as
- * ground and the horizon stays a line.
+ * violet and pink sky. The base haze is a dusky mauve, which the shader warms toward the sun.
  */
 const DUSK: PaletteParams = {
   zenith: [90, 76, 131],
@@ -604,9 +602,8 @@ const DAY: PaletteParams = {
 /**
  * Daylight in good weather (sunniness 1), matched to an aerial panorama of a clear summer
  * afternoon (Fethiye, 1 Jul 2023, sun 29° up, from 540 m): a cyan-blue sky, deepest some 30-50°
- * up, palest just above the horizon, over a grey-blue haze a little darker than that, so the
- * horizon stays a line; plain white sunlight and the ground's colours as they are — the air
- * between and the aureole round the sun do the rest (shaders.ts AIR_HAZE, AUREOLE).
+ * up, paling into grey-blue haze at the horizon. The air and the aureole round the sun give
+ * the scene its tint (shaders.ts AIR_HAZE, AUREOLE) over white sunlight and natural ground colours.
  */
 const SUNNY_DAY: PaletteParams = {
   zenith: [54, 122, 193],

@@ -83,6 +83,8 @@ const ANTISUN_END = 0.14;
 const ANTISUN_TINT = 'vec3(0.42, 0.48, 0.72)';
 /** Additional diffuse light on a face fully exposed to the bright side of a clear sky. */
 const SKY_FILL = 0.16;
+/** Earth radius of the curvature drop in the world shaders and the base ground. */
+const EARTH_R = 6371000;
 
 /**
  * The air's haze (aerial perspective): the farther a point, the more of the sky-coloured air
@@ -125,6 +127,15 @@ float fogAt(vec3 rel, float camY) {
   float haze = 1.0 - exp(-uHazeK * d * m);
   return 1.0 - (1.0 - f) * (1.0 - haze);
 }
+float surfaceHorizonY(float height) {
+  float slopeSq = 2.0 * max(height, 1.0) / ${EARTH_R.toFixed(1)};
+  return -sqrt(slopeSq / (1.0 + slopeSq));
+}
+// Use an angular fade so the join stays soft when the camera is metres above the water.
+float surfaceHorizonFog(float rayY, float height) {
+  float width = mix(0.055, 0.022, smoothstep(1.0, 100.0, height));
+  return 1.0 - smoothstep(0.002, width, surfaceHorizonY(height) - rayY);
+}
 `;
 /**
  * The day's aureole (aureoleAt): the haze scatters sunlight mostly forward, so in clear weather the
@@ -145,8 +156,6 @@ const AUREOLE = {
 const WATER_SKY_MIRROR = 0.58;
 /** how far the dusk haze is lifted from the sky's colour toward white (hazeAt) */
 const HAZE_LIFT = 0.3;
-/** Earth radius of the curvature drop in the world shaders (wp.y -= d^2 / 2R) and the base ground */
-const EARTH_R = 6371000;
 /**
  * World colour (palette.ts): the world passes write RGB, not palette indices. A face colour is a
  * packed uint: an RGB colour, or (MATERIAL_FLAG) a material ramp looked up in the LUT; bits 24..26
@@ -2204,6 +2213,10 @@ void main() {
   bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
+  if (!open && water && id == ${MAT.SEA}u && uOrthoFar <= 0.0) {
+    vec3 ray = wp - uCamPos;
+    faceFog = max(faceFog, surfaceHorizonFog(ray.y / max(length(ray), 1e-4), uCamPos.y));
+  }
   vHaze = hazeAt(rel);
 #ifdef VEGETATION_TEXTURE
   if (uVegetationEnabled && vVegetation > 0.0) {
@@ -2900,6 +2913,7 @@ void main() {
 // Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
 const LAMP_LENS_ALPHA = 121;
 const CLOUD_ALPHA = 122;
+const SEA_ALPHA = 127;
 // Blended wisps use the low end of the dry outline range. The blend
 // constant scales opacity into tags 1..7 without touching the RGB weights.
 export const CLOUD_MASK_MAX = 7;
@@ -3570,16 +3584,19 @@ void main() {
 #endif
 #endif
 #ifndef NO_WATER
+  bool sea = false;
   if (vWater > 0.5) {
     float shore = 1.0;
-    bool sea = true;
+    sea = true;
 #ifdef GROUND_TRANSITIONS
     sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
     shore = shoreDistance(vGroundXZ);
 #endif
     c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, shore, visibility);
     // Apply haze once, after reflections, just as for the base sea.
-    c = hazeMix(c, vHaze, fogAt(vRay, uCamPos.y));
+    float fog = fogAt(vRay, uCamPos.y);
+    if (sea && uOrthoFar <= 0.0) fog = max(fog, surfaceHorizonFog(gWinD.y, uCamPos.y));
+    c = hazeMix(c, vHaze, fog);
   }
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
@@ -3681,7 +3698,9 @@ void main() {
     float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
     float dry = alpha > 0.0 ? max(${CLOUD_MASK_MAX + 1}.0, 120.0 * alpha) : 0.0;
     alpha = (wet > 0.0 ? flag + 60.0 * alpha : dry) / 255.0;
-    if (vWater > 0.5 && gWinD.y < 0.0) alpha = ${WATER_ALPHA}.0 / 255.0;
+#ifndef NO_WATER
+    if (vWater > 0.5 && gWinD.y < 0.0) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
+#endif
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
 #endif
@@ -4704,6 +4723,7 @@ void main() {
     if (disc >= 0.0) {
       float t = ca > 1e-12 ? (-dir.y - sqrt(disc)) / ca : uDeckDown / -dir.y;
       float fog = fogAt(dir * t, uCamPos.y);
+      fog = max(fog, surfaceHorizonFog(dir.y, uDeckDown));
       vec4 lit = sceneLight(vec3(0.0, 1.0, 0.0), uCamPos.y - uDeckDown);
       oColor = vec4(shadeColour(uDeckColour, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), 99.0), 1.0);
       return;
@@ -4717,13 +4737,14 @@ void main() {
     if (disc >= 0.0) {
       float t = ca > 1e-12 ? (dir.y - sqrt(disc)) / ca : uDeckUp / dir.y;
       ray = dir * t;
-      fog = fogAt(ray, uCamPos.y);
+      fog = max(fogAt(ray, uCamPos.y), surfaceHorizonFog(-dir.y, uDeckUp));
     }
     vec4 lit = sceneLight(vec3(0.0, -1.0, 0.0), uCamPos.y + uDeckUp);
-    oColor = vec4(shadeColour(uDeckUnder, lit.a * 11.0, fog, lit.rgb, hazeAt(dir), 99.0), 1.0);
-    // the sun behind it, as on the deck's own faces (WORLD_VS)
-    oColor.rgb = mix(oColor.rgb, ${glslRgb(CLOUD_SUN.RGB)}, (1.0 - 0.5 * fog) * cloudSunGlow(dir, uSun));
-    if (uCloudGlowCount > 0 && disc >= 0.0) oColor.rgb += cloudGlow(uCamPos.xz + ray.xz, uCamPos.y + uDeckUp) * (1.0 - fog);
+    vec3 haze = hazeAt(dir);
+    vec3 cloud = shadeColour(uDeckUnder, lit.a * 11.0, 0.0, lit.rgb, haze, 99.0);
+    cloud = mix(cloud, ${glslRgb(CLOUD_SUN.RGB)}, cloudSunGlow(dir, uSun));
+    if (uCloudGlowCount > 0 && disc >= 0.0) cloud += cloudGlow(uCamPos.xz + ray.xz, uCamPos.y + uDeckUp);
+    oColor = vec4(hazeMix(cloud, haze, fog), 1.0);
     return;
   }
   // the base sea's point in world xz and its footprint, taken here where every fragment runs
@@ -4745,11 +4766,16 @@ void main() {
     if (disc >= 0.0) {
       float t = a > 1e-12 ? (-dir.y - sqrt(disc)) / a : uGroundH / -dir.y;
       float fog = fogAt(dir * t, uCamPos.y);
+      fog = max(fog, surfaceHorizonFog(dir.y, uGroundH));
+      vec3 haze = hazeAt(dir);
+      if (fog >= 1.0) {
+        oColor = vec4(haze, 1.0);
+        return;
+      }
       vec4 lit = sceneLight(vec3(0.0, 1.0, 0.0), uCamPos.y - uGroundH);
       // the base ground's climate: at the camera's latitude, at the ground's height
       float tempC = climateTemp(vec3(uCamPos.x, uCamPos.y - uGroundH, uCamPos.z));
       bool ocean = uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC);
-      vec3 haze = hazeAt(dir);
       oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC), 1.0);
       if (ocean) {
         vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, true, 1.0, 1.0);
@@ -4759,6 +4785,11 @@ void main() {
     }
   }
   vec3 col = skyAt(dir, uSunDir);
+  // The sky and the nearest curved surface share the same directional haze at the tangent.
+  float height = uDeckDown > 0.0 ? min(uDeckDown, uGroundH) : uGroundH;
+  float aboveHorizon = dir.y - surfaceHorizonY(height);
+  if (uDeckUp > 0.0) col = hazeAt(dir);
+  else if (aboveHorizon < 0.12) col = mix(hazeAt(dir), col, smoothstep(0.0, 0.12, aboveHorizon));
   float ang = acos(clamp(dot(dir, uSunDir), -1.0, 1.0));
   uint idx = 0u;
   // moon: disc (exaggerated ~1.8 deg radius) lit by the sun; the dark limb stays sky-coloured
@@ -4963,6 +4994,9 @@ uniform mat4 uSkylineProj;
 uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
+bool isWaterMask(float tag) {
+  return tag == ${WATER_ALPHA}.0 || tag == ${SEA_ALPHA}.0;
+}
 // Signed distance behind the sampled surface, measured along the selected camera's axis.
 // March and refine in the same ray parameter even when a step crosses the frame edge.
 float rayDepth(vec3 v, bool water, float minDepth, out ivec2 pixel, out float edge, out bool skyline) {
@@ -4975,7 +5009,7 @@ float rayDepth(vec3 v, bool water, float minDepth, out ivec2 pixel, out float ed
     pixel = ivec2(uv * vec2(worldSize));
     float d = dist(pixel);
     // A sloping river mesh can cross the horizontal mirror ray. Keep looking past the water.
-    if (water && clip.z > d && round(texelFetch(uWorldTex, pixel, 0).a * 255.0) == ${WATER_ALPHA}.0) return -1e9;
+    if (water && clip.z > d && isWaterMask(round(texelFetch(uWorldTex, pixel, 0).a * 255.0))) return -1e9;
     if (d >= minDepth) return clip.z - d;
     // A foreground silhouette hides the background only from the main camera.
     // Sample the skyline at this same point, then retry the main view next step.
@@ -5052,7 +5086,9 @@ vec3 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, vec3 base, float r
   fade *= 1.0 - smoothstep(0.65 * reach, reach, travel);
   return (cloud.rgb - base * cloud.a) * fade;
 }
-vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
+vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
+  bool water = isWaterMask(mask);
+  bool rippling = !water && mask >= 192.0;
   float depth = dist(q);
   // Nearby water activates this pass, but the reflected terrain in the
   // main depth buffer can be kilometres beyond the point of reflection.
@@ -5084,9 +5120,11 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   vec3 eyeRay = normalize(p);
   float facing = -dot(eyeRay, n);
   if (facing <= 0.0) return vec3(0.0);
+  vec3 origin = viewColumn(uViewProj[3]);
+  float seaFog = mask == ${SEA_ALPHA}.0 ? surfaceHorizonFog(-facing, -dot(origin, n)) : 0.0;
+  if (seaFog >= 1.0) return vec3(0.0);
   vec3 filmNormal = n;
   mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
-  vec3 origin = viewColumn(uViewProj[3]);
   vec2 world = (p - origin) * xz;
   if (water || rippling) {
     vec2 fw = abs(dx * xz) + abs(dy * xz);
@@ -5102,7 +5140,7 @@ vec3 wetReflectionDelta(ivec2 q, bool rippling, bool water, vec3 base) {
   vec3 lampColour = vec3(0.0);
   if (water && range < localReach && uStreetGain.r > 0.0) lampColour = waterLamp(p, ray, xz, n, origin, world, traceLimit);
   float waterWeight = water ? 0.10 + 0.78 * pow(1.0 - clamp(facing, 0.0, 1.0), 3.0) : 0.0;
-  waterWeight *= 1.0 - smoothstep(0.6 * localReach, localReach, waterHeight);
+  waterWeight *= (1.0 - seaFog) * (1.0 - smoothstep(0.6 * localReach, localReach, waterHeight));
   hi = min(hi, traceLimit);
   // A ray moving away from the eye cannot intersect anything in front of
   // the reflecting water. Steep downward views can reverse this direction.
@@ -5162,11 +5200,10 @@ vec3 px(ivec2 q) {
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
     if (mask <= ${CLOUD_MASK_MAX}.0 || mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0) return t.rgb;
-    if (mask == ${WATER_ALPHA}.0) return t.rgb + wetReflectionDelta(q, false, true, t.rgb);
+    if (isWaterMask(mask)) return t.rgb + wetReflectionDelta(q, mask, t.rgb);
     if (mask >= 128.0) {
-      bool rippling = mask >= 192.0;
-      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, rippling, false, t.rgb));
-      mask = (mask - (rippling ? 192.0 : 128.0)) * 2.0;
+      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, mask, t.rgb));
+      mask = mod(mask, 64.0) * 2.0;
     }
     t.a = mask / 120.0;
   }

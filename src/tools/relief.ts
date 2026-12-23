@@ -7,7 +7,7 @@
 import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
-import { autumnOf, BASE_LAND, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, seasonCoolingOf, seasonOf, seasonShift, shadeColour, snowy, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
+import { autumnOf, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, RAMP, seasonCoolingOf, seasonOf, seasonShift, shadeColour, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
 import { StreetLightFeed, streetGain } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
@@ -704,8 +704,9 @@ function frame(now: number): void {
     const fog = fogRange(visibility);
     fogStart = FOG_CLEAR.start + (fog.start - FOG_CLEAR.start) * wetHere;
     fogEnd = FOG_CLEAR.end + (fog.end - FOG_CLEAR.end) * wetHere;
+    // Raising the background to the local terrain height gives it a nearer horizon than the sea.
     renderer.drawSky(view, proj, cam.pos, sunDir, moonDir, {
-      y: shadowGroundY, ramp: snowy(BASE_LAND), fogStart, fogEnd, deck: deckHorizon(cam.alt, clouds.current),
+      y: 0, ramp: RAMP.SEA, fogStart, fogEnd, deck: deckHorizon(cam.alt, clouds.current),
     });
   }
   renderer.rimWeight = rim.terrain;

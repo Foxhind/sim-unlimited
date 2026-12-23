@@ -33,7 +33,7 @@ describe('the dusk of a winter in the high latitudes', () => {
     // near white over the horizon, cream toward the sun
     expect(Math.min(...cold.skyLow)).toBeGreaterThan(200);
     expect(cold.sunGlow[0]).toBeGreaterThan(cold.sunGlow[2]);
-    // the haze darker than the sky over the horizon: the horizon stays a line
+    // The palette's base haze is darker than the low sky.
     expect(Math.max(...cold.horizon)).toBeLessThanOrEqual(Math.min(...cold.skyLow));
   });
 
