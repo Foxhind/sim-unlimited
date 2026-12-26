@@ -1,6 +1,6 @@
 import type { vec3, vec4 } from 'gl-matrix';
 import { EARTH_R } from '../world/geodesy';
-import { TREE_RADII, TREE_STRIDE } from '../world/props-mesher';
+import { CHRISTMAS_TREE, INSTANCE, TREE_RADII, TREE_STRIDE } from '../world/props-mesher';
 import { weld } from '../world/weld';
 import { SLOPE_ASPECT_ATTR } from './palette';
 import { must } from './gl';
@@ -63,7 +63,8 @@ export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec
   const rows = run.rows;
   // Both textured levels end before tree thinning starts to widen the crown.
   // Enclose the trunk below ground as well as the crown at every yaw.
-  const extent = Math.hypot(TREE_RADII[run.type], 0.6);
+  const radius = run.type === INSTANCE.CHRISTMAS_TREE ? CHRISTMAS_TREE.RADIUS : TREE_RADII[run.type];
+  const extent = Math.hypot(radius, 0.6);
   instances: for (let i = 0; i < count; i++) {
     const start = i * TREE_STRIDE;
     const horizontal2 = (rows[start] - x) ** 2 + (rows[start + 2] - z) ** 2;
@@ -122,13 +123,13 @@ export class TreeBatch {
     let start = 0;
     shapes.forEach((shape, type) => {
       geometry.set(shape, start);
-      batch.draws.push({
+      batch.draws[type] = {
         vao,
         first: start / TREE_DETAIL.stride,
         vertices: shape.length / TREE_DETAIL.stride,
         count: 0,
         layer: layers[type],
-      });
+      };
       start += shape.length;
     });
     const attributes = (layout: number[][], width: number, divisor: number) => {

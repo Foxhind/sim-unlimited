@@ -1,5 +1,5 @@
 import { STREET_LAMP } from '../engine/palette';
-import { lampHead } from './props-mesher';
+import { lampHead, TREE_STRIDE } from './props-mesher';
 
 /**
  * A camera-local grid of fixtures shared by all receivers. Four RGBA16UI entries per cell
@@ -19,6 +19,8 @@ export const STREET_LIGHT = {
   Y_BIAS: 1024,
   RGB: [0.8, 0.52, 0.22] as [number, number, number],
   MAX_GAIN: 8,
+  WHITE_RGB: 0.55,
+  WHITE_MAX_GAIN: 20,
 } as const;
 
 /** the lamps of one tile: its placement in the world (x, y, z, yaw: renderer setPlacement) and its lamp points (x, y, z, value a lamp, tile frame) */
@@ -29,6 +31,18 @@ export interface LampSet {
 
 const LAMP_STRIDE = 4;
 
+/** White spill from a decorated tree, at ordinary lamp height above the tree's foot. */
+export function christmasTreeLamps(rows: Float32Array): Float32Array {
+  const out = new Float32Array(rows.length / TREE_STRIDE * LAMP_STRIDE);
+  for (let i = 0, k = 0; i < rows.length; i += TREE_STRIDE, k += LAMP_STRIDE) {
+    out[k] = rows[i];
+    out[k + 1] = rows[i + 1] + STREET_LIGHT.HEAD_M;
+    out[k + 2] = rows[i + 2];
+    out[k + 3] = STREET_LAMP.WHITE;
+  }
+  return out;
+}
+
 /** the map's centre for a camera at x, z: snapped, so it holds still while the camera moves less than RECENTRE_M / 2 */
 export function mapCentre(x: number, z: number): [number, number] {
   const s = STREET_LIGHT.RECENTRE_M;
@@ -38,7 +52,7 @@ export function mapCentre(x: number, z: number): [number, number] {
 const LAYER_STRIDE = STREET_LIGHT.SIZE ** 2 * 4;
 
 function sameLevel(y: number, code: number, otherY: number, otherCode: number): boolean {
-  return ((code ^ otherCode) & STREET_LAMP.ELEVATED) === 0 && Math.abs(y - otherY) < 3 * STREET_LIGHT.Y_SCALE;
+  return ((code ^ otherCode) & (STREET_LAMP.ELEVATED | STREET_LAMP.WHITE)) === 0 && Math.abs(y - otherY) < 3 * STREET_LIGHT.Y_SCALE;
 }
 
 /** Keep the closest lamps, preserving at least one per road level at a stacked junction. */
@@ -81,7 +95,7 @@ export function streetLightMap(
       if (i0 > i1 || j0 > j1) continue;
       const lx = Math.round((x + RADIUS_M) * XZ_SCALE), lz = Math.round((z + RADIUS_M) * XZ_SCALE);
       const ly = Math.round((lamps[k + 1] + offset[1] + Y_BIAS) * Y_SCALE);
-      const code = lamps[k + 3] & (STREET_LAMP.ELEVATED | (STREET_LAMP.LEVELS - 1));
+      const code = lamps[k + 3] & (STREET_LAMP.WHITE | STREET_LAMP.ELEVATED | (STREET_LAMP.LEVELS - 1));
       const packed = code | 0x8000; // Occupied, even for the warmest ground lamp.
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const px = ((i + 0.5) * CELL_M + RADIUS_M) * XZ_SCALE;
@@ -148,6 +162,7 @@ export class StreetLightFeed {
  * uStreetGain): the lamp's light against the light the night leaves on it (the palette's lightMul ×
  * tint), so the pool is as bright by dusk as in the dead of night while the ground round it dims.
  */
-export function streetGain(lightMul: number, tint: ArrayLike<number>): [number, number, number] {
-  return STREET_LIGHT.RGB.map((v, i) => Math.min(STREET_LIGHT.MAX_GAIN, v / Math.max(lightMul * tint[i], 1e-3))) as [number, number, number];
+export function streetGain(lightMul: number, tint: ArrayLike<number>, white = false): [number, number, number] {
+  const cap = white ? STREET_LIGHT.WHITE_MAX_GAIN : STREET_LIGHT.MAX_GAIN;
+  return STREET_LIGHT.RGB.map((v, i) => Math.min(cap, (white ? STREET_LIGHT.WHITE_RGB : v) / Math.max(lightMul * tint[i], 1e-3))) as [number, number, number];
 }

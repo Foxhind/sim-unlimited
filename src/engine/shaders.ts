@@ -7,7 +7,7 @@
  */
 import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
-import { LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
+import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
 import { LANDSCAPE_MASK_SCALE, PUDDLE_PERIOD_M } from '../world/precipitation';
@@ -1704,7 +1704,7 @@ void main() {
   vSprayUV = aSpray.xy;
   vPart = aPart;
   vec2 thin = aPart >= ${TURBINE_PART.TOWER}.0 ? vec2(1.0) : treeThin(toWorld(aInstPos), aInstWidthLimit);
-  if (thin.x <= 0.0) {
+  if (aPart < 0.0 || thin.x <= 0.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -3082,6 +3082,7 @@ ${EMIT_GLSL}
 uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
+uniform vec3 uStreetWhiteGain;
 uniform bool uLampLens;
 ${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}
 ${CLOUD_SUN_GLSL}
@@ -3296,8 +3297,9 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float visibility, o
   return mix(colour, groundShade(other, vGroundTemperature, visibility, grassAutumn), blend);
 }
 #endif
-vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
+vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection, out float whiteLight) {
   reflection = vec3(0.0);
+  whiteLight = 0.0;
   vec2 uv = local * uStreet.z;
   vec2 edge = min(uv, 1.0 - uv);
   float fade = clamp(16.0 * min(edge.x, edge.y), 0.0, 1.0);
@@ -3309,6 +3311,7 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
   for (int i = 0; i < ${STREET_LIGHT.SLOTS}; ++i) {
     uvec4 lamp = texelFetch(uStreetMap, ivec3(cell, i), 0);
     if (lamp.w == 0u) break;
+    bool white = (lamp.w & ${STREET_LAMP.WHITE}u) != 0u;
     bool raised = (lamp.w & ${STREET_LAMP.ELEVATED}u) != 0u;
     if (!raised && vElevated > 0.5) continue;
     vec2 dxz = vec2(lamp.xz) / ${STREET_LIGHT.XZ_SCALE}.0 - ${STREET_LIGHT.RADIUS_M}.0 - local;
@@ -3326,7 +3329,9 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
     float temperature = float(lamp.w & ${STREET_LAMP.LEVELS - 1}u) / ${(STREET_LAMP.LEVELS - 1).toFixed(1)};
     vec3 tint = mix(vec3(1.0, 0.93, 0.70), vec3(0.94, 1.20, 1.95), temperature);
     // A little diffuse spill softens grazing angles. Never multiply overlapping pools.
-    light = max(light, tint * (r * r * h * (0.18 + 0.82 * incidence)));
+    float strength = r * r * h * (0.18 + 0.82 * incidence);
+    if (white) whiteLight = max(whiteLight, strength);
+    else light = max(light, tint * strength);
 #ifndef NO_WET
     if (wet > 0.0 && incidence > 0.0 && h > 0.0) {
       // A rough film stretches a point light along the viewing direction at grazing angles.
@@ -3337,12 +3342,13 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection) {
       float lateral = dot(slope, across);
       float lobe = 1.0 / (1.0 + 23.0 * dot(slope, slope) + 135.0 * lateral * lateral);
       float shine = lobe * (0.95 + 0.80 * lobe) + 0.10 * sqrt(lobe);
-      vec3 lampRgb = kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, temperature));
+      vec3 lampRgb = white ? vec3(1.0) : kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, temperature));
       reflection += lampRgb * (shine * h * smoothstep(0.0, 0.50, r));
     }
 #endif
   }
   reflection *= fade;
+  whiteLight *= fade;
   return light * fade;
 }
 out vec4 oColor;
@@ -3385,7 +3391,7 @@ void main() {
       // Use the same instance colour and climate shading at every distance.
       foliage = 0.65 * (leaf - 0.55) + 0.72 * (vCrownPos.z - 0.75);
       foliage += 0.28 * back * leaf * visibility;
-    } else {
+    } else if (vSelfLit < 0.5) {
       float grain = texture(uTreeAtlas, vec3(vCrownPos.xy, ${SPRAY.BARK}.0)).r;
       c *= vec3(0.90,1.06,1.23) * vCrownPos.z * grain * 1.57;
     }
@@ -3430,9 +3436,14 @@ void main() {
   vec3 reflection = vec3(0.0);
   vec3 illumination = vec3(0.0);
   if (uStreetGain.r > 0.0 && vSelfLit < 0.5 && vWater < 0.5) {
-    illumination = streetLight(wxz - uStreet.xy, wet, filmNormal, reflection) * uStreetGain;
+    float whiteLight;
+    illumination = streetLight(wxz - uStreet.xy, wet, filmNormal, reflection, whiteLight) * uStreetGain;
     // A small diffuse floor keeps dark materials such as asphalt readable under a lamp.
     c += max(c, vec3(0.035, 0.042, 0.084)) * illumination;
+    if (whiteLight > 0.0) {
+      c += max(c * uStreetWhiteGain, vec3(0.16)) * whiteLight;
+      illumination += uStreetWhiteGain * whiteLight;
+    }
   }
 #ifndef NO_WINDOWS
   gWinRef *= 1.0 + illumination;
@@ -3746,8 +3757,9 @@ void main() {
 export const TREE_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
+// Self-lit bulbs use this attribute for their pivot.
 layout(location=1) in vec3 aNormal;
-// 0 crown (the instance's foliage ramp), 1 trunk (bark, keeping the instance's glow level)
+// 0 crown, 1 trunk, 2–4 turbine parts, negative for garland and topper bulbs
 layout(location=2) in float aPart;
 layout(location=3) in vec3 aInstPos;
 // x: height, y: the face colour's payload (RGB or material id), exact in a float
@@ -3789,7 +3801,9 @@ out vec3 vCrownPos;
 flat out float vLeafFace;
 ${GLOW_VS}${EYE_GLSL}${RIM_GLSL}${SHADOW_RECEIVE_VS}${TREE_THIN_GLSL}${PROP_TRANSFORM_GLSL}
 uniform float uAutumnCrown;
+uniform float uOutputHeight;
 out float vIceThaw;
+const uint TOPPER_COLOURS[${CHRISTMAS_TREE.TOPPER_COLOURS.length}] = uint[](${CHRISTMAS_TREE.TOPPER_COLOURS.map((colour) => `${colour}u`).join(', ')});
 uint autumnColour(uint packed, float tempC, float z) {
   // Instance yaw is stable through tile rebuilds and all geometry levels.
   float seed = aInstYaw / 6.2831853;
@@ -3816,7 +3830,8 @@ void main() {
   vWinEdge = vec3(0.0);
   vGroundMaterial = 0u;
   vWood = 0.0;
-  vSelfLit = 0.0;
+  bool bulb = aPart < 0.0;
+  vSelfLit = bulb ? 1.0 : 0.0;
   vElevated = 0.0;
   vRef = vec3(0.0);
   vec3 lp = propLocal(aPos, false) * thin.xyx;
@@ -3824,7 +3839,7 @@ void main() {
   vLeafFace = (texturedTree() || uFoliageLayer >= 0) && aPart == 0.0 ? 1.0 : 0.0;
   vCrownPos = texturedTree() ? aSpray : vLeafFace > 0.0 ? toWorldDir(lp * aInstSR.x) + vec3(aInstPos.x, aInstPos.z * 0.37, aInstPos.z) : vec3(0.0);
   // widened more than raised: the normal by the inverse
-  vec3 ln = propLocal(aNormal, true) / thin.xyx;
+  vec3 ln = bulb ? vec3(0.0, 1.0, 0.0) : propLocal(aNormal, true) / thin.xyx;
   vec3 wp = toWorld(lp * aInstSR.x + aInstPos);
   vWater = 0.0;
   vCloudSun = 0.0;
@@ -3850,6 +3865,14 @@ void main() {
   float fog = fogAt(rel, uCamPos.y);
   uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);
   if (aPart == 1.0) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
+  if (bulb) {
+    uint rgb = uint(-aPart);
+    if (aPart == ${CHRISTMAS_TREE.TOPPER_PART}.0) {
+      int colour = int(fract(aInstYaw * 1.671) * ${CHRISTMAS_TREE.TOPPER_COLOURS.length}.0);
+      rgb = TOPPER_COLOURS[colour];
+    }
+    packed = ${SELF_LIT_FLAG}u | rgb;
+  }
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);
@@ -3858,10 +3881,26 @@ void main() {
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
   shadeColours(packed, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, hazeAt(rel), tempC, lit, dim);
-  vColor = min(lit + rimLight(n, wp, fog), 1.0);
+  vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
   shadowCoord(wp, n);
   gl_Position = uProj * uView * vec4(wp, 1.0);
+  if (bulb && gl_Position.w > 0.0) {
+    vec3 pivot = toWorld(propLocal(aNormal, false) * thin.xyx * aInstSR.x + aInstPos);
+    vec2 delta = pivot.xz - uCamPos.xz;
+    pivot.y -= dot(delta, delta) / (2.0 * 6371000.0);
+    vec4 clip = uProj * uView * vec4(pivot, 1.0);
+    if (clip.w > 0.0) {
+      // The octahedron encloses a sphere of 1/sqrt(3) of its radius. Use that diameter
+      // so the bulb keeps its pixel coverage even when viewed along a narrow diagonal.
+      float diameter = length(aPos - aNormal) * aInstSR.x * abs(uProj[1][1]) * uOutputHeight / (sqrt(3.0) * clip.w);
+      float minPx = aPart == ${CHRISTMAS_TREE.TOPPER_PART}.0 ? ${CHRISTMAS_TREE.TOPPER_MIN_PX}.0 : ${CHRISTMAS_TREE.BULB_MIN_PX}.0;
+      float magnify = max(1.0, minPx / max(1e-4, diameter));
+      // Expand around the projected bulb while retaining scene depth and occlusion.
+      vec2 centre = clip.xy * (gl_Position.w / clip.w);
+      gl_Position.xy = centre + (gl_Position.xy - centre) * magnify;
+    }
+  }
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
 }
@@ -5037,6 +5076,7 @@ vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, in
   for (int i = 0; i < ${STREET_LIGHT.SLOTS}; ++i) {
     uvec4 lamp = texelFetch(uStreetMap, ivec3(cell, i), 0);
     if (lamp.w == 0u) break;
+    if ((lamp.w & ${STREET_LAMP.WHITE}u) != 0u) continue;
     vec2 lampXZ = vec2(lamp.xz) / ${STREET_LIGHT.XZ_SCALE}.0 - ${STREET_LIGHT.RADIUS_M}.0 + uStreet.xy;
     float y = float(lamp.y) / ${STREET_LIGHT.Y_SCALE}.0 - ${STREET_LIGHT.Y_BIAS}.0;
     vec2 eyeXZ = lampXZ + origin * xz;

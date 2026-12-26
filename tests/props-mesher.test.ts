@@ -4,7 +4,7 @@ import { enuToLatLon, tileBounds, tileCenter, tileLattice, type Tile } from '../
 import { buildGroundCover } from '../src/world/ground-cover';
 import { AIRFIELD_LIGHT_TAXI_INSET } from '../src/world/aeroway-lights';
 import { buildOsmMesh } from '../src/world/osm-mesher';
-import { buildProps, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
+import { buildProps, CHRISTMAS_TREE, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import type { HeightSampler } from '../src/world/terrain-source';
 import { TURBINE_PART, turbineDimensions, turbineSpin } from '../src/world/wind-turbine';
@@ -48,12 +48,32 @@ describe('tree geometry', () => {
     expect(TREE_GEOMETRY.length).toBe(next * TREE_VERTEX_FLOATS);
     for (let i = 0; i < next; i++) {
       const v = TREE_GEOMETRY.subarray(i * TREE_VERTEX_FLOATS, (i + 1) * TREE_VERTEX_FLOATS);
-      expect(Math.hypot(v[3], v[4], v[5])).toBeCloseTo(1, 5);
+      if (v[6] >= 0) expect(Math.hypot(v[3], v[4], v[5])).toBeCloseTo(1, 5);
       if (i >= TREE_MESHES[INSTANCE.TURBINE].first) continue;
       expect(v[1]).toBeGreaterThanOrEqual(0);
       if (i < TREE_MESHES[TREE_TYPES].first) expect(v[1]).toBeLessThanOrEqual(1);
       expect([0, 1]).toContain(v[6]);
     }
+  });
+
+  it('includes a trunk, a unit-height crown and multicoloured bulbs on a Christmas tree', () => {
+    const { first, count } = TREE_MESHES[INSTANCE.CHRISTMAS_TREE];
+    const parts = new Set<number>();
+    let crownTop = 0, bulbTop = 0;
+    for (let i = first * TREE_VERTEX_FLOATS; i < (first + count) * TREE_VERTEX_FLOATS; i += TREE_VERTEX_FLOATS) {
+      const part = TREE_GEOMETRY[i + 6];
+      if (part === 0) crownTop = Math.max(crownTop, TREE_GEOMETRY[i + 1]);
+      if (part === CHRISTMAS_TREE.TOPPER_PART) bulbTop = Math.max(bulbTop, TREE_GEOMETRY[i + 1]);
+      if (part < 0) {
+        const [x, y, z, cx, cy, cz] = TREE_GEOMETRY.subarray(i, i + TREE_VERTEX_FLOATS);
+        expect(Math.hypot(x - cx, y - cy, z - cz)).toBeCloseTo(part === CHRISTMAS_TREE.TOPPER_PART ? 0.014 : 0.0065, 6);
+      }
+      parts.add(part);
+    }
+    expect(crownTop).toBe(1);
+    expect(bulbTop).toBeGreaterThan(crownTop);
+    expect(parts.has(1)).toBe(true);
+    expect([...parts].filter((part) => part < CHRISTMAS_TREE.TOPPER_PART)).toHaveLength(5);
   });
 
   it('gives broadleaves, pines and palms a trunk and spruces and cypresses none', () => {
@@ -587,6 +607,25 @@ describe('single trees and tree rows', () => {
     const b = tileBounds(TILE);
     const outside = { ...empty, points: [{ at: [b.east + 0.001, center.lat] as [number, number], tags: { natural: 'tree' } }] };
     expect(props(outside).trees.length).toBe(0);
+  });
+
+  it('places each Christmas tree once at its mapped height or the default, including at sea level', () => {
+    const tags = { 'xmas:feature': 'tree' };
+    const { east } = tileBounds(TILE);
+    const data: OsmTileData = { ...empty, points: [
+      { at: at(0, 0), tags: { ...tags, natural: 'tree', height: '60 ft' } },
+      { at: at(10, 20), tags },
+      { at: [east, center.lat], tags },
+    ] };
+    const placed = props(data, 'full', () => 0);
+    expect(placed.trees).toHaveLength(0);
+    expect(placed.christmasTrees).toHaveLength(2 * TREE_STRIDE);
+    expect(placed.christmasTrees[1]).toBe(0);
+    expect(trees(placed.christmasTrees)).toMatchObject([
+      { type: INSTANCE.CHRISTMAS_TREE, h: expect.closeTo(18.288) },
+      { type: INSTANCE.CHRISTMAS_TREE, h: 18 },
+    ]);
+    expect(props(data, 'large').christmasTrees).toHaveLength(0);
   });
 });
 

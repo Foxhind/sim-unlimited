@@ -31,7 +31,7 @@ import { timeForPreset } from './world/time-of-day';
 import { WEATHER_ATTRIBUTION, WeatherService, airConditions, type Weather } from './world/weather';
 import { turbineSpin } from './world/wind-turbine';
 import { collideTurbines } from './flight/turbine-collision';
-import { StreetLightFeed, streetGain } from './world/street-light';
+import { StreetLightFeed } from './world/street-light';
 import { CLOUD_RGB, deckHorizon, cloudLayers, sunBlockingDeck, underDecks, type CloudInput } from './world/clouds';
 import { CloudField } from './world/cloud-field';
 import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from './world/weather-preset';
@@ -1285,11 +1285,8 @@ function frame(now: number): void {
   const lightsOn = sun.elevationDeg < WINDOWS.ON_ELEVATION_DEG;
   // Static scenery shares a local grid of street lamps instead of per-face glow.
   renderer.nightGlow = false;
-  {
-    const g = lightsOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
-    renderer.streetGain = g;
-    if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
-  }
+  renderer.setStreetLighting(lightsOn, palette.lightMul, palette.tint);
+  if (lightsOn) streetFeed.update(camPos[0], camPos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   // the windows come on over about an hour either side of the lamps (palette.ts windowsOn), by
   // the sun's climb or fall now
   const sunRateDegH = (sunPosition(new Date(simTime.getTime() + 60000), sunLoc).elevationDeg - sun.elevationDeg) * 60;

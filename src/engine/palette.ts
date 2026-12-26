@@ -1355,7 +1355,7 @@ export function windowLightColour(t: number, kMin: number = WINDOW_LIGHT.KELVIN_
  * street's name), so the lamps of a street match in every tile it crosses. A lamp's point value is
  * BASE + that byte (above every LUT index; POINTS_VS turns it into kelvinRgb and lets it shine).
  */
-export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256, ELEVATED: 1 << 8, FADE_START_SHARE: 0.35 } as const;
+export const STREET_LAMP = { BASE: 1 << 20, LEVELS: 256, ELEVATED: 1 << 8, WHITE: 1 << 9, FADE_START_SHARE: 0.35 } as const;
 /** FNV-1a of a string's UTF-16 code units, its last byte */
 export function lastHashByte(key: string): number {
   let h = 0x811c9dc5;

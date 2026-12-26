@@ -3,6 +3,7 @@ import { AIRFIELD_EDGE_SETBACK_M, AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_EDGE, AI
 import { latLonToEnu, tileBounds, tileCenter, tileLattice, type Tile, type TileBounds } from './geodesy';
 import { clipTileData } from './clip';
 import type { LonLat, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
+import { parseLength } from './osm-length';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
 import { treeClearance, type TreeRoadCover } from './tree-clearance';
@@ -39,6 +40,8 @@ export interface PropsData {
   lights: Float32Array;
   /** yachts moored in the marinas (MARINA): instances as `trees`, sailing yachts then motor yachts (after every other type) */
   yachts: Float32Array;
+  /** Mapped Christmas trees (INSTANCE.CHRISTMAS_TREE). */
+  christmasTrees: Float32Array;
 }
 
 export function mulberry32(seed: number): () => number {
@@ -130,7 +133,7 @@ export const TREE_TYPES = 5;
  */
 export const TREE_STRIDE = 9;
 /** instanced props drawn with the trees, by their type (after the tree types) */
-export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5 } as const;
+export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5, CHRISTMAS_TREE: TREE_TYPES + 6 } as const;
 
 /** appends one instance (TREE_STRIDE floats) */
 export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number, widthLimit = MAX_TREE_WIDTH_SCALE): void {
@@ -168,7 +171,7 @@ export function setTreeColour(trees: Float32Array, i: number, packed: number): v
   trees[i + 4] = packed & PAYLOAD_MASK;
   trees[i + 6] = packed >>> GLOW_SHIFT;
 }
-/** floats per tree geometry vertex: x, y, z, normal, part (0 crown, 1 trunk) */
+/** Position, normal (bulb centre for emissive faces), and part. */
 export const TREE_VERTEX_FLOATS = 7;
 
 type V3 = [number, number, number];
@@ -388,6 +391,60 @@ function turbine(): Shape {
   return shape;
 }
 
+const CHRISTMAS_TREE_HEIGHT_M = 18;
+export const CHRISTMAS_TREE = {
+  RADIUS: 0.32,
+  TOPPER_PART: -1,
+  TOPPER_COLOURS: [0xff242f, 0x35aaff, 0xffcf24],
+  HDR_EMISSION: 4,
+  BULB_MIN_PX: 2,
+  TOPPER_MIN_PX: 3,
+} as const;
+
+function christmasTree(): { shape: Shape; bulbs: number[] } {
+  const shape = new Shape().lathe([[0.024, 0], [0.019, 0.19]], 6, TRUNK);
+  const bulbs: number[] = [];
+  function bulb(x: number, y: number, z: number, radius: number, part: number): void {
+    const ring: V3[] = [[x + radius, y, z], [x, y, z + radius], [x - radius, y, z], [x, y, z - radius]];
+    const centre: V3 = [x, y, z];
+    const top: V3 = [x, y + radius, z], bottom: V3 = [x, y - radius, z];
+    for (let j = 0; j < ring.length; j++) {
+      const next = ring[(j + 1) % ring.length];
+      // Emissive vertices carry the bulb pivot in the normal attribute.
+      for (const p of [ring[j], next, top, next, ring[j], bottom]) bulbs.push(...p, ...centre, part);
+    }
+  }
+  const sides = 8, step = 2 * Math.PI / sides;
+  const colours = [0xff3e46, 0xffc143, 0x4dff88, 0x49b4ff, 0xd77aff];
+  for (let tier = 0; tier < 6; tier++) {
+    const base = 0.12 + tier * 0.132;
+    const radius = CHRISTMAS_TREE.RADIUS * (1 - base) / 0.88;
+    const turn = tier * 0.42;
+    const shoulder = 0.055;
+    shape.lathe([[0, base + 0.025], [radius, base], [radius * 0.82, base + shoulder], [0, Math.min(1, base + 0.25)]], sides, CROWN, turn);
+
+    const count = 24 - tier * 3;
+    for (let i = 0; i < count; i++) {
+      // Follow each facet of the bough so the garland sits against the foliage.
+      const side = (i + 0.5) * sides / count;
+      const angle = turn + Math.floor(side) * step;
+      const t = side % 1;
+      const rise = 0.022 + 0.014 * Math.cos(side * 2 * step);
+      const r = radius * (1 - 0.18 * rise / shoulder) + 0.004;
+      const x = r * ((1 - t) * Math.cos(angle) + t * Math.cos(angle + step));
+      const z = r * ((1 - t) * Math.sin(angle) + t * Math.sin(angle + step));
+      bulb(x, base + rise, z, 0.0065, -colours[(i + tier * 2) % colours.length]);
+    }
+  }
+  bulb(0, 1.012, 0, 0.014, CHRISTMAS_TREE.TOPPER_PART);
+  return { shape, bulbs };
+}
+
+const christmas = christmasTree();
+/** Garlands and topper share the same position and colour tags in every model. */
+export const CHRISTMAS_BULBS = new Float32Array(christmas.bulbs);
+christmas.shape.out.push(...christmas.bulbs);
+
 const SHAPES: Shape[] = [
   // spruce: the old pyramid, as a narrow four-sided cone
   new Shape().lathe([[0.3 * Math.SQRT2, 0], [0, 1]], 4, CROWN, Math.PI / 4),
@@ -414,6 +471,7 @@ const SHAPES: Shape[] = [
     .box(-SIGNAL_SHAPE.POLE_HALF, 0, -SIGNAL_SHAPE.POLE_HALF, SIGNAL_SHAPE.POLE_HALF, SIGNAL_SHAPE.HEAD_BOTTOM, SIGNAL_SHAPE.POLE_HALF, CROWN)
     .box(-SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_BOTTOM, -SIGNAL_SHAPE.HEAD_HALF, SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_TOP, SIGNAL_SHAPE.HEAD_HALF, CROWN),
   turbine(),
+  christmas.shape,
 ];
 
 /** all silhouettes in one buffer (TREE_VERTEX_FLOATS per vertex) */
@@ -693,7 +751,7 @@ function mooredYachts(
 /** Q36 instanced trees of several types + Q7 runway/taxiway light points, deterministic per tile. */
 export function buildProps(opts: PropsOptions): PropsData {
   const { tile, data, sampleHeight } = opts;
-  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0) };
+  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0) };
   // trees in OSM woods, forests and parks, cut at the tile border;
   // lights follow whole runways but only those inside the tile are kept
   const areas = clipTileData({ ...data, lines: [], points: [], buildings: [] }, tile).areas;
@@ -770,7 +828,18 @@ export function buildProps(opts: PropsOptions): PropsData {
     const h = Number.isFinite(tagged) ? Math.max(LONE_TREE.HEIGHT_M[0], Math.min(LONE_TREE.HEIGHT_M[1], tagged)) : h0 + hash2(hi, hj, 2) * (h1 - h0);
     plant(lon, lat, y, type, h, MIN_MAPPED_TREE_WIDTH_SCALE, true);
   };
-  for (const p of data.points) if (p.tags.natural === 'tree') plantOne(p.at[0], p.at[1], p.tags);
+  const christmasTrees: number[] = [];
+  for (const { at: [lon, lat], tags } of data.points) {
+    if (tags['xmas:feature'] === 'tree') {
+      if (!inTile(lon, lat)) continue;
+      const y = sampleHeight(lon, lat);
+      if (!Number.isFinite(y)) continue;
+      const [x, z] = enu(lon, lat);
+      const tagged = parseLength(tags.height) || parseLength(tags['xmas:tree:height']);
+      const height = tagged && Number.isFinite(tagged) ? tagged : CHRISTMAS_TREE_HEIGHT_M;
+      pushInstance(christmasTrees, x, y, z, height, snowy(RAMP.FOREST), INSTANCE.CHRISTMAS_TREE, yawAt(x, z), 1);
+    } else if (tags.natural === 'tree') plantOne(lon, lat, tags);
+  }
   for (const l of data.lines) {
     if (l.tags.natural !== 'tree_row' || l.points.length < 2) continue;
     // a tree at the row's start and every ROW_SPACING_M along it (the spacing carried round its bends)
@@ -877,5 +946,5 @@ export function buildProps(opts: PropsOptions): PropsData {
 
   // yachts at the marinas' pontoons, from the whole pontoons (their sterns in the tile)
   const yachts = mooredYachts(marinaPontoons(data), tile, sampleHeight, enu).flat();
-  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts) };
+  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts), christmasTrees: new Float32Array(christmasTrees) };
 }

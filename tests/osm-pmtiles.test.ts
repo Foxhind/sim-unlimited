@@ -13,6 +13,12 @@ import { layer, mvt, square, varint } from './mvt-encoder';
 const TILE: Tile = { z: 14, x: 8710, y: 5744 };
 const NO_AERODROMES: AerodromeIndex = { aerodromes: [], runways: [] };
 
+it('decodes the tile profile’s Christmas tree points and heights', () => {
+  const tags = { 'xmas:feature': 'tree', 'xmas:tree:height': '14' };
+  const tile = mvt(layer('points', [{ type: 1, props: tags, parts: [[[2048, 2048]]] }]));
+  expect(parseOverpass(pmtilesToOverpass(tile, TILE, NO_AERODROMES)).points).toMatchObject([{ tags }]);
+});
+
 describe('PMTiles reader', () => {
   it('numbers tiles along the Hilbert curve, zoom by zoom (spec v3)', () => {
     expect(zxyToTileId(0, 0, 0)).toBe(0);

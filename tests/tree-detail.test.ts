@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { collectTrees } from '../src/engine/tree-batch';
 import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_DETAIL } from '../src/engine/tree-detail';
-import { TREE, TREE_RADII, TREE_STRIDE, TREE_THIN, TREE_TYPES } from '../src/world/props-mesher';
+import { CHRISTMAS_BULBS, INSTANCE, TREE, TREE_RADII, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS } from '../src/world/props-mesher';
 
 describe('textured tree geometry', () => {
   it('stays inside the placement envelope and the full-density range', () => {
-    expect(SPRAY_LAYER).toHaveLength(TREE_TYPES);
-    expect(MIDDLE_SPRAY_LAYER).toHaveLength(TREE_TYPES);
+    expect(SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE]).toBe(SPRAY_LAYER[TREE.SPRUCE]);
+    expect(MIDDLE_SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE]).toBe(MIDDLE_SPRAY_LAYER[TREE.SPRUCE]);
     expect(TREE_DETAIL.full).toBeLessThan(TREE_DETAIL.end);
     expect(TREE_DETAIL.end).toBeLessThan(TREE_DETAIL.middleFull);
     expect(TREE_DETAIL.middleFull).toBeLessThan(TREE_DETAIL.middleEnd);
@@ -35,6 +35,20 @@ describe('textured tree geometry', () => {
       expect(radius).toBeLessThanOrEqual(TREE_RADII[type] + 1e-6);
       expect(height).toBe(1);
       expect(error).toBeLessThan(1e-6);
+    }
+  });
+
+  it('reuses spruce branches and keeps the garlands and topper fixed at every distance', () => {
+    for (const level of ['near', 'middle'] as const) {
+      const mesh = detailedTree(INSTANCE.CHRISTMAS_TREE, level);
+      const body = detailedTree(TREE.SPRUCE, level);
+      const bulbs = [];
+      for (let i = body.length; i < mesh.length; i += TREE_DETAIL.stride) {
+        bulbs.push(...mesh.subarray(i, i + TREE_VERTEX_FLOATS));
+      }
+      expect(mesh.every(Number.isFinite)).toBe(true);
+      expect(mesh[6]).toBe(1);
+      expect(bulbs).toEqual(Array.from(CHRISTMAS_BULBS));
     }
   });
 

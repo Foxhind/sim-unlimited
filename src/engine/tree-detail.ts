@@ -1,4 +1,4 @@
-import { mulberry32, TREE, TREE_RADII } from '../world/props-mesher';
+import { CHRISTMAS_BULBS, CHRISTMAS_TREE, INSTANCE, mulberry32, TREE, TREE_RADII, TREE_VERTEX_FLOATS } from '../world/props-mesher';
 
 export const TREE_DETAIL = { full: 146, end: 208, middleFull: 350, middleEnd: 465, stride: 10, size: 384 } as const;
 // Short orchard trees reach the same angular size sooner. Keep the close-up
@@ -9,6 +9,8 @@ export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CL
 export const TREE_ATLAS_LAYERS = SPRAY.NEEDLE_CLUMP + 1;
 export const SPRAY_LAYER = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
 export const MIDDLE_SPRAY_LAYER = [SPRAY.NEEDLE_CLUMP, SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.FROND];
+SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE] = SPRAY.FIR;
+MIDDLE_SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE] = SPRAY.NEEDLE_CLUMP;
 
 type Point = [number, number, number];
 const tau = Math.PI * 2;
@@ -26,7 +28,9 @@ function cross(a: Point, b: Point): Point {
 
 /** Unit-height models with individual sprays up close and textured clumps at middle distance.
  * The last three floats are UV and local light. */
-export function detailedTree(type: number, level: 'near' | 'middle' = 'near'): Float32Array {
+export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'): Float32Array {
+  const christmas = instance === INSTANCE.CHRISTMAS_TREE;
+  const type = christmas ? TREE.SPRUCE : instance;
   const random = mulberry32(991 + type);
   const out: number[] = [];
   const range = (a: number, b: number) => a + (b - a) * random();
@@ -208,11 +212,18 @@ export function detailedTree(type: number, level: 'near' | 'middle' = 'near'): F
     spread = Math.max(spread, Math.hypot(out[i], out[i + 2]));
     height = Math.max(height, out[i + 1]);
   }
-  const fit = Math.min(1, TREE_RADII[type] / spread);
+  const radius = christmas ? CHRISTMAS_TREE.RADIUS : TREE_RADII[type];
+  const fit = christmas ? radius / spread : Math.min(1, radius / spread);
   for (let i = 0; i < out.length; i += TREE_DETAIL.stride) {
     out[i] *= fit;
     out[i + 1] /= height;
     out[i + 2] *= fit;
+  }
+  if (christmas) {
+    for (let i = 0; i < CHRISTMAS_BULBS.length; i += TREE_VERTEX_FLOATS) {
+      for (let k = 0; k < TREE_VERTEX_FLOATS; k++) out.push(CHRISTMAS_BULBS[i + k]);
+      out.push(0, 0, 1);
+    }
   }
   return new Float32Array(out);
 }

@@ -17,7 +17,7 @@ import { CLOUD_NOISE_SIZE, cloudNoisePixels } from './cloud-noise';
 import { CLOUD_PROXY_INDEX, directSunAt, type CloudLayer } from '../world/clouds';
 import { CloudGlow } from '../world/cloud-glow';
 import { AIRFIELD_LIGHT_GEOMETRY } from '../world/aeroway-lights';
-import { STREET_LIGHT } from '../world/street-light';
+import { STREET_LIGHT, streetGain } from '../world/street-light';
 import { PuddleFrame, STORM_DAY_LIT } from '../world/precipitation';
 import { LIGHTHOUSE_BEAM_STRIDE } from '../world/lighthouse-mesher';
 import { AREA_KINDS, type AreaStyles } from '../world/area-styles';
@@ -31,7 +31,7 @@ import { frustumPlanes, WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
 import { FOLIAGE_TEXTURE_LAYERS, FOLIAGE_TEXTURE_SIZE, foliageTexturePixels } from './foliage-texture';
 import { EDGE_NOISE_SIZE, edgeNoisePixels } from './ground-edge-texture';
-import { TREE } from '../world/props-mesher';
+import { CHRISTMAS_TREE, INSTANCE, TREE } from '../world/props-mesher';
 
 // Beyond this range the terrain itself carries the ground covers.
 const CITY_DRAPE_M = 440;
@@ -248,7 +248,8 @@ export class Renderer {
     return this.wetReflection[0] > 0 && (this.waterInView || this.wetReflection[2] > 0);
   }
   /** Per-channel gain under a lamp. Zero during daylight. */
-  streetGain: ArrayLike<number> = [0, 0, 0];
+  private streetGain = NO_STREET_GAIN;
+  private streetWhiteGain = NO_STREET_GAIN;
   /** The close building LOD has the eaves that the facade detail follows. */
   eaveShading = false;
   private streetTex!: WebGLTexture;
@@ -406,7 +407,7 @@ export class Renderer {
     gl.bindVertexArray(null);
 
     const worldNames = [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', 'uStreetMap', 'uStreet', 'uStreetGain',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', ...STREET_UNIFORMS,
       'uLandscapeShift', 'uSeasonCooling',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
@@ -445,8 +446,8 @@ export class Renderer {
     };
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, [...WORLD_VARIANTS.bare, 'CROWN_FOLIAGE']));
     this.treeU = uniformMap(gl, this.treeProg, [
-      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', 'uStreetMap', 'uStreetGain', 'uStreet',
-      'uSeasonCooling', 'uAutumnCrown',
+      'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', ...STREET_UNIFORMS,
+      'uSeasonCooling', 'uAutumnCrown', 'uEmit', 'uOutputHeight',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeLayer', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.treeProg);
@@ -455,7 +456,7 @@ export class Renderer {
     this.carProg = createProgram(gl, depthed(CAR_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.carU = uniformMap(gl, this.carProg, [
       'uView', 'uProj', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
-      'uCarTime', 'uEmit', 'uCarPoint', 'uStreetMap', 'uStreetGain', 'uStreet',
+      'uCarTime', 'uEmit', 'uCarPoint', ...STREET_UNIFORMS,
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.carProg);
@@ -463,7 +464,7 @@ export class Renderer {
     this.aircraftProg = createProgram(gl, depthed(AIRCRAFT_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.aircraftU = uniformMap(gl, this.aircraftProg, [
       'uView', 'uProj', 'uPos', 'uRot', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
-      'uStreetMap', 'uStreetGain', 'uStreet',
+      ...STREET_UNIFORMS,
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.aircraftProg);
@@ -514,7 +515,7 @@ export class Renderer {
     this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
       'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
-      'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', 'uStreetMap', 'uStreet', 'uStreetGain',
+      'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', ...STREET_UNIFORMS,
       'uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     // The same mip chain stays bound for ground cover, weathering and waves.
@@ -1053,9 +1054,14 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
   }
 
+  setStreetLighting(enabled: boolean, lightMul: number, tint: ArrayLike<number>): void {
+    this.streetGain = enabled ? streetGain(lightMul, tint) : NO_STREET_GAIN;
+    this.streetWhiteGain = enabled ? streetGain(lightMul, tint, true) : NO_STREET_GAIN;
+  }
+
   private setStreet(u: Uniforms, enabled: boolean): void {
-    const g = this.streetGain;
-    this.gl.uniform3f(u.uStreetGain, enabled ? g[0] : 0, enabled ? g[1] : 0, enabled ? g[2] : 0);
+    this.gl.uniform3fv(u.uStreetGain, enabled ? this.streetGain : NO_STREET_GAIN);
+    this.gl.uniform3fv(u.uStreetWhiteGain, enabled ? this.streetWhiteGain : NO_STREET_GAIN);
     this.gl.uniform3f(u.uStreet, this.streetAt[0], this.streetAt[1], this.streetAt[2]);
   }
 
@@ -1760,6 +1766,11 @@ export class Renderer {
     gl.uniform1f(this.treeU.uSeason, this.season);
     gl.uniform1f(this.treeU.uSeasonCooling, this.seasonCooling);
     gl.uniform1f(this.treeU.uAutumnCrown, type === TREE.BROADLEAF ? 1 : type === TREE.PALM ? 0.5 : 0);
+    if (type === INSTANCE.CHRISTMAS_TREE) {
+      gl.uniform1f(this.treeU.uEmit, this.hdr ? CHRISTMAS_TREE.HDR_EMISSION : 1);
+      // Size against the resolved output, including when rendering at twice its resolution.
+      gl.uniform1f(this.treeU.uOutputHeight, this.height);
+    }
     this.setStreet(this.treeU, true);
     this.setLight(this.treeU, true);
     this.setRim(this.treeU, this.rimTreeWeight);
@@ -2316,6 +2327,8 @@ interface ClipControl {
 
 /** the glitter path's uniforms (shaders.ts GLITTER_GLSL), set with the light */
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
+const STREET_UNIFORMS = ['uStreetMap', 'uStreet', 'uStreetGain', 'uStreetWhiteGain'];
+const NO_STREET_GAIN: [number, number, number] = [0, 0, 0];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uWaterWind'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
 const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
@@ -2344,6 +2357,7 @@ const FOLIAGE_LAYER: Partial<Record<number, number>> = {
   [TREE.PINE]: 1,
   [TREE.CYPRESS]: 1,
   [TREE.PALM]: 2,
+  [INSTANCE.CHRISTMAS_TREE]: 1,
 };
 const CLEAR_DEPTH_ZERO = new Float32Array([0]);
 const CLEAR_DEPTH_ONE = new Float32Array([1]);

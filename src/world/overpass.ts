@@ -184,6 +184,7 @@ const FULL_FILTER = `
   relation["barrier"="block"]["type"="multipolygon"];
   way["waterway"~"^(dam|weir)$"];
   node["natural"="tree"]; way["natural"="tree_row"];
+  node["xmas:feature"="tree"]; way["xmas:feature"="tree"];
   node["entrance"]; ${LOADING_DOCK_SELECTOR};
   way["natural"="cliff"]; node["natural"="peak"];
   way["man_made"~"^(pier|breakwater|groyne)$"]; node["leisure"="marina"]; way["leisure"="marina"];
@@ -328,7 +329,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
       if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.amenity === 'refugee_site' || isStreetFixture(el.tags) || isBusShelter(el.tags) || el.tags.barrier === 'gate' || el.tags.barrier === 'entrance' || isPointBarrier(el.tags.barrier) || isTollBooth(el.tags) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || isRailTrackPoint(el.tags) || isRailSite(el.tags) || isWindTurbine(el.tags) ||
-        isLandmarkPoint(el.tags) || isDishAntenna(el.tags))) {
+        el.tags['xmas:feature'] === 'tree' || isLandmarkPoint(el.tags) || isDishAntenna(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }
     } else if (el.type === 'way') ways.set(el.id, el);
@@ -470,7 +471,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
     // and a lighthouse, building or not: its tower is lighthouse-mesher's; a tomb but a built one (tomb-mesher)
     const lighthouse = tags.man_made === 'lighthouse';
     const tomb = tags.tomb !== undefined && !hasBuildingTags(tags);
-    if (!usedWays.has(w.id) && ((!hasBuildingTags(tags) && (isAntenna(tags) || minaret)) || lighthouse || tomb || isWindTurbine(tags))) {
+    if (tags['xmas:feature'] === 'tree' || (!usedWays.has(w.id) && ((!hasBuildingTags(tags) && (isAntenna(tags) || minaret)) || lighthouse || tomb || isWindTurbine(tags)))) {
       const n = closed ? geom.length - 1 : geom.length;
       let lon = 0, lat = 0;
       for (let i = 0; i < n; i++) { lon += geom[i][0]; lat += geom[i][1]; }

@@ -91,6 +91,9 @@ Wind turbines also require archives built with the current profile. To try the A
 with live OpenStreetMap data, run `VITE_OSM_SOURCE=osm-api npm run dev` and open
 [the low-altitude flight over Aliağa](http://localhost:5173/?wind=290,9#38.815,27.007778,175,325,c150,2026-06-21T09:00:00Z,,,clear).
 
+Public Christmas trees (`xmas:feature=tree`) have coloured lights and use their mapped height
+when available. They appear with live OSM data or with PMTiles rebuilt using the current profile.
+
 The Dutch tulip fields use the 2025 parcel boundaries from the
 [PDOK/RVO crop register](https://www.pdok.nl/-/brp-gewaspercelen-2025-definitief) (public domain).
 The game generates the direction and colours of the beds for each parcel and brings them into bloom

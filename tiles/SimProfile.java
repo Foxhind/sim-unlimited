@@ -140,6 +140,7 @@ public class SimProfile implements Profile {
     "piste:type", "piste:difficulty", "piste:grooming", "piste:lit",
     "generator:source", "generator:type", "height:hub", "rotor:diameter",
     "telescope:type", "telescope:diameter", "telescope:construction",
+    "xmas:feature", "xmas:tree:height",
     // the year a building was built (building-mesher hasPanoramicWindows, arch-styles inferArchitecture;
     // amenity=place_of_worship there too)
     "start_date");
@@ -273,6 +274,7 @@ public class SimProfile implements Profile {
       "toll_booth".equals(s(f, "barrier")) || "toll_booth".equals(s(f, "highway")) ||
       find(MAN_MADE_POINT, s(f, "man_made")) || isDishAntenna(f) || isStreetFixture(f) || isBusShelter(f) || isRefugeeSite(f) ||
       "marina".equals(s(f, "leisure")) || find(LIFT_NODE, s(f, "aerialway")) || isSeaLight(f) || f.hasTag("tomb") || "tree".equals(s(f, "natural")) ||
+      "tree".equals(s(f, "xmas:feature")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
       // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
@@ -336,7 +338,7 @@ public class SimProfile implements Profile {
     }
     // not !canBeLine(): a closed way with area=yes cannot be a line either
     boolean relation = f instanceof OsmSourceFeature<?> o && o.originalElement().type() == OsmElement.Type.RELATION;
-    if (!relation && isWindTurbine(f)) {
+    if (!relation && (isWindTurbine(f) || "tree".equals(s(f, "xmas:feature")))) {
       withTags(fc.centroid("points"), keptTags(f)).setBufferPixels(BUILDING_BUFFER_PX);
       return;
     }

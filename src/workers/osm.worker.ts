@@ -151,7 +151,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 232: join channel mouths to mapped sea even when the centreline ends inland.
 // 233: key detailed meshes to the exact raw input shared with the terrain worker.
 // 237: separate covered roads and sidewalks from overlapping bridge landings.
-export const OSM_MESH_SCHEMA = 237;
+// 238: include mapped Christmas tree instances.
+export const OSM_MESH_SCHEMA = 238;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -622,7 +623,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);
     const turbines = turbineInstances(clipped.points, tile, drape);
-    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines].reduce(concatF32);
+    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines, props.christmasTrees].reduce(concatF32);
     applyGlowToTrees(instances, tile, locate, levels);
     // each mesh welded into an index (weld.ts): its ranges (the core, the kinds' runs) are the index's
     const welded = (vertices: Float32Array, ramps: Uint32Array, ...more: [Float32Array | Uint32Array, number][]) => {

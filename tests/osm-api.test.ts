@@ -70,6 +70,19 @@ describe('filterOsmApi', () => {
     // only the grass multipolygon (with its bare member and nodes) is in the large filter
     expect(ids(filterOsmApi(API, 'large'))).toEqual(['n1', 'n2', 'n3', 'n4', 'w104', 'r200']);
   });
+
+  it('keeps a Christmas tree node and reduces a tagged outline to one point', () => {
+    const tags = { 'xmas:feature': 'tree', height: '17' };
+    const raw = { elements: [
+      node(1, 0.002, 0.003, tags), node(2, 0, 0), node(3, 0.001, 0),
+      node(4, 0.001, 0.001), node(5, 0, 0.001), way(10, [2, 3, 4, 5, 2], tags),
+      node(6, 0, 0, { 'xmas:feature': 'market' }),
+    ] };
+    expect(parseOverpass(filterOsmApi(raw, 'full')).points).toEqual([
+      { at: [0.002, 0.003], tags }, { at: [0.0005, 0.0005], tags },
+    ]);
+    expect(parseOverpass(filterOsmApi(raw, 'large')).points).toHaveLength(0);
+  });
 });
 
 describe('fetchOsmApiMap', () => {

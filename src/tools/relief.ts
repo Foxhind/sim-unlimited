@@ -8,7 +8,7 @@ import { FramePacer } from '../engine/frame-pace';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
 import { autumnOf, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, RAMP, seasonCoolingOf, seasonOf, seasonShift, shadeColour, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
-import { StreetLightFeed, streetGain } from '../world/street-light';
+import { StreetLightFeed } from '../world/street-light';
 import { rim, rimFrame } from '../engine/rim';
 import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
@@ -617,7 +617,7 @@ function frame(now: number): void {
   renderer.puddles.update(chunks.origin);
   // Use the same local street lights as the simulator (main.ts).
   renderer.nightGlow = false;
-  renderer.streetGain = night && osmOn ? streetGain(palette.lightMul, palette.tint) : [0, 0, 0];
+  renderer.setStreetLighting(night && osmOn, palette.lightMul, palette.tint);
   if (night && osmOn) streetFeed.update(cam.pos[0], cam.pos[2], osm.lampSets(), (map, cx, cz) => renderer.setStreetLight(map, cx, cz));
   renderer.roadShift = WINTER_ROAD.map((v) => v * winter);
   {

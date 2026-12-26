@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { paletteAt, STREET_LAMP, streetLampRgb } from '../src/engine/palette';
 import { POINTS_FS, POINTS_VS, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
-import { STREET_LIGHT, StreetLightFeed, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
+import { STREET_LIGHT, StreetLightFeed, christmasTreeLamps, mapCentre, mapKey, streetGain, streetLightMap, type LampSet } from '../src/world/street-light';
+import { INSTANCE } from '../src/world/props-mesher';
 
 const { SIZE, CELL_M, RADIUS_M, SLOTS, XZ_SCALE, Y_SCALE, Y_BIAS } = STREET_LIGHT;
 const half = SIZE * CELL_M / 2;
@@ -44,6 +45,18 @@ describe('street light grid', () => {
     for (const order of [sets, [...sets].reverse()]) {
       const lights = at(streetLightMap(0, 0, order), 8, 8);
       expect(lights.map((p) => p.x).sort((a, b) => a - b)).toEqual([7, 8, 12, 18]);
+    }
+  });
+
+  it('preserves a Christmas tree’s white pool among ordinary street lamps', () => {
+    const lamps = christmasTreeLamps(Float32Array.of(16, 9 - STREET_LIGHT.HEAD_M, 8, 18, 0, INSTANCE.CHRISTMAS_TREE, 0, 0, 1));
+    expect(lamps).toEqual(Float32Array.of(16, 9, 8, STREET_LAMP.WHITE));
+    const ordinary = [7, 8, 9, 10, 11].map((x) => lamp(x, 8));
+    const i = (half + 8) / CELL_M | 0;
+    for (const sets of [[{ offset: [0, 0, 0], lamps }, ...ordinary], [...ordinary, { offset: [0, 0, 0], lamps }]]) {
+      const map = streetLightMap(0, 0, sets);
+      const flags = Array.from({ length: SLOTS }, (_, layer) => map[((layer * SIZE + i) * SIZE + i) * 4 + 3]);
+      expect(flags.filter((f) => (f & STREET_LAMP.WHITE) !== 0)).toHaveLength(1);
     }
   });
 

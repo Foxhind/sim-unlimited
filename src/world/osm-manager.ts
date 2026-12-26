@@ -1,6 +1,6 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL } from './detail';
-import type { LampSet } from './street-light';
+import { christmasTreeLamps, type LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, ICE_ROAD_RAMP, RAMP, rampIndex, SLOPE_ASPECT_ATTR } from '../engine/palette';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { OsmDrawLayout } from './draw-cells';
@@ -125,6 +125,7 @@ interface OsmChunk {
   lamps?: PropSet;
   /** All street lighting points, including covered lamps (street-light.ts). */
   lampData?: Float32Array;
+  christmasLamps?: Float32Array;
   /** night, near: the street lamps' lit lenses (props-mesher lampLenses), self-lit faces */
   lampLenses?: Mesh;
   cars?: TrafficTile;
@@ -355,7 +356,10 @@ export class OsmManager {
   /** the lamps of the tiles shown, for the street light map (street-light.ts) */
   lampSets(): LampSet[] {
     const out: LampSet[] = [];
-    for (const c of this.shownList) if (c.lampData) out.push({ offset: c.offset, lamps: c.lampData });
+    for (const c of this.shownList) {
+      if (c.lampData) out.push({ offset: c.offset, lamps: c.lampData });
+      if (this.layers.trees && c.christmasLamps) out.push({ offset: c.offset, lamps: c.christmasLamps });
+    }
     return out;
   }
   /** every tile shown this frame, in view or not: the shadow casters */
@@ -978,11 +982,12 @@ export class OsmManager {
         }
         gl.bindVertexArray(null);
         chunk.vaos.push(vao);
-        const detail = type < TREE_TYPES ? {
+        const detail = type < TREE_TYPES || type === INSTANCE.CHRISTMAS_TREE ? {
           rows: inst.subarray(start * TREE_STRIDE, end * TREE_STRIDE),
           slopes: sb ? new Int8Array(data.treeSlopeAspect!, start, end - start) : undefined,
           type,
         } : undefined;
+        if (type === INSTANCE.CHRISTMAS_TREE && detail) chunk.christmasLamps = christmasTreeLamps(detail.rows);
         sets.push({ vao, buffer: ib, detail, type: type | 0, first: mesh.first, count: end - start, vertexCount: mesh.count });
         start = end;
       }
@@ -1082,6 +1087,7 @@ export class OsmManager {
     chunk.rmesh = chunk.wmesh = chunk.railGround = chunk.sleepers = chunk.rails = chunk.apronPaint = undefined;
     chunk.roadLines = chunk.pitchLines = chunk.lamps = chunk.lampLenses = undefined;
     chunk.lampData = undefined;
+    chunk.christmasLamps = undefined;
     chunk.bounds = undefined;
     chunk.mediumSurfaces = undefined;
     chunk.cars = undefined;

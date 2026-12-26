@@ -31,7 +31,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 60: fetch every supported linear barrier around tile seams for entrance cuts.
 // 62: radio telescopes and tower:construction=dish antennas.
 // 63: tagged boarding bridges, terminal outlines and adjacent aprons.
-export const OSM_SCHEMA_VERSION = 63;
+// 64: mapped Christmas trees and their heights.
+export const OSM_SCHEMA_VERSION = 64;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).
