@@ -2,6 +2,7 @@ import { PAYLOAD_MASK, RAMP } from '../engine/palette';
 import type { JointDef, LightDef } from './articulation';
 import type { PropDef } from './propeller';
 import an225Model from './models/an225.json';
+import atr42Model from './models/atr42.json';
 import c150Model from './models/c150.json';
 import f117Model from './models/f117.json';
 import f16Model from './models/f16.json';
@@ -105,7 +106,7 @@ export interface FbwDef {
   rollRate: number;
 }
 
-export type AircraftId = 'su27' | 'f117' | 'an225' | 'f16' | 'c150' | 'p51' | 'lj60';
+export type AircraftId = 'su27' | 'f117' | 'an225' | 'f16' | 'c150' | 'p51' | 'lj60' | 'atr42';
 
 /**
  * National markings: the colours the model's roundel slots are painted in (tools/export-aircraft.py: the faces
@@ -169,7 +170,7 @@ export interface AircraftConfig {
   thrustDry: number;
   thrustAfterburner: number;
   /**
-   * A piston engine and propeller in place of a jet: thrust is the static thrust until the shaft power, at the
+   * Propeller propulsion: thrust is the static thrust until the shaft power, at the
    * propeller's efficiency, gives less (efficiency x power / airspeed); the power falls with air density.
    * The model uses `efficiency` x (1 - exp(-V / effSpeed)) for the speed-dependent efficiency.
    */
@@ -254,7 +255,7 @@ function pair(def: Omit<SurfaceDef, 'part'>, right: PartId, left: PartId): Surfa
 
 /** the exported models by aircraft id */
 const MODELS: Record<AircraftId, ModelJson> = {
-  su27: su27Model, f117: f117Model, an225: an225Model, f16: f16Model, c150: c150Model, p51: p51Model, lj60: lj60Model,
+  su27: su27Model, f117: f117Model, an225: an225Model, f16: f16Model, c150: c150Model, p51: p51Model, lj60: lj60Model, atr42: atr42Model,
 };
 
 /**
@@ -796,9 +797,65 @@ export const LJ60: AircraftConfig = fromModel({
   view: { eye: [-0.36, 0.54, -5.75], scale: 0.95 },
 });
 
-export const AIRCRAFT: Record<AircraftId, AircraftConfig> = { su27: SU27, f117: F117, an225: AN225, f16: F16, c150: C150, p51: P51, lj60: LJ60 };
+export const ATR42: AircraftConfig = fromModel({
+  id: 'atr42',
+  name: 'ATR 42-600',
+  hudLang: 'en',
+  // Regional service load. Inertias, structural limits and aerodynamic coefficients are estimates.
+  mass: 16500,
+  inertia: [476000, 728000, 308000],
+  wingArea: 54.5,
+  wingSpan: 24.57,
+  // Origin in atr42-build.py is 9.6 m aft of the nose and 2.12 m above the runway.
+  cg: [0, 0, 0],
+  surfaces: [
+    { pos: [0, 1.35, -0.17], normal: UP, area: 7, cla: 5.3, alpha0: 3, stall: 22, k: 0.035, carry: { share: 0.9, k: 0.5, stall: 14, offset: 0.64 } },
+    ...pair({ pos: [4.77, 1.4, -0.09], normal: UP, area: 18.8, cla: 5.3, alpha0: 3, stall: 25, k: 0.035, flap: true }, 'wingR', 'wingL'),
+    ...pair({ pos: [10.46, 1.57, 0.06], normal: UP, area: 4.95, cla: 5.3, alpha0: 1.5, stall: 21, k: 0.035, roll: 20, tau: 0.52 }, 'wingR', 'wingL'),
+    ...pair({ pos: [1.65, 4.82, 11.54], normal: UP, area: 6.8, cla: 3.1, alpha0: -2, stall: 19, k: 0.1, pitch: 24, tau: 0.56 }, 'stabR', 'stabL'),
+    { pos: [0, 2.96, 10.55], normal: SIDE, area: 11.2, cla: 2.6, stall: 19, k: 0.16, yaw: 25, tau: 0.5, shield: 0.25 },
+    { pos: [0, 0, -4.8], normal: SIDE, area: 11, cla: 0.52, stall: 12, k: 0.5 },
+  ],
+  parts: breakPoints(atr42Model),
+  partMass: { wingL: 2280, wingR: 2280, stabL: 172, stabR: 172 },
+  nose: [0, -0.63, -9.6],
+  tail: [0, 0.49, 12.94],
+  bodySide: 49,
+  fbw: { gMax: 2.5, gMin: -1, alphaLimit: 13, alphaOverride: 17, rollRate: 0.55 },
+  cd0: 0.025,
+  waveDrag: [[0, 1], [0.46, 1], [0.52, 1.22], [0.6, 2.6], [0.8, 6]],
+  inducedK: 0.035,
+  spinYaw: 0,
+  vne: 129,
+  thrustDry: 53500,
+  thrustAfterburner: 53500,
+  // Two PW127Ms at 2,160 shp each. The Hamilton 568F hubs sit on the nacelle centrelines.
+  prop: {
+    power: 3221000, efficiency: 0.86, effSpeed: 43, hub: [0, 0.68, -2.95], radius: 1.965, pitch: 6.6,
+    governedRpm: 1200, turboprop: { blades: 6, idleRpm: 720, powerReserve: 1.35 },
+  },
+  nozzles: [{ pos: [-4.05, 1.05, 1.44], r: 0.24 }, { pos: [4.05, 1.05, 1.44], r: 0.24 }],
+  cruiseSpeed: 136,
+  maxSpeed: 154,
+  gear: [
+    { pos: [-1.84, -2.12, 1.13] }, { pos: [1.84, -2.12, 1.13] },
+    { pos: [0, -2.12, -7.65], steer: true },
+  ],
+  gearHeight: 2.12,
+  landingSinkLimit: 3.5,
+  landingBankLimit: 8,
+  flapClBonus: 0.94,
+  flapCd: 0.052,
+  gearCd: 0.021,
+  speedbrakeCd: 0.065,
+  brakeDecel: 3.7,
+  stallAlpha: 15,
+  view: { eye: [-0.47, 0.54, -7.17], scale: 1.34 },
+});
+
+export const AIRCRAFT: Record<AircraftId, AircraftConfig> = { su27: SU27, f117: F117, an225: AN225, f16: F16, c150: C150, p51: P51, lj60: LJ60, atr42: ATR42 };
 /** the order the start screen steps through them */
-export const AIRCRAFT_ORDER: AircraftId[] = ['su27', 'f16', 'f117', 'an225', 'c150', 'p51', 'lj60'];
+export const AIRCRAFT_ORDER: AircraftId[] = ['su27', 'f16', 'f117', 'an225', 'c150', 'p51', 'lj60', 'atr42'];
 
 export function tableLookup(table: AeroTable, x: number): number {
   if (x <= table[0][0]) return table[0][1];
@@ -973,7 +1030,7 @@ export function fitAircraft(base: AircraftConfig, insignia?: string, loadout?: s
  */
 export function flameMesh(cfg: AircraftConfig, throttle: number, t: number, lost: readonly boolean[] = []): AircraftMesh {
   const m = new MeshBuilder();
-  if (throttle < 0.04) return m.build();
+  if (cfg.prop || throttle < 0.04) return m.build();
   const ab = cfg.thrustAfterburner > cfg.thrustDry ? Math.max(0, (throttle - 0.85) / 0.15) : 0;
   const SIDES = 6;
   const circle = (cx: number, cy: number, z: number, r: number, phase: number): V3[] => {

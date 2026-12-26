@@ -4,17 +4,18 @@ import { filter, gain, loop, osc, SoundBank } from './sound-bank';
 import { Ambience } from './ambience';
 import type { AircraftConfig } from './aircraft';
 import type { FlightControls, FlightModel } from './model';
-import { pistonRpm, type PropDef } from './propeller';
+import { pistonRpm, propellerRpm, type PropDef } from './propeller';
 export { SoundBank } from './sound-bank';
 
 /**
  * The kind of engine an airframe has, which sets its voice:
  * - piston: firing pulses, a crank lope, a chugging exhaust;
+ * - turboprop: the propeller blade passing tone over a turbine whine;
  * - fighter: a low-bypass turbofan with afterburner — a deep roar, a turbine whine, the burner's rumble;
  * - turbojet: the same core without a burner, its exhaust muffled (the F-117's slots) — roar and a softer whine;
  * - turbofan: a big high-bypass fan — the fan's buzz-saw over a low roar, a quiet whine.
  */
-export type EngineKind = 'piston' | 'fighter' | 'turbojet' | 'turbofan';
+export type EngineKind = 'piston' | 'turboprop' | 'fighter' | 'turbojet' | 'turbofan';
 
 export interface EngineVoiceDef {
   kind: EngineKind;
@@ -25,7 +26,7 @@ export interface EngineVoiceDef {
   spoolDown: number;
   /** turbine whine at full power, Hz (0: none) */
   whine: number;
-  /** fan shaft rate at full power, Hz: the buzz-saw's fundamental (0: no big fan) */
+  /** fan shaft or propeller blade passing rate at full power, Hz: the buzz-saw's fundamental (0: no big fan) */
   fan: number;
   /** cutoff of the exhaust roar at full power, Hz */
   roar: number;
@@ -40,6 +41,10 @@ export function engineVoice(cfg: AircraftConfig): EngineVoiceDef {
   const pans = cfg.nozzles.length
     ? cfg.nozzles.map((n) => Math.max(-0.6, Math.min(0.6, (n.pos[0] / half) * 0.9)))
     : [0];
+  if (cfg.prop?.turboprop) {
+    const fan = cfg.prop.turboprop.blades * propellerRpm(1, 0, cfg.prop) / 60;
+    return { kind: 'turboprop', pans, spoolUp: 1.1, spoolDown: 1.4, whine: 2300, fan, roar: 530, level: 0.95 };
+  }
   if (cfg.prop) {
     return { kind: 'piston', pans, spoolUp: 0.25, spoolDown: 0.35, whine: 0, fan: 0, roar: 1400, level: 0.9 };
   }
@@ -129,7 +134,7 @@ class JetVoice implements Voice {
   private abG: GainNode;
   private srcs: AudioScheduledSourceNode[];
 
-  constructor(ctx: BaseAudioContext, bank: SoundBank, private def: EngineVoiceDef, private detune: number) {
+  constructor(ctx: BaseAudioContext, bank: SoundBank, private def: EngineVoiceDef, private detune: number, private prop?: PropDef) {
     this.out = gain(ctx, 0);
     const roar = loop(ctx, bank.brown);
     this.roarF = filter(ctx, 'lowpass', 300, 0.5);
@@ -178,11 +183,13 @@ class JetVoice implements Voice {
     const whineLevel = d.kind === 'turbofan' ? 0.006 : d.kind === 'turbojet' ? 0.009 : 0.012;
     this.whineG.gain.setTargetAtTime(whineLevel * (0.6 + 0.4 * n), t, 0.2);
     if (this.fan && this.fanF && this.fanG) {
-      const shaft = d.fan * (0.22 + 0.78 * n) * this.detune;
-      this.fan.frequency.setTargetAtTime(shaft, t, 0.15);
-      this.fanF.frequency.setTargetAtTime(shaft * 8, t, 0.15);
-      // the buzz-saw comes up when the fan tips go supersonic, at high power
-      this.fanG.gain.setTargetAtTime(0.012 + 0.06 * n ** 2.5, t, 0.2);
+      const prop = this.prop;
+      const hz = this.detune * (prop?.turboprop
+        ? prop.turboprop.blades * propellerRpm(n, 0, prop) / 60
+        : d.fan * (0.22 + 0.78 * n));
+      this.fan.frequency.setTargetAtTime(hz, t, 0.15);
+      this.fanF.frequency.setTargetAtTime(hz * (prop ? 1.4 : 8), t, 0.15);
+      this.fanG.gain.setTargetAtTime(prop ? 0.09 + 0.19 * n : 0.012 + 0.06 * n ** 2.5, t, 0.2);
     }
     this.abG.gain.setTargetAtTime(ab ? 1.8 : 0, t, ab ? 0.12 : 0.3);
     this.out.gain.setTargetAtTime(1, t, 0.1);
@@ -211,7 +218,9 @@ export class EngineSound {
     const each = this.def.level / Math.sqrt(count);
     this.voices = this.def.pans.map((pan, k) => {
       const detune = 1 + (k - (count - 1) / 2) * 0.0045 + (Math.random() - 0.5) * 0.002;
-      const v = cfg.prop ? new PistonVoice(ctx, bank, detune, cfg.prop) : new JetVoice(ctx, bank, this.def, detune);
+      const v = cfg.prop && this.def.kind === 'piston'
+        ? new PistonVoice(ctx, bank, detune, cfg.prop)
+        : new JetVoice(ctx, bank, this.def, detune, cfg.prop);
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
       v.out.connect(gain(ctx, each)).connect(p).connect(dest);

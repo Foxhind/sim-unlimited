@@ -23,7 +23,7 @@ export type FlightPhase =
   | 'taxi_in'
   | 'go_around';
 
-export type TrafficRole = 'bizjet' | 'ga' | 'heavy' | 'warbird' | 'fighter';
+export type TrafficRole = 'bizjet' | 'regional' | 'ga' | 'heavy' | 'warbird' | 'fighter';
 
 export type PatternLeg = 'upwind' | 'crosswind' | 'downwind' | 'base';
 

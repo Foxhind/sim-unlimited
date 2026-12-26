@@ -79,6 +79,24 @@ export const TRAFFIC_PROFILES: readonly TrafficProfile[] = [
     canPattern: false,
   },
   {
+    aircraftId: 'atr42',
+    role: 'regional',
+    enrouteWeight: 0.18,
+    terminalWeight: 0.2,
+    cruiseSpeedMs: AIRCRAFT.atr42.cruiseSpeed,
+    vAppMs: 57,
+    vRotMs: 54,
+    takeoffAccelMs2: 2.2,
+    rolloutDecelMs2: 3.7,
+    climbRateMs: 9,
+    maxBankDeg: 25,
+    minRunwayM: 1200,
+    altMinM: 3600,
+    altMaxM: 7200,
+    contrail: false,
+    canPattern: false,
+  },
+  {
     aircraftId: 'c150',
     role: 'ga',
     enrouteWeight: 0.25,
@@ -849,6 +867,7 @@ export class AirTrafficManager {
     const n = 100 + ((id * 73 + Math.floor(this.rand() * 899)) % 899);
     switch (role) {
       case 'bizjet': return `LJ${n}`;
+      case 'regional': return `AT${n}`;
       case 'heavy': return `UR${82000 + (id % 99)}`;
       case 'fighter': return `AF${n}`;
       case 'warbird': return `NX${n}`;

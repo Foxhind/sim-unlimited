@@ -80,6 +80,7 @@ export function scheduledCallsign(role: TrafficRole, h: number): string {
   const n = 100 + (h % 899);
   switch (role) {
     case 'bizjet': return `LJ${n}`;
+    case 'regional': return `AT${n}`;
     case 'heavy': return `UR${82000 + (h % 99)}`;
     case 'fighter': return `AF${n}`;
     case 'warbird': return `NX${n}`;

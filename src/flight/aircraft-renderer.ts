@@ -6,7 +6,7 @@ import { aircraftMesh, flameMesh, type AircraftConfig } from './aircraft';
 import { lightOn, newPoses, poseJoints, signals, type JointDef, type JointPose, type LightDef } from './articulation';
 import type { FlightModel } from './model';
 import {
-  DISC_OPACITY, GHOSTS, GLINT_GAIN, SPIN_SENSE, SPIN_TAU, blurOf, ghostOpacity, glintAt, pistonRpm, propVertices, type PropDef,
+  DISC_OPACITY, GHOSTS, GLINT_GAIN, SPIN_SENSE, SPIN_TAU, blurOf, ghostOpacity, glintAt, propellerRpm, propellers, propVertices,
 } from './propeller';
 
 /**
@@ -59,8 +59,9 @@ export class AircraftRenderer {
   private fMesh: Mesh;
   private fvbo: WebGLBuffer;
   private frbo: WebGLBuffer;
-  /** the propeller (cfg.prop), the vertices of its blades, and how it turns now */
-  private prop: PropDef | undefined;
+  /** One-based propeller number per blade vertex. All governors follow the same throttle. */
+  private props: ReturnType<typeof propellers> = [];
+  private bladeIndices: number[][] = [];
   private propVert: Uint8Array = new Uint8Array(0);
   private rpm = 0;
   private propAngle = 0;
@@ -144,8 +145,18 @@ export class AircraftRenderer {
     this.joints = src.joints;
     this.poses = newPoses(src.joints);
     this.lights = src.lights;
-    this.prop = cfg.prop?.hub ? cfg.prop : undefined;
-    this.propVert = this.prop ? propVertices(src.vertices, this.prop) : new Uint8Array(src.ramps.length);
+    this.props = propellers(cfg);
+    this.propVert = new Uint8Array(src.ramps.length);
+    this.bladeIndices = this.props.map((prop, i) => {
+      const blades = propVertices(src.vertices, prop);
+      const indices: number[] = [];
+      for (let v = 0; v < blades.length; v++) {
+        if (!blades[v]) continue;
+        this.propVert[v] = i + 1;
+        indices.push(v);
+      }
+      return indices;
+    });
     this.live = new Float32Array(src.vertices.length);
     const sums: { p: vec3; n: number }[] = [];
     for (let v = 0; v < src.parts.length; v++) {
@@ -169,14 +180,14 @@ export class AircraftRenderer {
    * in the air it is already running.
    */
   startPropeller(model: FlightModel, running: boolean): void {
-    this.rpm = running ? pistonRpm(0, model.airspeed, model.cfg.prop?.governedRpm) : 0;
+    this.rpm = running && model.cfg.prop ? propellerRpm(0, model.airspeed, model.cfg.prop) : 0;
     this.propStep = 0;
   }
 
   /** the propeller's rpm and angle after dt s (0 while paused) at this throttle */
   spin(model: FlightModel, throttle: number, dt: number): void {
     if (!model.cfg.prop || dt <= 0) return;
-    const target = model.crashed ? 0 : pistonRpm(throttle, model.airspeed, model.cfg.prop.governedRpm);
+    const target = model.crashed ? 0 : propellerRpm(throttle, model.airspeed, model.cfg.prop);
     this.rpm += (target - this.rpm) * (1 - Math.exp(-dt / SPIN_TAU));
     this.propStep = ((this.rpm / 60) * 2 * Math.PI * dt);
     this.propAngle = (this.propAngle + SPIN_SENSE * this.propStep) % (2 * Math.PI);
@@ -211,14 +222,13 @@ export class AircraftRenderer {
     // control surfaces, airbrake, gear and doors where the actuators have put them
     const sig = signals(model.actuators);
     poseJoints(this.joints, sig, this.poses);
-    const prop = this.prop;
-    const blur = prop ? blurOf(this.rpm) : 0;
+    const blur = this.props.length ? blurOf(this.rpm) : 0;
     const ca = Math.cos(this.propAngle), sa = Math.sin(this.propAngle);
     for (let i = 0, v = 0; i < this.base.length; i += 6, v++) {
       const st = state[this.parts[v]];
       const jn = this.joint[v];
       const pose = jn ? this.poses[jn - 1] : null;
-      const blade = prop !== undefined && this.propVert[v] === 1;
+      const blade = st === 0 ? this.propVert[v] : 0;
       if (st === 1 || (pose && !pose.visible) || (blade && blur > 0)) {
         // gone, or stowed out of sight: collapse the triangle
         this.live[i] = this.live[i + 1] = this.live[i + 2] = 0;
@@ -226,7 +236,7 @@ export class AircraftRenderer {
       }
       vec3.set(p, this.base[i], this.base[i + 1], this.base[i + 2]);
       vec3.set(n, this.base[i + 3], this.base[i + 4], this.base[i + 5]);
-      if (blade) spinAbout(p, n, prop.hub, ca, sa);
+      if (blade) spinAbout(p, n, this.props[blade - 1].hub, ca, sa);
       if (pose) {
         vec3.transformMat3(p, p, pose.rot);
         vec3.add(p, p, pose.off);
@@ -255,7 +265,11 @@ export class AircraftRenderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.live);
     renderer.drawWorld(this.mesh, model.pos, view, proj, camPos, sunDir, 20000, 60000);
     this.posed = true;
-    if (prop && blur > 0 && state[0] === 0) this.drawPropeller(renderer, model, view, proj, camPos, sunDir, blur);
+    if (blur > 0) {
+      for (let i = 0; i < this.props.length; i++) {
+        if (state[this.props[i].part] === 0) this.drawPropeller(renderer, model, view, proj, camPos, sunDir, blur, i);
+      }
+    }
     // the flame and the lights light themselves: no rim of either kind, no two-sided flip
     renderer.selfLit = true;
     renderer.selfLitGain = renderer.emission('flame');
@@ -271,9 +285,9 @@ export class AircraftRenderer {
    * disc fading in, and the sun's glints on it.
    */
   private drawPropeller(
-    renderer: Renderer, model: FlightModel, view: mat4, proj: mat4, camPos: vec3, sunDir: vec3, blur: number,
+    renderer: Renderer, model: FlightModel, view: mat4, proj: mat4, camPos: vec3, sunDir: vec3, blur: number, index: number,
   ): void {
-    const prop = this.prop as PropDef;
+    const prop = this.props[index];
     const cg = model.meshCg;
     const rot = this.rot;
     const p = vec3.create();
@@ -307,8 +321,8 @@ export class AircraftRenderer {
       for (let g = 0; g < GHOSTS; g++) {
         const a = this.propAngle - SPIN_SENSE * sweep * (g / GHOSTS);
         const ca = Math.cos(a), sa = Math.sin(a);
-        for (let i = 0, v = 0; i < this.base.length; i += 6, v++) {
-          if (this.propVert[v] !== 1) continue;
+        for (const v of this.bladeIndices[index]) {
+          const i = v * 6;
           vec3.set(q, this.base[i], this.base[i + 1], this.base[i + 2]);
           vec3.set(m, this.base[i + 3], this.base[i + 4], this.base[i + 5]);
           spinAbout(q, m, prop.hub, ca, sa);

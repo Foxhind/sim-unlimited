@@ -1101,10 +1101,11 @@ export class FlightModel {
     // thrust: falls with air density (so with altitude and heat); the afterburner gains from ram pressure
     let thrust: number;
     if (cfg.prop) {
-      // a piston engine: its power falls with density (Gagg-Ferrar), the propeller turns it into thrust at
-      // an efficiency that grows with airspeed, no more than its static thrust at low speed
+      // Approximate flat rating for a turboprop, Gagg-Ferrar for a piston engine.
       const p = cfg.prop;
-      const power = p.power * c.throttle * Math.max(0, 1.132 * (rho / RHO0) - 0.132);
+      const sigma = rho / RHO0;
+      const lapse = p.turboprop ? Math.min(1, p.turboprop.powerReserve * sigma ** 0.7) : Math.max(0, 1.132 * sigma - 0.132);
+      const power = p.power * c.throttle * lapse;
       // (efficiency / V, which tends to 1 / effSpeed standing still)
       const etaPerV = V > 1e-3 ? (p.efficiency * -Math.expm1(-V / p.effSpeed)) / V : p.efficiency / p.effSpeed;
       thrust = Math.min(cfg.thrustDry * c.throttle * (rho / RHO0), etaPerV * power);

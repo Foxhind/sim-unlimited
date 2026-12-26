@@ -7,10 +7,11 @@
  * Mesh axes: x right, y up, z aft (forward is -z).
  */
 import type { vec3 } from 'gl-matrix';
+import type { AircraftConfig } from './aircraft';
 
 /** what the model draws its propeller with (AircraftConfig.prop) */
 export interface PropDef {
-  /** the hub on the thrust line, mesh coordinates */
+  /** hub in mesh coordinates, x relative to the engine centreline */
   hub: number[];
   /** tip radius, m */
   radius: number;
@@ -20,6 +21,17 @@ export interface PropDef {
   governedRpm?: number;
   /** engine cylinders, used for the firing frequency of the four-stroke engine */
   cylinders?: number;
+  /** A flat-rated turbine with a propeller governor, instead of a piston engine. */
+  turboprop?: { blades: number; idleRpm: number; powerReserve: number };
+}
+
+/** Engines on the wings have the same lateral offset as their exhausts. */
+export function propellers(cfg: AircraftConfig): (PropDef & { part: number })[] {
+  const p = cfg.prop;
+  if (!p) return [];
+  if (!cfg.nozzles.length) return [{ ...p, part: 0 }];
+  const [x, y, z] = p.hub;
+  return cfg.nozzles.map((n) => ({ ...p, hub: [n.pos[0] + x, y, z], part: n.part ?? 0 }));
 }
 
 /** below this the blades are drawn as they are */
@@ -46,6 +58,13 @@ export function pistonRpm(n: number, speed: number, governedRpm?: number): numbe
   return Math.min(3000, 700 + 1750 * n + 6 * speed);
 }
 
+/** A turboprop reaches take-off RPM before full power as blade pitch increases. */
+export function propellerRpm(n: number, speed: number, prop: PropDef): number {
+  if (!prop.turboprop || !prop.governedRpm) return pistonRpm(n, speed, prop.governedRpm);
+  const idle = prop.turboprop.idleRpm;
+  return idle + (prop.governedRpm - idle) * Math.min(1, n / 0.8);
+}
+
 const smooth = (t: number): number => {
   const x = Math.min(1, Math.max(0, t));
   return x * x * (3 - 2 * x);
@@ -66,7 +85,7 @@ export function ghostOpacity(blur: number): number {
 
 /**
  * Per vertex 1 where its triangle is a blade: every corner close to the propeller plane, and the triangle
- * reaching far out (the spinner and the cowling face around the hub stay within 0.45 of the radius).
+ * reaching far out within this disc (the spinner and the cowling face around the hub stay within 0.45 of the radius).
  */
 export function propVertices(vertices: Float32Array, prop: PropDef): Uint8Array {
   const n = vertices.length / 6;
@@ -81,7 +100,7 @@ export function propVertices(vertices: Float32Array, prop: PropDef): Uint8Array 
       if (Math.abs(vertices[o + 2] - hz) > band) near = false;
       far = Math.max(far, Math.hypot(vertices[o] - hx, vertices[o + 1] - hy));
     }
-    if (near && far > 0.6 * prop.radius) out[t] = out[t + 1] = out[t + 2] = 1;
+    if (near && far > 0.6 * prop.radius && far <= 1.01 * prop.radius) out[t] = out[t + 1] = out[t + 2] = 1;
   }
   return out;
 }

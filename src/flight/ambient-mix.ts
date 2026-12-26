@@ -67,7 +67,7 @@ export class PassBy {
     let best = 0;
     for (const ac of aircraft) {
       if (ac.destroyed || ac.phase === 'parked' || ac.distM >= 3000) continue;
-      const prop = ac.role === 'ga' || ac.role === 'warbird';
+      const prop = ac.role === 'ga' || ac.role === 'warbird' || ac.role === 'regional';
       const range = prop ? 120 : 310;
       const level = (0.2 + ac.throttle) * (1 - ac.distM / 3000) / Math.sqrt(1 + (ac.distM / range) ** 2);
       const score = level * (ac.id === previous ? 1.25 : 1);
