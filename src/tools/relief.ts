@@ -19,7 +19,7 @@ import { CloudField } from '../world/cloud-field';
 import { CLOUD_RGB, cloudLayers, deckHorizon, sunBlockingDeck, underDecks } from '../world/clouds';
 import { hazeDensity } from '../world/haze';
 import { ChunkManager, type CameraWorld, type Chunk } from '../world/chunks';
-import { CityDetail, detail, type DetailMode } from '../world/detail';
+import { CityDetail, DETAIL_MODES, detail, detailFor, type DetailMode } from '../world/detail';
 import { FarElevation } from '../world/far-elevation';
 import { farOsmTiles } from '../world/far-osm';
 import { FarOsmManager } from '../world/far-osm-manager';
@@ -691,7 +691,10 @@ function frame(now: number): void {
   const movingShadows = airTrafficOn && airTraffic.aircraft.some(castsTrafficShadow);
   if (renderer.beginShadows(cam.pos, shadowGroundY, view, sunDir, !movingShadows)) {
     chunks.drawShadows(renderer, cam.pos);
-    if (osmOn) osm.drawShadows(renderer, cam.pos);
+    if (osmOn) {
+      osm.drawShadows(renderer, cam.pos);
+      farOsm.drawShadows(renderer, cam.pos);
+    }
     if (fly.on) clouds.drawShadows(renderer);
     if (movingShadows) airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
     renderer.endShadows();
@@ -1105,6 +1108,10 @@ const rgb01 = (hex: string): [number, number, number] => [1, 3, 5].map((i) => pa
 
 function initGraphics(): void {
   const range = $<HTMLSelectElement>('detailRange');
+  for (const mode of DETAIL_MODES) {
+    const label = mode === 'auto' ? 'Авто' : `${(detailFor(mode, false).detailRadiusM / 1000).toLocaleString('ru-RU')} км`;
+    range.add(new Option(label, mode));
+  }
   const shadows = $<HTMLInputElement>('shadows');
   const clouds = $<HTMLInputElement>('complexClouds');
   const treeDensity = $<HTMLInputElement>('treeDensity');

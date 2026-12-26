@@ -182,6 +182,8 @@ export class Renderer {
   private shadowU: Uniforms;
   private shadowTreeProg: WebGLProgram;
   private shadowTreeU: Uniforms;
+  private shadowBuildingProg: WebGLProgram;
+  private shadowBuildingU: Uniforms;
   private shadowAircraftProg: WebGLProgram;
   private shadowAircraftU: Uniforms;
   /** world → the shadow map's clip space this frame (SHADOW_CLIP_GLSL) */
@@ -192,6 +194,7 @@ export class Renderer {
   private shadowCentre: [number, number] = [0, 0];
   /** the shadow square's half-width this frame, m */
   private shadowR = 0;
+  private shadowFadeScale = 1;
   /** At grazing incidence depth is measured along the sun, not by world height. */
   private horizonShadows = false;
   private shadowDepthScale = 0;
@@ -449,7 +452,7 @@ export class Renderer {
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', ...STREET_UNIFORMS,
       'uSeasonCooling', 'uAutumnCrown', 'uEmit', 'uOutputHeight',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeLayer', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeRanges', 'uTreeLayer', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.treeProg);
     gl.uniform1i(this.treeU.uFoliage, FOLIAGE_UNIT);
@@ -485,7 +488,7 @@ export class Renderer {
       prog: silhouetteProg,
       u: uniformMap(gl, silhouetteProg, [
         'uBuildingLod', 'uOriginLat', 'uSeason', 'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
-        'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS,
+        'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
       ]),
     };
     this.wiresProg = createProgram(gl, depthed(WIRES_VS), depthed(WIRES_FS));
@@ -609,10 +612,12 @@ export class Renderer {
     this.shadowProg = createProgram(gl, depthed(SHADOW_VS), depthed(SHADOW_WORLD_FS));
     this.shadowU = uniformMap(gl, this.shadowProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uCoarse']);
     this.shadowTreeProg = createProgram(gl, depthed(SHADOW_TREE_VS), depthed(SHADOW_TREE_FS));
-    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeLayer', 'uTreeAtlas']);
+    this.shadowTreeU = uniformMap(gl, this.shadowTreeProg, ['uShadowMat', 'uOffset', 'uCamPos', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeRanges', 'uTreeLayer', 'uTreeAtlas']);
     this.shadowAircraftProg = createProgram(gl, depthed(SHADOW_AIRCRAFT_VS), depthed(SHADOW_FS));
     this.shadowAircraftU = uniformMap(gl, this.shadowAircraftProg, ['uShadowMat', 'uPos', 'uRot', 'uCamPos']);
-    for (const { prog, u } of [...Object.values(this.world), { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }, { prog: this.aircraftProg, u: this.aircraftU }]) {
+    this.shadowBuildingProg = createProgram(gl, depthed(BUILDING_SILHOUETTE_VS, ['BUILDING_CASTER']), depthed(SHADOW_FS));
+    this.shadowBuildingU = uniformMap(gl, this.shadowBuildingProg, ['uShadowMat', 'uCamPos', 'uOffset', 'uSun']);
+    for (const { prog, u } of [...Object.values(this.world), this.buildingSilhouette, { prog: this.treeProg, u: this.treeU }, { prog: this.carProg, u: this.carU }, { prog: this.aircraftProg, u: this.aircraftU }]) {
       gl.useProgram(prog);
       gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
     }
@@ -643,10 +648,12 @@ export class Renderer {
     const r = SHADOW_MIN_R * Math.SQRT2 ** Math.ceil(Math.log(want / SHADOW_MIN_R) / Math.log(Math.SQRT2) - 1e-6);
     // Match sunlightAt: even after sunset the highest nearby receivers can see the sun.
     if (!shadowSunVisible(sunDir[1], groundY + r * HORIZON_HEIGHT)) return false;
-    // the ground under the camera, moved SHADOW_AHEAD of the half-width the way it looks
+    // Only the texel grid steps in scale. Keep the fade boundary and its centre
+    // moving continuously with altitude, even across a change of resolution.
+    this.shadowFadeScale = r / want;
     const fx = -view[2], fz = -view[10];
     const fl = Math.hypot(fx, fz);
-    const ahead = fl > 1e-3 ? (SHADOW_AHEAD * r) / fl : 0;
+    const ahead = fl > 1e-3 ? (SHADOW_AHEAD * want) / fl : 0;
     const ground = vec3.set(this.shadowGround, camPos[0] + fx * ahead, groundY, camPos[2] + fz * ahead);
     const now = performance.now();
     // At altitude the aircraft shadow is small. Refresh at least every 32 ms
@@ -696,10 +703,11 @@ export class Renderer {
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(this.reversedZ ? -SHADOW_SLOPE : SHADOW_SLOPE, 0);
-    for (const [prog, u] of [[this.shadowProg, this.shadowU], [this.shadowTreeProg, this.shadowTreeU], [this.shadowAircraftProg, this.shadowAircraftU]] as [WebGLProgram, Uniforms][]) {
+    for (const [prog, u] of [[this.shadowProg, this.shadowU], [this.shadowTreeProg, this.shadowTreeU], [this.shadowAircraftProg, this.shadowAircraftU], [this.shadowBuildingProg, this.shadowBuildingU]] as [WebGLProgram, Uniforms][]) {
       gl.useProgram(prog);
       gl.uniformMatrix4fv(u.uShadowMat, false, this.shadowMat);
       gl.uniform3fv(u.uCamPos, camPos);
+      if (prog === this.shadowBuildingProg) gl.uniform3fv(u.uSun, sunDir);
     }
     return true;
   }
@@ -836,7 +844,8 @@ export class Renderer {
     this.unweldedVaos.clear();
   }
 
-  private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number, detail?: DetailDraws): void {
+  private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number,
+    detail: DetailDraws | undefined, detailScale: number, proxy?: { first: number; count: number }, treeRange?: number): void {
     const gl = this.gl;
     if (detail && !this.treeAtlas) {
       this.treeAtlas = must(gl.createTexture(), 'tree sprays and bark');
@@ -849,9 +858,18 @@ export class Renderer {
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.uniform1i(u.uTreeAtlas, TREE_ATLAS_UNIT);
-    gl.uniform1i(u.uTreeLod, detail ? TREE_LOD.far : TREE_LOD.original);
-    gl.bindVertexArray(vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, first, vertices, count);
+    gl.uniform3f(u.uTreeRanges, detail ? detailScale : 0, proxy && vertices ? detailScale : 0,
+      treeRange === undefined ? -1 : treeRange * treeRange);
+    if (vertices) {
+      gl.uniform1i(u.uTreeLod, detail || proxy ? TREE_LOD.low : TREE_LOD.original);
+      gl.bindVertexArray(vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, first, vertices, count);
+    }
+    if (proxy) {
+      gl.uniform1i(u.uTreeLod, TREE_LOD.proxy);
+      gl.bindVertexArray(vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, proxy.first, proxy.count, count);
+    }
     if (detail?.middle) this.drawTexturedTrees(u, detail.middle, TREE_LOD.middle);
     if (detail?.near) this.drawTexturedTrees(u, detail.near, TREE_LOD.near);
   }
@@ -865,13 +883,14 @@ export class Renderer {
   }
 
   /** Sun shadows, step 2: instanced trees, as drawTrees draws them. */
-  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4, thinCount = 0, detail?: DetailDraws): void {
+  shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4,
+    thinCount = 0, detail?: DetailDraws, detailScale = 1, proxy?: { first: number; count: number }, treeRange?: number): void {
     const gl = this.gl;
     gl.useProgram(this.shadowTreeProg);
     setPlacement(gl, this.shadowTreeU.uOffset, offset);
     gl.uniform1f(this.shadowTreeU.uThinCount, thinCount);
     gl.uniform2f(this.shadowTreeU.uTurbine, this.turbineAngle, this.turbineYaw);
-    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, detail);
+    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, detail, detailScale, proxy, treeRange);
   }
 
   /** Sun shadows, step 3: the map is done; the world passes after beginFrame take shadows from it. */
@@ -903,6 +922,7 @@ export class Renderer {
     if (!live) return;
     gl.uniformMatrix4fv(u.uShadowMat, false, this.shadowMat);
     const texel = (2 * this.shadowR) / SHADOW_SIZE;
+    gl.uniform1f(u.uShadowFadeScale, this.shadowFadeScale);
     gl.uniform1f(u.uShadowNormal, texel * SHADOW_NORMAL_TEXELS);
     // Convert the bias along the ray to texture depth in either projection.
     gl.uniform1f(u.uShadowBias, SHADOW_BIAS_TEXELS * texel * this.shadowDepthScale);
@@ -1743,6 +1763,9 @@ export class Renderer {
     /** the instances of the whole run, of which `count` are the first: far trees thinned (TREE_THIN); 0: all drawn as they are */
     thinCount = 0,
     detail?: DetailDraws,
+    detailScale = 1,
+    proxy?: { first: number; count: number },
+    treeRange?: number,
   ): void {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
@@ -1779,8 +1802,8 @@ export class Renderer {
     gl.uniform1f(this.treeU.uOutlined, 0);
     this.setShadow(this.treeU, true);
     this.setWire(this.treeU);
-    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, detail);
-    this.trianglesDrawn += vertexCount * count / 3;
+    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, detail, detailScale, proxy, treeRange);
+    this.trianglesDrawn += (vertexCount + (proxy?.count ?? 0)) * count / 3;
     if (detail?.middle) this.trianglesDrawn += detail.middle.vertices * detail.middle.count / 3;
     if (detail?.near) this.trianglesDrawn += detail.near.vertices * detail.near.count / 3;
   }
@@ -1850,6 +1873,15 @@ export class Renderer {
     gl.depthMask(true);
   }
 
+  shadowBuildingSilhouettes(instances: { vao: WebGLVertexArrayObject; count: number }, offset: vec4): void {
+    const gl = this.gl;
+    gl.useProgram(this.shadowBuildingProg);
+    setPlacement(gl, this.shadowBuildingU.uOffset, offset);
+    gl.bindVertexArray(instances.vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.boxIndex);
+    gl.drawElementsInstanced(gl.TRIANGLES, BUILDING_BOX_INDEX.length, gl.UNSIGNED_SHORT, 0, instances.count);
+  }
+
   drawBuildingSilhouettes(
     instances: { vao: WebGLVertexArrayObject; count: number }, offset: vec4, view: mat4, proj: mat4, camPos: vec3,
     fogStart: number, fogEnd: number, pull: readonly [number, number] = [0, 0],
@@ -1869,6 +1901,7 @@ export class Renderer {
     gl.uniform1f(u.uFogEnd, fogEnd);
     gl.uniform1f(u.uHazeK, this.hazeK());
     this.setLight(u);
+    this.setShadow(u, true);
     gl.uniform1i(u.uBuildingLod, lod);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
@@ -2364,7 +2397,7 @@ const CLEAR_DEPTH_ZERO = new Float32Array([0]);
 const CLEAR_DEPTH_ONE = new Float32Array([1]);
 const CLEAR_GRASS_SURFACE = new Uint32Array(4);
 /** the shadow receivers' uniforms (shaders.ts SHADOW_RECEIVE_VS / _FS) */
-const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
+const SHADOW_UNIFORMS = ['uShadowMat', 'uShadowOn', 'uShadowNormal', 'uShadowBias', 'uShadowMap', 'uShadowFadeScale', 'uShadowSoft', 'uPenumbra', 'uPenumbraSat'];
 /** shadow map texels a side */
 const SHADOW_SIZE = 2048;
 /**

@@ -14,6 +14,7 @@ import { MAP_SOURCE_NAME, parseMapLink } from './map-links';
 import { Departures } from './departures';
 import { StartMenu } from './start-menu';
 import type { LatLon } from '../world/geodesy';
+import { DETAIL_MODES, detailFor } from '../world/detail';
 import type { TimeOfDay } from '../world/time-of-day';
 import type { WeatherPreset } from '../world/weather-preset';
 import type { AircraftId } from '../flight/aircraft';
@@ -439,8 +440,10 @@ export class Menu {
     const g = graphics.options;
     this.text(t(L, 'graphics'), x0, y, u, MENU.peach);
     y += 22 * u;
-    toggle('detail', [[t(L, 'auto'), g.detail === 'auto'], [t(L, 'detailReduced'), g.detail === 'reduced'], [t(L, 'detailFull'), g.detail === 'full']],
-      (i) => graphics.change({ detail: (['auto', 'reduced', 'full'] as const)[i] }));
+    toggle('detail', DETAIL_MODES.map((mode): [string, boolean] => {
+      const km = mode === 'auto' ? t(L, 'auto') : String(detailFor(mode, false).detailRadiusM / 1000);
+      return [L === 'en' ? km : km.replace('.', ','), g.detail === mode];
+    }), (i) => graphics.change({ detail: DETAIL_MODES[i] }));
     onOff('shadows', g.shadows, (v) => graphics.change({ shadows: v }));
     onOff('complexClouds', g.complexClouds, (v) => graphics.change({ complexClouds: v }));
     for (const key of ['trafficDensity', 'treeDensity'] satisfies DensitySetting[]) {

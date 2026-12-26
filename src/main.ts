@@ -1266,6 +1266,7 @@ function frame(now: number): void {
     if (land) {
       chunks.drawShadows(renderer, camPos);
       osm.drawShadows(renderer, camPos);
+      farOsm.drawShadows(renderer, camPos);
       clouds.drawShadows(renderer);
     }
     if (state !== 'crashed' && spawned) aircraftRenderer.drawShadow(renderer, model);

@@ -1423,7 +1423,7 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
 /** sunLit's share of the sun below which a fragment is in shade, above which in full sun; between: the penumbra */
 const SHADOW_PENUMBRA_CUT = { SHADE: 0.3, LIT: 0.7 };
 /** the shadows fade out from this share of the shadow map's half-width to its edge */
-const SHADOW_FADE = 0.8;
+const SHADOW_FADE = 0.65;
 /**
  * Sun shadows (renderer.ts beginShadows). The ground projection uses height for depth.
  * Near the horizon the map faces the sun and measures depth along the rays. In both
@@ -1473,24 +1473,25 @@ uniform highp sampler2DShadow uShadowMap;
 uniform float uShadowOn;
 uniform float uShadowBias;
 uniform float uShadowSoft;
+uniform float uShadowFadeScale;
 uniform vec4 uPenumbra;
 uniform float uPenumbraSat;
 flat in mediump vec3 vShade;
 in vec3 vShadow;
-const float SHADOW_BAYER[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+float shadowStrength = 1.0;
 float sunLit() {
   if (uShadowOn < 0.5 || (vShade == vColor && uOutlined == 0.0)) return 1.0;
   vec3 e = abs(vShadow * 2.0 - 1.0);
-  float edge = max(max(e.x, e.y), e.z);
+  // Round the corners of the projection and fade after palette quantisation.
+  vec2 e2 = e.xy * e.xy;
+  float edge = max(sqrt(sqrt(dot(e2, e2))) * uShadowFadeScale, e.z);
   if (edge >= 1.0) return 1.0;
 #ifdef REVERSED_Z
   float ref = 1.0 - vShadow.z + uShadowBias;
 #else
   float ref = vShadow.z - uShadowBias;
 #endif
-  // the shadows fade out toward the map's edge in a dither, not along a line
-  ivec2 q = ivec2(gl_FragCoord.xy) & 3;
-  if (smoothstep(${SHADOW_FADE.toFixed(2)}, 1.0, edge) > (SHADOW_BAYER[q.y * 4 + q.x] + 0.5) / 16.0) return 1.0;
+  shadowStrength = 1.0 - smoothstep(${SHADOW_FADE.toFixed(2)}, 1.0, edge);
   // The horizon projection already resolves individual floors. One hardware PCF
   // lookup keeps the edge sharp without paying for four more at grazing angles.
   if (uShadowSoft == 0.0) return texture(uShadowMap, vec3(vShadow.xy, ref));
@@ -1499,8 +1500,10 @@ float sunLit() {
   return 0.25 * (texture(uShadowMap, vec3(vShadow.xy + a, ref)) + texture(uShadowMap, vec3(vShadow.xy - a, ref))
     + texture(uShadowMap, vec3(vShadow.xy + b, ref)) + texture(uShadowMap, vec3(vShadow.xy - b, ref)));
 }
+float directVisibility(float f) { return mix(1.0, f, shadowStrength); }
 vec3 shadowColour(vec3 lit, vec3 dim, float f) {
   if (f > ${SHADOW_PENUMBRA_CUT.LIT.toFixed(2)}) return lit;
+  dim = mix(lit, dim, shadowStrength);
   if (f < ${SHADOW_PENUMBRA_CUT.SHADE.toFixed(2)}) return dim;
   vec3 p = mix(dim, lit, uPenumbra.a);
   // the tint as strong as the sun's own contrast here: none where the haze has taken both
@@ -1508,7 +1511,7 @@ vec3 shadowColour(vec3 lit, vec3 dim, float f) {
   float k = clamp(2.0 * (sun - shade) / max(sun, 1e-3), 0.0, 1.0);
   // painted, not measured: the band more saturated than either side, its hue pushed by the tint
   vec3 sat = max(mix(vec3(dot(p, vec3(0.2126, 0.7152, 0.0722))), p, uPenumbraSat), 0.0);
-  return min(mix(p, sat * uPenumbra.rgb, k), 1.0);
+  return min(mix(p, sat * uPenumbra.rgb, k * shadowStrength), 1.0);
 }
 vec3 sunShaded(float f) { return shadowColour(vColor, vShade, f); }
 `;
@@ -1610,23 +1613,41 @@ layout(location=8) in vec3 aSpray;
 layout(location=9) in float aOriginalIndex;
 flat out vec2 vTreeCoverage;
 uniform float uThinCount;
+uniform vec3 uTreeRanges; // textured and proxy LOD scales, squared horizontal fade radius (-1 for props)
 vec2 treeThin(vec3 at, float widthLimit) {
   float distanceM = length(at - uCamPos);
   vTreeCoverage = vec2(0.0, 1.0);
   if (uTreeLod != ${TREE_LOD.original}) {
-    float scale = clamp(aInstSR.x / ${TREE_BRANCH_RANGE.referenceHeight}.0, ${TREE_BRANCH_RANGE.minScale}, 1.0);
-    float nearWeight = 1.0 - smoothstep(${TREE_DETAIL.full}.0 * scale, ${TREE_DETAIL.end}.0 * scale, distanceM);
-    float middleWeight = 1.0 - smoothstep(${TREE_DETAIL.middleFull}.0, ${TREE_DETAIL.middleEnd}.0, distanceM);
+    float nearWeight = 0.0, middleWeight = 0.0;
+    if (uTreeRanges.x > 0.0) {
+      float scale = uTreeRanges.x * clamp(aInstSR.x / ${TREE_BRANCH_RANGE.referenceHeight}.0, ${TREE_BRANCH_RANGE.minScale}, 1.0);
+      nearWeight = 1.0 - smoothstep(${TREE_DETAIL.full}.0 * scale, ${TREE_DETAIL.end}.0 * scale, distanceM);
+      middleWeight = 1.0 - smoothstep(${TREE_DETAIL.middleFull}.0 * uTreeRanges.x, ${TREE_DETAIL.middleEnd}.0 * uTreeRanges.x, distanceM);
+    }
+    float lowWeight = uTreeRanges.y > 0.0
+      ? 1.0 - smoothstep(${TREE_DETAIL.proxyStart}.0 * uTreeRanges.y, ${TREE_DETAIL.proxyEnd}.0 * uTreeRanges.y, distanceM)
+      : float(uTreeLod != ${TREE_LOD.proxy});
     if (uTreeLod == ${TREE_LOD.near}) vTreeCoverage.y = nearWeight;
     else if (uTreeLod == ${TREE_LOD.middle}) vTreeCoverage = vec2(nearWeight, middleWeight);
-    else vTreeCoverage.x = middleWeight;
+    else if (uTreeLod == ${TREE_LOD.low}) vTreeCoverage = vec2(middleWeight, lowWeight);
+    else vTreeCoverage.x = lowWeight;
     if (vTreeCoverage.x >= vTreeCoverage.y) return vec2(0.0);
   }
-  if (uThinCount <= 0.0) return vec2(min(1.0, widthLimit), 1.0);
+  if (uTreeRanges.z < 0.0) return vec2(min(1.0, widthLimit), 1.0);
+  vec2 delta = at.xz - uCamPos.xz;
+  float ground2 = dot(delta, delta);
+  if (ground2 >= uTreeRanges.z) return vec2(0.0);
+  float fade = 1.0 - smoothstep(0.5 * uTreeRanges.z, uTreeRanges.z, ground2);
+  if (uThinCount <= 0.0) {
+    // Keep the decorated tree and its lights together, at their original scale.
+    vTreeCoverage.y = min(vTreeCoverage.y, fade);
+    return vec2(min(1.0, widthLimit), 1.0);
+  }
   float keep = mix(1.0, ${TREE_THIN.KEEP.toFixed(3)}, clamp((distanceM - ${TREE_THIN.NEAR_M.toFixed(1)}) / ${(TREE_THIN.FAR_M - TREE_THIN.NEAR_M).toFixed(1)}, 0.0, 1.0));
   float index = texturedTree() ? aOriginalIndex : float(gl_InstanceID);
   float rank = (index + 0.5) / uThinCount;
-  float grow = clamp((keep - rank) / (${TREE_THIN.GROW.toFixed(3)} * keep), 0.0, 1.0);
+  // Fade the shuffled population without widening crowns further at the outer edge.
+  float grow = clamp((keep * fade - rank) / (${TREE_THIN.GROW.toFixed(3)} * keep), 0.0, 1.0);
   float wide = inversesqrt(keep);
   return vec2(min(wide, widthLimit), sqrt(wide)) * grow;
 }
@@ -1661,7 +1682,7 @@ uniform int uTreeLayer;
 flat in vec2 vTreeCoverage;
 void treeTransition() {
   // Adjacent levels use complementary screen coverage, independent of draw order.
-  if (uTreeLod == ${TREE_LOD.original} || vTreeCoverage == vec2(0.0, 1.0)) return;
+  if (vTreeCoverage == vec2(0.0, 1.0)) return;
   float threshold = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   if (threshold < vTreeCoverage.x || threshold >= vTreeCoverage.y) discard;
 }
@@ -2845,7 +2866,7 @@ void main() {
     colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5);
     if (vCitySurface.z > 0.5) colour = landscapeColour(colour, vEdgeNoiseUV, footprint, clear);
   }
-  oColor = vec4(colour, visibility * vDirectSun * uOutlined);
+  oColor = vec4(colour, directVisibility(visibility) * vDirectSun * uOutlined);
 }
 `;
 
@@ -3366,6 +3387,7 @@ void main() {
   // in a cast shadow the face keeps only the sky's light (vShade), at its edge the penumbra's
   float visibility = sunLit();
   vec3 c = sunShaded(visibility);
+  float direct = directVisibility(visibility);
   // a cloud deck's underside: the sun behind it (the true sun, uSun: the light's direction is the moon's by night)
   if (vCloudSun > 0.0) c = mix(c, ${glslRgb(CLOUD_SUN.RGB)}, vCloudSun * cloudSunGlow(normalize(vRay), uSun));
   vec2 wxz = uCamPos.xz + vRay.xz;
@@ -3377,7 +3399,7 @@ void main() {
 #endif
 #ifndef NO_WINDOWS
   // Frames, glazing and trim are painted from a white reference instead of the wall.
-  gWinSun = visibility * vDirectSun;
+  gWinSun = direct * vDirectSun;
   gWinRef = vRef;
   if (visibility < 1.0) gWinRef *= c / max(vColor, vec3(0.001));
 #endif
@@ -3390,7 +3412,7 @@ void main() {
       float back = pow(max(0.0, dot(gWinD, uSun)), 4.0) * vDirectSun;
       // Use the same instance colour and climate shading at every distance.
       foliage = 0.65 * (leaf - 0.55) + 0.72 * (vCrownPos.z - 0.75);
-      foliage += 0.28 * back * leaf * visibility;
+      foliage += 0.28 * back * leaf * direct;
     } else if (vSelfLit < 0.5) {
       float grain = texture(uTreeAtlas, vec3(vCrownPos.xy, ${SPRAY.BARK}.0)).r;
       c *= vec3(0.90,1.06,1.23) * vCrownPos.z * grain * 1.57;
@@ -3398,7 +3420,7 @@ void main() {
   } else if (uFoliageLayer >= 0) {
     vec3 crownDx = dFdx(vCrownPos), crownDy = dFdy(vCrownPos);
     if (vLeafFace > 0.0) {
-      foliage = crownDetail(vCrownPos, crownDx, crownDy, -gWinD, visibility * vDirectSun);
+      foliage = crownDetail(vCrownPos, crownDx, crownDy, -gWinD, direct * vDirectSun);
     }
   }
   if (vLeafFace > 0.0) c *= 1.0 + foliage * (1.0 - fogAt(vRay, uCamPos.y));
@@ -3557,7 +3579,7 @@ void main() {
     vec2 offset = uSun.xz * scale * (0.11 * heightScale / max(uSun.y, 0.23));
     float caster = textureGrad(uVegetationTexture, uv + offset, gradX, gradY).r;
     float relief = (tuft.r - 0.10) * 0.42 + 0.20 * (tuft.g - 0.5)
-      - max(caster - tuft.r, 0.0) * 0.24 * visibility * vDirectSun;
+      - max(caster - tuft.r, 0.0) * 0.24 * direct * vDirectSun;
     float grazing = smoothstep(0.65, 2.0, slope);
     float detail = relief * (1.0 - 0.65 * grazing);
     if (grazing > 0.0) {
@@ -3603,7 +3625,7 @@ void main() {
     sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
     shore = shoreDistance(vGroundXZ);
 #endif
-    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, shore, visibility);
+    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, shore, direct);
     // Apply haze once, after reflections, just as for the base sea.
     float fog = fogAt(vRay, uCamPos.y);
     if (sea && uOrthoFar <= 0.0) fog = max(fog, surfaceHorizonFog(gWinD.y, uCamPos.y));
@@ -3611,7 +3633,7 @@ void main() {
   }
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
-  float alpha = visibility * vDirectSun * uOutlined * (1.0 - selfLit);
+  float alpha = direct * vDirectSun * uOutlined * (1.0 - selfLit);
 #ifndef NO_ROADS
   float apronCoverage = -1.0;
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
@@ -4356,13 +4378,25 @@ uniform vec2 uPull;
 uniform float uFogStart;
 uniform float uFogEnd;
 ${PLACE_VS}${ORTHO_VS}${FOG_GLSL}${HAZE_VS}${EYE_GLSL}
+#ifdef BUILDING_CASTER
+${SHADOW_CLIP_GLSL}
+const int uBuildingLod = ${BUILDING_LOD.BOX};
+#else
+${SHADOW_RECEIVE_VS}
 uniform int uBuildingLod;
-flat out vec3 vColour;
+flat out mediump vec3 vColor;
 flat out vec3 vEdge;
 flat out vec4 vWhiteFog;
 flat out float vOutline;
 out vec2 vFacade;
 out float vLogW;
+
+vec3 buildingColour(float value, vec4 light, vec3 haze, float fog) {
+  float s = light.a * 11.0;
+  vec3 colour = value >= 0.0 ? litRamp(uint(value) / 16u * 16u, s) : imageryShade(rgbOf(uint(-value - 1.0)), s, 0u);
+  return min(hazeMix(colour, haze, fog) * mix(light.rgb, vec3(1.0), fog), 1.0);
+}
+#endif
 
 void main() {
   vec3 centre = toWorld(vec3(aSpan.x, 0.5 * (aSpan.y + aSpan.w), aSpan.z));
@@ -4371,7 +4405,12 @@ void main() {
   centre.y -= drop;
   vec2 axis = toWorldDir(vec3(aFootprint.x, 0.0, aFootprint.y)).xz;
   vec2 across = vec2(-axis.y, axis.x);
+#ifdef BUILDING_CASTER
+  // Reuse the roof and the two walls facing the sun, including the gable.
+  vec3 eye = uSun;
+#else
   vec3 eye = toEye(centre);
+#endif
   int i = gl_VertexID;
   vec2 corner;
   vec3 normal;
@@ -4428,6 +4467,10 @@ void main() {
     }
   }
   vec3 wp = vec3(centre.x + corner.x, height + uOffset.y - drop, centre.z + corner.y);
+#ifdef BUILDING_CASTER
+  gl_Position = shadowClip(wp);
+#else
+  shadowCoord(wp, normal);
   // The far ring's DEM can lie below the simplified terrain. Apply its existing depth pull.
   if (uPull.x + uPull.y > 0.0) {
     vec3 ray = wp - uCamPos;
@@ -4443,34 +4486,40 @@ void main() {
   float s = light.a * 11.0;
   float value = roof ? aRoofAndColours.z : aRoofAndColours.y;
   if (roof && rise == 0.0 && climateTemp(vec3(centre.x, aSpan.y + uOffset.y, centre.z)) <= ${CLIMATE.SNOW_C.toFixed(1)}) value = ${MAT.SNOW * 16}.0;
-  vec3 colour = value >= 0.0 ? litRamp(uint(value) / 16u * 16u, s) : imageryShade(rgbOf(uint(-value - 1.0)), s, 0u);
   vec3 tint = mix(light.rgb, vec3(1.0), fog);
-  vColour = min(hazeMix(colour, haze, fog) * tint, 1.0);
+  vColor = buildingColour(value, light, haze, fog);
   vWhiteFog = vec4(min(hazeMix(imageryShade(vec3(0.94), s, 0u), haze, fog) * tint, 1.0), fog);
   vOutline = directSunAt(faceHeight);
+  vec4 shade = sceneShade(normal, vOutline);
+  vShade = uShadowOn > 0.5 && light.a > shade.a ? buildingColour(value, shade, haze, fog) : vColor;
   vEdge = vec3(width, aWindowRange.y, aRoofAndColours.w);
   vFacade = vec2(along, height - aWindowRange.x);
   gl_Position = uProj * uView * vec4(wp, 1.0);
   vLogW = logW(gl_Position);
   gl_Position.z = depthZ(gl_Position);
+#endif
 }
 `;
 
 export const BUILDING_SILHOUETTE_FS = `#version 300 es
 precision highp int;
 precision highp float;
-flat in vec3 vColour;
+flat in mediump vec3 vColor;
 flat in vec3 vEdge;
 flat in vec4 vWhiteFog;
 flat in float vOutline;
 in vec2 vFacade;
-${FACADE_PANES}
+const float uOutlined = 1.0;
+${SHADOW_RECEIVE_FS}${FACADE_PANES}
 out vec4 oColor;
 ${LOG_DEPTH_FS}
 void main() {
   writeLogDepth();
-  vec3 colour = facadePanes(vColour, vWhiteFog.rgb, vFacade, vEdge, vWhiteFog.a);
-  oColor = vec4(colour, vOutline);
+  float visibility = sunLit();
+  vec3 wall = sunShaded(visibility);
+  vec3 white = visibility < 1.0 ? vWhiteFog.rgb * wall / max(vColor, vec3(0.001)) : vWhiteFog.rgb;
+  vec3 colour = facadePanes(wall, white, vFacade, vEdge, vWhiteFog.a);
+  oColor = vec4(colour, directVisibility(visibility) * vOutline);
 }
 `;
 

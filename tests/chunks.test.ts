@@ -15,7 +15,8 @@ import {
   selectLeaves,
   sphereInFrustum,
 } from '../src/world/chunks';
-import { tileCenter, tileForLatLon, type Tile } from '../src/world/geodesy';
+import { frameYaw, latLonToEnu, tileCenter, tileForLatLon, tileSizeMeters, type Tile } from '../src/world/geodesy';
+import { REDUCED_DETAIL } from '../src/world/detail';
 import { GeometryBounds, waterBounds, WATER_REFLECTION_M } from '../src/world/geometry-bounds';
 import { RAMP, withGlow } from '../src/engine/palette';
 
@@ -253,6 +254,28 @@ describe('ChunkManager.draw (the terrain near the camera without its road faces)
     const c = tile(1, 600, 800, 3400);
     expect(drawnCount(c, vec3.fromValues(0, 100, 0), 3500)).toBe(600); // hypot(3400, 100) < 3500
     expect(drawnCount(c, vec3.fromValues(0, 900, 0), 3500)).toBe(800); // hypot(3400, 900) > 3500
+  });
+
+  it('keeps detailed roads across the Moscow tile corner in the one-kilometre profile', () => {
+    const origin = { lat: 55.77632, lon: 37.74767 };
+    const underfoot = tileForLatLon(origin.lat, origin.lon, MAX_Z);
+    const makeChunk = (at: Tile): Chunk => {
+      const centre = tileCenter(at);
+      const [e, n] = latLonToEnu(origin, centre.lat, centre.lon, 0);
+      return {
+        ...tile(at.x, 600, 800, e), tile: at, radius: tileSizeMeters(at),
+        centerEnu: vec3.fromValues(e, 0, -n), offset: vec4.fromValues(e, 0, -n, frameYaw(origin, centre)),
+      };
+    };
+    const adjacent = makeChunk({ ...underfoot, x: underfoot.x + 1, y: underfoot.y - 1 });
+    const distant = makeChunk({ ...underfoot, x: underfoot.x + 2 });
+    const radius = REDUCED_DETAIL.houseRadiusM;
+    const eye = vec3.fromValues(0, 195, 0);
+    expect(Math.hypot(adjacent.centerEnu[0], eye[1], adjacent.centerEnu[2])).toBeGreaterThan(radius);
+    expect(drawnCount(makeChunk(underfoot), eye, radius)).toBe(600);
+    expect(drawnCount(adjacent, eye, radius)).toBe(600);
+    expect(drawnCount(distant, eye, radius)).toBe(800);
+    expect(drawnCount(adjacent, vec3.fromValues(0, 1100, 0), radius)).toBe(800);
   });
 
   it('uses the simplified shadow run when the shadow texels allow it, otherwise the full land run', () => {

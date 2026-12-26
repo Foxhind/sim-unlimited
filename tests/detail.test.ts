@@ -1,26 +1,40 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DETAIL_Z, selectLeaves } from '../src/world/chunks';
 import { farOsmTiles } from '../src/world/far-osm';
-import { detail, detailFor, FULL_DETAIL, REDUCED_DETAIL, setDetail } from '../src/world/detail';
+import { DETAIL_MODES, detail, detailFor, FULL_DETAIL, REDUCED_DETAIL, setDetail, treeFadeRadius } from '../src/world/detail';
 
 const MOSCOW = { lat: 55.752, lon: 37.6175 };
 
 describe('detail profiles', () => {
   afterEach(() => setDetail(FULL_DETAIL));
 
+  it('fades trees inside the loaded ground disk as the camera climbs', () => {
+    const profile = detailFor('mediumLow', false);
+    expect(treeFadeRadius(profile, 0)).toBeGreaterThan(profile.treeRadiusM);
+    const edge = treeFadeRadius(profile, 2303);
+    expect(Math.hypot(edge, 2303)).toBeCloseTo(2500);
+    expect(treeFadeRadius(profile, 2304)).toBeLessThan(edge);
+    expect(treeFadeRadius(profile, 2500)).toBe(0);
+    expect(treeFadeRadius(profile, 3000)).toBe(0);
+  });
+
   it('auto chooses the reduced profile on a constrained device', () => {
-    expect(detailFor('auto', true)).toBe(REDUCED_DETAIL);
+    expect(detailFor('auto', true)).toMatchObject({ detailRadiusM: 4000, simpleProps: true });
     expect(detailFor('auto', false)).toBe(FULL_DETAIL);
     expect(detailFor('full', true)).toBe(FULL_DETAIL);
     expect(detailFor('reduced', false)).toBe(REDUCED_DETAIL);
   });
 
   it('each profile draws its buildings only where the tiles are detailed, and its far ring beyond them', () => {
-    for (const p of [FULL_DETAIL, REDUCED_DETAIL]) {
+    const profiles = DETAIL_MODES.filter((mode) => mode !== 'auto').map((mode) => detailFor(mode, false));
+    expect(profiles.map((p) => p.detailRadiusM)).toEqual([1000, 2500, 4000, 5500, 7000]);
+    for (const [i, p] of profiles.entries()) {
       expect(p.houseRadiusM).toBeLessThanOrEqual(p.detailRadiusM);
       expect(p.drapeRadiusM).toBeLessThanOrEqual(p.detailRadiusM);
       expect(p.buildingDetailM).toBeLessThan(p.houseRadiusM);
       expect(p.farOsmRadiusM).toBeGreaterThan(p.detailRadiusM);
+      expect(p.wireRadiusM).toBeLessThanOrEqual(p.lineRadiusM);
+      if (i > 0) expect(p.treeDetailScale).toBeGreaterThan(profiles[i - 1].treeDetailScale);
     }
   });
 

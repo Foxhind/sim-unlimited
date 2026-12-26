@@ -4,7 +4,7 @@ import { enuToLatLon, tileBounds, tileCenter, tileLattice, type Tile } from '../
 import { buildGroundCover } from '../src/world/ground-cover';
 import { AIRFIELD_LIGHT_TAXI_INSET } from '../src/world/aeroway-lights';
 import { buildOsmMesh } from '../src/world/osm-mesher';
-import { buildProps, CHRISTMAS_TREE, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
+import { buildProps, CHRISTMAS_BULBS, CHRISTMAS_TREE, climateLatitude, FOREST, INSTANCE, LONE_TREE, loneTreeType, MARINA, ORCHARD, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_PROXY_MESHES, TREE_STRIDE, TREE_TYPES, TREE_THIN, TREE_VERTEX_FLOATS, treeColour, treeKeep, treeWeights } from '../src/world/props-mesher';
 import type { OsmTileData } from '../src/world/osm-types';
 import type { HeightSampler } from '../src/world/terrain-source';
 import { TURBINE_PART, turbineDimensions, turbineSpin } from '../src/world/wind-turbine';
@@ -45,7 +45,7 @@ describe('tree geometry', () => {
       expect(m.count).toBeGreaterThan(0);
       next += m.count;
     }
-    expect(TREE_GEOMETRY.length).toBe(next * TREE_VERTEX_FLOATS);
+    expect(TREE_PROXY_MESHES[INSTANCE.CHRISTMAS_TREE]?.first).toBe(next);
     for (let i = 0; i < next; i++) {
       const v = TREE_GEOMETRY.subarray(i * TREE_VERTEX_FLOATS, (i + 1) * TREE_VERTEX_FLOATS);
       if (v[6] >= 0) expect(Math.hypot(v[3], v[4], v[5])).toBeCloseTo(1, 5);
@@ -54,6 +54,20 @@ describe('tree geometry', () => {
       if (i < TREE_MESHES[TREE_TYPES].first) expect(v[1]).toBeLessThanOrEqual(1);
       expect([0, 1]).toContain(v[6]);
     }
+  });
+
+  it('reuses four low-poly faces including their positions and normals, and preserves Christmas bulbs', () => {
+    for (let type = 0; type < TREE_TYPES; type++) {
+      const mesh = TREE_MESHES[type];
+      const proxy = TREE_PROXY_MESHES[type] ?? mesh;
+      expect(proxy.count).toBe(12);
+      expect(proxy.first).toBeGreaterThanOrEqual(mesh.first);
+      expect(proxy.first + proxy.count).toBeLessThanOrEqual(mesh.first + mesh.count);
+    }
+    const proxy = TREE_PROXY_MESHES[INSTANCE.CHRISTMAS_TREE]!;
+    expect(proxy.count - CHRISTMAS_BULBS.length / TREE_VERTEX_FLOATS).toBe(12);
+    expect((proxy.first + proxy.count) * TREE_VERTEX_FLOATS).toBe(TREE_GEOMETRY.length);
+    expect(TREE_GEOMETRY.slice((proxy.first + 12) * TREE_VERTEX_FLOATS)).toEqual(CHRISTMAS_BULBS);
   });
 
   it('includes a trunk, a unit-height crown and multicoloured bulbs on a Christmas tree', () => {

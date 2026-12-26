@@ -1,4 +1,4 @@
-import type { DetailMode } from '../world/detail';
+import { DETAIL_MODES, type DetailMode } from '../world/detail';
 
 export interface GraphicsOptions {
   detail: DetailMode;
@@ -42,7 +42,8 @@ function overrides(raw: unknown): Partial<GraphicsOptions> {
   const src = raw as Record<string, unknown>;
   const out: Partial<GraphicsOptions> = {};
   const mode = src.detail === 'phone' ? 'reduced' : src.detail;
-  if (mode === 'auto' || mode === 'reduced' || mode === 'full') out.detail = mode;
+  const detail = DETAIL_MODES.find((option) => option === mode);
+  if (detail) out.detail = detail;
   if (typeof src.shadows === 'boolean') out.shadows = src.shadows;
   if (typeof src.complexClouds === 'boolean') out.complexClouds = src.complexClouds;
   for (const key of ['trafficDensity', 'treeDensity'] as const) {

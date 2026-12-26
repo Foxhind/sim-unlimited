@@ -40,9 +40,10 @@ describe('graphics preferences', () => {
 
   it('restores shared manual choices and lets the device reset them', () => {
     const game = new GraphicsPreferences(hardware(8));
-    game.change({ detail: 'reduced', shadows: false, complexClouds: false, trafficDensity: 0, treeDensity: 2.25 });
+    game.change({ detail: 'mediumHigh', shadows: false, complexClouds: false, trafficDensity: 0, treeDensity: 2.25 });
     const relief = new GraphicsPreferences(hardware(8));
     expect(relief.options).toEqual(game.options);
+    expect(relief.options.detail).toBe('mediumHigh');
     relief.change({ trafficDensity: NaN, treeDensity: 50 });
     expect(relief.options).toMatchObject({ trafficDensity: 0, treeDensity: 8 });
     relief.reset();

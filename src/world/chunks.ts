@@ -26,7 +26,7 @@ import {
   type LatLon,
   type Tile,
 } from './geodesy';
-import { DETAIL_Z, detail as detailProfile, FULL_DETAIL } from './detail';
+import { DETAIL_Z, detail as detailProfile, FULL_DETAIL, MIN_DETAIL_RADIUS_M } from './detail';
 
 export { frustumPlanes } from './geometry-bounds';
 
@@ -236,19 +236,36 @@ export function slantTo(c: { centerEnu: vec3 }, camPos: vec3): number {
   return Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2], camPos[1]);
 }
 
-/** how many vertices of a tile to draw: `nearCount` within `osmRadius` of the camera, `farCount` beyond; the whole mesh without them */
-export function drawnCount(c: Pick<Chunk, 'centerEnu' | 'mesh' | 'nearCount' | 'farCount'>, camPos: vec3, osmRadius: number): number {
+type TilePlacement = Pick<Chunk, 'tile' | 'centerEnu' | 'offset' | 'radius'>;
+
+/** Keep ribbons and structures on loaded tiles intersecting the nearby detail radius.
+ * Beyond that inner radius, keep the centre-based cutoff to bound geometry in the outer rings. */
+export function drawsOsmDetail(c: TilePlacement, camPos: vec3, radius: number): boolean {
+  const dx = camPos[0] - c.centerEnu[0], dz = camPos[2] - c.centerEnu[2];
+  const y2 = camPos[1] ** 2;
+  if (dx * dx + dz * dz + y2 < radius ** 2) return true;
+  const inner2 = Math.min(radius, MIN_DETAIL_RADIUS_M) ** 2;
+  if (c.tile.z !== DETAIL_Z || y2 >= inner2) return false;
+  const cos = Math.cos(c.offset[3]), sin = Math.sin(c.offset[3]);
+  const half = c.radius * 0.5;
+  const nearX = Math.max(0, Math.abs(dx * cos + dz * sin) - half);
+  const nearZ = Math.max(0, Math.abs(dz * cos - dx * sin) - half);
+  return nearX * nearX + nearZ * nearZ + y2 < inner2;
+}
+
+/** How many vertices of a tile to draw: `nearCount` with detailed OSM, `farCount` beyond. */
+export function drawnCount(c: TilePlacement & Pick<Chunk, 'mesh' | 'nearCount' | 'farCount'>, camPos: vec3, osmRadius: number): number {
   const all = c.mesh?.vertexCount ?? 0;
-  return (slantTo(c, camPos) < osmRadius ? c.nearCount : c.farCount) ?? all;
+  return (drawsOsmDetail(c, camPos, osmRadius) ? c.nearCount : c.farCount) ?? all;
 }
 
 /**
  * The run of a tile's mesh to draw: its first `nearCount` within `osmRadius` of the camera; beyond,
  * the far ring's thinned faces (lodFirst, lodCount) where it has them, else its first `farCount`
  */
-export function drawnRun(c: Pick<Chunk, 'centerEnu' | 'nearCount' | 'farCount' | 'lodFirst' | 'lodCount'> & { mesh?: Mesh }, camPos: vec3, osmRadius: number): Mesh {
+export function drawnRun(c: TilePlacement & Pick<Chunk, 'mesh' | 'nearCount' | 'farCount' | 'lodFirst' | 'lodCount'>, camPos: vec3, osmRadius: number): Mesh {
   const mesh = c.mesh!;
-  if (slantTo(c, camPos) < osmRadius) return { ...mesh, vertexCount: c.nearCount ?? mesh.vertexCount };
+  if (drawsOsmDetail(c, camPos, osmRadius)) return { ...mesh, vertexCount: c.nearCount ?? mesh.vertexCount };
   if (c.lodFirst !== undefined && c.lodCount) return { ...mesh, first: c.lodFirst, vertexCount: c.lodCount };
   return { ...mesh, vertexCount: c.farCount ?? mesh.vertexCount };
 }

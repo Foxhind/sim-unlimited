@@ -40,7 +40,7 @@ describe('sun shadows', () => {
     }
     expect(WORLD_FS).toContain('float visibility = sunLit();');
     expect(WORLD_FS).toContain('vec3 c = sunShaded(visibility);');
-    expect(WORLD_FS).toContain('gWinSun = visibility * vDirectSun;');
+    expect(WORLD_FS).toContain('gWinSun = direct * vDirectSun;');
     expect(WORLD_FS).toContain('return shadowColour(vColor, vShade, f);');
     expect(WORLD_FS).toMatch(/if \(f < [\d.]+\) return dim;/);
   });

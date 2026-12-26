@@ -222,11 +222,15 @@ and forest density on devices with four logical cores or fewer or at most 2 GiB 
 memory. Where the browser hides video memory, reported system memory at or below 4 GiB can also
 select those defaults. Touch controls have their own setting.
 
-The short detail range builds OSM meshes within 4 km instead of 7 km, draws buildings and roads
-within 2.5 km instead of 3.5 km, and extends the far OSM ring to 14 km instead of 21 km. It draws
-nearby lamp posts, traffic lights, masts and power pylons as lines. Auto also shortens ranges in
-dense cities, with hysteresis. Above 120 m AGL that city mode simplifies ground shading and small
-props, skips the extra offscreen reflection pass and reuses nearby shadow maps for up to 32 ms.
+The five manual detail ranges are 1, 2.5, 4, 5.5 and 7 km. Shorter ranges also bring the transitions
+between tree models closer to the camera. Distant trees use four faces from their low-poly silhouettes,
+retaining their placement and face normals. Christmas trees keep their lights on the distant crown.
+Trees thin out gradually toward the edge of the loaded area. Distant building silhouettes still
+cast and receive shadows, which fade continuously near the edge of the shadow map.
+The shortest setting draws nearby lamp posts, traffic lights, masts and power pylons as lines.
+Auto also shortens ranges in dense cities, with hysteresis. Above 120 m AGL that city mode simplifies
+ground shading and small props, skips the extra offscreen reflection pass and reuses nearby shadow
+maps for up to 32 ms.
 
 The daytime city view keeps actual roof outlines and courtyards through the first blocks.
 It then draws oriented volumes with pitched or flat roofs. Large irregular footprints can

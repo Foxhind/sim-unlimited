@@ -1,5 +1,5 @@
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL } from './detail';
+import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL, treeFadeRadius } from './detail';
 import { christmasTreeLamps, type LampSet } from './street-light';
 import { FAR_LAMP_FREE_PATH_M, ICE_ROAD_RAMP, RAMP, rampIndex, SLOPE_ASPECT_ATTR } from '../engine/palette';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
@@ -11,8 +11,8 @@ import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
 import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { TreeBatch, type TreeRun } from '../engine/tree-batch';
-import { TREE_DETAIL } from '../engine/tree-detail';
-import { curvatureDrop, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
+import { TREE_TILE, treeTileLevels } from '../engine/tree-detail';
+import { curvatureDrop, drawsOsmDetail, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
 import { GeometryBounds, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
@@ -26,7 +26,7 @@ import { buildingLod, uploadBuildingSilhouettes } from './building-silhouettes';
 import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
-import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_PROXY_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_GEOMETRY, AIRFIELD_LIGHT_HEIGHT_M, AIRFIELD_LIGHT_RADIUS_M, AIRFIELD_LIGHT_TOP_M } from './aeroway-lights';
 import { CAR_GEOMETRY, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, TRAFFIC_FAR_M } from './traffic';
 import { TRAFFIC_HZ } from './traffic-flow';
@@ -39,13 +39,12 @@ import type { TurbineCollider, TurbineTile } from '../flight/turbine-collision';
 /** pitch markings toward the eye: metres, plus per metre of distance (renderer.drawLights pull) */
 const PITCH_LINE_PULL = [0.05, 0.0004] as const;
 
-/** within this slant distance a detailed tile draws its buildings and road ribbons; beyond, building silhouettes and 1 px road lines (at night its lit buildings still) */
-/** trees cast shadows while a shadow-map texel is no coarser than this, m (a crown is a few metres) */
-const SHADOW_TREE_TEXEL_M = 1.5;
+/** Skip small fixtures when the shadow map cannot resolve them. */
+const SHADOW_PROP_TEXEL_M = 1.5;
 /** an instanced prop stands at most this high over its foot, m, or 1.4 of its scale (a tree its height, a yacht its length: the mast 1.35 of it) */
 const PROP_TOP_M = 40;
-/** how far the relief may stand above or below the shadow box's ground, m (drawShadows) */
 
+/** Slant range of full buildings and road ribbons before switching to silhouettes and lines. */
 export const HOUSE_RADIUS_M = FULL_DETAIL.houseRadiusM;
 /** the drape (areas and covers on the terrain's faces) is drawn within this slant of the eye, m (draw) */
 export const DRAPE_RADIUS_M = FULL_DETAIL.drapeRadiusM;
@@ -300,12 +299,13 @@ function thinRun(t: TreeSet): number {
   return t.type >= TREE_TYPES ? 0 : t.count * detail.treeShare;
 }
 
-/** Distance to vegetation must use the tile's elevation, including in the mountains. */
-function detailedTreeTile(c: OsmChunk, eye: vec3): boolean {
-  const distance = TREE_DETAIL.middleEnd + 0.1;
-  const y = eye[1] - c.offset[1];
-  return y >= (c.yMin ?? -Infinity) - distance && y <= (c.yMax ?? Infinity) + distance
-    && Math.hypot(eye[0] - c.centerEnu[0], eye[2] - c.centerEnu[2]) <= c.radius * 0.71 + distance;
+/** Use the full tile elevation interval so forested slopes get the same LOD in both passes. */
+function treeLevels(c: OsmChunk, eye: vec3, horizontal: number): number {
+  const y = eye[1] - c.offset[1], lo = c.yMin ?? -Infinity, hi = c.yMax ?? Infinity;
+  const radius = c.radius * 0.71;
+  const near = Math.hypot(Math.max(0, horizontal - radius), Math.max(0, lo - y, y - hi));
+  const far = Math.hypot(horizontal + radius, Math.max(y - lo, hi - y));
+  return treeTileLevels(near - 0.1, far + 0.1, detail.treeDetailScale);
 }
 
 /** lamp posts and traffic lights drawn as lines (detail.ts simpleProps): the masts' grey */
@@ -374,6 +374,7 @@ export class OsmManager {
   grassEnabled = false;
   /** Density of scattered trees in woods, forests and parks. */
   private treeDensity = 1;
+  private treeRange = 0;
   /** Multiplier for the simulated demand on each road. */
   trafficDensity = 1;
   /** the layers drawn (relief inspector); the game draws them all */
@@ -454,6 +455,7 @@ export class OsmManager {
 
   /** `tiles`: the detailed tiles the terrain wants; `shown`: those it draws this frame */
   update(cam: CameraWorld, view: mat4, proj: mat4, now: number, origin: LatLon, tiles: Tile[], shown: Set<string>, pointSize: number, eye = cam.pos): void {
+    this.treeRange = treeFadeRadius(detail, cam.alt);
     if (origin !== this.origin) {
       this.origin = origin;
       this.trafficRebased = true;
@@ -1196,7 +1198,7 @@ export class OsmManager {
       // roads and water among them) and the drape adds only what the TIN's budget left out (its loose
       // shapes). The frame is bound by vertices over a town: central Moscow 27 → 23.4 ms, 0.1 % of
       // the pixels changed, by the horizon
-      if (slantTo(c, camPos) >= detail.drapeRadiusM) continue;
+      if (!drawsOsmDetail(c, camPos, detail.drapeRadiusM)) continue;
       renderer.speckle = true;
       if (c.mesh) {
         const mesh = ((renderer.cityFlight || c.mediumSurfaces) && c.mesh.medium) || c.mesh;
@@ -1215,10 +1217,10 @@ export class OsmManager {
       }
       renderer.speckle = false;
     }
-    if (L.roads && this.renderList.some((c) => c.railGround && slantTo(c, camPos) < detail.houseRadiusM)) {
+    if (L.roads && this.renderList.some((c) => c.railGround && drawsOsmDetail(c, camPos, detail.houseRadiusM))) {
       renderer.drawRailGround(view, proj, camPos, fogStart, fogEnd, (draw) => {
         for (const c of this.renderList) {
-          if (c.railGround && slantTo(c, camPos) < detail.houseRadiusM) draw(c.railGround, c.offset);
+          if (c.railGround && drawsOsmDetail(c, camPos, detail.houseRadiusM)) draw(c.railGround, c.offset);
         }
       });
     }
@@ -1254,7 +1256,7 @@ export class OsmManager {
       const dx = camPos[0] - c.centerEnu[0];
       const dz = camPos[2] - c.centerEnu[2];
       const slant = slantTo(c, camPos);
-      const ribbons = slant < detail.houseRadiusM;
+      const ribbons = drawsOsmDetail(c, camPos, detail.houseRadiusM);
       // Keep the true roof outlines of the next city blocks. In particular a
       // bounding box over a courtyard would fill the entire courtyard.
       const housesDrawn = ribbons || (renderer.cityFlight && !lightsOn && slant < CITY_CORE_RADIUS_M);
@@ -1349,16 +1351,21 @@ export class OsmManager {
         }
       }
       if (c.trees) {
-        const detailed = !renderer.orthoFar && !renderer.wire && detailedTreeTile(c, camPos);
-        const nearProps = Math.hypot(dx, dz) < detail.treeRadiusM + c.radius * 0.71;
+        const horizontal = Math.hypot(dx, dz);
+        const levels = treeLevels(c, camPos, horizontal);
+        const detailed = (levels & TREE_TILE.sprays) && !renderer.orthoFar && !renderer.wire;
+        const nearest = horizontal - c.radius * 0.71;
         for (const t of c.trees) {
-          if (!nearProps && t.type !== INSTANCE.TURBINE) continue;
+          if (t.type !== INSTANCE.TURBINE && nearest >= (t.detail ? this.treeRange : detail.treeRadiusM)) continue;
           if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
           if (slant - c.radius * 0.71 > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
           const n = thinned(t, c, camPos);
           const meshes = t.detail && detailed
-            ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, this.planes) : undefined;
-          renderer.drawTrees(t.vao, n, t.first, t.vertexCount, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t), meshes);
+            ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, this.planes, detail.treeDetailScale) : undefined;
+          const proxy = levels & TREE_TILE.proxy ? TREE_PROXY_MESHES[t.type] : undefined;
+          const vertices = proxy && !(levels & TREE_TILE.low) ? 0 : t.vertexCount;
+          renderer.drawTrees(t.vao, n, t.first, vertices, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, t.type, thinRun(t),
+            meshes, detail.treeDetailScale, proxy, t.detail ? this.treeRange : undefined);
         }
       }
       if (c.lights && L.lights) {
@@ -1375,16 +1382,16 @@ export class OsmManager {
     if (L.roads) {
       renderer.roads = true;
       for (const c of this.renderList) {
-        if (!c.sleepers || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        if (!c.sleepers || !drawsOsmDetail(c, camPos, detail.houseRadiusM)) continue;
         renderer.drawWorld((c.mediumSurfaces && c.sleepers.medium) || c.sleepers, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
       }
       for (const c of this.renderList) {
-        if (!c.rails || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        if (!c.rails || !drawsOsmDetail(c, camPos, detail.houseRadiusM)) continue;
         renderer.drawWorld((c.mediumSurfaces && c.rails.medium) || c.rails, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
       }
       renderer.roads = false;
       for (const c of this.renderList) {
-        if (!c.apronPaint || slantTo(c, camPos) >= detail.houseRadiusM) continue;
+        if (!c.apronPaint || !drawsOsmDetail(c, camPos, detail.houseRadiusM)) continue;
         renderer.drawWorld((c.mediumSurfaces && c.apronPaint.medium) || c.apronPaint, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd, 0, false, true);
       }
     }
@@ -1395,8 +1402,7 @@ export class OsmManager {
     renderer.gloss = 1;
     for (const c of this.renderList) {
       if (!c.gmesh || !buildingsOn) continue;
-      const slant = Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2], camPos[1]);
-      if (slant < detail.houseRadiusM) renderer.drawWorld(c.gmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+      if (drawsOsmDetail(c, camPos, detail.houseRadiusM)) renderer.drawWorld(c.gmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     renderer.opacity = 1;
     renderer.gloss = 0;
@@ -1438,23 +1444,29 @@ export class OsmManager {
    * or roof details) is enough for their shadows.
    */
   drawShadows(renderer: Renderer, camPos: vec3): void {
-    const trees = renderer.shadowTexel <= SHADOW_TREE_TEXEL_M;
+    const smallProps = renderer.shadowTexel <= SHADOW_PROP_TEXEL_M;
     for (const c of this.shownList) {
       // what stands in the tile, from its lowest foot to its highest top
       if (c.yMin === undefined || c.yMax === undefined) continue;
       if (!renderer.shadowSees(c.centerEnu[0], c.centerEnu[2], c.radius * 0.71, c.yMin - curvatureDrop(c, camPos), c.yMax)) continue;
       for (const h of this.houseParts(c, !c.bcore, renderer.cityFlight)) renderer.shadowMesh(h, c.offset);
       if (!c.trees) continue;
-      const detailed = trees && !renderer.orthoFar && !renderer.wire && detailedTreeTile(c, camPos);
+      const horizontal = Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2]);
+      const levels = treeLevels(c, camPos, horizontal);
+      const detailed = (levels & TREE_TILE.sprays) && !renderer.orthoFar && !renderer.wire;
       const slant = slantTo(c, camPos) - c.radius * 0.71;
       for (const t of c.trees) {
-        if (!trees && t.type !== INSTANCE.TURBINE) continue;
+        if (t.detail && horizontal - c.radius * 0.71 >= this.treeRange) continue;
+        if (!t.detail && !smallProps && t.type !== INSTANCE.TURBINE) continue;
         if (renderer.cityFlight && t.type === INSTANCE.AC) continue;
         if (slant > (PROP_DETAIL_M[t.type] ?? Infinity) * detail.propScale || !this.showsProp(t.type) || this.lined(t.type)) continue;
         const n = thinned(t, c, camPos);
         const meshes = t.detail && detailed
-          ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, renderer.shadowFrustum) : undefined;
-        renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t), meshes);
+          ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, renderer.shadowFrustum, detail.treeDetailScale) : undefined;
+        const proxy = levels & TREE_TILE.proxy ? TREE_PROXY_MESHES[t.type] : undefined;
+        const vertices = proxy && !(levels & TREE_TILE.low) ? 0 : t.vertexCount;
+        renderer.shadowTrees(t.vao, n, t.first, vertices, c.offset, thinRun(t), meshes, detail.treeDetailScale, proxy,
+          t.detail ? this.treeRange : undefined);
       }
     }
   }

@@ -1,6 +1,7 @@
 import { tileForLatLon, tileSizeMeters, type LatLon } from './geodesy';
 
 export const DETAIL_Z = 14;
+export const MIN_DETAIL_RADIUS_M = 1000;
 
 /**
  * How far the world is built and drawn in detail. Auto selects a profile for the device
@@ -25,8 +26,10 @@ export interface DetailProfile {
   propScale: number;
   /** the far ring (daytime building volumes, night lights, roads as lines) out to this slant, m */
   farOsmRadiusM: number;
-  /** trees drawn within this horizontal distance of a tile's nearest part, m */
+  /** Horizontal range before the final tree fade, m. */
   treeRadiusM: number;
+  /** multiplier for the distances at which trees switch to simpler geometry */
+  treeDetailScale: number;
   /** the share of each tile's trees drawn (all of them near, thinned farther still: props-mesher TREE_THIN) */
   treeShare: number;
   /**
@@ -50,6 +53,7 @@ export const FULL_DETAIL: Readonly<DetailProfile> = {
   propScale: 1,
   farOsmRadiusM: 21000,
   treeRadiusM: 2000,
+  treeDetailScale: 1,
   treeShare: 1,
   simpleProps: false,
   lineRadiusM: Infinity,
@@ -59,20 +63,63 @@ export const FULL_DETAIL: Readonly<DetailProfile> = {
  * Shorter terrain and OSM ranges, with nearby street furniture, masts and pylons drawn as lines.
  */
 export const REDUCED_DETAIL: Readonly<DetailProfile> = {
+  detailRadiusM: MIN_DETAIL_RADIUS_M,
+  houseRadiusM: MIN_DETAIL_RADIUS_M,
+  drapeRadiusM: MIN_DETAIL_RADIUS_M,
+  buildingDetailM: 350,
+  wireRadiusM: 650,
+  propScale: 0.45,
+  farOsmRadiusM: 14000,
+  treeRadiusM: 1500,
+  treeDetailScale: 0.45,
+  treeShare: 1,
+  simpleProps: true,
+  lineRadiusM: 650,
+};
+
+const AUTO_REDUCED_DETAIL: Readonly<DetailProfile> = {
+  ...REDUCED_DETAIL,
   detailRadiusM: 4000,
   houseRadiusM: 2500,
   drapeRadiusM: 2000,
   buildingDetailM: 900,
   wireRadiusM: 1500,
   propScale: 0.6,
-  farOsmRadiusM: 14000,
-  treeRadiusM: 1500,
-  treeShare: 1,
-  simpleProps: true,
+  treeDetailScale: 0.725,
   lineRadiusM: 1500,
 };
 
-export type DetailMode = 'auto' | 'full' | 'reduced';
+function intermediateDetail(share: number): Readonly<DetailProfile> {
+  const range = (key: keyof Omit<DetailProfile, 'simpleProps' | 'lineRadiusM' | 'treeShare'>) =>
+    REDUCED_DETAIL[key] + (FULL_DETAIL[key] - REDUCED_DETAIL[key]) * share;
+  const simpleProps = share < 0.5;
+  const wireRadiusM = range('wireRadiusM');
+  return {
+    detailRadiusM: range('detailRadiusM'),
+    houseRadiusM: range('houseRadiusM'),
+    drapeRadiusM: range('drapeRadiusM'),
+    buildingDetailM: range('buildingDetailM'),
+    wireRadiusM,
+    propScale: range('propScale'),
+    farOsmRadiusM: range('farOsmRadiusM'),
+    treeRadiusM: range('treeRadiusM'),
+    treeDetailScale: range('treeDetailScale'),
+    treeShare: FULL_DETAIL.treeShare,
+    simpleProps,
+    lineRadiusM: simpleProps ? wireRadiusM : FULL_DETAIL.lineRadiusM,
+  };
+}
+
+const MANUAL_DETAIL = {
+  reduced: REDUCED_DETAIL,
+  mediumLow: intermediateDetail(0.25),
+  medium: intermediateDetail(0.5),
+  mediumHigh: intermediateDetail(0.75),
+  full: FULL_DETAIL,
+} as const;
+
+export type DetailMode = 'auto' | keyof typeof MANUAL_DETAIL;
+export const DETAIL_MODES: readonly DetailMode[] = ['auto', ...Object.keys(MANUAL_DETAIL) as Array<keyof typeof MANUAL_DETAIL>];
 
 /** the profile in force (mutated in place by setDetail) */
 export const detail: DetailProfile = { ...FULL_DETAIL };
@@ -81,13 +128,18 @@ export function setDetail(p: Readonly<DetailProfile>): void {
   Object.assign(detail, p);
 }
 
+/** Fade before the edge of the loaded z14 disk, even when altitude shrinks it. */
+export function treeFadeRadius(profile: Readonly<DetailProfile>, altitude: number): number {
+  const groundRadius = Math.sqrt(Math.max(0, profile.detailRadiusM ** 2 - altitude ** 2));
+  return Math.min(profile.treeRadiusM * 1.35, groundRadius);
+}
+
 /**
  * The baseline profile before the automatic density adjustment.
  */
 export function detailFor(mode: DetailMode, constrainedDevice: boolean): Readonly<DetailProfile> {
-  if (mode === 'full') return FULL_DETAIL;
-  if (mode === 'reduced') return REDUCED_DETAIL;
-  return constrainedDevice ? REDUCED_DETAIL : FULL_DETAIL;
+  if (mode === 'auto') return constrainedDevice ? AUTO_REDUCED_DETAIL : FULL_DETAIL;
+  return MANUAL_DETAIL[mode];
 }
 
 /** In dense cities each additional ring of full buildings costs millions of vertices.

@@ -37,9 +37,6 @@ interface DetailBatch extends TreeRows {
 }
 
 const stride = TREE_STRIDE + 1;
-const nearEnd2 = (TREE_DETAIL.end + 0.1) ** 2;
-const middleStart2 = (TREE_DETAIL.full - 0.1) ** 2;
-const middleEnd2 = (TREE_DETAIL.middleEnd + 0.1) ** 2;
 
 function copyTreeRow(run: TreeRun, out: TreeRows, start: number, index: number): void {
   const dest = out.count++ * stride;
@@ -51,7 +48,10 @@ function copyTreeRow(run: TreeRun, out: TreeRows, start: number, index: number):
 
 /** Partition the visible prefix in one scan, including both models in the transition band. */
 export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec3, near: TreeRows, middle: TreeRows,
-  planes?: readonly Float32Array[]): void {
+  planes?: readonly Float32Array[], detailScale = 1): void {
+  const nearEnd2 = (TREE_DETAIL.end * detailScale + 0.1) ** 2;
+  const middleStart2 = (TREE_DETAIL.full * detailScale - 0.1) ** 2;
+  const middleEnd2 = (TREE_DETAIL.middleEnd * detailScale + 0.1) ** 2;
   const c = Math.cos(offset[3]),
     s = Math.sin(offset[3]);
   const dx = eye[0] - offset[0],
@@ -94,10 +94,10 @@ export class TreeBatch {
   private readonly middle: DetailBatch = { data: new Float32Array(0), count: 0, draws: [] };
   private readonly result: DetailDraws = {};
 
-  prepare(gl: WebGL2RenderingContext, run: TreeRun, count: number, offset: vec4, eye: vec3, planes: readonly Float32Array[]): DetailDraws | undefined {
+  prepare(gl: WebGL2RenderingContext, run: TreeRun, count: number, offset: vec4, eye: vec3, planes: readonly Float32Array[], detailScale: number): DetailDraws | undefined {
     if (this.near.data.length < count * stride) this.near.data = new Float32Array(count * stride);
     if (this.middle.data.length < count * stride) this.middle.data = new Float32Array(count * stride);
-    collectTrees(run, count, offset, eye, this.near, this.middle, planes);
+    collectTrees(run, count, offset, eye, this.near, this.middle, planes, detailScale);
     if (!this.near.count && !this.middle.count) return;
     this.result.near = this.upload(gl, this.near, run.type, 'near');
     this.result.middle = this.upload(gl, this.middle, run.type, 'middle');

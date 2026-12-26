@@ -315,7 +315,8 @@ const TRUNK = 1;
 const CROWN = 0;
 
 function palm(): Shape {
-  const s = new Shape().lathe([[0.035, 0], [0.025, 0.86]], 4, TRUNK);
+  const silhouette = new Shape(), crown = new Shape();
+  const trunk = new Shape().lathe([[0.035, 0], [0.025, 0.86]], 4, TRUNK);
   const fronds = 7;
   for (let k = 0; k < fronds; k++) {
     const t = (k / fronds) * Math.PI * 2;
@@ -323,10 +324,13 @@ function palm(): Shape {
     const at = (d: number, y: number, side: number): V3 => [c * d - sn * side, y, sn * d + c * side];
     const root = at(0, 0.88, 0), tip = at(0.5, 0.7, 0);
     const l = at(0.25, 0.93, 0.07), r = at(0.25, 0.93, -0.07);
-    s.tri(root, l, r, CROWN);
-    s.tri(l, tip, r, CROWN);
+    crown.tri(root, l, r, CROWN);
+    const outer = k === 0 || k === 2 || k === 5 ? silhouette : crown;
+    outer.tri(l, tip, r, CROWN);
   }
-  return s;
+  // The first three fronds and the first trunk triangle also form the distant mesh.
+  silhouette.out.push(...trunk.out, ...crown.out);
+  return silhouette;
 }
 
 /**
@@ -448,12 +452,15 @@ christmas.shape.out.push(...christmas.bulbs);
 const SHAPES: Shape[] = [
   // spruce: the old pyramid, as a narrow four-sided cone
   new Shape().lathe([[0.3 * Math.SQRT2, 0], [0, 1]], 4, CROWN, Math.PI / 4),
-  // broadleaf: short trunk, rounded hexagonal crown
-  new Shape().lathe([[0.05, 0], [0.05, 0.4]], 4, TRUNK).lathe([[0, 0.3], [0.34, 0.45], [0.42, 0.7], [0, 1]], 6, CROWN),
+  // Keep the four upper crown faces first so the distant mesh can reuse them verbatim.
+  // Broadleaf: short trunk and broad crown reaching down around it.
+  new Shape().lathe([[0.42, 0.56], [0, 1]], 4, CROWN)
+    .lathe([[0, 0.3], [0.34, 0.45], [0.42, 0.56]], 4, CROWN).lathe([[0.05, 0], [0.05, 0.4]], 4, TRUNK),
   // umbrella (stone) pine: tall bare trunk, wide flat crown
-  new Shape().lathe([[0.04, 0], [0.03, 0.72]], 4, TRUNK).lathe([[0, 0.68], [0.5, 0.78], [0.36, 0.9], [0, 0.97]], 6, CROWN),
+  new Shape().lathe([[0.5, 0.78], [0, 0.97]], 4, CROWN)
+    .lathe([[0, 0.68], [0.5, 0.78]], 4, CROWN).lathe([[0.04, 0], [0.03, 0.72]], 4, TRUNK),
   // cypress: a narrow dark column
-  new Shape().lathe([[0, 0], [0.11, 0.25], [0.1, 0.6], [0, 1]], 5, CROWN),
+  new Shape().lathe([[0.11, 0.25], [0, 1]], 4, CROWN).lathe([[0, 0], [0.11, 0.25]], 4, CROWN),
   palm(),
   // INSTANCE.AC
   new Shape().box(0, 0, -AC_SIZE.WIDTH / 2, AC_SIZE.DEPTH, AC_SIZE.HEIGHT, AC_SIZE.WIDTH / 2, CROWN),
@@ -474,8 +481,6 @@ const SHAPES: Shape[] = [
   christmas.shape,
 ];
 
-/** all silhouettes in one buffer (TREE_VERTEX_FLOATS per vertex) */
-export const TREE_GEOMETRY = new Float32Array(SHAPES.flatMap((sh) => sh.out));
 /** per instance type (tree types, then INSTANCE): first vertex and vertex count in TREE_GEOMETRY */
 export const TREE_MESHES: { first: number; count: number }[] = (() => {
   let first = 0;
@@ -486,6 +491,21 @@ export const TREE_MESHES: { first: number; count: number }[] = (() => {
     return m;
   });
 })();
+
+const christmasProxy = new Shape().lathe([[CHRISTMAS_TREE.RADIUS, 0.12], [0, 1]], 4, CROWN);
+const christmasProxyFirst = SHAPES.reduce((sum, shape) => sum + shape.out.length / TREE_VERTEX_FLOATS, 0);
+/** Four faces from each low-poly mesh. The spruce already consists of exactly four faces. */
+export const TREE_PROXY_MESHES: Partial<Record<number, { first: number; count: number }>> = {
+  [TREE.BROADLEAF]: { first: TREE_MESHES[TREE.BROADLEAF].first, count: 12 },
+  [TREE.PINE]: { first: TREE_MESHES[TREE.PINE].first, count: 12 },
+  [TREE.CYPRESS]: { first: TREE_MESHES[TREE.CYPRESS].first, count: 12 },
+  [TREE.PALM]: { first: TREE_MESHES[TREE.PALM].first, count: 12 },
+  // The cone follows the overall envelope of the tiered crown. Lights retain their own geometry.
+  [INSTANCE.CHRISTMAS_TREE]: { first: christmasProxyFirst, count: 12 + CHRISTMAS_BULBS.length / TREE_VERTEX_FLOATS },
+};
+
+/** All silhouettes in one buffer (TREE_VERTEX_FLOATS per vertex). */
+export const TREE_GEOMETRY = new Float32Array([...SHAPES.flatMap((sh) => sh.out), ...christmasProxy.out, ...CHRISTMAS_BULBS]);
 
 /** Unit-height footprint radius of each silhouette, valid at any yaw. */
 export const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }) => {

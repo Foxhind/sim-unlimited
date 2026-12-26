@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collectTrees } from '../src/engine/tree-batch';
-import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_DETAIL } from '../src/engine/tree-detail';
+import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_DETAIL, TREE_TILE, treeTileLevels } from '../src/engine/tree-detail';
+import { detailFor } from '../src/world/detail';
 import { CHRISTMAS_BULBS, INSTANCE, TREE, TREE_RADII, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS } from '../src/world/props-mesher';
 
 describe('textured tree geometry', () => {
@@ -103,12 +104,12 @@ describe('textured tree geometry', () => {
     expect(ranks(middle)).toEqual([0, 1]);
   });
 
-  it('scales only the branch transition for short trees and keeps both meshes in the overlap', () => {
-    const levels = (height: number, distance: number) => {
+  it('scales both textured distances with quality and keeps the shorter branch distance for small trees', () => {
+    const levels = (height: number, distance: number, detailScale = 1) => {
       const rows = new Float32Array([distance, 0, 0, height, 17, TREE.BROADLEAF, 8, 0, 1]);
       const near = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
       const middle = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
-      collectTrees({ rows, type: TREE.BROADLEAF }, 1, [0, 0, 0, 0], [0, 0, 0], near, middle);
+      collectTrees({ rows, type: TREE.BROADLEAF }, 1, [0, 0, 0, 0], [0, 0, 0], near, middle, undefined, detailScale);
       return [near.count, middle.count];
     };
     expect(levels(3, 70)).toEqual([1, 0]);
@@ -118,5 +119,17 @@ describe('textured tree geometry', () => {
     expect(levels(10, 170)).toEqual([1, 1]);
     expect(levels(4, TREE_DETAIL.middleEnd - 1)).toEqual([0, 1]);
     expect(levels(4, TREE_DETAIL.middleEnd + 1)).toEqual([0, 0]);
+    const reducedScale = detailFor('reduced', false).treeDetailScale;
+    expect(levels(10, 170, reducedScale)).toEqual([0, 1]);
+    expect(levels(10, 220, reducedScale)).toEqual([0, 0]);
+  });
+
+  it('draws only the four-face mesh on far tiles and overlaps both levels across the transition', () => {
+    const reduced = detailFor('reduced', false).treeDetailScale, full = detailFor('full', false).treeDetailScale;
+    expect(treeTileLevels(700, 900, reduced)).toBe(TREE_TILE.proxy);
+    expect(treeTileLevels(700, 900, full)).toBe(TREE_TILE.low);
+    expect(treeTileLevels(560, 680, reduced)).toBe(TREE_TILE.low | TREE_TILE.proxy);
+    expect(treeTileLevels(1250, 1500, full)).toBe(TREE_TILE.low | TREE_TILE.proxy);
+    expect(treeTileLevels(1501, 1600, full)).toBe(TREE_TILE.proxy);
   });
 });

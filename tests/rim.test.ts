@@ -70,7 +70,7 @@ describe('rim light', () => {
 
   it('keeps self-lit faces out of the silhouette rim, including lights in mixed meshes', () => {
     expect(WORLD_FS).toContain('float selfLit = max(uSelfLit, vSelfLit);');
-    expect(WORLD_FS).toContain('float alpha = visibility * vDirectSun * uOutlined * (1.0 - selfLit);');
+    expect(WORLD_FS).toContain('float alpha = direct * vDirectSun * uOutlined * (1.0 - selfLit);');
     expect(WORLD_FS).toContain('if (selfLit > 0.5) c = emitLight(c, uEmit);');
     expect(WORLD_FS).toContain('if (windowAt(c, wallBase, vWinUV, vWinEdge, winFw, fog)) alpha = 0.0;');
     expect(WORLD_FS).toContain('oColor = vec4(c, alpha);');

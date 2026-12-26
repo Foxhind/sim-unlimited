@@ -1,8 +1,10 @@
-import { mat4, vec3 } from 'gl-matrix';
+import { mat4, vec3, vec4 } from 'gl-matrix';
 import { describe, expect, it, vi } from 'vitest';
 import { ICE_ROAD_LINE_INDEX } from '../src/engine/palette';
 import { buildFarOsm, FAR_OSM_RADIUS_M, farOsmTiles, mvtBuildings, mvtRoads } from '../src/world/far-osm';
 import { FarOsmManager } from '../src/world/far-osm-manager';
+import { GeometryBounds } from '../src/world/geometry-bounds';
+import type { Renderer } from '../src/engine/renderer';
 import { BUILDING_SILHOUETTE_STRIDE } from '../src/world/building-silhouettes';
 import { tileBounds, tileCenter, tileForLatLon, type Tile } from '../src/world/geodesy';
 import { decodeMvt, ringArea, type MvtValue } from '../src/world/mvt';
@@ -52,6 +54,35 @@ const mvt = (...layers: number[][]) => new Uint8Array(layers.flat());
 const square = (x: number, y: number, s: number): Array<[number, number]> => [[x, y], [x + s, y], [x + s, y + s], [x, y + s], [x, y]];
 
 const TILE: Tile = { z: 14, x: 8710, y: 5744 };
+
+it('casts off-screen building shadows only until the detailed tile takes over', () => {
+  const origin = tileCenter(TILE);
+  const manager = new FarOsmManager({} as WebGL2RenderingContext, origin, 0);
+  const cam = { latLon: origin, pos: vec3.create(), alt: 0, velocity: vec3.create() };
+  const key = `${TILE.z}/${TILE.x}/${TILE.y}`;
+  const bounds = new GeometryBounds();
+  bounds.include(0, 0, 0, 10, 0, 30);
+  const offset = vec4.fromValues(1500, 0, 0, 0);
+  const silhouettes = { vao: {} as WebGLVertexArrayObject, count: 1 };
+  manager.chunks.set(key, {
+    key, tile: TILE, status: 'ready', silhouettes, bounds, offset, radius: 1000,
+    centerEnu: vec3.fromValues(1500, 0, 0), lastUsed: 0, lastAttempt: 0, buffers: [], vaos: [],
+  });
+  const shadowSees = vi.fn(() => true);
+  const shadowBuildingSilhouettes = vi.fn();
+  const renderer = { shadowSees, shadowBuildingSilhouettes } as unknown as Renderer;
+  const update = (shown: Set<string>) => manager.update(cam, mat4.create(), mat4.create(), 0, origin, [], shown);
+  update(new Set());
+  expect(manager.drawCalls).toBe(0);
+  manager.drawShadows(renderer, cam.pos);
+  expect(shadowBuildingSilhouettes).toHaveBeenCalledWith(silhouettes, offset);
+  shadowSees.mockReturnValueOnce(false);
+  manager.drawShadows(renderer, cam.pos);
+  update(new Set([key]));
+  manager.drawShadows(renderer, cam.pos);
+  expect(shadowBuildingSilhouettes).toHaveBeenCalledTimes(1);
+  manager.disposeAll();
+});
 
 describe('MVT reader', () => {
   it('reads layers, properties and rings (exteriors with positive area)', () => {

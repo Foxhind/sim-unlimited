@@ -4,7 +4,7 @@ import { type UploadQueue, QueueEvictedError, RequestQueue } from '../engine/que
 import type { FarOsmRequest } from '../workers/far-osm.worker';
 import { TileWorker } from './tile-worker';
 import type { Renderer } from '../engine/renderer';
-import { frustumPlanes, tilePriority, type CameraWorld } from './chunks';
+import { curvatureDrop, frustumPlanes, tilePriority, type CameraWorld } from './chunks';
 import { frameYaw, latLonToEnu, tileCenter, tileSizeMeters, type LatLon, type Tile } from './geodesy';
 import { farLightSize } from './osm-manager';
 import { FAR_WINDOWS } from '../engine/palette';
@@ -55,6 +55,7 @@ interface Payload {
 export class FarOsmManager {
   readonly chunks = new Map<string, FarChunk>();
   private renderList: FarChunk[] = [];
+  private readonly casters: FarChunk[] = [];
   private origin: LatLon;
   private queue = new RequestQueue(4);
   private workers: TileWorker<FarOsmRequest, Partial<Payload>>[] = [];
@@ -126,11 +127,12 @@ export class FarOsmManager {
     const planes = frustumPlanes(this.vp, 2 * farLightSize(pointSize) / Math.max(1, this.gl.drawingBufferHeight));
     const orthoPull = proj[15] === 1 ? FAR_PULL : undefined;
     this.renderList = [];
+    this.casters.length = 0;
     for (const [key, c] of this.chunks) {
       // a tile that turned detailed keeps its far silhouettes until its detailed OSM is drawn
-      if (c.status === 'ready' && !shownDetail.has(key) && now - c.lastUsed <= UNLOAD_DELAY_MS &&
-        c.bounds?.intersects(planes, c.offset, eye, orthoPull)) {
-        this.renderList.push(c);
+      if (c.status === 'ready' && !shownDetail.has(key) && now - c.lastUsed <= UNLOAD_DELAY_MS) {
+        if (c.silhouettes) this.casters.push(c);
+        if (c.bounds?.intersects(planes, c.offset, eye, orthoPull)) this.renderList.push(c);
       }
       if (now - c.lastUsed > UNLOAD_DELAY_MS) {
         this.queue.cancel(key);
@@ -228,6 +230,17 @@ export class FarOsmManager {
       }
       if ((lightsOn || dayWindows) && c.nightDots) {
         renderer.drawLights(c.nightDots.vao, c.nightDots.count, c.offset, view, proj, camPos, px, true, 'points', FAR_PULL, lighting);
+      }
+    }
+  }
+
+  /** Off-screen buildings can cast long shadows onto visible ground at low sun angles. */
+  drawShadows(renderer: Renderer, eye: vec3): void {
+    for (const c of this.casters) {
+      if (!c.silhouettes || !c.bounds) continue;
+      const lo = c.bounds.minY - curvatureDrop(c, eye);
+      if (renderer.shadowSees(c.offset[0], c.offset[2], c.radius * 0.71, lo, c.bounds.maxY)) {
+        renderer.shadowBuildingSilhouettes(c.silhouettes, c.offset);
       }
     }
   }

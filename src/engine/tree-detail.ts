@@ -1,10 +1,20 @@
 import { CHRISTMAS_BULBS, CHRISTMAS_TREE, INSTANCE, mulberry32, TREE, TREE_RADII, TREE_VERTEX_FLOATS } from '../world/props-mesher';
 
-export const TREE_DETAIL = { full: 146, end: 208, middleFull: 350, middleEnd: 465, stride: 10, size: 384 } as const;
+export const TREE_DETAIL = {
+  full: 146, end: 208, middleFull: 350, middleEnd: 465, proxyStart: 1250, proxyEnd: 1500, stride: 10, size: 384,
+} as const;
 // Short orchard trees reach the same angular size sooner. Keep the close-up
 // model at least halfway out and leave the distant transition unchanged.
 export const TREE_BRANCH_RANGE = { referenceHeight: 8, minScale: 0.5 } as const;
-export const TREE_LOD = { original: 0, far: 1, middle: 2, near: 3 } as const;
+export const TREE_LOD = { original: 0, proxy: 1, low: 2, middle: 3, near: 4 } as const;
+export const TREE_TILE = { sprays: 1, low: 2, proxy: 4 } as const;
+
+/** Skip whole draw passes when a tile's distance interval is outside a level. */
+export function treeTileLevels(near: number, far: number, scale: number): number {
+  return (near <= TREE_DETAIL.middleEnd * scale ? TREE_TILE.sprays : 0)
+    | (near <= TREE_DETAIL.proxyEnd * scale ? TREE_TILE.low : 0)
+    | (far >= TREE_DETAIL.proxyStart * scale ? TREE_TILE.proxy : 0);
+}
 export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CLUMP: 5, NEEDLE_CLUMP: 6 } as const;
 export const TREE_ATLAS_LAYERS = SPRAY.NEEDLE_CLUMP + 1;
 export const SPRAY_LAYER = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
