@@ -204,6 +204,7 @@ export class Renderer {
   private shadowsOn = false;
   /** shadows wanted at all (settings) */
   shadows = true;
+  complexClouds = true;
 
   private invViewProj = mat4.create();
   private viewProj = mat4.create();
@@ -1283,7 +1284,7 @@ export class Renderer {
     const gl = this.gl;
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(depthWrite);
-    if (mesh.cloud && !this.wire) {
+    if (mesh.cloud && this.complexClouds && !this.wire) {
       const { prog, u } = this.cloudProgram, cloud = mesh.cloud;
       if (!this.cloudTileCount) {
         const mirror = view === this.mirrorView.view;
@@ -2066,7 +2067,7 @@ export class Renderer {
     view: mat4, proj: mat4, eye: vec3, sunDir: vec3, fogStart: number, fogEnd: number,
     draw: (planes: Float32Array[], mirrorEye: vec3, tile: (mesh: Mesh, offset: vec4) => void) => void,
   ): void {
-    if (this.waterLevel === undefined || !this.reflecting || this.orthoFar > 0 || this.wire) return;
+    if (!this.complexClouds || this.waterLevel === undefined || !this.reflecting || this.orthoFar > 0 || this.wire) return;
     const m = this.mirrorView, triangles = this.trianglesDrawn;
     m.update(view, proj, eye, this.waterLevel);
     draw(frustumPlanes(m.viewProj), m.eye, (mesh, offset) => {

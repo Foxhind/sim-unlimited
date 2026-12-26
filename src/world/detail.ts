@@ -1,5 +1,9 @@
+import { tileForLatLon, tileSizeMeters, type LatLon } from './geodesy';
+
+export const DETAIL_Z = 14;
+
 /**
- * How far the world is built and drawn in detail. Auto selects a desktop or phone profile
+ * How far the world is built and drawn in detail. Auto selects a profile for the device
  * and switches to shorter distances in dense cities. The area covered by detailed
  * buildings, road ribbons and terrain overlays grows with the square of the radius.
  *
@@ -52,11 +56,9 @@ export const FULL_DETAIL: Readonly<DetailProfile> = {
 };
 
 /**
- * A phone: the detailed ring cut to about a third of its area, the buildings and the drape to about
- * half, the far OSM ring to under half, half the trees out to 1.5 km, and the street furniture, masts
- * and pylons as lines near and not at all farther. From 1–2 km up a phone's screen shows little more anyway.
+ * Shorter terrain and OSM ranges, with nearby street furniture, masts and pylons drawn as lines.
  */
-export const PHONE_DETAIL: Readonly<DetailProfile> = {
+export const REDUCED_DETAIL: Readonly<DetailProfile> = {
   detailRadiusM: 4000,
   houseRadiusM: 2500,
   drapeRadiusM: 2000,
@@ -65,12 +67,12 @@ export const PHONE_DETAIL: Readonly<DetailProfile> = {
   propScale: 0.6,
   farOsmRadiusM: 14000,
   treeRadiusM: 1500,
-  treeShare: 0.5,
+  treeShare: 1,
   simpleProps: true,
   lineRadiusM: 1500,
 };
 
-export type DetailMode = 'auto' | 'full' | 'phone';
+export type DetailMode = 'auto' | 'full' | 'reduced';
 
 /** the profile in force (mutated in place by setDetail) */
 export const detail: DetailProfile = { ...FULL_DETAIL };
@@ -82,23 +84,24 @@ export function setDetail(p: Readonly<DetailProfile>): void {
 /**
  * The baseline profile before the automatic density adjustment.
  */
-export function detailFor(mode: DetailMode, touchOnly: boolean): Readonly<DetailProfile> {
+export function detailFor(mode: DetailMode, constrainedDevice: boolean): Readonly<DetailProfile> {
   if (mode === 'full') return FULL_DETAIL;
-  if (mode === 'phone') return PHONE_DETAIL;
-  return touchOnly ? PHONE_DETAIL : FULL_DETAIL;
+  if (mode === 'reduced') return REDUCED_DETAIL;
+  return constrainedDevice ? REDUCED_DETAIL : FULL_DETAIL;
 }
 
 /** In dense cities each additional ring of full buildings costs millions of vertices.
  * Keep the high-resolution terrain under the flight path and use oriented boxes
  * and road lines beyond it. Explicit detail settings always take precedence. */
 export const CITY_DETAIL: Readonly<DetailProfile> = {
-  ...PHONE_DETAIL,
+  ...REDUCED_DETAIL,
   detailRadiusM: 1400,
   houseRadiusM: 1200,
   drapeRadiusM: 1350,
   buildingDetailM: 350,
   wireRadiusM: 1000,
   treeRadiusM: 900,
+  treeShare: 0.5,
   propScale: 0.45,
   lineRadiusM: 1000,
 };
@@ -115,9 +118,19 @@ export const CITY_CORE_RADIUS_M = 1700;
 export class CityDetail {
   private active = false;
 
-  select(mode: DetailMode, touchOnly: boolean, nearbyIndices: number): Readonly<DetailProfile> {
+  select(mode: DetailMode, constrainedDevice: boolean, nearbyIndices: number): Readonly<DetailProfile> {
     // Hysteresis around a city boundary. Only count nearby tiles common to both profiles.
     this.active = mode === 'auto' && nearbyIndices >= (this.active ? 140_000 : 280_000);
-    return this.active ? CITY_DETAIL : detailFor(mode, touchOnly);
+    return this.active ? CITY_DETAIL : detailFor(mode, constrainedDevice);
+  }
+
+  apply(mode: DetailMode, constrainedDevice: boolean, nearbyIndices: number, at: LatLon, altitude: number): boolean {
+    const profile = this.select(mode, constrainedDevice, nearbyIndices);
+    setDetail(profile);
+    if (profile !== CITY_DETAIL) return false;
+    detail.houseRadiusM = cityRoadRadius(tileSizeMeters(tileForLatLon(at.lat, at.lon, DETAIL_Z)), altitude);
+    detail.drapeRadiusM = Math.max(detail.drapeRadiusM, detail.houseRadiusM);
+    detail.detailRadiusM = Math.max(detail.detailRadiusM, detail.houseRadiusM);
+    return true;
   }
 }

@@ -1,22 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DETAIL_Z, selectLeaves } from '../src/world/chunks';
 import { farOsmTiles } from '../src/world/far-osm';
-import { detail, detailFor, FULL_DETAIL, PHONE_DETAIL, setDetail } from '../src/world/detail';
+import { detail, detailFor, FULL_DETAIL, REDUCED_DETAIL, setDetail } from '../src/world/detail';
 
 const MOSCOW = { lat: 55.752, lon: 37.6175 };
 
 describe('detail profiles', () => {
   afterEach(() => setDetail(FULL_DETAIL));
 
-  it('auto: the phone profile only where a finger is the only pointer', () => {
-    expect(detailFor('auto', true)).toBe(PHONE_DETAIL);
+  it('auto chooses the reduced profile on a constrained device', () => {
+    expect(detailFor('auto', true)).toBe(REDUCED_DETAIL);
     expect(detailFor('auto', false)).toBe(FULL_DETAIL);
     expect(detailFor('full', true)).toBe(FULL_DETAIL);
-    expect(detailFor('phone', false)).toBe(PHONE_DETAIL);
+    expect(detailFor('reduced', false)).toBe(REDUCED_DETAIL);
   });
 
   it('each profile draws its buildings only where the tiles are detailed, and its far ring beyond them', () => {
-    for (const p of [FULL_DETAIL, PHONE_DETAIL]) {
+    for (const p of [FULL_DETAIL, REDUCED_DETAIL]) {
       expect(p.houseRadiusM).toBeLessThanOrEqual(p.detailRadiusM);
       expect(p.drapeRadiusM).toBeLessThanOrEqual(p.detailRadiusM);
       expect(p.buildingDetailM).toBeLessThan(p.houseRadiusM);
@@ -24,7 +24,7 @@ describe('detail profiles', () => {
     }
   });
 
-  it('a phone over Moscow builds half the detailed tiles or fewer and far tiles', () => {
+  it('the reduced profile over Moscow builds half the detailed tiles or fewer and far tiles', () => {
     const count = (): { near: number; far: number } => {
       const leaves = selectLeaves(MOSCOW, 600);
       const near = leaves.filter((t) => t.z === DETAIL_Z);
@@ -32,12 +32,12 @@ describe('detail profiles', () => {
       return { near: near.length, far: farOsmTiles(MOSCOW, 600, keys).length };
     };
     const full = count();
-    setDetail(PHONE_DETAIL);
-    expect(detail.detailRadiusM).toBe(PHONE_DETAIL.detailRadiusM);
-    const phone = count();
-    expect(phone.near).toBeLessThanOrEqual(full.near * 0.5);
-    expect(phone.far).toBeLessThan(full.far * 0.6);
-    expect(phone.near).toBeGreaterThan(0);
+    setDetail(REDUCED_DETAIL);
+    expect(detail.detailRadiusM).toBe(REDUCED_DETAIL.detailRadiusM);
+    const reduced = count();
+    expect(reduced.near).toBeLessThanOrEqual(full.near * 0.5);
+    expect(reduced.far).toBeLessThan(full.far * 0.6);
+    expect(reduced.near).toBeGreaterThan(0);
   });
 });
 
@@ -61,14 +61,14 @@ describe('simple props', () => {
     expect(l[21]).toBeCloseTo(SIGNAL_SHAPE.HEAD_TOP, 5);
   });
 
-  it('the phone draws half the trees, as lines what the desktop draws solid', () => {
-    expect(PHONE_DETAIL.treeShare).toBeLessThan(FULL_DETAIL.treeShare);
-    expect(PHONE_DETAIL.simpleProps).toBe(true);
+  it('reduces prop geometry without overriding forest density', () => {
+    expect(REDUCED_DETAIL.treeShare).toBe(FULL_DETAIL.treeShare);
+    expect(REDUCED_DETAIL.simpleProps).toBe(true);
     expect(FULL_DETAIL.simpleProps).toBe(false);
   });
 
-  it('the phone’s lines are near only, and no conductor hangs past the last support drawn', () => {
-    expect(PHONE_DETAIL.lineRadiusM).toBeLessThan(PHONE_DETAIL.houseRadiusM);
-    expect(PHONE_DETAIL.wireRadiusM).toBeLessThanOrEqual(PHONE_DETAIL.lineRadiusM);
+  it('the reduced profile’s lines are near only, and no conductor hangs past the last support drawn', () => {
+    expect(REDUCED_DETAIL.lineRadiusM).toBeLessThan(REDUCED_DETAIL.houseRadiusM);
+    expect(REDUCED_DETAIL.wireRadiusM).toBeLessThanOrEqual(REDUCED_DETAIL.lineRadiusM);
   });
 });

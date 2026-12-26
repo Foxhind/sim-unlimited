@@ -215,17 +215,18 @@ held upright they take a band across the bottom and the view's centre rises abov
 clear of the notch and the home bar. Settings › Touch controls: auto (on a touch screen until a key
 or a gamepad is used), on, off.
 
-A phone also builds and draws less of the world in detail (`src/world/detail.ts`): OSM meshes
-within 4 km instead of 7, buildings and roads within 2.5 km instead of 3.5, the far dots out to
-14 km instead of 21; half the trees, out to 1.5 km instead of 2; lamp posts, traffic lights, masts
-and power pylons as 1 px lines instead of their models. Over central Moscow that halves the detailed
-tiles and the far ones and the OSM's GPU time.
+**Graphics.** The game's Settings menu and the Relief inspector's graphics panel share saved
+choices for detail range, shadows, complex clouds, road traffic density and forest density.
+Device defaults reduce the range, turn off cast shadows, use faceted clouds, and halve road traffic
+and forest density on devices with four logical cores or fewer or at most 2 GiB of reported video
+memory. Where the browser hides video memory, reported system memory at or below 4 GiB can also
+select those defaults. Touch controls have their own setting.
 
-**Settings › Detail range.** Auto starts with the phone range on touch-only devices and full
-range elsewhere. Dense urban meshes nearby trigger shorter ranges with hysteresis. In flight
-above 120 m AGL this also simplifies ground shading and small props, skips the extra offscreen
-reflection pass and reuses nearby shadow maps for up to 32 ms. Full and Phone keep their
-respective ranges regardless of density.
+The short detail range builds OSM meshes within 4 km instead of 7 km, draws buildings and roads
+within 2.5 km instead of 3.5 km, and extends the far OSM ring to 14 km instead of 21 km. It draws
+nearby lamp posts, traffic lights, masts and power pylons as lines. Auto also shortens ranges in
+dense cities, with hysteresis. Above 120 m AGL that city mode simplifies ground shading and small
+props, skips the extra offscreen reflection pass and reuses nearby shadow maps for up to 32 ms.
 
 The daytime city view keeps actual roof outlines and courtyards through the first blocks.
 It then draws oriented volumes with pitched or flat roofs. Large irregular footprints can

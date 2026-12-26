@@ -372,8 +372,8 @@ export class OsmManager {
   /** Keep editable area colours for the editor's shader. */
   liveAreaColours = false;
   grassEnabled = false;
-  /** scattered trees in woods, forests and parks × the game's density (invalidate() to rebuild) */
-  treeDensity = 1;
+  /** Density of scattered trees in woods, forests and parks. */
+  private treeDensity = 1;
   /** Multiplier for the simulated demand on each road. */
   trafficDensity = 1;
   /** the layers drawn (relief inspector); the game draws them all */
@@ -1457,6 +1457,12 @@ export class OsmManager {
         renderer.shadowTrees(t.vao, n, t.first, t.vertexCount, c.offset, thinRun(t), meshes);
       }
     }
+  }
+
+  setTreeDensity(density: number): void {
+    if (this.treeDensity === density) return;
+    this.treeDensity = density;
+    if (this.chunks.size) this.invalidate();
   }
 
   /** Drop one tile (or all with no argument): it is requested again when the terrain wants it. */

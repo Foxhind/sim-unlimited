@@ -26,7 +26,7 @@ import {
   type LatLon,
   type Tile,
 } from './geodesy';
-import { detail as detailProfile, FULL_DETAIL } from './detail';
+import { DETAIL_Z, detail as detailProfile, FULL_DETAIL } from './detail';
 
 export { frustumPlanes } from './geometry-bounds';
 
@@ -42,10 +42,10 @@ const REBUILD_SUFFIX = '#rebuild';
 /**
  * Two tile variants: coarse terrain without OSM (z8–z13 by distance) and detailed z14 terrain
  * with OSM, used within this slant distance of the camera (the full profile's: detail.ts sets it at
- * run time, shorter on a phone).
+ * run time, shorter with reduced detail).
  */
 export const DETAIL_RADIUS_M = FULL_DETAIL.detailRadiusM;
-export const DETAIL_Z = 14;
+export { DETAIL_Z } from './detail';
 
 /** Work-lattice resolution on which terrain contours are traced (not the mesh density). */
 export const TERRAIN_GRID = 64;

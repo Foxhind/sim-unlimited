@@ -32,6 +32,7 @@
       aside > details > summary { font-weight: 700; }
       .tree { border-left: 1px solid var(--line); margin: 6px 0 0 5px; padding-left: 10px; }
       .tree > details { margin: 6px 0; }
+      .graphics-controls .row > :last-child { flex: 0 0 100px; }
       input[type=range] { width: 100%; margin: 2px 0; accent-color: var(--accent); }
       input:disabled { color: var(--dim); }
       button { background: #222833; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 7px; font: inherit; cursor: pointer; }
@@ -94,6 +95,20 @@
       <p class="hint">Mapterhorn · на равнинах мелкие колебания высоты сглажены</p>
 
       <details>
+        <summary>Качество графики</summary>
+        <div class="tree graphics-controls">
+          <label class="row"><span>Дальность детализации</span><select id="detailRange">
+            <option value="auto">Авто</option><option value="reduced">Ближняя</option><option value="full">Полная</option>
+          </select></label>
+          <label><input type="checkbox" id="shadows" /> Тени</label>
+          <label><input type="checkbox" id="complexClouds" /> Сложные облака</label>
+          <label class="row"><span>Плотность автотрафика ×</span><input id="trafficDensity" type="number" min="0" max="4" step="0.25" title="1 — обычный поток, 0 — без машин" /></label>
+          <label class="row"><span>Плотность лесов ×</span><input id="treeDensity" type="number" min="0" max="8" step="0.25" title="1 — обычная плотность лесов и парков, 0 — без рассеянных деревьев" /></label>
+          <button id="resetGraphics">По устройству</button>
+        </div>
+      </details>
+
+      <details>
         <summary>Слои</summary>
         <div class="tree">
           <details>
@@ -103,10 +118,8 @@
               <label><input type="checkbox" data-layer="areas" checked /> Площадки и покрытия</label>
               <label><input type="checkbox" data-layer="water" checked /> Вода</label>
               <label><input type="checkbox" data-layer="roads" checked /> Дороги и ж/д</label>
-              <label class="row"><span>Плотность трафика ×</span><input id="trafficDensity" type="number" min="0" max="4" step="0.25" value="1" title="1 — обычный поток, 0 — без машин" /></label>
               <label><input type="checkbox" id="airTraffic" checked /> Авиатрафик</label>
               <label><input type="checkbox" data-layer="trees" checked /> Деревья</label>
-              <label class="row"><span>Плотность деревьев ×</span><input id="treeDensity" type="number" min="0" max="8" step="0.25" title="1 — одно дерево на 450 м² леса или на 1350 м² парка" /></label>
               <label><input type="checkbox" data-layer="props" checked /> Кондиционеры и фонарные столбы</label>
               <label><input type="checkbox" data-layer="lights" checked /> Ночные огни</label>
               <label class="row"><span>Включение огней</span><select id="night">

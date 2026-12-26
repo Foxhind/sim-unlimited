@@ -14,16 +14,18 @@ import { Renderer } from '../engine/renderer';
 import { DEPTH_FAR, REVERSED_NEAR } from '../engine/shaders';
 import { vegetationBlend } from '../engine/grass';
 import { parseMapLink, RELIEF_TILES_ACROSS } from '../ui/map-links';
+import { DENSITY_MAX, DENSITY_STEP, GraphicsPreferences } from '../ui/graphics-settings';
 import { CloudField } from '../world/cloud-field';
 import { CLOUD_RGB, cloudLayers, deckHorizon, sunBlockingDeck, underDecks } from '../world/clouds';
 import { hazeDensity } from '../world/haze';
-import { ChunkManager, DETAIL_RADIUS_M, type CameraWorld, type Chunk } from '../world/chunks';
+import { ChunkManager, type CameraWorld, type Chunk } from '../world/chunks';
+import { CityDetail, detail, type DetailMode } from '../world/detail';
 import { FarElevation } from '../world/far-elevation';
 import { farOsmTiles } from '../world/far-osm';
 import { FarOsmManager } from '../world/far-osm-manager';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type LatLon, type Tile } from '../world/geodesy';
 import { Lightning } from '../world/lightning';
-import { ALL_OSM_LAYERS, HOUSE_RADIUS_M, OsmManager, type OsmLayers } from '../world/osm-manager';
+import { ALL_OSM_LAYERS, OsmManager, type OsmLayers } from '../world/osm-manager';
 import { ALL_STRUCTURES, STRUCTURE_KINDS, STRUCTURE_LABELS, type StructureKind } from '../world/structure-kinds';
 import { CameraMotion, FOG_CLEAR, fogRange, gloom, GLOOM_LIGHT, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness } from '../world/precipitation';
 import { moonPosition, sunPosition } from '../world/sun';
@@ -182,6 +184,8 @@ state.span = Math.max(SPAN_MIN_M, Math.min(SPAN_MAX_M, state.span));
 const canvas = $<HTMLCanvasElement>('screen');
 const marks = $<HTMLCanvasElement>('marks');
 const renderer = new Renderer(canvas);
+const graphics = new GraphicsPreferences();
+const cityDetail = new CityDetail();
 const chunks = new ChunkManager(renderer.gl, state.centre);
 const renderQuery = new URLSearchParams(location.search);
 renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
@@ -595,6 +599,10 @@ function frame(now: number): void {
   updateLight();
 
   const osmOn = checked('osm');
+  const detailMode = graphics.options.detail;
+  const density = detailMode === 'auto' && osmOn ? osm.nearbyBuildingIndices(cam.pos) : 0;
+  const denseCity = cityDetail.apply(detailMode, graphics.constrainedDevice, density, cam.latLon, cam.alt);
+  renderer.cityFlight = fly.on && denseCity && cam.alt - shadowGroundY > (renderer.cityFlight ? 95 : 120);
   chunks.stitch = checked('stitch');
   // without OSM a detailed tile has nothing to wait for
   chunks.update(cam, view, proj, now, osmOn ? (key) => osm.ready(key) : () => true);
@@ -694,7 +702,7 @@ function frame(now: number): void {
   renderer.beginFrame(lighting.lut, lighting.light);
   renderer.setWaterWind(activeWeather?.windFromDeg, activeWeather?.windMs);
   renderer.setSunMoon(sunDir, moonDir);
-  renderer.cloudGlow.update(night && osmOn && fly.on && clouds.current.length > 0, cam.latLon, chunks.origin, shadowGroundY, now);
+  renderer.cloudGlow.update(renderer.complexClouds && night && osmOn && fly.on && clouds.current.length > 0, cam.latLon, chunks.origin, shadowGroundY, now);
   renderer.rim = rimFrame(rim, framePalette, sunColour(state.sunEl), state.sunEl);
   // Distance fog belongs to the perspective view. The map keeps its ground readable at any zoom.
   let fogStart = 1e9, fogEnd = 2e9;
@@ -713,7 +721,7 @@ function frame(now: number): void {
   renderer.vegetationBlend = chunks.grassEnabled
     ? (fly.on ? vegetationBlend(cam.pos[1] - shadowGroundY) : 1)
     : 0;
-  chunks.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, osmOn ? HOUSE_RADIUS_M : undefined);
+  chunks.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, osmOn ? detail.houseRadiusM : undefined);
   if (fly.on && chunks.grassEnabled && renderer.vegetationBlend < 1) {
     renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos, chunks) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
       view, proj, cam.pos, fogStart, fogEnd, activeWeather?.windFromDeg, activeWeather?.windMs);
@@ -915,7 +923,7 @@ function drawMarks(dpr: number): void {
   g.strokeStyle = '#ffffff';
   path([[cx - 7, cy], [cx + 7, cy]], false);
   path([[cx, cy - 7], [cx, cy + 7]], false);
-  const r = Math.sqrt(Math.max(0, DETAIL_RADIUS_M ** 2 - state.camAlt ** 2));
+  const r = Math.sqrt(Math.max(0, detail.detailRadiusM ** 2 - state.camAlt ** 2));
   if (r > 0) {
     const o = world(ll);
     g.setLineDash([4, 4]);
@@ -1064,22 +1072,14 @@ interface Display {
   layers: OsmLayers;
   /** structure kinds hidden, a bit per kind (structure-kinds STRUCTURE): kinds added later show */
   hiddenStructures: number;
-  /** scattered trees in woods, forests and parks × the game's density */
-  treeDensity: number;
-  /** Road traffic relative to the usual demand for the road and local hour. */
-  trafficDensity: number;
   airTraffic: boolean;
   sound: boolean;
 }
 
-const TREE_DENSITY_MAX = 8;
-const TRAFFIC_DENSITY_MAX = 4;
 const DEFAULT_DISPLAY: Display = {
   wire: 'off', wireColor: '#4fc3d9', wireFill: '#101318', layers: { ...ALL_OSM_LAYERS }, hiddenStructures: 0,
-  treeDensity: 1, trafficDensity: 1, airTraffic: true, sound: true,
+  airTraffic: true, sound: true,
 };
-const densityOf = (v: unknown, max: number): number =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 1;
 
 function loadDisplay(): Display {
   try {
@@ -1093,8 +1093,6 @@ function loadDisplay(): Display {
       wireFill: hex(d?.wireFill, DEFAULT_DISPLAY.wireFill),
       layers,
       hiddenStructures: Number.isInteger(d?.hiddenStructures) ? d!.hiddenStructures! & ALL_STRUCTURES : 0,
-      treeDensity: densityOf(d?.treeDensity, TREE_DENSITY_MAX),
-      trafficDensity: densityOf(d?.trafficDensity, TRAFFIC_DENSITY_MAX),
       sound: typeof d?.sound === 'boolean' ? d.sound : DEFAULT_DISPLAY.sound,
       airTraffic: typeof d?.airTraffic === 'boolean' ? d.airTraffic : DEFAULT_DISPLAY.airTraffic,
     };
@@ -1105,14 +1103,40 @@ function loadDisplay(): Display {
 
 const rgb01 = (hex: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];
 
+function initGraphics(): void {
+  const range = $<HTMLSelectElement>('detailRange');
+  const shadows = $<HTMLInputElement>('shadows');
+  const clouds = $<HTMLInputElement>('complexClouds');
+  const treeDensity = $<HTMLInputElement>('treeDensity');
+  const trafficDensity = $<HTMLInputElement>('trafficDensity');
+  for (const [key, input] of [['treeDensity', treeDensity], ['trafficDensity', trafficDensity]] as const) {
+    input.max = String(DENSITY_MAX[key]);
+    input.step = String(DENSITY_STEP);
+    input.addEventListener('change', () => graphics.change({ [key]: input.valueAsNumber }));
+  }
+  range.addEventListener('change', () => graphics.change({ detail: range.value as DetailMode }));
+  shadows.addEventListener('change', () => graphics.change({ shadows: shadows.checked }));
+  clouds.addEventListener('change', () => graphics.change({ complexClouds: clouds.checked }));
+  $('resetGraphics').addEventListener('click', () => graphics.reset());
+  graphics.connect(() => {
+    const g = graphics.options;
+    range.value = g.detail;
+    renderer.shadows = shadows.checked = g.shadows;
+    renderer.complexClouds = clouds.checked = g.complexClouds;
+    trafficDensity.value = String(g.trafficDensity);
+    treeDensity.value = String(g.treeDensity);
+    osm.trafficDensity = g.trafficDensity;
+    osm.setTreeDensity(g.treeDensity);
+    pacer.wake();
+  });
+}
+
 /** the wireframe mode and the OSM layers: the controls, the renderer and the OSM manager kept in step */
 function initDisplay(): void {
   const d = loadDisplay();
   const wire = $<HTMLSelectElement>('wire');
   const wireColor = $<HTMLInputElement>('wireColor');
   const wireFill = $<HTMLInputElement>('wireFill');
-  const treeDensity = $<HTMLInputElement>('treeDensity');
-  const trafficDensity = $<HTMLInputElement>('trafficDensity');
   const airTrafficBox = $<HTMLInputElement>('airTraffic');
   const sound = $<HTMLInputElement>('sound');
   sound.checked = d.sound;
@@ -1136,10 +1160,6 @@ function initDisplay(): void {
   wire.value = d.wire;
   wireColor.value = d.wireColor;
   wireFill.value = d.wireFill;
-  treeDensity.value = String(d.treeDensity);
-  osm.treeDensity = d.treeDensity;
-  trafficDensity.value = String(d.trafficDensity);
-  osm.trafficDensity = d.trafficDensity;
   airTrafficBox.checked = !airTrafficForcedOff && d.airTraffic;
   if (airTrafficForcedOff) airTrafficBox.disabled = true;
   for (const b of layerBoxes) b.checked = d.layers[b.dataset.layer as keyof OsmLayers];
@@ -1161,7 +1181,7 @@ function initDisplay(): void {
     try {
       const out: Display = {
         wire: mode, wireColor: wireColor.value, wireFill: wireFill.value, layers, hiddenStructures: ALL_STRUCTURES & ~mask,
-        treeDensity: osm.treeDensity, trafficDensity: osm.trafficDensity, airTraffic: airTrafficBox.checked, sound: sound.checked,
+        airTraffic: airTrafficBox.checked, sound: sound.checked,
       };
       localStorage.setItem(DISPLAY_STORAGE, JSON.stringify(out));
     } catch {
@@ -1170,20 +1190,6 @@ function initDisplay(): void {
   };
   all.addEventListener('change', () => {
     for (const b of kindBoxes) b.checked = all.checked;
-    apply();
-  });
-  // Scattered trees are planted with the OSM meshes: a new density rebuilds them.
-  treeDensity.addEventListener('change', () => {
-    const v = densityOf(treeDensity.valueAsNumber, TREE_DENSITY_MAX);
-    treeDensity.value = String(v);
-    if (v === osm.treeDensity) return;
-    osm.treeDensity = v;
-    osm.invalidate();
-    apply();
-  });
-  trafficDensity.addEventListener('change', () => {
-    osm.trafficDensity = densityOf(trafficDensity.valueAsNumber, TRAFFIC_DENSITY_MAX);
-    trafficDensity.value = String(osm.trafficDensity);
     apply();
   });
   for (const el of [wire, wireColor, wireFill, ...layerBoxes, ...kindBoxes]) {
@@ -1270,6 +1276,7 @@ function init(): void {
   document.addEventListener('change', () => pacer.wake());
   document.addEventListener('input', () => pacer.wake());
   initDisplay();
+  initGraphics();
   const weatherSelect = $<HTMLSelectElement>('weatherPreset');
   weatherSelect.onchange = () => {
     state.weather = parsePreset(weatherSelect.value);

@@ -12,12 +12,12 @@ import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
 import { profiler } from './engine/profiler';
 import { Input } from './engine/input';
-import { ChunkManager, DETAIL_Z, type CameraWorld } from './world/chunks';
+import { ChunkManager, type CameraWorld } from './world/chunks';
 import { OsmManager } from './world/osm-manager';
-import { CITY_DETAIL, CityDetail, cityRoadRadius, detail, setDetail } from './world/detail';
+import { CityDetail, detail } from './world/detail';
 import { FarOsmManager } from './world/far-osm-manager';
 import { farOsmTiles, OPENFREEMAP_ATTRIBUTION } from './world/far-osm';
-import { enuToLatLon, latLonToEnu, tileCenter, tileForLatLon, tileSizeMeters, type LatLon, type Tile } from './world/geodesy';
+import { enuToLatLon, latLonToEnu, tileCenter, tileForLatLon, type LatLon, type Tile } from './world/geodesy';
 import { runwayStart } from './world/runway';
 import { getOsmRaw } from './world/tile-cache';
 import { osmRawKey } from './world/osm-source';
@@ -54,6 +54,7 @@ import { collideWithTraffic } from './flight/collision';
 import { FlightAudio } from './flight/audio';
 import { drawHud, type HudMode, type HudNav } from './flight/hud';
 import { loadSettings, saveSettings } from './ui/settings';
+import { GraphicsPreferences } from './ui/graphics-settings';
 import { Menu } from './ui/menu';
 import { MenuPanorama } from './ui/menu-panorama';
 import { AIRFIELDS, Minimap } from './ui/minimap';
@@ -113,6 +114,7 @@ const vectors = new VectorRenderer(gl);
 let menuPanorama: MenuPanorama | undefined;
 const input = new Input(canvas);
 const settings = loadSettings();
+const graphics = new GraphicsPreferences();
 const controls = new Controls();
 const audio = new FlightAudio();
 audio.setMuted(!settings.sound);
@@ -563,6 +565,7 @@ function respawn(): void {
 }
 
 const menu = new Menu(font, vectors, settings, {
+  graphics,
   onFly: (fc) => {
     const af = AIRFIELDS.find((a) => a.icao === fc.location);
     const onRunway = fc.startMode === 'runway';
@@ -639,8 +642,6 @@ const camActions: [Action, CameraMode][] = [
 /** the touch controls (ui/touch.ts), shown on a touch screen while flying */
 const touch = new TouchControls();
 const coarsePointer = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-/** a finger is the only pointer (a phone, a tablet without a trackpad): the shorter detail profile */
-const touchOnly = coarsePointer && !matchMedia('(any-pointer: fine)').matches;
 /** shown: always, never, or (auto) on a touch screen until a key or a gamepad is used */
 function touchShown(): boolean {
   if (settings.touchControls !== 'auto') return settings.touchControls === 'on';
@@ -857,6 +858,14 @@ function updateNav(now: number): HudNav {
 
 const pacer = new FramePacer();
 const cityDetail = new CityDetail();
+graphics.connect(() => {
+  const g = graphics.options;
+  renderer.shadows = g.shadows;
+  renderer.complexClouds = g.complexClouds;
+  osm.trafficDensity = g.trafficDensity;
+  osm.setTreeDensity(g.treeDensity);
+  pacer.wake();
+});
 let idleSkipped = false;
 
 /** paused with nothing new to show (frame-pace.ts): this frame need not be drawn */
@@ -1158,15 +1167,9 @@ function frame(now: number): void {
   }
 
   profiler.stage('тайлы: выбор и загрузка');
-  const density = settings.detail === 'auto' ? osm.nearbyBuildingIndices(camWorld.pos) : 0;
-  const profile = cityDetail.select(settings.detail, touchOnly, density);
-  setDetail(profile);
-  if (profile === CITY_DETAIL) {
-    const { lat, lon } = camWorld.latLon;
-    detail.houseRadiusM = cityRoadRadius(tileSizeMeters(tileForLatLon(lat, lon, DETAIL_Z)), camWorld.alt);
-    detail.drapeRadiusM = Math.max(detail.drapeRadiusM, detail.houseRadiusM);
-    detail.detailRadiusM = Math.max(detail.detailRadiusM, detail.houseRadiusM);
-  }
+  const mode = graphics.options.detail;
+  const density = mode === 'auto' ? osm.nearbyBuildingIndices(camWorld.pos) : 0;
+  const denseCity = cityDetail.apply(mode, graphics.constrainedDevice, density, camWorld.latLon, camWorld.alt);
   // a detailed (z14) tile is shown only once its OSM is ready; until then its coarse parent stands in
   // the menu's backdrop has no land: no tiles are asked for it
   const land = state !== 'menu';
@@ -1258,7 +1261,7 @@ function frame(now: number): void {
   const flashing = state === 'crashed' && now - crashTime < 150;
   profiler.stage('тени');
   const shadowBase = baseGround(camPos[1]).y;
-  renderer.cityFlight = profile === CITY_DETAIL && camPos[1] - shadowBase > (renderer.cityFlight ? 95 : 120);
+  renderer.cityFlight = denseCity && camPos[1] - shadowBase > (renderer.cityFlight ? 95 : 120);
   if (renderer.beginShadows(camPos, shadowBase, view, sunDir)) {
     if (land) {
       chunks.drawShadows(renderer, camPos);
@@ -1317,7 +1320,7 @@ function frame(now: number): void {
   renderer.rim = flashing ? NO_RIM : rimFrame(rim, palette, sunColour(sun.elevationDeg), sun.elevationDeg);
   profiler.stage('небо');
   const skyGround = baseGround(camPos[1]);
-  renderer.cloudGlow.update(land && lightsOn && !flashing && clouds.current.length > 0, camLatLon, chunks.origin, skyGround.y, now);
+  renderer.cloudGlow.update(renderer.complexClouds && land && lightsOn && !flashing && clouds.current.length > 0, camLatLon, chunks.origin, skyGround.y, now);
   renderer.setWaterWind(wx?.windFromDeg, wx?.windMs);
   renderer.drawSky(view, proj, camPos, sunDir, moonDir, skyGround);
   if (!flashing) {

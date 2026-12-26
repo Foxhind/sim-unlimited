@@ -4,7 +4,7 @@ import { APRON_ROAD_PAINT, TRACK_EDGE, RAMP } from '../src/engine/palette';
 import { RequestQueue, UploadQueue } from '../src/engine/queue';
 import { BUILDING_LOD, buildingLod, compactSilhouettes } from '../src/world/building-silhouettes';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
-import { CITY_DETAIL, CityDetail, cityRoadRadius, FULL_DETAIL, PHONE_DETAIL } from '../src/world/detail';
+import { CITY_DETAIL, CityDetail, cityRoadRadius, FULL_DETAIL, REDUCED_DETAIL } from '../src/world/detail';
 import { VEGETATION } from '../src/engine/grass';
 import { GROUND_EDGE_GRID, groundEdges, groundEdgeTexture } from '../src/world/ground-transitions';
 import { partitionIndex, roadPasses } from '../src/world/draw-cells';
@@ -16,8 +16,8 @@ describe('city LOD', () => {
     expect(city.select('auto', false, 350000)).toBe(CITY_DETAIL);
     expect(city.select('auto', false, 200000)).toBe(CITY_DETAIL);
     expect(city.select('auto', false, 100000)).toBe(FULL_DETAIL);
-    expect(city.select('auto', true, 0)).toBe(PHONE_DETAIL);
-    expect(city.select('phone', false, 500000)).toBe(PHONE_DETAIL);
+    expect(city.select('auto', true, 0)).toBe(REDUCED_DETAIL);
+    expect(city.select('reduced', false, 500000)).toBe(REDUCED_DETAIL);
     expect(city.select('full', true, 500000)).toBe(FULL_DETAIL);
   });
 

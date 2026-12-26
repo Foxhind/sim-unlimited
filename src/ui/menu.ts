@@ -8,6 +8,7 @@ import { movedAxis, padAxes, padCodeLabel, PAD_AXIS_ROLES, type PadAxisRole } fr
 import type { HdrBlocker } from '../engine/output-mode';
 import { t, type StringKey } from './i18n';
 import { saveSettings, type Settings } from './settings';
+import { DENSITY_MAX, DENSITY_STEP, type DensitySetting, type GraphicsPreferences } from './graphics-settings';
 import { Minimap } from './minimap';
 import { MAP_SOURCE_NAME, parseMapLink } from './map-links';
 import { Departures } from './departures';
@@ -35,6 +36,7 @@ export interface FlightConfig {
 }
 
 export interface MenuCallbacks {
+  graphics: GraphicsPreferences;
   onFly(cfg: FlightConfig): void;
   onConsent(allow: boolean): void;
   onResume(): void;
@@ -416,35 +418,57 @@ export class Menu {
     const bh = 26 * u;
     let y = two ? Math.max(h * 0.13, top + 48 * u) : top + 48 * u;
     const y0 = y;
+    const saveGame = (change: () => void) => {
+      change();
+      saveSettings(s);
+      this.cb.onSettingsChanged();
+    };
     const toggle = (key: StringKey, options: [string, boolean][], set: (i: number) => void): void => {
       this.text(t(L, key), x0, y, u, MENU.text);
       y += 18 * u;
       const bw = Math.min(110 * u, (cw - 6 * u * (options.length - 1)) / options.length);
       options.forEach(([lbl, sel], i) => {
-        this.button(x0 + i * (bw + 6 * u), y, bw, bh, lbl, () => {
-          set(i); saveSettings(s); this.cb.onSettingsChanged();
-        }, sel);
+        this.button(x0 + i * (bw + 6 * u), y, bw, bh, lbl, () => set(i), sel);
       });
       y += bh + 12 * u;
     };
-    const onOff = (key: StringKey, get: () => boolean, set: (v: boolean) => void): void => {
-      toggle(key, [[t(L, 'off'), !get()], [t(L, 'on'), get()]], (i) => set(i === 1));
+    const onOff = (key: StringKey, enabled: boolean, set: (v: boolean) => void): void => {
+      toggle(key, [[t(L, 'off'), !enabled], [t(L, 'on'), enabled]], (i) => set(i === 1));
     };
-    toggle('units', [[t(L, 'metric'), s.units === 'metric'], [t(L, 'imperial'), s.units === 'imperial']], (i) => { s.units = i === 0 ? 'metric' : 'imperial'; });
-    toggle('language', [['EN', L === 'en'], ['RU', L === 'ru'], ['UA', L === 'ua']], (i) => { s.lang = (['en', 'ru', 'ua'] as const)[i]; });
-    toggle('touchControls', [[t(L, 'auto'), s.touchControls === 'auto'], [t(L, 'on'), s.touchControls === 'on'], [t(L, 'off'), s.touchControls === 'off']], (i) => { s.touchControls = (['auto', 'on', 'off'] as const)[i]; });
-    toggle('detail', [[t(L, 'auto'), s.detail === 'auto'], [t(L, 'detailFull'), s.detail === 'full'], [t(L, 'detailPhone'), s.detail === 'phone']], (i) => { s.detail = (['auto', 'full', 'phone'] as const)[i]; });
-    onOff('mouseJoystick', () => s.mouseJoystick, (v) => { s.mouseJoystick = v; });
-    onOff('sound', () => s.sound, (v) => { s.sound = v; });
-    onOff('airTraffic', () => s.airTraffic, (v) => { s.airTraffic = v; });
-    onOff('msaa', () => s.msaa, (v) => { s.msaa = v; });
-    onOff('hdr', () => s.hdr, (v) => { s.hdr = v; });
+    const graphics = this.cb.graphics;
+    const g = graphics.options;
+    this.text(t(L, 'graphics'), x0, y, u, MENU.peach);
+    y += 22 * u;
+    toggle('detail', [[t(L, 'auto'), g.detail === 'auto'], [t(L, 'detailReduced'), g.detail === 'reduced'], [t(L, 'detailFull'), g.detail === 'full']],
+      (i) => graphics.change({ detail: (['auto', 'reduced', 'full'] as const)[i] }));
+    onOff('shadows', g.shadows, (v) => graphics.change({ shadows: v }));
+    onOff('complexClouds', g.complexClouds, (v) => graphics.change({ complexClouds: v }));
+    for (const key of ['trafficDensity', 'treeDensity'] satisfies DensitySetting[]) {
+      const value = g[key];
+      this.text(t(L, key), x0, y, u, MENU.text);
+      y += 18 * u;
+      const step = (delta: number) => graphics.change({ [key]: Math.max(0, Math.min(DENSITY_MAX[key], value + delta)) });
+      this.button(x0, y, 40 * u, bh, '-', () => step(-DENSITY_STEP));
+      this.center(`${+value.toFixed(2)}x`, x0 + 80 * u, y + 5 * u, u, MENU.text);
+      this.button(x0 + 120 * u, y, 40 * u, bh, '+', () => step(DENSITY_STEP));
+      y += bh + 12 * u;
+    }
+    this.button(x0, y, Math.min(cw, 180 * u), bh, t(L, 'resetGraphics'), () => graphics.reset());
+    y += bh + 18 * u;
+    onOff('msaa', s.msaa, (v) => saveGame(() => { s.msaa = v; }));
+    onOff('hdr', s.hdr, (v) => saveGame(() => { s.hdr = v; }));
     // XDR on, but the frame is SDR: say why (the browser, the screen, or still starting)
     const blocker = s.hdr ? this.cb.hdrStatus() : null;
     if (blocker !== null && blocker !== 'setting') {
       const why: Record<Exclude<HdrBlocker, 'setting'>, StringKey> = { browser: 'hdrNoBrowser', display: 'hdrNoDisplay', pending: 'hdrPending' };
       y = this.para(t(L, why[blocker]), x0, y - 6 * u, cw, MENU.muted) + 6 * u;
     }
+    toggle('units', [[t(L, 'metric'), s.units === 'metric'], [t(L, 'imperial'), s.units === 'imperial']], (i) => saveGame(() => { s.units = i === 0 ? 'metric' : 'imperial'; }));
+    toggle('language', [['EN', L === 'en'], ['RU', L === 'ru'], ['UA', L === 'ua']], (i) => saveGame(() => { s.lang = (['en', 'ru', 'ua'] as const)[i]; }));
+    toggle('touchControls', [[t(L, 'auto'), s.touchControls === 'auto'], [t(L, 'on'), s.touchControls === 'on'], [t(L, 'off'), s.touchControls === 'off']], (i) => saveGame(() => { s.touchControls = (['auto', 'on', 'off'] as const)[i]; }));
+    onOff('mouseJoystick', s.mouseJoystick, (v) => saveGame(() => { s.mouseJoystick = v; }));
+    onOff('sound', s.sound, (v) => saveGame(() => { s.sound = v; }));
+    onOff('airTraffic', s.airTraffic, (v) => saveGame(() => { s.airTraffic = v; }));
 
     // bindings (Q37): the keys, or the gamepad's buttons and axes; two columns when there is room
     const kx = two ? w * 0.46 : x0;
