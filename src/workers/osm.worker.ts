@@ -152,7 +152,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 233: key detailed meshes to the exact raw input shared with the terrain worker.
 // 237: separate covered roads and sidewalks from overlapping bridge landings.
 // 238: include mapped Christmas tree instances.
-export const OSM_MESH_SCHEMA = 238;
+// 239: preserve carriageway and traffic heights at overlapping footbridge landings.
+export const OSM_MESH_SCHEMA = 239;
 
 export interface OsmRequest {
   drawLayout?: boolean;

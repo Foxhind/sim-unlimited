@@ -186,6 +186,7 @@ const FORK_REACH_M = 22;
 interface Landing {
   x: number; y: number; dx: number; dy: number; half: number; h: number;
   fork?: boolean;
+  pathBridge?: boolean;
   railBridge?: boolean;
   /** Local rail grades on the deck and on the embankment, measured out of the bridge. */
   railGrades?: readonly [number, number];
@@ -311,6 +312,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   // (without the covers no deck is told from a low stretch: a footbridge's approach is a way on the ground, pulling it)
   const ways: NetWay[] = covered ? [...net.ways] : net.ways.map((w) => (w.approach ? { ...w, bridge: false } : w));
   const coveredBeds = net.ways.map(hasCoveredBed);
+  const carriageways = new Set(net.ways.filter((w) => isCarriageway(w.line.tags)).map((w) => w.line));
   /** each sample's height (the low stretches' after the network's) */
   let z: Float64Array = roads.z;
   const n = 2 ** tile.z;
@@ -539,7 +541,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
 
   /** the weight, whether on a bed and whether that is a river's (no road's reaches there), the height (or the roads' in a band) */
-  interface Eval { w: number; bed: boolean; water?: boolean; coveredBed?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
+  interface Eval { w: number; bed: boolean; water?: boolean; coveredBed?: boolean; carriagewayBed?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
   const raisedRailAt = ({ i, j }: Seg, t: number): boolean => {
     const a = roads.lift?.[i] ?? 0, b = roads.lift?.[j] ?? 0;
     return a + (b - a) * Math.max(0, Math.min(1, t)) >= DECK_CLEAR_M;
@@ -613,6 +615,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     // (BED_ALONG_M) and how near it is to its bed (BED_GRACE_M beyond), each at its own grade
     // When an approach overlaps a lower track, the rail and sleeper strips outrank the ballast.
     const keepLower = groundRail && (groundRailCore || !raisedRailCore);
+    let carriagewayBed = false;
     let kz = 0, k = 0;
     for (const si of list) {
       if (outOfReach(si, x, y)) continue;
@@ -623,11 +626,12 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       if ((groundRail || raisedRailCore) && way.line.tags.railway && raisedRailAt(s, pRaw) === keepLower) continue;
       const d = pDist * m;
       if (d > way.half + BED_GRACE_M) continue;
+      carriagewayBed ||= d <= way.half + ROAD_EDGE_M && carriageways.has(way.line);
       const wk = alongWeight(pOver, m) * smoothStep((way.half + BED_GRACE_M - d) / BED_GRACE_M);
       kz += wk * zAlong(si, pRaw, m);
       k += wk;
     }
-    return { w: 1, bed: true, water: topRoad === -Infinity, coveredBed, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
+    return { w: 1, bed: true, water: topRoad === -Infinity, coveredBed, carriagewayBed, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
   };
 
   const weight = (x: number, y: number) => evaluate(x, y).w;
@@ -669,6 +673,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const blend = smoothStep(longitudinal) * smoothStep(1 - (across - s.half - END_SLACK_M) / side);
       if (blend < amount || (blend === amount && (!s.railGrades || across >= distance))) continue;
       const sectionHeight = s.h + (s.railGrades?.[along < 0 ? 0 : 1] ?? 0) * along;
+      // An overlapping footbridge landing can be at a different level from the carriageway.
+      if (s.pathBridge && e.carriagewayBed && Math.abs(sectionHeight - h) > DECK_CLEAR_M) continue;
       if (s.railBridge && e.groundRail && (e.groundRailCore || across > RAIL_CORE_M) && sectionHeight > h + DECK_CLEAR_M) continue;
       amount = blend;
       distance = across;
@@ -770,7 +776,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
       const m = mpc(y), reach = (half + (fork ? FORK_REACH_M : LANDING_BLEND_M) + BANK_M) / m;
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
-      const section: Landing = { x, y, dx, dy, half, h: z[end], fork };
+      const section: Landing = { x, y, dx, dy, half, h: z[end], fork, pathBridge: path };
       if (rail) {
         section.railBridge = true;
         const gradeIn = (z[end] - z[inside]) / (l * m);

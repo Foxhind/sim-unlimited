@@ -108,8 +108,8 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
   // Seasonal grass shading needs vegetation classes in the coarse meshes, too.
   const dem = tileKey('dem', tile, SCHEMA_VERSION);
   const detailed = tile.z === 14;
-  // Detailed meshes preserve the grade of covered roads beneath bridge approaches.
-  return raw ? dem + `/${detailed ? 34 : 14}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 8 : 6}`;
+  // Detailed meshes preserve carriageway grades at overlapping footbridge landings.
+  return raw ? dem + `/${detailed ? 35 : 14}/${mode === 'pmtiles' ? 'op' : 'o'}@${raw.ts}` : dem + `/${detailed ? 8 : 6}`;
 }
 
 /** our archives' build, once per thread: a raw tile cached from an earlier build is read anew (tiles/build.sh) */

@@ -180,6 +180,27 @@ it.each([false, true])('keeps the approach level with the deck across its full w
   expect(pull.landingPoints.length).toBeGreaterThan(2);
   expect(pull.surface(32 + 3 * M, 32, 100)).toBeCloseTo(100, 6);
 });
+it('preserves the carriageway grade beside a lower footbridge landing', () => {
+  const point = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+  const street = { highway: 'primary', lanes: '3', oneway: 'yes' };
+  const walk = { highway: 'footway' };
+  const bridge = { bridge: 'yes', layer: '1' };
+  const footbridge = road({ ...walk, ...bridge }, [point(-50, 5.5), point(0.25, 5.5)]);
+  const lines = [
+    road({ ...street, ...bridge }, [point(-50, 0), point(0, 0)]),
+    road(street, [point(0, 0), point(60, 0)]),
+    footbridge,
+    road(walk, [point(0.25, 5.5), point(45, 10)]),
+  ];
+  const net = buildRoadNet(lines);
+  const z = Float64Array.from(net.samples, (s) => s.way < 2 ? 107 : 103);
+  const lift = Float64Array.from(net.samples, (s, i) => net.ways[s.way].bridge && !net.ways[s.way].approach ? z[i] - 100 : 0);
+  const roads = { net, z, lift, dem: new Float64Array(z.length).fill(100), deckGroups: new Map([[footbridge, footbridge]]) };
+  const pull = buildRoadPull(TILE, GRID, roads, true);
+  expect(pull.deckLandings.has(footbridge)).toBe(true);
+  expect(pull.surface(...point(0.25, 4.8), 100)).toBeCloseTo(107, 5);
+  expect(pull.surface(...point(40, 9.5), 100)).toBeCloseTo(103, 5);
+});
 it('follows each track’s own grade across parallel bridge landings', () => {
   const rail = { railway: 'rail' }, bridge = { ...rail, bridge: 'yes' };
   const lines = [32, 32 + 5 * M].flatMap((y) => [
