@@ -73,12 +73,27 @@ describe('regional road rules', () => {
     expect(kinds(ru, 'stop')).toEqual(['priority', 'priority', 'stop']);
   });
 
-  it('colours lines, arrows and crossings without changing packed lane and junction flags', () => {
+  it('alternates white and yellow zebra stripes in Russia and Turkey', () => {
+    const stripes = (roadRules: typeof ru) => {
+      const { shapes } = buildGroundCover(TILE, GRID, { ...data([ew], [], [crossings[0]]), roadRules });
+      return shapes.filter(s => s.kind === 'zebra')
+        .flatMap(s => s.outline.map(ring => ({ y: ring[0][1], paint: s.paint })))
+        .sort((a, b) => a.y - b.y).map(s => s.paint);
+    };
+    const russian = stripes(ru);
+    expect(russian.length).toBeGreaterThan(2);
+    expect(russian).toEqual(russian.map((_, i) => i % 2 ? ZEBRA_YELLOW : ZEBRA_WHITE));
+    expect(stripes(tr)).toEqual(russian);
+    expect(stripes(us)).toEqual(russian.map(() => ZEBRA_YELLOW));
+    expect(stripes({ ...tr, zebraColor: 'white' })).toEqual(russian.map(() => ZEBRA_WHITE));
+  });
+
+  it('colours lines and arrows without changing packed lane and junction flags', () => {
     const main = { ...ew, tags: { highway: 'primary' } };
     const codes = (roadRules: typeof ru, color: number) => {
-      const input = { ...data([main, ns], [], [crossings[0]]), roadRules };
+      const input = { ...data([main, ns]), roadRules };
       const { cover, opts } = osmMeshOf(input, () => 0);
-      expect(cover.shapes.filter(s => s.kind === 'zebra').map(s => s.paint)).toEqual([color, color]);
+      expect(cover.shapes.filter(s => s.kind === 'zebra').map(s => s.paint)).toEqual([color]);
       const { roadAttrs } = buildOsmMesh({ ...opts, cover });
       const packed = [];
       for (let i = 0; i < roadAttrs.length; i += 5) if (roadAttrs[i + 2] <= ROAD_EDGE) packed.push(roadAttrs[i + 4]);
@@ -87,6 +102,7 @@ describe('regional road rules', () => {
     };
     const white = codes(ru, ZEBRA_WHITE);
     expect(white.every(n => n > 0)).toBe(true);
-    for (const rules of [tr, us]) expect(codes(rules, ZEBRA_YELLOW)).toEqual(white.map(n => -n));
+    expect(codes(tr, ZEBRA_WHITE)).toEqual(white);
+    expect(codes(us, ZEBRA_YELLOW)).toEqual(white.map(n => -n));
   });
 });

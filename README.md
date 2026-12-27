@@ -79,7 +79,8 @@ archive uses the following settings alongside `url`, `bounds` and `z14`.
 {
   "roadRules": {
     "pedestrianPhase": "exclusive",
-    "markingColor": "yellow",
+    "markingColor": "white",
+    "zebraColor": "white-yellow",
     "minorRoadSign": "stop",
     "priorityRoadSigns": false
   }
@@ -89,7 +90,8 @@ archive uses the following settings alongside `url`, `bounds` and `z14`.
 | Field | Effect when set |
 |---|---|
 | `pedestrianPhase` | `exclusive` gives all crossings a shared green while vehicles wait. `parallel` pairs each walk with traffic along the walk direction. Standalone crossings and walks without a suitable vehicle phase keep a separate green. |
-| `markingColor` | `white` or `yellow` for road lines, turn arrows and zebra stripes. |
+| `markingColor` | `white` or `yellow` for road lines, turn arrows and the default zebra colour. |
+| `zebraColor` | Overrides the stripe colour with `white`, `yellow` or `white-yellow`. Russian and Turkish archives use `white-yellow` for alternating stripes while lines and arrows stay white. |
 | `minorRoadSign` | `giveWay` or `stop` on secondary approaches. Mapped stop and give-way nodes take precedence. |
 | `priorityRoadSigns` | `true` or `false` to show or omit inferred priority diamonds on the through road. |
 

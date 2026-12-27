@@ -1,10 +1,12 @@
 import type { RoadRules } from '../src/world/pmtiles-manifest';
 
 const russia: RoadRules = {
-  pedestrianPhase: 'parallel', markingColor: 'white', minorRoadSign: 'giveWay', priorityRoadSigns: true,
+  pedestrianPhase: 'parallel', markingColor: 'white', zebraColor: 'white-yellow',
+  minorRoadSign: 'giveWay', priorityRoadSigns: true,
 };
 const turkey: RoadRules = {
-  pedestrianPhase: 'exclusive', markingColor: 'yellow', minorRoadSign: 'stop', priorityRoadSigns: false,
+  pedestrianPhase: 'exclusive', markingColor: 'white', zebraColor: 'white-yellow',
+  minorRoadSign: 'stop', priorityRoadSigns: false,
 };
 
 // Extract names are used only when building the manifest. The client reads the entry as written.

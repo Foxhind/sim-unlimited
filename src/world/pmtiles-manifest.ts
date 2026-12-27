@@ -9,6 +9,7 @@ export const Z14_END_TILE_ID = Z14_FIRST_TILE_ID + Z14_TILE_COUNT;
 export interface RoadRules {
   pedestrianPhase?: 'exclusive' | 'parallel';
   markingColor?: 'white' | 'yellow';
+  zebraColor?: 'white' | 'yellow' | 'white-yellow';
   minorRoadSign?: 'giveWay' | 'stop';
   priorityRoadSigns?: boolean;
 }
@@ -18,6 +19,7 @@ export function validateRoadRules(rules: RoadRules | undefined, url: string): vo
   if (!rules || typeof rules !== 'object' || Array.isArray(rules) ||
       (rules.pedestrianPhase !== undefined && !['exclusive', 'parallel'].includes(rules.pedestrianPhase)) ||
       (rules.markingColor !== undefined && !['white', 'yellow'].includes(rules.markingColor)) ||
+      (rules.zebraColor !== undefined && !['white', 'yellow', 'white-yellow'].includes(rules.zebraColor)) ||
       (rules.minorRoadSign !== undefined && !['giveWay', 'stop'].includes(rules.minorRoadSign)) ||
       (rules.priorityRoadSigns !== undefined && typeof rules.priorityRoadSigns !== 'boolean')) {
     throw new Error(`pmtiles: invalid roadRules for ${url}`);

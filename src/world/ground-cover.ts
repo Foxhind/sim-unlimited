@@ -1564,6 +1564,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const at = crossingSources(data);
     if (!at.size) return;
     const white: P2[] = [], yellow: P2[] = [];
+    const zebraColor = roadRules?.zebraColor ?? markingColor ?? 'white-yellow';
     let lead: OsmLine | undefined, leadPrio = -Infinity;
     for (const line of data.lines) {
       const style = line.tags.highway ? classifyLine(line.tags) : undefined;
@@ -1638,7 +1639,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         for (let s2 = 0; s2 < count; s2++) {
           const a = first + s2 * (sw + gap), b = a + sw;
           const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
-          const stripes = markingColor === 'yellow' || (!markingColor && s2 % 2) ? yellow : white;
+          const stripes = zebraColor === 'yellow' || (zebraColor === 'white-yellow' && s2 % 2) ? yellow : white;
           stripes.push(q(a, -hl), q(b, -hl), q(b, hl), q(a, -hl), q(b, hl), q(a, hl));
         }
         const ow = onewayOf(line.tags), off = SIGN_SETBACK_M * latticePerMetre;
