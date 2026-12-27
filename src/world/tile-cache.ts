@@ -65,7 +65,8 @@
 // 226: store smooth per-vertex DEM slope aspect for continuous snow boundaries.
 // 227: index exact sea edges and wide sand-to-vegetation bands.
 // 228: grade tunnel forks and align bridge decks, landings and canal banks.
-export const SCHEMA_VERSION = 228;
+// 229: pave the shared banks of mapped road and sidewalk decks.
+export const SCHEMA_VERSION = 229;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

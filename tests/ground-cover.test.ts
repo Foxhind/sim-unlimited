@@ -437,6 +437,32 @@ describe('coverLifted', () => {
     expect(c.shapes.filter((sh) => sh.kind === 'carriageway' && sh.source === bridge).length).toBe(2);
     expect(c.shapes[c.locate(32, 32)].kind).toBe('water');
   });
+  it('paves the gaps on both skew banks of a shared deck while keeping the canal open', () => {
+    const p = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+    const tags = { layer: '1', bridge: 'yes', surface: 'sett' };
+    const main = road({ ...tags, highway: 'residential', lanes: '2' }, [p(-17, 0), p(17, 0)]);
+    const sidewalk = { ...tags, highway: 'footway', footway: 'sidewalk' };
+    const left = road(sidewalk, [p(17, 5.5), p(-17, 5.5)]);
+    const right = road(sidewalk, [p(-17, -5.5), p(17, -5.5)]);
+    const lines = [main, left, right, road({ waterway: 'canal' }, [p(0, -20), p(0, 20)])];
+    const outline = road({}, [p(-17, 0), p(-17, 7), p(17, 7), p(17, 0), p(17, -7), p(-17, -7), p(-17, 0)]);
+    const area = { tags: { man_made: 'bridge', layer: '1' }, rings: [outline.points] };
+    const net = buildRoadNet(lines), dem = new Float64Array(net.samples.length).fill(100);
+    // Both sidewalk spans start a metre farther into the channel on one bank.
+    const over: [number, number][][] = [[[9, 25]], [[8, 24]], [[8, 24]], []];
+    const deckGroups = new Map([[main, main], [left, main], [right, main]]);
+    const roads = { net, z: dem, dem, over, deckGroups };
+    const cover = buildGroundCover(TILE, GRID, data(lines, [area]), roads);
+    const at = (x: number, y: number) => cover.shapes[cover.locate(...p(x, y))]?.kind;
+    for (const side of [-1, 1]) {
+      for (const x of [-15, -10, -8.1, 8.1, 10, 15]) expect(at(x, side * 4)).toBe('path');
+      expect(at(0, side * 4)).toBe('water');
+      expect(at(12, side * 7.5)).toBeUndefined();
+    }
+    expect(at(12, 0)).toBe('carriageway');
+    const separate = buildGroundCover(TILE, GRID, data(lines), roads);
+    expect(separate.locate(...p(12, 4))).toBe(-1);
+  });
   it('a bridge level with the DEM over nothing mapped (an unmapped dip) is a cover; over a mapped way it crosses, lifted', () => {
     // flat DEM at 500 m: a 20 m tertiary bridge level with its approaches; then a canal mapped under its middle
     const s = 10 * M;

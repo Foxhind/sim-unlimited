@@ -11,7 +11,7 @@
  */
 import { isPaving, pavingSegment, pavingSegments, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
-import { ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
+import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
@@ -21,7 +21,9 @@ import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, track
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, type SignalTiming } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, ROUNDABOUT_SIGN_GAP_M, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
-import { bridgeDecks, type RoadSurface } from './road-pull';
+import { SHARED_WALKWAY_GAP_M } from './bridge-mesher';
+import { bridgeOutlineAtEnds } from './bridge-outlines';
+import { BANK_M, bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
 import { cropRows, type CropRows } from './crop-rows';
 import { CROP_EDGE_REACH_M } from './crop-edges';
@@ -1102,6 +1104,49 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     return g;
   };
 
+  // Separate road and sidewalk ribbons leave a strip of bare bank between
+  // them where a mapped bridge continues beyond the open span.
+  let outlineAtEnds: ReturnType<typeof bridgeOutlineAtEnds> | undefined;
+  const paveLanding = (walk: OsmLine, path: P2[], g: RibbonGeom, atStart: boolean, paving?: PavingSegment): void => {
+    const main = roads?.deckGroups?.get(walk);
+    if (!main || main === walk || !main.tags.highway || main.tags.surface !== walk.tags.surface) return;
+    if (!PAVED_GROUND_SURFACES.some(s => s === walk.tags.surface)) return;
+    outlineAtEnds ??= bridgeOutlineAtEnds(data.areas);
+    if (!outlineAtEnds(main.points[0], main.points.at(-1)!)) return;
+
+    // Match by bank, since a sidewalk may be mapped in the opposite direction.
+    const dist = (p: P2, q: P2) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const axis = main.points.map(toLattice), start = atStart ? path[0] : path.at(-1)!;
+    const forward = dist(axis[0], start) < dist(axis.at(-1)!, start);
+    const road = groundRuns(main, main.points.map(([lon, lat]) => enu(lon, lat)), lifted);
+    const run = road.runs.find(([a, b]) => forward ? a === 0 && b < road.len : a > 0 && b === road.len);
+    if (!run) return;
+    const part = runPart(axis, cumulative(axis), 0, ROUND_ENDS, ...run, road.len);
+    // A single quadrilateral is safe only on straight, adjacent approaches.
+    if (part.c.length !== 2 || path.length !== 2) return;
+    const [a, b] = forward ? part.c : [part.c[1], part.c[0]];
+    const outer = (edge: P2[], origin: P2) => edge.reduce((x, y) => dist(x, origin) > dist(y, origin) ? x : y);
+    const u = outer(g.outline.at(atStart ? -2 : -1)!, a);
+    const v = outer(g.outline.at(atStart ? -1 : -2)!, b);
+    const style = classifyLine(main.tags);
+    if (!style || style.path || Math.max(dist(a, u), dist(b, v)) > (style.width / 2 + SHARED_WALKWAY_GAP_M) * latticePerMetre) return;
+
+    // Reach the farther cut on a skew bank. The overlap under the slab is
+    // the same width as the bank reserved by the terrain mesh.
+    const length = dist(a, b);
+    if (!length) return;
+    const dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length;
+    const skew = (v[0] - b[0]) * dx + (v[1] - b[1]) * dy;
+    const extend = (p: P2, extra: number): P2 => {
+      const d = Math.max(0, extra) + BANK_M * latticePerMetre;
+      return [p[0] + dx * d, p[1] + dy * d];
+    };
+    const inner = extend(b, skew), edge = extend(v, -skew);
+    // Use the carriageway's TIN budget and let its actual lanes win over the infill.
+    const fill = add('path', main, 0, flat([a, inner, edge, edge, u, a]), [[a, inner, edge, u, a]]);
+    if (fill && paving) fill.shape.pavingAt = () => paving;
+  };
+
   const buildLine = (line: OsmLine): void => {
     const style = classifyLine(line.tags);
     if (!style || line.points.length < 2 || isTunnel(line.tags)) return;
@@ -1136,6 +1181,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       for (const [d0, d1] of kind === 'shoulder' ? shoulderRuns : runs) {
         const part = runPart(cl, cum, w, ends, d0, d1, len);
         const g = ribbon(kind, line, part.c, part.half, part.ends, prio, tie, segs, part.first, breaks, paving);
+        if (g && kind === 'path' && line.tags.footway === 'sidewalk' && (d0 === 0) !== (d1 === len)) {
+          paveLanding(line, part.c, g, d0 === 0, paving?.[part.first]);
+        }
         if (!g || kind !== 'carriageway') continue;
         // its square ends at a junction's trim: the junction's outline takes their corners as they are
         const ends2 = g.outline.slice(-2);
