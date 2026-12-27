@@ -20,7 +20,7 @@ import { bridgeOutlineAtEnds } from './bridge-outlines';
 import { buildRoadLevels, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, hasCoveredBed, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { lowerTunnelApproaches } from './road-tunnels';
-import { BED_MARGIN_M, BED_PLAN_TOL_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
+import { BANK_M, BED_MARGIN_M, BED_PLAN_TOL_M, DECK_CLEAR_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
 import { buildTerrainTin, type SurfacePlan, type TerrainTin, type TinOptions } from './terrain-tin';
 import { classifyLine, roadLayer, roadPriority, tieBreak } from './way-styles';
 
@@ -602,7 +602,14 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   // the plane of the network's metres (road-net.ts metresBetween)
   const c = tileCenter(tile);
   const ky = (EARTH_R * Math.PI) / 180, kx = ky * Math.cos((c.lat * Math.PI) / 180);
-  const levels = buildRoadLevels(data.lines, data.areas, ([lon, lat]) => [(lon - c.lon) * kx, -(lat - c.lat) * ky], { height: heightAt });
+  const over = bridgeCrossings(net, data.lines);
+  const levels = buildRoadLevels(data.lines, data.areas, ([lon, lat]) => [(lon - c.lon) * kx, -(lat - c.lat) * ky], {
+    height: heightAt,
+    waterSpan(line, from, to) {
+      const k = wayOf.get(line);
+      if (k !== undefined) over[k].push([from - BANK_M, to + BANK_M]);
+    },
+  });
   const lift = Float64Array.from(net.samples, (s) => levels.liftAt(net.ways[s.way].line, s.d));
   const z = Float64Array.from(net.samples, (_, i) => h[i] + lift[i]);
   for (const w of net.ways) {
@@ -618,13 +625,13 @@ export function roadSurfaceOf(tile: Tile, data: { lines: OsmLine[]; areas: OsmAr
   const deckGroups = straightBridges(net, z, lift, (lon, lat) => lon >= b.west && lon < b.east && lat > b.south && lat <= b.north, data.areas);
   const tunnels = lowerTunnelApproaches(net, z, dem);
   const gradedPaths = gradeRaisedCrossings(net, z, lift);
-  return { net, z, dem, ...(gorge && { gorge: gorge.surface }), over: bridgeCrossings(net, data.lines), lift, deckGroups, gradedPaths, ...(tunnels ? { tunnels } : {}) };
+  return { net, z, dem, ...(gorge && { gorge: gorge.surface }), over, lift, deckGroups, gradedPaths, ...(tunnels ? { tunnels } : {}) };
 }
 
 /**
  * Every bridge's deck straight from end to end (a bridge mapped as several ways: from the first's
- * start to the last's end): the upper hull of its heights along it, never lower than they were, at
- * its ends where they were (its approaches meet it). Its height followed the relief under it, a
+ * start to the last's end): its upper hull, with the approaches graded to meet any raised ends.
+ * Its height followed the relief under it, a
  * river's banks smoothed into its water: Westminster Bridge sagged 3 m from the west bank to its
  * middle, under the Thames as drawn. Bridges side by side (BRIDGE_SIDE_M) are one deck, the hull
  * of all their heights along the longest of them: Waterloo Bridge's pavements stood 5 m over its
@@ -778,7 +785,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     if (g) g.push(c);
     else groups.set(root(n), [c]);
   });
-  const adjusted = new Set<number>();
+  const sharedWalks = new Set<OsmLine>();
   for (const group of groups.values()) {
     // Use the carriageway as the reference for a shared sidewalk or street tram.
     const longest = group.reduce((a, b) => b.cum.at(-1)! > a.cum.at(-1)! ? b : a);
@@ -787,7 +794,10 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     if (main.pts.length < 2) continue;
     if (group.length > 1) {
       const id = net.ways[(road ?? main).ways[0]].line;
-      for (const c of group) for (const k of c.ways) deckGroups.set(net.ways[k].line, id);
+      for (const c of group) for (const k of c.ways) {
+        deckGroups.set(net.ways[k].line, id);
+        if (road && c.path) sharedWalks.add(net.ways[k].line);
+      }
     }
     const samples: number[] = [];
     for (const c of group) for (const k of c.ways) for (let i = net.ways[k].first; i < net.ways[k].first + net.ways[k].count; i++) samples.push(i);
@@ -877,45 +887,51 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     // one that sags less than BRIDGE_SAG_M is straight enough as it is (where its cover meets its
     // deck stays put); one that crosses the tile's edge is always straightened, as the neighbour does
     if (group.length === 1 && !bands.length && !samples.some((i) => target(along.get(i)!) - z[i] > BRIDGE_SAG_M)) continue;
-    // every sample of it (a joint's in both ways) up to the hull
-    for (const i of samples) {
-      const up = target(along.get(i)!) - z[i];
+    // A parallel sidewalk can extend a few metres past the carriageway or
+    // follow a diverging slip road. Do not fit a near-vertical last hull edge.
+    const profile = sd.map(target);
+    if (road) {
+      for (let i = 1; i < sd.length; i++) profile[i] = Math.max(profile[i], profile[i - 1] - LIFT_GRADE * (sd[i] - sd[i - 1]));
+      for (let i = sd.length - 2; i >= 0; i--) profile[i] = Math.max(profile[i], profile[i + 1] - LIFT_GRADE * (sd[i + 1] - sd[i]));
+    }
+    order.forEach((i, n) => {
+      const up = profile[n] - z[i];
       if (up > 0) {
         z[i] += up;
         lift[i] += up;
-        adjusted.add(i);
+      }
+    });
+  }
+
+  // A hull can raise an interior junction as well as an endpoint. Carry the
+  // highest deck through the node and bound the absolute grade along every
+  // branch, even when a short approach is split into several OSM ways.
+  const queue: number[] = [];
+  for (const w of net.ways) if (deck(w)) {
+    for (let i = w.first; i < w.first + w.count; i++) {
+      queue.push(i);
+      if (!sharedWalks.has(w.line)) continue;
+      for (const [j, distance] of net.next[i]) {
+        const other = net.ways[net.samples[j].way];
+        if (!distance && other.approach && other.line.tags.highway !== 'steps') sharedWalks.add(other.line);
       }
     }
   }
-  for (const w of net.ways) {
-    const elevated = deck(w);
-    const slip = elevated && w.line.tags.highway?.endsWith('_link') && !deckGroups.has(w.line);
-    if ((elevated && !slip) || w.water || w.tunnel || w.count < 2) continue;
-    const first = w.first, last = first + w.count - 1, len = net.samples[last].d;
-    const path = w.approach || isUrbanPath(w.line.tags);
-    const connection = (i: number): number => {
-      let height = z[i];
-      for (const [other, length] of net.next[i]) {
-        if (length !== 0 || !adjusted.has(other)) continue;
-        const bridge = net.ways[net.samples[other].way];
-        if (slip && (layer(bridge) !== layer(w) || !deckGroups.has(bridge.line))) continue;
-        if (isUrbanPath(bridge.line.tags) === path && !!bridge.line.tags.railway === !!w.line.tags.railway) height = Math.max(height, z[other]);
-      }
-      return height - z[i];
-    };
-    const start = connection(first), end = connection(last);
-    if (!(start > 0 || end > 0)) continue;
-    const grade = path ? PATH_GRADE : LIFT_GRADE;
-    const startHeight = z[first] + start, endHeight = z[last] + end;
-    const slipGrade = Math.max(grade, Math.abs(startHeight - endHeight) / len);
-    for (let i = first; i <= last; i++) {
-      const d = net.samples[i].d;
-      // A slip road starts at the raised fork and descends on its own grade to the landing.
-      const up = slip
-        ? Math.max(0, start ? startHeight - d * slipGrade - z[i] : 0, end ? endHeight - (len - d) * slipGrade - z[i] : 0)
-        : Math.max(0, start - d * Math.max(grade, start / len), end - (len - d) * Math.max(grade, end / len));
-      z[i] += up;
-      lift[i] += up;
+  const path = (w: NetWay) => w.approach || isUrbanPath(w.line.tags);
+  for (let q = 0; q < queue.length; q++) {
+    const i = queue[q], s = net.samples[i], w = net.ways[s.way];
+    for (const [j, distance] of net.next[i]) {
+      const other = net.ways[net.samples[j].way];
+      if (other.tunnel || other.water || kind(w) !== kind(other) || !!path(w) !== !!path(other)) continue;
+      if (!distance && deck(w) && deck(other) && layer(w) !== layer(other)) continue;
+      // Grounded footbridge ends and stairs retain their own steep ramps.
+      const elevated = deck(other) && lift[j] >= DECK_CLEAR_M && lift[i] >= DECK_CLEAR_M;
+      const grade = path(other) && !sharedWalks.has(other.line) && !elevated ? PATH_GRADE : LIFT_GRADE;
+      const h = z[i] - grade * distance;
+      if (!(h > z[j] + 1e-8)) continue;
+      lift[j] += h - z[j];
+      z[j] = h;
+      queue.push(j);
     }
   }
   return deckGroups;

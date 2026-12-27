@@ -13,6 +13,14 @@ const grass: GroundEdgeSurface = { shape: 0, kind: 'area', ramp: RAMP.GRASS, pla
 const field: GroundEdgeSurface = { shape: 1, kind: 'area', ramp: RAMP.FIELD, plants: VEGETATION.crop, water: false };
 
 describe('ground cover transitions', () => {
+  it('keeps the bank and water under a bridge out of the approach paving', () => {
+    const paving: GroundEdgeSurface = { ...field, kind: 'carriageway', ramp: surfaceMaterial('sett')!, plants: VEGETATION.none };
+    expect(groundEdges(triangles, [paving, grass], x, z, 24)).toBeDefined();
+    for (const water of [false, true]) {
+      expect(groundEdges(triangles, [{ ...paving, bridge: true }, { ...grass, water }], x, z, 24)).toBeUndefined();
+    }
+  });
+
   it('indexes one shared boundary with the material and vegetation of each side', () => {
     const data = groundEdges(triangles, [grass, field], x, z, 24)!;
     const floats = new Float32Array(data.buffer);

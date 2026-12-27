@@ -214,13 +214,25 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
   const ways: NetWay[] = [];
   const samples: NetSample[] = [];
   const next: Array<Array<[number, number]>> = [];
-  const add = (s: NetSample) => {
-    next.push([]);
-    return samples.push(s) - 1;
-  };
   const join = (i: number, j: number, m: number) => {
     next[i].push([j, m]);
     next[j].push([i, m]);
+  };
+  // Only mapped vertices form junctions. An interpolated sample can land
+  // exactly on another way at a grade-separated crossing.
+  const at = new Map<string, number[]>();
+  const add = (s: NetSample, vertex = true) => {
+    next.push([]);
+    const i = samples.push(s) - 1;
+    if (vertex) {
+      const key = `${s.lon},${s.lat}`;
+      const same = at.get(key);
+      if (same) {
+        for (const j of same) join(i, j, 0);
+        same.push(i);
+      } else at.set(key, [i]);
+    }
+    return i;
   };
   const pathApproaches = bridgeApproaches(lines.filter(({ tags }) =>
     !isIceRoad(tags) && (isUrbanPath(tags) || isTrail(tags)) && !isCoveredSidewalk(tags)));
@@ -247,7 +259,8 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       const pieces = Math.ceil(len / NET_STEP_M - 1e-9);
       for (let p = 1; p <= pieces; p++) {
         const f = p / pieces;
-        const i = add(p === pieces ? { lon, lat, way, d: d + len } : { lon: plon + (lon - plon) * f, lat: plat + (lat - plat) * f, way, d: d + len * f });
+        const i = p === pieces ? add({ lon, lat, way, d: d + len })
+          : add({ lon: plon + (lon - plon) * f, lat: plat + (lat - plat) * f, way, d: d + len * f }, false);
         join(i - 1, i, len / pieces);
       }
       d += len;
@@ -281,15 +294,5 @@ export function buildRoadNet(lines: ReadonlyArray<OsmLine>): RoadNet {
       count: samples.length - first,
     });
   }
-  // shared nodes (and a ring's ends): samples at the same lon/lat joined at no distance
-  const at = new Map<string, number[]>();
-  samples.forEach((s, i) => {
-    const key = `${s.lon},${s.lat}`;
-    const same = at.get(key);
-    if (same) {
-      for (const j of same) if (!next[i].some(([k]) => k === j)) join(i, j, 0);
-      same.push(i);
-    } else at.set(key, [i]);
-  });
   return { ways, samples, next };
 }

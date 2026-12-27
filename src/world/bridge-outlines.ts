@@ -291,9 +291,15 @@ export function fitBridgeOutlines(runs: DeckRun[], areas: readonly OsmArea[], pr
           if (len < 1e-6) continue;
           const segNx = dz / len, segNz = -dx / len;
           if (Math.abs(segNx * s.nx + segNz * s.nz) >= 0.65) {
-            const hit = section(s, [a.x, a.z], [b.x, b.z]);
+            // A skew bank clips the sidewalk and the adjacent carriageway at
+            // slightly different stations. Keep their divider through the cut.
+            const extend = run.group && run.group === runs[oi].group && oi !== ri;
+            const before = extend && i === 1 ? (s.half + a.half) / len : 0;
+            const after = extend && i === other.length - 1 ? (s.half + b.half) / len : 0;
+            const hit = section(s, [a.x - before * dx, a.z - before * dz], [b.x + after * dx, b.z + after * dz]);
             if (!hit || Math.abs(hit.u) < EDGE_TOLERANCE_M) continue;
-            const width = a.half + (b.half - a.half) * hit.t;
+            const t = Math.max(0, Math.min(1, hit.t * (1 + before + after) - before));
+            const width = a.half + (b.half - a.half) * t;
             const edge = (Math.abs(hit.u) - width + s.half) / 2;
             if (hit.u > 0 && hit.u < outerLeft && edge < left) { left = edge; splitLeft = true; }
             if (hit.u < 0 && -hit.u < outerRight && edge < right) { right = edge; splitRight = true; }

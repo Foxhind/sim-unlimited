@@ -355,3 +355,48 @@ it('gives a road’s cover the ground as if no river were there: no road vertex 
   // off the water a road's cover changes nothing
   expect(pull.surface(32, 32 - (net.ways[0].half + 0.2) * M, 503, () => true)).toBeCloseTo(pull.height(32, 32 - (net.ways[0].half + 0.2) * M, 503), 9);
 });
+
+it('grades the fork alongside a tunnel approach until the two road beds separate', () => {
+  const p = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+  const lines = [
+    road({ highway: 'primary', lanes: '4' }, [p(0, 0), p(40, 0), p(80, 0)]),
+    road({ highway: 'primary', tunnel: 'yes' }, [p(80, 0), p(150, 0)]),
+    road({ highway: 'primary_link', lanes: '3' }, [p(0, 0), p(40, 10), p(60, 17)]),
+    road({ highway: 'primary_link' }, [p(60, 17), p(140, 60)]),
+    road({ highway: 'secondary' }, [p(0, 0), p(0, -60)]),
+  ];
+  const net = buildRoadNet(lines);
+  const { z } = roadSurfaceOf(TILE, { lines, areas: [] }, net, new Float64Array(net.samples.length).fill(100));
+  const height = (way: number, vertex: number) => {
+    const [lon, lat] = lines[way].points[vertex];
+    return z[net.samples.findIndex(s => s.way === way && s.lon === lon && s.lat === lat)];
+  };
+  expect(height(2, 1)).toBeLessThan(98);
+  expect(height(2, 1)).toBeCloseTo(height(0, 1), 3);
+  expect(height(2, 2)).toBeCloseTo(height(3, 0), 6);
+  expect(height(3, 1)).toBeCloseTo(100, 6);
+  expect(height(4, 1)).toBeCloseTo(100, 6);
+});
+
+it('carries a shared deck over both mapped banks of a canal wider than its centreline style', () => {
+  const p = (x: number, y: number): [number, number] => [32 + x * M, 32 + y * M];
+  const lines = [
+    road({ highway: 'secondary', lanes: '2', bridge: 'yes' }, [p(-14, 0), p(14, 0)]),
+    road({ highway: 'footway', bridge: 'yes' }, [p(-14, 5), p(14, 5)]),
+    road({ waterway: 'canal' }, [p(0, -30), p(0, 30)]),
+  ];
+  const areas = [{ tags: { natural: 'water' }, rings: [road({}, [p(-8, -30), p(8, -30), p(8, 30), p(-8, 30)]).points] }];
+  const net = buildRoadNet(lines);
+  const surface = roadSurfaceOf(TILE, { lines, areas }, net, Float64Array.from(net.samples, s => s.way === 2 ? 90 : 100));
+  // A low deck flush with both banks leaves the channel as the only open span.
+  surface.z.fill(100, 0, net.ways[2].first);
+  const pull = buildRoadPull(TILE, GRID, surface, true);
+  for (const i of [0, 1]) {
+    const [[start, end]] = pull.decks.get(i)!;
+    expect(start).toBeCloseTo(6 - BANK_M, 1);
+    expect(end).toBeCloseTo(22 + BANK_M, 1);
+    const seam = start - 14;
+    expect(pull.surface(...p(seam, i * 5), 103)).toBeCloseTo(100, 3);
+    expect(pull.surface(...p(seam + 1, i * 5), 103)).toBeLessThan(99.9);
+  }
+});

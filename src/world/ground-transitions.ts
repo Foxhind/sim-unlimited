@@ -34,6 +34,7 @@ export interface GroundEdgeSurface {
   shape: number;
   ramp: number;
   kind?: CoverKind;
+  bridge?: boolean;
   water: boolean;
   sand?: boolean;
   plants: number;
@@ -159,6 +160,9 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
   const lines: number[] = [], sides: number[] = [], widths: number[] = [];
   let entries = 0;
   const add = (ax: number, az: number, bx: number, bz: number, left: GroundEdgeSurface, right: GroundEdgeSurface, inside = 0) => {
+    // A bridge's paved approach ends at the deck. The terrain beyond
+    // that edge lies underneath it and must not tint the paving.
+    if ((left.bridge && (right.water || openGround(right))) || (right.bridge && (left.water || openGround(left)))) return;
     const paving = left.shape !== right.shape || left.paving !== right.paving
       ? Number(isPaving(left.ramp)) | (Number(isPaving(right.ramp)) << 1) : 0;
     const code = paving ? PAVING_EDGE_REF_CM : blendCode(left, right);

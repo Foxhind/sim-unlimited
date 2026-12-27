@@ -1017,8 +1017,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       let along = byStation.get(k);
       if (!along) {
         const w = net.ways[k];
-        // Approach lifts are gated by the cover's runs, whose endpoints are measured in ENU.
-        along = w.approach && coverLift
+        // Deck and cover cuts both use distances in the projected polyline.
+        along = w.bridge && coverLift
           ? projectedStations(net, w, ([lon, lat]) => enu(lon, lat))
           : Array.from({ length: w.count }, (_, i) => net.samples[w.first + i].d);
         byStation.set(k, along);
@@ -1179,10 +1179,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const raise = (line: OsmLine, src: { c: P2; e: [number, number] }[], half: number, bias: number): { pts: { c: P2; e: [number, number] }[]; lift: Lift } | undefined => {
     if (!levels) return undefined;
     if (levels.maxLift(line) < LIFT_EPS_M) {
-      // A short footbridge may have only its two grounded endpoints sampled.
-      // Keep its shell when the cover has excluded the entire span.
-      if (!coverLift || !isBridge(line.tags) || !PATH_STRUCTURE.has(line.tags.highway)) return undefined;
-      if (groundRuns(line, src.map(p => p.e), coverLift).runs.length) return undefined;
+      // A short bridge may have only its two grounded endpoints sampled.
+      // Keep the shell wherever the cover left room for the deck.
+      if (!coverLift || !isBridge(line.tags)) return undefined;
+      const points = src.map(p => p.e);
+      if (opts.roads?.deckGroups?.has(line)) {
+        if (!liftedRuns(line, points, coverLift).runs.length) return undefined;
+      } else if (!PATH_STRUCTURE.has(line.tags.highway) || groundRuns(line, points, coverLift).runs.length) return undefined;
     }
     // metres along the way itself at each vertex (a fork's shift stretches the drawn line a little)
     let wayLen = 0;
@@ -1300,7 +1303,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       w.ends = coverJoints?.(line, ends);
       // On low carriageways over a bank, part of the asphalt belongs to the
       // terrain. Keep the structural slab closed below the clipped pavement.
-      if (asCover && look.road && !PATH_STRUCTURE.has(line.tags.highway) && !isTimberBridge(line.tags, outlineOf(line)?.tags)) {
+      if (asCover && look.road && !opts.roads?.deckGroups?.has(line) && !PATH_STRUCTURE.has(line.tags.highway) && !isTimberBridge(line.tags, outlineOf(line)?.tags)) {
         const banks = [line.points[0], line.points.at(-1)!].map(p => groundArms.get(p.join(',')) ?? 0);
         const low = banks.some(Boolean) && !deckLandings?.has(line) && levels!.maxLift(line) < PIER_MIN_CLEAR_M + SLAB_THICK_M;
         if (low || banks.some(count => count >= 2)) {

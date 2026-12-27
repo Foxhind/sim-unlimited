@@ -1,4 +1,5 @@
 import { EARTH_R } from './geodesy';
+import { LIFT_GRADE } from './road-levels';
 import { roadWindow } from './road-heights';
 import { isCarriageway, isRailWay, type RoadNet } from './road-net';
 import type { RoadSurface } from './road-pull';
@@ -117,13 +118,78 @@ export function lowerTunnelApproaches(net: RoadNet, h: Float64Array, dem: ArrayL
     }
   }
   if (!portals.length) return undefined;
-  if (drop) for (let i = 0; i < h.length; i++) h[i] -= drop[i];
+  if (drop) {
+    gradeRoadForks(net, mode, h, drop);
+    for (let i = 0; i < h.length; i++) h[i] -= drop[i];
+  }
   return { mouths: new Map(portals.map(({ key, sample, cut }) => [key, { floor: h[sample], cut }])), drop };
 }
 
 function smoothStep(value: number): number {
   const t = Math.max(0, Math.min(1, value));
   return t * t * (3 - 2 * t);
+}
+
+/** Keep a slip road in the plane of the tunnel approach while their beds overlap.
+ * Only follow arms leaving the same node in the same direction. A street crossing
+ * the tunnel or passing beside its portal must stay on the original terrain. */
+function gradeRoadForks(net: RoadNet, modes: readonly (string | undefined)[], h: Float64Array, drop: Float64Array): void {
+  const { samples, ways, next } = net;
+  const ground = ways.map((w, i) => modes[i] === 'road' && !w.bridge && !w.tunnel);
+  const forkDrop = new Map<number, number>();
+  for (const [wi, w] of ways.entries()) {
+    if (!ground[wi] || !drop.subarray(w.first, w.first + w.count).some(d => d > 0)) continue;
+    const last = w.first + w.count - 1;
+    for (let i = w.first; i <= last; i++) {
+      for (const [j, distance] of next[i]) {
+        const v = ways[samples[j].way];
+        if (distance || !ground[samples[j].way] || v === w) continue;
+        const origin = samples[i], kx = M_PER_DEG * Math.cos(origin.lat * Math.PI / 180);
+        const x = (p: number) => (samples[p].lon - origin.lon) * kx;
+        const y = (p: number) => (samples[p].lat - origin.lat) * M_PER_DEG;
+        for (const [a, da] of next[i]) for (const [b, db] of next[j]) {
+          if (!da || !db || !drop[a] || x(a) * x(b) + y(a) * y(b) < 0.8 * da * db) continue;
+          const step = a - i, branch = b - j;
+          for (let p = j; p >= v.first && p < v.first + v.count; p += branch) {
+            if (Math.abs(samples[p].d - samples[j].d) > MAX_RAMP_M) break;
+            let best = Infinity, floor = Infinity;
+            for (let r = i, s = a; s >= w.first && s <= last && drop[s]; r = s, s += step) {
+              const dx = x(s) - x(r), dy = y(s) - y(r), px = x(p) - x(r), py = y(p) - y(r);
+              const t = Math.max(0, Math.min(1, (px * dx + py * dy) / (dx * dx + dy * dy)));
+              const off = Math.hypot(px - t * dx, py - t * dy);
+              if (off >= best) continue;
+              best = off;
+              floor = (1 - t) * (h[r] - drop[r]) + t * (h[s] - drop[s]);
+            }
+            if (best > w.half + v.half + 2) break;
+            const cut = Math.min(MAX_CUT_M, h[p] - floor);
+            if (cut > drop[p]) forkDrop.set(p, Math.max(forkDrop.get(p) ?? 0, cut));
+          }
+        }
+      }
+    }
+  }
+  // Release the cut along the branch, including short continuations.
+  const queue: number[] = [];
+  const released = new Map<number, number>();
+  for (const [p, cut] of forkDrop) {
+    drop[p] = cut;
+    queue.push(p);
+  }
+  for (let k = 0; k < queue.length; k++) {
+    const p = queue[k];
+    for (const [s, length] of next[p]) {
+      if (!ground[samples[s].way] || (drop[s] && !released.has(s))) continue;
+      // Even on a rising hillside the excavation must taper back to zero.
+      const distance = (released.get(p) ?? 0) + length;
+      const limit = MAX_CUT_M * (1 - distance / MAX_RAMP_M);
+      const cut = Math.min(limit, h[s] - (h[p] - drop[p] + LIFT_GRADE * length));
+      if (!(cut > drop[s] + 1e-6)) continue;
+      drop[s] = cut;
+      released.set(s, distance);
+      queue.push(s);
+    }
+  }
 }
 
 /** Extend the smooth approach profile across adjacent tracks, including short sidings and turnouts. */

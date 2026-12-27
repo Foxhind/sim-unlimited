@@ -189,3 +189,39 @@ describe('a bridge across a tile\'s edge', () => {
     expect(atEdge(west)).toBeCloseTo(atEdge(east), 6);
   });
 });
+
+describe('deck joints and approaches', () => {
+  it('carries a steep ramp landing over short approach ways without a step', () => {
+    const tags = { highway: 'primary_link' };
+    const net = buildRoadNet([
+      { tags: { ...tags, bridge: 'yes', layer: '1' }, points: [at(-50), at(-9), at(0)] },
+      { tags, points: [at(5), at(0)] },
+      { tags, points: [at(5), at(100)] },
+    ]);
+    const before = Float64Array.from(net.samples, s => s.lon < LON0 ? 106 : 100);
+    const z = before.slice(), lift = new Float64Array(z.length);
+    straightBridges(net, z, lift);
+    expect(z[net.ways[2].first]).toBeGreaterThan(104);
+    expect(z.at(-1)).toBe(100);
+    net.next.forEach((edges, i) => {
+      expect(lift[i]).toBeCloseTo(z[i] - before[i], 8);
+      for (const [j, d] of edges) expect(Math.abs(z[i] - z[j])).toBeLessThanOrEqual(0.08 * d + 1e-7);
+    });
+  });
+
+  it('joins the interiors of crossing boardwalks only at a shared vertex on the same layer', () => {
+    const tags = { highway: 'footway', bridge: 'yes', layer: '1' };
+    for (const crossing of ['junction', 'different layer', 'subdivision']) {
+      const points: LonLat[] = [[LON0, LAT0 - 8 / M_LAT], at(0), [LON0, LAT0 + 8 / M_LAT]];
+      const net = buildRoadNet([
+        { tags, points: [at(-8), at(0), at(8)] },
+        { tags: { ...tags, layer: crossing === 'different layer' ? '2' : '1' },
+          points: crossing === 'subdivision' ? [points[0], points[2]] : points },
+      ]);
+      const z = Float64Array.from(net.samples, s => s.way === 0 ? 10 : 8);
+      straightBridges(net, z, new Float64Array(z.length).fill(4));
+      if (crossing === 'junction') expect(z[net.ways[1].first]).toBeGreaterThan(9.35);
+      expect(z[net.ways[1].first + 1], crossing).toBe(crossing === 'junction' ? 10 : 8);
+    }
+  });
+});

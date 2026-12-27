@@ -185,6 +185,8 @@ const RAIL_LANDING_STEP_M = 0.5;
 const FORK_REACH_M = 22;
 interface Landing {
   x: number; y: number; dx: number; dy: number; half: number; h: number;
+  /** Clearance under the first span, measured inward from a shared abutment. */
+  span?: { length: number; grade: number };
   fork?: boolean;
   pathBridge?: boolean;
   railBridge?: boolean;
@@ -651,10 +653,16 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     if (e.coveredBed) return h;
     const nearby = landings.get(ckey(Math.floor(x / CELL), Math.floor(y / CELL)));
     if (!nearby) return h;
-    let amount = 0, target = h, distance = Infinity;
+    let amount = 0, target = h, distance = Infinity, ceiling = Infinity;
     for (const s of nearby) {
       const m = mpc(s.y), ex = (x - s.x) * m, ey = (y - s.y) * m;
       const along = ex * s.dx + ey * s.dy, across = Math.abs(ex * s.dy - ey * s.dx);
+      if (s.span && along < -END_SLACK_M && -along < s.span.length && across <= s.half + (s.pathBridge ? LANDING_BLEND_M : BANK_M)) {
+        // The terrain on the other side of the cut can be higher than
+        // the slab, especially between staggered tram and road abutments.
+        const clearance = DECK_CLEAR_M * Math.min(1, -along / LANDING_BLEND_M);
+        ceiling = Math.min(ceiling, s.h - along * s.span.grade - clearance);
+      }
       // Both arms, their crossing and the island between them share one falling grade.
       // Keep the steep bank behind the end of the deck and leave lower roads alone.
       if (s.fork && along >= -END_SLACK_M) {
@@ -680,7 +688,9 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       distance = across;
       target = sectionHeight;
     }
-    return h + amount * (target - h);
+    // A staggered sidewalk must not excavate the adjacent road landing.
+    const grade = h + amount * (target - h);
+    return ceiling < grade && !roadAt?.(x, y) ? ceiling : grade;
   };
   const junctionHeight = (x: number, y: number, lines: ReadonlySet<OsmLine>, base: number): number => {
     const m = mpc(y);
@@ -714,15 +724,44 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
     }
   };
+  const pinLanding = (s: Landing, m: number): void => {
+    const { x, y, dx, dy, half, span } = s;
+    const reach = (half + (s.fork ? FORK_REACH_M : Math.max(span?.length ?? 0, LANDING_BLEND_M)) + BANK_M) / m;
+    addLanding(s, reach);
+    // The first row supports the seam. A second row inside the span
+    // prevents long terrain triangles from cutting through the slab.
+    for (const d of span ? [0, Math.min(1, span.length / 3)] : [0]) {
+      const count = d ? 2 : Math.ceil(2 * half);
+      for (let i = 0; i <= count; i++) {
+        const off = (2 * half * i / count - half) / m;
+        const p = { x: x + off * dy - d * dx / m, y: y - off * dx - d * dy / m };
+        if (p.x > 0 && p.x < grid && p.y > 0 && p.y < grid) landingPoints.push(p);
+      }
+    }
+  };
   // Pin the entire approach cross-section to the deck. The ground falls away immediately past
   // the approach's bed, so the TIN needs samples at the seam to carry the road to the deck height.
   for (const [wi, runs] of decks) {
     const w = ways[wi];
-    const shared = roads.deckGroups?.has(w.line);
+    const shared = roads.deckGroups?.get(w.line);
+    const sharedRoad = shared && isCarriageway(shared.tags);
     const rail = !!w.line.tags.railway;
     const path = w.approach || isUrbanPath(w.line.tags);
     if (!runs.length || (!shared && !rail && !isCarriageway(w.line.tags))) continue;
     const first = w.first, last = first + w.count - 1;
+    // On a low bridge the ground ribbon may end partway along the
+    // mapped way. Pin both sides of that cut just like a mapped end.
+    if (sharedRoad) for (const [a, b] of runs) {
+      for (const [d, sign] of [[a, 1], [b, -1]]) {
+        if (d <= 0 || d >= net.samples[last].d) continue;
+        const { i, t } = along(first, last, d);
+        const ex = sx[i + 1] - sx[i], ey = sy[i + 1] - sy[i], len = Math.hypot(ex, ey);
+        const x = sx[i] + t * ex, y = sy[i] + t * ey, m = mpc(y);
+        const h = z[i] + t * (z[i + 1] - z[i]);
+        pinLanding({ x, y, h, dx: -sign * ex / len, dy: -sign * ey / len, half: w.half, pathBridge: path,
+          span: { length: Math.min(b - a, NET_STEP_M), grade: sign * (z[i + 1] - z[i]) / (len * m) } }, m);
+      }
+    }
     for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
       const d = net.samples[end].d;
       if (!runs.some(([a, b]) => d >= a - 1e-6 && d <= b + 1e-6)) continue;
@@ -777,6 +816,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       const m = mpc(y), reach = (half + (fork ? FORK_REACH_M : LANDING_BLEND_M) + BANK_M) / m;
       if (x + reach < 0 || x - reach > grid || y + reach < 0 || y - reach > grid) continue;
       const section: Landing = { x, y, dx, dy, half, h: z[end], fork, pathBridge: path };
+      if (sharedRoad) section.span = { length: l * m, grade: (z[inside] - z[end]) / (l * m) };
       if (rail) {
         section.railBridge = true;
         const gradeIn = (z[end] - z[inside]) / (l * m);
@@ -789,13 +829,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (sections) sections.push(section);
         else deckLandings.set(w.line, [section]);
       }
-      addLanding(section, reach);
-      const count = Math.ceil(2 * half);
-      for (let i = 0; i <= count; i++) {
-        const s = (2 * half * i / count - half) / m;
-        const p = { x: x + s * dy, y: y - s * dx };
-        if (p.x > 0 && p.x < grid && p.y > 0 && p.y < grid) landingPoints.push(p);
-      }
+      pinLanding(section, m);
     }
   }
   const borderPoints: Pt[] = [];

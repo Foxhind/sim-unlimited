@@ -15,7 +15,7 @@ import { DETAIL_Z } from './chunks';
 import { GRASS_GROUND, VEGETATION, type Vegetation } from '../engine/grass';
 import { drapeEdges, groundEdges, sandy, type GroundEdgeSurface } from './ground-transitions';
 import { isPaving, pavingRamp } from './surface-materials';
-import { landZone, TOWN_ZONES } from './way-styles';
+import { isBridge, landZone, TOWN_ZONES } from './way-styles';
 import { shoreDistance } from './shore-distance';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
@@ -447,6 +447,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     const coverShape = opts.cover?.shapes[shape];
     const info = {
       n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
+      bridge: coverShape && isBridge(coverShape.source.tags),
       kind: coverShape?.kind, sand: coverShape && sandCover(coverShape),
       paving: coverShape?.pavingAt && isPaving(ramp) ? coverShape.pavingAt((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3) : undefined,
       water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),

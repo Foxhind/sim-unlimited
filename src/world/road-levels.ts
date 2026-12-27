@@ -194,6 +194,8 @@ class Heap {
 const NONE: RoadLevels = { liftAt: () => 0, maxLift: () => 0, liftNear: () => 0, liftedTags: () => false };
 
 export interface RoadLevelOptions {
+  /** The actual bank-to-bank intervals, in the same projected metres as height. */
+  waterSpan?: (line: OsmLine, from: number, to: number) => void;
   /**
    * The way's own surface height `d` metres from its start (road-heights.ts). Given it, a bridge
    * over a road or railway asks for what is left to the clearance over that way's surface; where
@@ -365,6 +367,7 @@ export function buildRoadLevels(
       }
     }
     for (const runs of waterRuns.values()) for (const [from, to] of runs) {
+      opts.waterSpan?.(w.line, from, to);
       // A waterway and its polygon describe the same crossing. Use the channel's measured level
       // across the polygon, including at the banks where the road's DEM is higher than the water.
       const hits = waterHits.filter(({ d }) => d >= from - 1e-6 && d <= to + 1e-6);
