@@ -14,7 +14,7 @@ import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from '
 import { DETAIL_Z } from './chunks';
 import { GRASS_GROUND, VEGETATION, type Vegetation } from '../engine/grass';
 import { drapeEdges, groundEdges, sandy, type GroundEdgeSurface } from './ground-transitions';
-import { isPaving, pavingRamp } from './surface-materials';
+import { pavingRamp } from './surface-materials';
 import { isBridge, landZone, TOWN_ZONES } from './way-styles';
 import { shoreDistance } from './shore-distance';
 
@@ -398,7 +398,6 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     ramps[ri++] = ramp;
   };
 
-  const edgeInfo = new Map<number, { n: [number, number, number]; ramp: number; plants: Vegetation }>();
   const ekey = (u: number, v: number) => (u < v ? u * vx.length + v : v * vx.length + u);
   const tin = { vx, vy, vh, tris, grid, sea };
   const levels = opts.glow?.(surface);
@@ -415,6 +414,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const grassDetail = tile.z === DETAIL_Z;
   const plantCovers = opts.cover?.shapes.map(vegetationCover);
   const faces: (GroundEdgeSurface & { n: [number, number, number]; group: number; crop?: CropRows; plants: Vegetation })[] = [];
+  const edgeInfo = new Map<number, (typeof faces)[number]>();
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
@@ -449,7 +449,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
       bridge: coverShape && isBridge(coverShape.source.tags),
       kind: coverShape?.kind, sand: coverShape && sandCover(coverShape),
-      paving: coverShape?.pavingAt && isPaving(ramp) ? coverShape.pavingAt((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3) : undefined,
+      paving: coverShape?.pavingAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3),
       water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
     };
     faces.push(info);
@@ -481,7 +481,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let q = 0; q + 1 < line.length; q++) {
       const a = line[q], b = line[q + 1];
       const info = edgeInfo.get(ekey(a, b));
-      const ramp = info ? info.ramp : RAMP.GRASS;
+      const ramp = info ? pavingRamp(info.ramp, info.paving) : RAMP.GRASS;
       const n = info ? info.n : ([0, 1, 0] as [number, number, number]);
       const ya = vyH[a], yb = vyH[b];
       // colours are flat from the provoking (last) vertex: keep it on the top edge, or the skirt
@@ -548,7 +548,9 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let ti = 0; ti < tris.length; ti++) {
       const t = tris[ti], f = faces[ti];
       if (f.group === WATER) { locked[t.a] = locked[t.b] = locked[t.c] = 1; continue; }
-      const patchRamp = isLiveAreaRamp(f.ramp) ? f.ramp : (f.ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0;
+      // Keep cuts at bends even when both sides have the same material.
+      const ramp = pavingRamp(f.ramp, f.paving);
+      const patchRamp = isLiveAreaRamp(ramp) ? ramp : (ramp & ~(GLOW_LEVEL_MASK << GLOW_SHIFT)) >>> 0;
       const patchGroup = f.crop ? 3 + f.shape : f.group;
       const key = patchRamp + (4 * patchGroup + f.plants) * 4294967296;
       let patch = patches.get(key);

@@ -9,7 +9,7 @@
  * run over it; a bridge the levels leave on the ground is a cover like any way. A way ends square
  * where it meets a lifted one at a joint (liftedJoints).
  */
-import { isPaving, pavingSegment, pavingSegments, surfaceMaterial, type PavingSegment } from './surface-materials';
+import { isLaidSurface, pavingSegment, pavingSegments, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
 import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -1176,7 +1176,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
      */
     const along = (kind: CoverKind, cl: P2[], w: number | number[], ways: RibbonEnds, prio = 0, segs?: VertexAttr[], breaks?: ReadonlySet<number>): void => {
       const cum = cumulative(cl), ends = joints(line, ways);
-      const paving = (kind === 'path' || kind === 'carriageway') && isPaving(style.ramp) ? pavingSegments(cl, new Set(c)) : undefined;
+      const paving = (kind === 'path' || kind === 'carriageway' || kind === 'runway') && isLaidSurface(style.ramp) ? pavingSegments(cl, new Set(c)) : undefined;
       // a road's shoulders run on under its junctions (the junior of every carriageway): round a kerb's fillet they are its ground
       for (const [d0, d1] of kind === 'shoulder' ? shoulderRuns : runs) {
         const part = runPart(cl, cum, w, ends, d0, d1, len);
@@ -1454,7 +1454,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const outside = branches.filter((i) => corners[i].some((c) => distance(c) > 1e-9));
       if (outside.length !== 1 || corners[outside[0]].some((c) => distance(c) < -1e-9)) continue;
       const line = j.arms[outside[0]].line;
-      if (classifyLine(line.tags)!.ramp !== ramp || isPaving(ramp)) seams.push({ line, distance });
+      if (classifyLine(line.tags)!.ramp !== ramp || isLaidSurface(ramp)) seams.push({ line, distance });
     }
     return { main, seams };
   };
@@ -1531,7 +1531,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const draft = add('carriageway', line, prio, part.tris, part.outline, tie);
       if (!draft) return;
       draft.shape.junction = token;
-      if (isPaving(classifyLine(line.tags)!.ramp)) {
+      if (isLaidSurface(classifyLine(line.tags)!.ramp)) {
         const c = j.arms.find((a) => a.line === line)?.arm.c ?? j.inner.find((w) => w.line === line)?.c;
         if (c && c.length >= 2) {
           const segment = pavingSegment(c[0], c[1]);

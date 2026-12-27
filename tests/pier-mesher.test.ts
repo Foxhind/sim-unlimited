@@ -1,6 +1,6 @@
 import { surfaceMaterial } from '../src/world/surface-materials';
 import { describe, expect, it } from 'vitest';
-import { colourOf } from '../src/engine/palette';
+import { colourOf, PAVING_DIRECTION_MASK, withoutPavingDirection } from '../src/engine/palette';
 import { tileCenter, type Tile } from '../src/world/geodesy';
 import { buildPiers, MOUND, PIER, pierWidth } from '../src/world/pier-mesher';
 import type { LonLat } from '../src/world/osm-types';
@@ -99,6 +99,19 @@ describe('buildPiers', () => {
     expect(Math.max(...ys(m.vertices))).toBeCloseTo(MOUND.CREST_M.breakwater, 5);
     expect(Math.max(...zs(m.vertices))).toBeCloseTo(MOUND.WIDTH_M.breakwater / 2, 2);
     for (const r of m.ramps) expect(r).toBe(colourOf(MOUND.ROCK));
+  });
+
+  it('turns a wooden pier deck with its centre line and leaves the walls unchanged', () => {
+    const pier = { points: [at(-20, 0), at(0, 0), at(10, 10)], tags: { man_made: 'pier', surface: 'wood' } };
+    const mesh = buildPiers(TILE, [pier], [], sea);
+    const headings = new Set<number>();
+    for (const [i, ramp] of mesh.ramps.entries()) {
+      expect(withoutPavingDirection(ramp)).toBe(surfaceMaterial('wood'));
+      if (mesh.vertices[i * 6 + 4] > 0.9) headings.add(ramp & PAVING_DIRECTION_MASK);
+      else expect(ramp & PAVING_DIRECTION_MASK).toBe(0);
+    }
+    expect(headings.size).toBe(2);
+    expect(headings.has(0)).toBe(false);
   });
 
   it('a pier mapped as an area: one deck over it, walls round it; wood when tagged so', () => {

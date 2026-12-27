@@ -111,17 +111,52 @@ describe('road kinds', () => {
     }
   });
 
-  it('carries each paving direction through terrain and both road mesh paths', () => {
-    const lines = [road({ highway: 'tertiary', surface: 'paving_stones' }, [[8, 20], [32, 20], [52, 40]])];
+  it.each(['paving_stones', 'concrete:plates', 'sett', 'cobblestone', 'grass_paver', 'wood', 'metal'])(
+    'keeps both headings of a bent %s road in all mesh paths', surface => {
+      const lines = [road({ highway: 'tertiary', surface }, [[8, 20], [32, 20], [52, 40]])];
+      const flat = () => GROUND;
+      const { opts, cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+      const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+      const paving = surfaceMaterial(surface, surface === 'grass_paver');
+      for (const ramps of [
+        terrain.ramps.subarray(0, terrain.lodFirst), terrain.ramps.subarray(terrain.lodFirst!),
+        buildOsmMesh({ ...opts, cover }).roads.ramps, buildOsmMesh(opts).roads.ramps,
+      ]) {
+        const directions = new Set(Array.from(ramps)
+          .filter((ramp) => withGlow(withoutPavingDirection(ramp), 0) === paving)
+          .map((ramp) => ((ramp & PAVING_DIRECTION_MASK) >>> PAVING_DIRECTION_SHIFT) - 1));
+        expect([...directions].sort((a, b) => a - b)).toEqual([0, Math.round((PAVING_DIRECTION_STEPS - 1) / 4)]);
+      }
+    });
+
+  it('keeps the direction on wooden footways with and without a terrain mesh', () => {
+    const line = road({ highway: 'footway', surface: 'wood' }, [[30, 30], [34, 34]]);
     const flat = () => GROUND;
-    const { opts, cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+    const { opts, cover, tin } = osmMeshOf({ lines: [line], points: [], areas: [] }, flat);
     const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
-    const paving = surfaceMaterial('paving_stones', false);
-    for (const { ramps } of [terrain, buildOsmMesh({ ...opts, cover }).roads, buildOsmMesh(opts).roads]) {
-      const directions = new Set(Array.from(ramps)
-        .filter((ramp) => (ramp & PAVING_DIRECTION_MASK) !== 0 && withGlow(withoutPavingDirection(ramp), 0) === paving)
-        .map((ramp) => ((ramp & PAVING_DIRECTION_MASK) >>> PAVING_DIRECTION_SHIFT) - 1));
-      expect([...directions].sort((a, b) => a - b)).toEqual([0, Math.round((PAVING_DIRECTION_STEPS - 1) / 4)]);
+    const sampled = buildOsmMesh({ ...opts, tin: undefined }).roads;
+    const material = classifyLine(line.tags)!.ramp;
+    for (const mesh of [terrain, sampled]) {
+      const wood = mesh.ramps.filter(r => withGlow(withoutPavingDirection(r), 0) === material);
+      expect(wood.length).toBeGreaterThan(0);
+      for (const r of new Set(wood)) {
+        const angle = ((r & PAVING_DIRECTION_MASK) >>> PAVING_DIRECTION_SHIFT) - 1;
+        expect(angle / (PAVING_DIRECTION_STEPS - 1)).toBeCloseTo(0.25, 3);
+      }
+    }
+  });
+
+  it('aligns taxiway plates and leaves unpatterned surfaces without a heading', () => {
+    const lines = ['concrete:plates', 'asphalt', 'concrete', 'gravel'].map((surface, i) =>
+      road({ aeroway: 'taxiway', surface }, [[10, 10 + i * 10], [30, 30 + i * 10]]));
+    const flat = () => GROUND;
+    const { cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+    const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+    for (const line of lines) {
+      const material = classifyLine(line.tags)!.ramp;
+      const ramps = terrain.ramps.filter(r => withoutPavingDirection(r) === material);
+      expect(ramps.length).toBeGreaterThan(0);
+      for (const r of new Set(ramps)) expect(!!(r & PAVING_DIRECTION_MASK)).toBe(line.tags.surface === 'concrete:plates');
     }
   });
 
@@ -789,7 +824,7 @@ describe('car parks', () => {
       const m = meshOfArea({ amenity: 'parking', surface });
       expect(band(m, surfaceMaterial(surface)!).n, surface).toBeGreaterThan(0);
     }
-    expect(band(meshOfArea({ aeroway: 'apron', surface: 'asphalt' }), surfaceMaterial('asphalt')!).n).toBeGreaterThan(0);
+    expect(band(meshOfArea({ aeroway: 'apron', surface: 'asphalt' }), surfaceMaterial('asphalt', false)!).n).toBeGreaterThan(0);
   });
 
   it('one under the ground, in a building or on a roof is not drawn', () => {

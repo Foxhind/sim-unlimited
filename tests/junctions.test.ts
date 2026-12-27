@@ -161,6 +161,18 @@ describe('junctions in the ground cover', () => {
       : Math.max(...ys) <= edge + 1e-7)).toBe(true);
   });
 
+  it('turns the pattern onto a side road made of the same concrete plates', () => {
+    const surface = 'concrete:plates';
+    const main = road({ highway: 'primary', width: '10', surface }, [[20, 32], [32, 32], [44, 32]]);
+    const side = road({ highway: 'residential', width: '6', surface }, [[32, 32], [32, 45]]);
+    const cover = buildGroundCover(TILE, GRID, data([main, side]));
+    const patch = (y: number) => shapeAt(cover, 32, y)?.pavingAt?.(32, y);
+    expect(patch(32)).toBeDefined();
+    expect(patch(32)).toEqual(patch(32 + 4 * M));
+    expect(patch(32 + 6 * M)).toEqual(patch(40));
+    expect(patch(40)).not.toEqual(patch(32));
+  });
+
   it('a street joining a road: the street stops short, the road’s paint goes on across but for its edge line on the street’s side', () => {
     const street = road({ highway: 'tertiary' }, [[32, 32], [32, 56]]);
     const cover = buildGroundCover(TILE, GRID, data([ew, street]));

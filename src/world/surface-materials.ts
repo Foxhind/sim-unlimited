@@ -1,4 +1,4 @@
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, material, snowy, withoutPavingDirection } from '../engine/palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, LAID_SURFACES, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, material, snowy, withoutPavingDirection } from '../engine/palette';
 import type { P2 } from './ribbon-shapes';
 
 const ALIASES = { paved: 'asphalt', unpaved: 'gravel', ground: 'earth', dirt: 'earth' } as const;
@@ -13,11 +13,22 @@ export function surfaceMaterial(surface: string | undefined, collectsSnow = true
   return collectsSnow ? snowy(ramp) : ramp;
 }
 
-export function isPaving(ramp: number): boolean {
-  return (withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG))) === material(PAVING_STONES_ID);
+function surfaceKey(ramp: number): number {
+  return withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG));
 }
 
-/** A patch of laid stones, with its travel direction modulo a half turn. */
+const laidSurfaces = new Set(LAID_SURFACES.map(([name]) => surfaceMaterial(name, false)!));
+
+export function isLaidSurface(ramp: number): boolean {
+  return laidSurfaces.has(surfaceKey(ramp));
+}
+
+/** Only paving stones get additional grout at patch boundaries. */
+export function isPaving(ramp: number): boolean {
+  return surfaceKey(ramp) === material(PAVING_STONES_ID);
+}
+
+/** A patch of laid surface, with its travel direction modulo a half turn. */
 export interface PavingSegment { direction: number }
 
 export function pavingSegment(a: P2, b: P2): PavingSegment {
@@ -37,5 +48,11 @@ export function pavingSegments(points: P2[], original: ReadonlySet<P2>): PavingS
 }
 
 export function pavingRamp(ramp: number, segment: PavingSegment | undefined): number {
-  return segment && isPaving(ramp) ? (withoutPavingDirection(ramp) | (segment.direction << PAVING_DIRECTION_SHIFT)) >>> 0 : ramp;
+  return segment && isLaidSurface(ramp) ? (withoutPavingDirection(ramp) | (segment.direction << PAVING_DIRECTION_SHIFT)) >>> 0 : ramp;
+}
+
+/** Standalone ribbons and bridge decks share one material per centre-line segment. */
+export function pavingRamps(ramp: number, points: P2[]): number[] | undefined {
+  if (!isLaidSurface(ramp)) return;
+  return points.slice(1).map((b, i) => pavingRamp(ramp, pavingSegment(points[i], b)));
 }

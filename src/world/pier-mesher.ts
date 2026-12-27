@@ -1,4 +1,4 @@
-import { surfaceMaterial } from './surface-materials';
+import { isLaidSurface, pavingRamp, pavingSegment, surfaceMaterial } from './surface-materials';
 import earcut from 'earcut';
 import { colourOf, type RGB } from '../engine/palette';
 import { parseLength } from './building-mesher';
@@ -99,6 +99,7 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
     const kind = pierKind(l.tags);
     if (!kind || l.points.length < 2) continue;
     const ramp = pierColour(l.tags);
+    const laid = isLaidSurface(ramp);
     const w = pierWidth(l.tags);
     const crest = kind === 'pier' ? w / 2 : (w * MOUND.CREST_SHARE) / 2;
     const foot = w / 2;
@@ -134,7 +135,8 @@ export function buildPiers(tile: Tile, lines: ReadonlyArray<OsmLine>, areas: Rea
       const A = (s: number, y: number): V3 => [a.x + ax * s, y, a.z + az * s];
       const B = (s: number, y: number): V3 => [b.x + bx * s, y, b.z + bz * s];
       // the deck or the crest
-      quad(A(crest, a.top), B(crest, b.top), B(-crest, b.top), A(-crest, a.top), ramp);
+      const deck = laid ? pavingRamp(ramp, pavingSegment([a.x, a.z], [b.x, b.z])) : ramp;
+      quad(A(crest, a.top), B(crest, b.top), B(-crest, b.top), A(-crest, a.top), deck);
       // the sides (a pier's straight down, a mound's flanks out to its foot)
       for (const side of [1, -1]) {
         quad(A(side * crest, a.top), B(side * crest, b.top), B(side * foot, b.base), A(side * foot, a.base), ramp, [sx * side, sz * side]);

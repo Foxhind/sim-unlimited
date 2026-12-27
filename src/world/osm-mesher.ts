@@ -36,7 +36,7 @@ import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
-import { isPaving, pavingRamp, pavingSegment, surfaceMaterial } from './surface-materials';
+import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, surfaceMaterial } from './surface-materials';
 
 import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
@@ -1284,10 +1284,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const lift = raised?.lift;
     // a deck as wide as its road is drawn (narrowing into a narrower continuation)
     const paint = raised && look.road && look.marks ? painted(line, pts, look.half, look.marks, net, junctionGap, cover?.junctionHold) : undefined;
-    if (paint) {
-      const p = paint, w = raisedWays.at(-1)!;
-      const scale = (raisedWays[raisedWays.length - 1].pts.at(-1)?.d ?? 0) / (p.d[p.d.length - 1] || 1);
-      if (p.c.length && p.half.some((h) => Math.abs(h - look.half) > 1e-6)) w.halves = { d: p.d.map((d) => d * scale), h: p.half.map((h) => h + look.shoulder) };
+    if (paint?.c.length) {
+      const w = raisedWays.at(-1)!;
+      // Fork shifts change the drawn length. Match widths, markings and patterns to deck stations.
+      const scale = w.pts.at(-1)!.d / (paint.d.at(-1) || 1);
+      paint.d = paint.d.map(d => d * scale);
+      if (paint.half.some(h => Math.abs(h - look.half) > 1e-6)) w.halves = { d: paint.d, h: paint.half.map(h => h + look.shoulder) };
     }
     const c = pts.map((p) => p.c);
     const ends = look.road ? net.roadEnds(line) : ROUND_ENDS;
@@ -1312,14 +1314,16 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         }
       }
       const attrs = look.rail ? trackSegs(pts) : paint?.segs;
-      const distances = !look.timber && paint ? paint.d : w.pts.map(p => p.d);
+      const deckPaint = !look.timber && paint?.c.length ? paint : undefined;
+      const distances = deckPaint?.d ?? w.pts.map(p => p.d);
+      const colours = !drape && !look.timber ? pavingRamps(look.ramp, deckPaint?.c ?? c) : undefined;
       const vertex = ([x, y, z]: [number, number, number]): Vtx => ({ x, y, z });
       let segment = 0;
       if (!drape && !tramOnRoadDeck(line)) w.surface = (a, b, c, from, to, third) => {
         const d = (from + to) / 2;
         while (segment + 2 < distances.length && d > distances[segment + 1]) segment++;
         const first = roads.ramps.length;
-        const col = (look.ramp | ELEVATED_SURFACE_FLAG) >>> 0;
+        const col = ((colours?.[segment] ?? look.ramp) | ELEVATED_SURFACE_FLAG) >>> 0;
         const positive = (b[2] - a[2]) * (c[0] - a[0]) > (b[0] - a[0]) * (c[2] - a[2]);
         const va = vertex(a), vb = vertex(b), vc = vertex(c);
         // Projection onto each tangent gives two values at a mitre. The board
@@ -1771,7 +1775,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    */
   const ribbon = (c: P2[], half: number | number[], ramp: number, bias: number, out: Out, segs?: VertexAttr[], ends: RibbonEnds = ROUND_ENDS, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
     const { tris, triSeg } = ribbonGeom(c, half, ends, latticePerMetre);
-    const colours = isPaving(ramp) ? c.slice(1).map((b, i) => pavingRamp(ramp, pavingSegment(c[i], b))) : undefined;
+    const colours = pavingRamps(ramp, c);
     for (let k = 0; k < triSeg.length; k++) {
       const i = triSeg[k];
       onFaces([tris[3 * k], tris[3 * k + 1], tris[3 * k + 2]], colours?.[i] ?? ramp, bias, out, undefined, segs?.[i], lift, over, floor);
@@ -1808,6 +1812,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
     // densify long segments so the ribbon follows terrain
     const path: LonLat[] = [];
+    const colours: number[] | undefined = isLaidSurface(ramp) ? [] : undefined;
     for (let i = 0; i < line.points.length - 1; i++) {
       const a = line.points[i];
       const b = line.points[i + 1];
@@ -1819,6 +1824,11 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       for (let s = 1; s < steps; s++) {
         const t = s / steps;
         path.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+      // All samples of the same mapped segment share its heading.
+      if (colours) {
+        const col = pavingRamp(ramp, pavingSegment([ax, az], [bx, bz]));
+        while (colours.length < path.length) colours.push(col);
       }
     }
     path.push(line.points[line.points.length - 1]);
@@ -1839,9 +1849,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         return [{ ...c, x: c.x + x, z: c.z + z, y }, { ...c, x: c.x - x, z: c.z - z, y }];
       });
       for (let i = 0; i < sides.length - 1; i++) {
+        const col = material === ramp ? colours?.[i] ?? material : material;
         const [left, right] = sides[i], [nextLeft, nextRight] = sides[i + 1];
-        emitTri(left, right, nextLeft, material, target, attrs?.[i]);
-        emitTri(right, nextRight, nextLeft, material, target, attrs?.[i]);
+        emitTri(left, right, nextLeft, col, target, attrs?.[i]);
+        emitTri(right, nextRight, nextLeft, col, target, attrs?.[i]);
       }
     };
     const track = look.rail || look.tram ? centers.map(({ x, z }) => ({ e: [x, z] as P2 })) : undefined;
@@ -2135,7 +2146,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     cap(inner, recess, -1, TUNNEL_DARK);
     if (mouth && recessAt > 0) {
       const start = frame(0), roadY = 0.02;
-      quad(at(start, [-half, roadY]), at(recess, [-half, roadY]), at(recess, [half, roadY]), at(start, [half, roadY]), [0, 1, 0], pavement);
+      const ramp = pavingRamp(pavement, pavingSegment([start.x, start.z], [recess.x, recess.z]));
+      quad(at(start, [-half, roadY]), at(recess, [-half, roadY]), at(recess, [half, roadY]), at(start, [half, roadY]), [0, 1, 0], ramp);
     }
   };
 

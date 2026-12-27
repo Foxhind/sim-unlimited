@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PAVED_GROUND_SURFACES } from '../src/engine/palette';
 import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
 import { FUEL_SITE_TAG } from '../src/world/building-amenities';
 import { buildFuelPumps } from '../src/world/fuel-mesher';
@@ -77,10 +78,12 @@ describe('session landmarks', () => {
 
   it('uses one tagged surface across area types and leaves an unconfirmed basin dry', () => {
     const surfaces = 'asphalt unpaved concrete paving_stones paved ground gravel dirt grass compacted sand sett fine_gravel wood concrete:plates pebblestone earth cobblestone grass_paver metal'.split(' ');
-    const areas: Record<string, string>[] = [{ area: 'yes' }, { aeroway: 'runway' }, { leisure: 'pitch' }, { landuse: 'meadow' }];
+    const areas: Record<string, string>[] = [{ area: 'yes' }, { leisure: 'pitch' }, { landuse: 'meadow' }];
+    const cleared = new Set<string>(['paved', ...PAVED_GROUND_SURFACES]);
     for (const surface of surfaces) {
       const ramp = surfaceMaterial(surface);
       expect(ramp).toBeDefined();
+      expect(classifyArea({ aeroway: 'runway', surface }, DEFAULT_AREA_STYLES)?.ramp).toBe(surfaceMaterial(surface, !cleared.has(surface)));
       for (const tags of areas) {
         expect(classifyArea({ ...tags, surface }, DEFAULT_AREA_STYLES)?.ramp).toBe(ramp);
       }

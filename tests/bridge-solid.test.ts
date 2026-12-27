@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ELEVATED_SURFACE_FLAG, TIMBER_DECK_UV, TIMBER_RAILING, withGlow } from '../src/engine/palette';
+import { ELEVATED_SURFACE_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, TIMBER_DECK_UV, TIMBER_RAILING, withGlow } from '../src/engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import { underbridges } from '../src/world/underbridge';
@@ -218,6 +218,15 @@ describe('bridge shell in the final tile buffers', () => {
     const span = road({ ...bridge, width: '2' }, [at(0, 0), at(0, 10), at(0.3, 10.12), at(8, 4)]);
     const { opts, cover } = osmMeshOf(data([span, crossing]), flat);
     checkShell(buildOsmMesh({ ...opts, cover }));
+  });
+
+  it.each(['paving_stones', 'metal'])('aligns the %s deck with each leg of a bent bridge', surface => {
+    const span = road({ ...bridge, surface }, [at(-8, 0), at(0, 8), at(0, 20)]);
+    const { opts, cover } = osmMeshOf(data([span, crossing]), flat);
+    const { roads } = buildOsmMesh({ ...opts, cover });
+    const deck = roads.ramps.filter(r => (r & ELEVATED_SURFACE_FLAG) !== 0);
+    const headings = new Set(Array.from(deck, r => ((r & PAVING_DIRECTION_MASK) >>> PAVING_DIRECTION_SHIFT) - 1));
+    expect([...headings].sort((a, b) => a - b)).toEqual([0.25, 0.5].map(turn => Math.round((PAVING_DIRECTION_STEPS - 1) * turn)));
   });
 
   it.each(['wood', 'concrete'])('keeps a bent %s deck watertight on a grade', surface => {

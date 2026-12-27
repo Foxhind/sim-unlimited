@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
@@ -3608,13 +3608,8 @@ void main() {
     bool laid = false;
     bool paving = groundMaterial == ${PAVING_STONES_ID}u;
     switch (groundMaterial - ${GROUND_SURFACE_START}u) {
-      case ${GROUND_SURFACE_NAMES.indexOf('concrete:plates')}u: size = vec2(5.0, 3.0); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('paving_stones')}u: size = vec2(0.4, 0.22); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('sett')}u: size = vec2(0.25, 0.16); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('cobblestone')}u: size = vec2(0.18, 0.19); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('grass_paver')}u: size = vec2(0.46, 0.44); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('wood')}u: size = vec2(2.8, 0.21); laid = true; break;
-      case ${GROUND_SURFACE_NAMES.indexOf('metal')}u: size = vec2(2.0, 0.5); laid = true; break;
+      ${LAID_SURFACES.map(([name, across, along]) =>
+        `case ${GROUND_SURFACE_NAMES.indexOf(name)}u: size = vec2(${across.toFixed(2)}, ${along.toFixed(2)}); laid = true; break;`).join('\n      ')}
       case ${GROUND_SURFACE_NAMES.indexOf('grass')}u: size = vec2(1.0); break;
       case ${GROUND_SURFACE_NAMES.indexOf('fine_gravel')}u: size = vec2(0.10); break;
       case ${GROUND_SURFACE_NAMES.indexOf('sand')}u: size = vec2(0.6, 0.28); break;
@@ -3626,7 +3621,7 @@ void main() {
     // Each deck board spans the width of the deck, with seams only along the way.
     vec2 metres = wxz, pixelWidth = fw;
     uint direction = vGroundMaterial >> ${PAVING_DIRECTION_SHIFT}u;
-    if (direction != 0u) {
+    if (direction != 0u && !deckPlanks) {
       float angle = float(direction - 1u) * ${Math.PI / (PAVING_DIRECTION_STEPS - 1)} + uOffset.w;
       vec2 along = vec2(cos(angle), sin(angle)), across = vec2(-along.y, along.x);
       mat2 axes = mat2(across, along);

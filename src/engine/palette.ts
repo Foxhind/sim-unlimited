@@ -375,6 +375,16 @@ export const GROUND_SURFACE_RGB = {
 export const GROUND_SURFACE_START = MAT.TRAIL + 1;
 export const GROUND_SURFACE_NAMES = Object.keys(GROUND_SURFACE_RGB) as (keyof typeof GROUND_SURFACE_RGB)[];
 export const PAVED_GROUND_SURFACES = ['asphalt', 'concrete', 'concrete:plates', 'paving_stones', 'sett', 'cobblestone'] as const;
+/** Repeating units in metres across and along a way, shared by mesh builders and WORLD_FS. */
+export const LAID_SURFACES = [
+  ['concrete:plates', 5, 3],
+  ['paving_stones', 0.4, 0.22],
+  ['sett', 0.25, 0.16],
+  ['cobblestone', 0.18, 0.19],
+  ['grass_paver', 0.46, 0.44],
+  ['wood', 2.8, 0.21],
+  ['metal', 2, 0.5],
+] as const satisfies ReadonlyArray<readonly [keyof typeof GROUND_SURFACE_RGB, number, number]>;
 export const PAVING_STONES_ID = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('paving_stones');
 export const PAVING_JOINT = { halfWidthM: 0.009, shade: 0.15 } as const;
 export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
