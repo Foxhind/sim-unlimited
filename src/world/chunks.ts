@@ -547,9 +547,12 @@ export class ChunkManager {
     const shadowFirst = (ib ? data.index! : data.ramps).byteLength / 4 - shadowCount;
     const grassFirst = shadowFirst - grassCount;
     chunk.plants = data.plants;
-    chunk.mesh = { vao, citySurface: !chunk.water || data.nearCount !== undefined, cells: data.cells, vertexCount: data.lodFirst ?? grassFirst };
+    // The compact city shader has no shore or dune mask. Keep it for inland tiles.
+    const edges = data.groundEdges && new Uint32Array(data.groundEdges);
+    const citySurface = !edges?.[3] && (!chunk.water || data.nearCount !== undefined);
+    chunk.mesh = { vao, citySurface, cells: data.cells, vertexCount: data.lodFirst ?? grassFirst };
     if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
-    if (data.groundEdges) chunk.mesh.groundEdges = uploadGroundEdges(gl, new Uint32Array(data.groundEdges));
+    if (edges) chunk.mesh.groundEdges = uploadGroundEdges(gl, edges);
     chunk.shadowMesh = shadowCount > 0 ? { vao, cells: data.cells, first: shadowFirst, vertexCount: shadowCount } : undefined;
     if (this.grassEnabled && grassCount && data.index) {
       const v = new Float32Array(data.vertices);

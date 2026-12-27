@@ -13,7 +13,7 @@ import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { DETAIL_Z } from './chunks';
 import { GRASS_GROUND, VEGETATION, type Vegetation } from '../engine/grass';
-import { drapeEdges, groundEdges, type GroundEdgeSurface } from './ground-transitions';
+import { drapeEdges, groundEdges, sandy, type GroundEdgeSurface } from './ground-transitions';
 import { isPaving, pavingRamp } from './surface-materials';
 import { landZone, TOWN_ZONES } from './way-styles';
 import { shoreDistance } from './shore-distance';
@@ -125,6 +125,41 @@ function faceRamp(avgH: number, ny: number): number {
   if (avgH < 3) return RAMP.SAND;
   if (avgH > 250 && avgH < 1600) return RAMP.FOREST;
   return RAMP.GRASS;
+}
+
+// Filtered imagery replaces the material ID with RGB. Keep the OSM beach identity for edge shading.
+function sandCover(shape: CoverShape): boolean {
+  const { natural, surface } = shape.source.tags;
+  return shape.kind === 'area' && (natural === 'beach' || natural === 'sand' || surface === 'sand');
+}
+
+// Independently simplified beach and coastline paths can leave a thin strip of
+// unclassified land at sea level. Only fill triangles bounded by those two paths.
+export function fillBeachGaps(tris: readonly Tri[], faces: GroundEdgeSurface[], x: number[], h: number[], z: number[]): void {
+  if (!faces.some(f => f.sand && !f.water)) return;
+  const sea = new Uint8Array(x.length), beach = new Int32Array(x.length).fill(-1);
+  for (let i = 0; i < tris.length; i++) {
+    const f = faces[i], { a, b, c } = tris[i];
+    if ((f.ramp & (MATERIAL_FLAG | PAYLOAD_MASK)) === RAMP.SEA) sea[a] = sea[b] = sea[c] = 1;
+    else if (f.sand && !f.water && sandy(f)) beach[a] = beach[b] = beach[c] = i;
+  }
+  for (let i = 0; i < tris.length; i++) {
+    const f = faces[i];
+    if (f.shape >= 0 || f.water) continue;
+    const { a, b, c } = tris[i];
+    if (!(sea[a] || sea[b] || sea[c]) || Math.max(h[a], h[b], h[c]) > 0.5) continue;
+    if ((!sea[a] && beach[a] < 0) || (!sea[b] && beach[b] < 0) || (!sea[c] && beach[c] < 0)) continue;
+    const source = Math.max(beach[a], beach[b], beach[c]);
+    if (source < 0) continue;
+    const dx = x[b] - x[a], dz = z[b] - z[a], ex = x[c] - x[a], ez = z[c] - z[a];
+    // Twice the area divided by the length of the shore or beach edge is the gap width.
+    const base = (sea[a] && sea[b]) || (beach[a] >= 0 && beach[b] >= 0) ? Math.hypot(dx, dz)
+      : (sea[a] && sea[c]) || (beach[a] >= 0 && beach[c] >= 0) ? Math.hypot(ex, ez) : Math.hypot(dx - ex, dz - ez);
+    if (Math.abs(dx * ez - dz * ex) > 5 * base) continue;
+    f.ramp = faces[source].ramp;
+    f.sand = true;
+    f.plants = VEGETATION.none;
+  }
 }
 
 function growsGrass(shape: CoverShape): boolean {
@@ -409,11 +444,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       plants = faceVegetation(coverPlants, ay, groundRamp);
     }
     if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
-    if (opts.faceRamps) opts.faceRamps[ti] = ramp;
     const coverShape = opts.cover?.shapes[shape];
     const info = {
       n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
-      kind: coverShape?.kind,
+      kind: coverShape?.kind, sand: coverShape && sandCover(coverShape),
       paving: coverShape?.pavingAt && isPaving(ramp) ? coverShape.pavingAt((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3) : undefined,
       water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
     };
@@ -422,6 +456,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     if (borderMask[t.b] & borderMask[t.c]) edgeInfo.set(ekey(t.b, t.c), info);
     if (borderMask[t.c] & borderMask[t.a]) edgeInfo.set(ekey(t.c, t.a), info);
   }
+  if (opts.cover && !opts.liveAreaColours && sea?.includes(1)) fillBeachGaps(tris, faces, wx, vyH, wz);
+  if (opts.faceRamps) for (let i = 0; i < faces.length; i++) opts.faceRamps[i] = faces[i].ramp;
   const shadowCorner = new Uint32Array(vx.length);
   const grassCorners: number[] = [];
   const pushFaces = (group: number) => {
@@ -545,7 +581,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const paving = coverShape.pavingAt?.(x, y);
       if (face.shape === shape) return paving ? { ...face, paving } : face;
       const ramp = coverRamp(coverShape, styles, imageryOf(tris[at]));
-      return { shape, kind: coverShape.kind, ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants, paving };
+      return { shape, kind: coverShape.kind, sand: sandCover(coverShape), ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants, paving };
     };
     drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt);
   }

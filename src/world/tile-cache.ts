@@ -63,7 +63,8 @@
 // 224: a colour name as the shade it stands for on a wall or roof, a hex as tagged (building-mesher namedBuildingColour).
 // 225: treat CGA and basic 16-colour hex/rgb codes as named building colours (building-mesher).
 // 226: store smooth per-vertex DEM slope aspect for continuous snow boundaries.
-export const SCHEMA_VERSION = 226;
+// 227: index exact sea edges and wide sand-to-vegetation bands.
+export const SCHEMA_VERSION = 227;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
