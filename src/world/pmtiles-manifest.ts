@@ -5,9 +5,29 @@ const Z14_TILE_COUNT = 4 ** COVERAGE_ZOOM;
 export const Z14_FIRST_TILE_ID = (Z14_TILE_COUNT - 1) / 3;
 export const Z14_END_TILE_ID = Z14_FIRST_TILE_ID + Z14_TILE_COUNT;
 
+/** Optional defaults for generated road features in one archive. */
+export interface RoadRules {
+  pedestrianPhase?: 'exclusive' | 'parallel';
+  markingColor?: 'white' | 'yellow';
+  minorRoadSign?: 'giveWay' | 'stop';
+  priorityRoadSigns?: boolean;
+}
+
+export function validateRoadRules(rules: RoadRules | undefined, url: string): void {
+  if (rules === undefined) return;
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules) ||
+      (rules.pedestrianPhase !== undefined && !['exclusive', 'parallel'].includes(rules.pedestrianPhase)) ||
+      (rules.markingColor !== undefined && !['white', 'yellow'].includes(rules.markingColor)) ||
+      (rules.minorRoadSign !== undefined && !['giveWay', 'stop'].includes(rules.minorRoadSign)) ||
+      (rules.priorityRoadSigns !== undefined && typeof rules.priorityRoadSigns !== 'boolean')) {
+    throw new Error(`pmtiles: invalid roadRules for ${url}`);
+  }
+}
+
 export interface PmtilesManifestArchive {
   url: string;
   bounds: TileBounds;
+  roadRules?: RoadRules;
   /** Pairs of gap from the previous run's end and run length, starting at the first z14 ID. */
   z14: number[];
 }

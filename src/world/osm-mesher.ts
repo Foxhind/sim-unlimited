@@ -2,7 +2,7 @@ import { joinMeshes, packMesh, type MeshScratch, type PackedMesh } from './mesh-
 import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
 import { cropEdges } from './crop-edges';
 import earcut from 'earcut';
-import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, TIMBER_DECK_UV, withGlow, ZEBRA_WHITE, type RGB } from '../engine/palette';
+import { colour, colourOf, ELEVATED_SURFACE_FLAG, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, isMaterial, LUT_SIZE, ROAD_EDGE, ROAD_MARK, streetLampValue, STREET_LAMP, RAMP, rampIndex, rgbOf, snowy, TIMBER_DECK_UV, withGlow, ZEBRA_WHITE, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
@@ -2780,6 +2780,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     return { ...mesh, levels, cropRows, vegetation, vertexCount: mesh.ramps.length };
   };
   const ground = finish(main, buildings), ribbons = finish(roads), lakes = finish(water);
+  // All 24 exact integer bits are occupied. Use the sign after packing junction and fork flags.
+  if (opts.data.roadRules?.markingColor === 'yellow') {
+    const attrs = ribbons.attrs!;
+    for (let i = 0; i < attrs.length; i += WINDOW_ATTR_FLOATS) {
+      if (attrs[i + 2] <= ROAD_EDGE) attrs[i + 4] = -attrs[i + 4];
+    }
+  }
   return {
     vertices: ground.vertices,
     ramps: ground.ramps,

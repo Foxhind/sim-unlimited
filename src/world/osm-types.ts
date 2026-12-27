@@ -1,5 +1,6 @@
 import type { WaterReference } from './water-reference';
 import type { Tile } from './geodesy';
+import type { RoadRules } from './pmtiles-manifest';
 import type { BoardingBridgeOutline } from './boarding-bridges';
 
 export type LonLat = [number, number];
@@ -44,6 +45,7 @@ export interface BuildingFoundation extends BuildingFootprint {
 }
 
 export interface OsmTileData {
+  roadRules?: RoadRules;
   areas: OsmArea[];
   lines: OsmLine[];
   points: OsmPoint[];

@@ -71,6 +71,39 @@ Output goes to `tiles/data/out/` (git-ignored), which `npm run dev` serves at `/
 The manifest records the z14 tiles present in each archive and lists archives in priority order.
 To generate this index for existing archives, pass their paths in that order to
 `node_modules/.bin/vite-node tiles/build-manifest.ts` and save the output as `tiles/data/out/index.json`.
+
+Each entry in `archives` can include an optional `roadRules` object. For example, a Turkish
+archive uses the following settings alongside `url`, `bounds` and `z14`.
+
+```json
+{
+  "roadRules": {
+    "pedestrianPhase": "exclusive",
+    "markingColor": "yellow",
+    "minorRoadSign": "stop",
+    "priorityRoadSigns": false
+  }
+}
+```
+
+| Field | Effect when set |
+|---|---|
+| `pedestrianPhase` | `exclusive` gives all crossings a shared green while vehicles wait. `parallel` pairs each walk with traffic along the walk direction. Standalone crossings and walks without a suitable vehicle phase keep a separate green. |
+| `markingColor` | `white` or `yellow` for road lines, turn arrows and zebra stripes. |
+| `minorRoadSign` | `giveWay` or `stop` on secondary approaches. Mapped stop and give-way nodes take precedence. |
+| `priorityRoadSigns` | `true` or `false` to show or omit inferred priority diamonds on the through road. |
+
+The first archive supplying a tile determines its rules. Omitted fields keep the original
+behaviour, including alternating zebra stripes when no colour is set. Direct archive URLs
+and legacy lists use those defaults. Reload after editing the manifest to refresh cached tiles.
+
+[`tiles/road-rules.ts`](tiles/road-rules.ts) supplies build defaults for Russian federal districts,
+Turkey and US extracts (`us`, `usa`, `united-states` or those prefixes followed by a hyphen).
+Only the marking colour is set for US extracts. To retain custom rules when regenerating
+the index, pass `--settings path/to/previous-index.json` before the archive paths and write
+to a separate file. Both `tiles/build.sh` and `tiles/publish.sh` preserve local settings
+for matching archive filenames.
+
 Rebuild older archives with the current profile to include subway and tram tracks, railway
 electrification, mapped railway signals and switches, station sites, platforms, and level
 crossings. With older archives the simulator can still place inferred signals at turnouts visible

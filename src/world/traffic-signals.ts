@@ -57,12 +57,18 @@ function greenSeconds(tags: Tags): number | undefined {
   return seconds(tags['traffic_signals:green_per_cycle'] ?? tags['traffic_signals:green'] ?? tags['traffic_signals:green:duration']);
 }
 
+function walkSeconds(width: number): number {
+  return width > 0 ? Math.max(SIGNAL.MIN_WALK_S, SIGNAL.WALK_START_S + Math.ceil(width / SIGNAL.WALK_MPS)) : 0;
+}
+
 /**
  * Group opposing approaches and nearly parallel carriageways, checking every pair so a
  * fan of oblique roads cannot collapse into one phase. Serve the busiest group first.
- * An exclusive walk phase also keeps turning traffic out of the pedestrian movement.
+ * Pass the widest crossing for an exclusive walk, or each crossing's walking direction
+ * and width to share compatible vehicle phases.
  */
-export function signalPlan(approaches: readonly SignalApproach[], key: string, duty: boolean, tags: Tags, crossingWidth = 0) {
+export function signalPlan(approaches: readonly SignalApproach[], key: string, duty: boolean, tags: Tags,
+  crossings: number | { parallel: readonly { normal: P2; width: number }[] } = 0) {
   const arms = approaches.map(({ facing, prio, lanes, tags }, index) => {
     const angle = mod(Math.round(Math.atan2(facing[1], facing[0]) * 1e6), Math.round(2 * Math.PI * 1e6));
     const phase = Number(tags['traffic_signals:phase']);
@@ -86,13 +92,34 @@ export function signalPlan(approaches: readonly SignalApproach[], key: string, d
     const demand = Math.round(2 * group[0].prio + 3 * Math.min(8, lanes) + (groups.length === 1 ? 12 : 0));
     const order = Math.min(...group.map(a => a.order ?? Infinity));
     const fixed = group.find(a => a.green)?.green ?? greenSeconds(tags);
-    return { group, demand, order, fixed, green: fixed || SIGNAL.MIN_GREEN_S + demand };
+    return { group, demand, order, fixed, minimum: SIGNAL.MIN_GREEN_S as number, green: fixed || SIGNAL.MIN_GREEN_S + demand };
   }).sort((a, b) => a.order - b.order || b.demand - a.demand || b.group[0].prio - a.group[0].prio);
 
-  // Include start-up time and enough time to cross the widest carriageway at walking speed.
-  const walk = crossingWidth > 0 ? Math.max(SIGNAL.MIN_WALK_S, SIGNAL.WALK_START_S + Math.ceil(crossingWidth / SIGNAL.WALK_MPS)) : 0;
+  // Both directions of travel count. Require every arm in the phase to be within 30°
+  // of the walk axis. Unmatched crossings share a separate all-red interval.
+  let walk = typeof crossings === 'number' ? walkSeconds(crossings) : 0;
+  const parallel = typeof crossings === 'number' ? [] : crossings.parallel.map(({ normal, width }) => {
+    const duration = walkSeconds(width);
+    let best = Math.cos(Math.PI / 6), phase: typeof phases[number] | undefined;
+    for (const p of phases) {
+      if (p.fixed && p.fixed < duration) continue;
+      let alignment = 1;
+      for (const { facing } of p.group) alignment = Math.min(alignment, Math.abs(facing[0] * normal[0] + facing[1] * normal[1]));
+      if (alignment > best) {
+        best = alignment;
+        phase = p;
+      }
+    }
+    if (!phase) {
+      walk = Math.max(walk, duration);
+      return -1;
+    }
+    phase.minimum = Math.max(phase.minimum, duration);
+    phase.green = Math.max(phase.green, duration);
+    return phase.group[0].index;
+  });
   const gap = SIGNAL.YELLOW_S + SIGNAL.ALL_RED_S + SIGNAL.RED_YELLOW_S;
-  const reserve = walk ? walk + SIGNAL.ALL_RED_S : groups.length === 1 ? 12 : 0;
+  const reserve = walk ? walk + SIGNAL.ALL_RED_S : groups.length === 1 && !parallel.length ? 12 : 0;
   const overhead = phases.length * gap + reserve;
   // Controller settings may be on the shared node or on individual approach nodes.
   // A green interval on an approach belongs only to its own phase.
@@ -103,14 +130,15 @@ export function signalPlan(approaches: readonly SignalApproach[], key: string, d
   const fixedTime = phases.reduce((sum, p) => sum + (p.fixed || 0), 0);
   // Distribute a mapped cycle's spare seconds proportionally, rounding cumulative shares
   // so the last boundary is exact. Ignore cycles too short for the required intervals.
-  if (requested && requested >= overhead + fixedTime + free.length * SIGNAL.MIN_GREEN_S) {
-    const spare = requested - overhead - fixedTime - free.length * SIGNAL.MIN_GREEN_S;
+  const minimum = free.reduce((sum, p) => sum + p.minimum, 0);
+  if (requested && requested >= overhead + fixedTime + minimum) {
+    const spare = requested - overhead - fixedTime - minimum;
     const total = free.reduce((sum, p) => sum + p.demand, 0);
     let used = 0, weight = 0;
     for (const p of free) {
       weight += p.demand;
       const end = Math.round(spare * weight / total);
-      p.green = SIGNAL.MIN_GREEN_S + end - used;
+      p.green = p.minimum + end - used;
       used = end;
     }
   }
@@ -123,7 +151,8 @@ export function signalPlan(approaches: readonly SignalApproach[], key: string, d
     start += p.green + gap;
   }
   const pedestrian = { start: mod(start - SIGNAL.RED_YELLOW_S, cycle), cycle, green: walk, duty, pedestrian: true };
-  return { vehicles, pedestrian };
+  const walks = parallel.map(i => i < 0 ? pedestrian : { ...vehicles[i], pedestrian: true });
+  return { vehicles, pedestrian, walks };
 }
 
 /** Minor junctions can switch to flashing amber overnight. */

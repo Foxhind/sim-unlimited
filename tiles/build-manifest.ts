@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { basename } from 'node:path';
 import { decompress, parseDirectory, parseHeader } from '../src/world/pmtiles';
-import { Z14_END_TILE_ID, Z14_FIRST_TILE_ID, type PmtilesManifest, type PmtilesManifestArchive } from '../src/world/pmtiles-manifest';
+import { validateRoadRules, Z14_END_TILE_ID, Z14_FIRST_TILE_ID, type PmtilesManifest, type PmtilesManifestArchive, type RoadRules } from '../src/world/pmtiles-manifest';
+import { roadRulesForArchive } from './road-rules';
 
 async function scanArchive(file: string): Promise<PmtilesManifestArchive> {
   const fd = openSync(file, 'r');
@@ -55,9 +56,23 @@ if (args[0] === '--list') {
     process.stdout.write(`${url.slice(0, -'.pmtiles'.length)}\n`);
   }
 } else {
+  // Publishing rescans coverage but keeps per-archive settings from the local manifest.
+  const settings = new Map<string, RoadRules>();
+  if (args[0] === '--settings') {
+    const source = JSON.parse(readFileSync(args[1], 'utf8')) as PmtilesManifest | string[];
+    if (!Array.isArray(source)) for (const { url, roadRules } of source.archives) {
+      validateRoadRules(roadRules, url);
+      if (roadRules) settings.set(url, roadRules);
+    }
+    args.splice(0, 2);
+  }
   if (!args.length || args.some((file) => !file.endsWith('.pmtiles'))) throw new Error('Expected regional .pmtiles files');
   const archives: PmtilesManifestArchive[] = [];
-  for (const file of args) archives.push(await scanArchive(file));
+  for (const file of args) {
+    const archive = await scanArchive(file);
+    archive.roadRules = settings.get(archive.url) ?? roadRulesForArchive(archive.url);
+    archives.push(archive);
+  }
   const manifest: PmtilesManifest = { version: 1, build: randomUUID(), archives };
   process.stdout.write(`${JSON.stringify(manifest)}\n`);
 }

@@ -41,7 +41,9 @@ for r in "${regions[@]}"; do
     if [ -f "$f" ]; then node tiles/pack-pad-outlines.mjs "$f" >&2; fi
   done
 done
-manifest=$(node_modules/.bin/vite-node tiles/build-manifest.ts "${archives[@]}")
+manifest_args=("${archives[@]}")
+if [ -f "$OUT/index.json" ]; then manifest_args=(--settings "$OUT/index.json" "${archives[@]}"); fi
+manifest=$(node_modules/.bin/vite-node tiles/build-manifest.ts "${manifest_args[@]}")
 
 # The endpoint answers InternalError now and then; the CLI's default (legacy, 3 attempts) gives up too soon
 export AWS_RETRY_MODE=${AWS_RETRY_MODE:-standard} AWS_MAX_ATTEMPTS=${AWS_MAX_ATTEMPTS:-10}

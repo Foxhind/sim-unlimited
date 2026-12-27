@@ -15,7 +15,7 @@ import { buildingAnchor, clipPolyline } from './clip';
 import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
 import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
-import { COVERAGE_ZOOM, coversZ14, decodeZ14Coverage, type PmtilesManifest } from './pmtiles-manifest';
+import { COVERAGE_ZOOM, coversZ14, decodeZ14Coverage, validateRoadRules, type PmtilesManifest, type RoadRules } from './pmtiles-manifest';
 import { httpRange, Pmtiles, zxyToTileId } from './pmtiles';
 import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, outlineKey, type BuildingFoundation, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding, type OsmLine } from './osm-types';
 import { isIceRoad } from './way-styles';
@@ -329,6 +329,7 @@ interface Archive {
   tiles: Pmtiles;
   bounds: TileBounds;
   coverage?: number[];
+  roadRules?: RoadRules;
   index?: Promise<AerodromeIndex>;
   water?: OutlinePack<OutlineRecords['water']>;
   hydro?: OutlinePack<{ id: number; tiles?: number[]; ref: WaterReference }>;
@@ -358,14 +359,24 @@ export class PmtilesOsm {
     if (manifest?.version !== 1 || typeof manifest.build !== 'string' || !manifest.build || !Array.isArray(manifest.archives)) {
       throw new Error(`pmtiles: invalid manifest ${this.setting}`);
     }
-    const archives = manifest.archives.map(({ url, bounds, z14 }): Archive => {
+    const archives = manifest.archives.map(({ url, bounds, z14, roadRules }): Archive => {
       if (typeof url !== 'string' || !url || !bounds || ![bounds.west, bounds.south, bounds.east, bounds.north].every(Number.isFinite)) {
         throw new Error(`pmtiles: invalid archive in ${this.setting}`);
       }
+      validateRoadRules(roadRules, url);
       url = new URL(url, base).href;
-      return { url, bounds, coverage: decodeZ14Coverage(z14), tiles: new Pmtiles(httpRange(url, this.fetchImpl)) };
+      return { url, bounds, roadRules, coverage: decodeZ14Coverage(z14), tiles: new Pmtiles(httpRange(url, this.fetchImpl)) };
     });
-    return { archives, stamp: `${base.href}:${manifest.build}` };
+    // The stamp is stored on every raw tile. Include manifest-only edits without copying
+    // every archive's settings into each cache entry.
+    let stamp = `${base.href}:${manifest.build}`;
+    if (archives.some(a => a.roadRules)) {
+      const rules = JSON.stringify(archives.map(a => [a.url, a.roadRules]));
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < rules.length; i++) hash = Math.imul(hash ^ rules.charCodeAt(i), 0x01000193);
+      stamp += `:${hash >>> 0}`;
+    }
+    return { archives, stamp };
   }
 
   /**
@@ -547,12 +558,14 @@ export class PmtilesOsm {
     if (!own.length && !outlines?.water.length && !outlines?.footings.length) return null;
     // the first archive that has the tile serves it; aerodromes come from every archive within reach
     let layers: MvtLayer[] = [];
+    let roadRules: RoadRules | undefined;
     let wholeArenas = new Map<MvtFeature, ArenaFeature>();
     let wholeAerialways: RestoredAerialways | undefined;
     let waterReferences: Record<string, WaterReference> = {};
     for (const archive of own) {
       const mvt = await this.readTile(archive, tile);
       if (!mvt) continue;
+      roadRules = archive.roadRules;
       layers = decodeMvt(mvt, LAYERS);
       waterReferences = await this.waterReferences(archive, tile, layers);
       wholeArenas = await restoreArenaOutlines(layers.find((l) => l.name === 'areas'), tile, async (t) => {
@@ -580,6 +593,7 @@ export class PmtilesOsm {
     ]);
     const index: AerodromeIndex = { aerodromes: indexes.flatMap((i) => i.aerodromes), runways: indexes.flatMap((i) => i.runways) };
     const raw = layersToOverpass(layers, tile, index, wholeArenas, outlines, wholeBuildings, recoveredBuildings, wholeAerialways);
+    if (roadRules) raw.roadRules = roadRules;
     if (Object.keys(waterReferences).length) raw.waterReferences = waterReferences;
     return JSON.stringify(raw);
   }

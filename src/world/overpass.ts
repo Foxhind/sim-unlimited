@@ -264,7 +264,12 @@ export interface RawRelation {
   members: { type: string; ref: number; role: string }[];
   tags?: Record<string, string>;
 }
-export type OverpassJson = { waterReferences?: Record<string, import('./water-reference').WaterReference>; elements: (RawNode | RawWay | RawRelation)[]; foundations?: OsmTileData['foundations'] };
+export type OverpassJson = {
+  elements: (RawNode | RawWay | RawRelation)[];
+  waterReferences?: Record<string, import('./water-reference').WaterReference>;
+  foundations?: OsmTileData['foundations'];
+  roadRules?: OsmTileData['roadRules'];
+};
 
 const AREA_KEYS = ['natural', 'landuse', 'leisure', 'aeroway', 'waterway', 'building'];
 
@@ -533,6 +538,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   return {
     areas, lines: underbridges(normalizeBuildingPassages(normalizeBridgeWidths(lines), terminalBridges.buildings)), points,
     buildings: terminalBridges.buildings,
+    ...(json.roadRules && { roadRules: json.roadRules }),
     ...(arenas.length ? { arenas } : {}), ...(foundations?.length ? { foundations } : {}),
   };
 }

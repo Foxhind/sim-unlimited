@@ -30,6 +30,8 @@ for pbf in tiles/data/osm/*.osm.pbf; do
 done
 manifest=$(mktemp "$OUT/index.json.XXXXXX")
 trap 'rm -f "$manifest"' EXIT
-node_modules/.bin/vite-node tiles/build-manifest.ts "${archives[@]}" > "$manifest"
+manifest_args=("${archives[@]}")
+if [ -f "$OUT/index.json" ]; then manifest_args=(--settings "$OUT/index.json" "${archives[@]}"); fi
+node_modules/.bin/vite-node tiles/build-manifest.ts "${manifest_args[@]}" > "$manifest"
 mv "$manifest" "$OUT/index.json"
 echo "Wrote $OUT/index.json"

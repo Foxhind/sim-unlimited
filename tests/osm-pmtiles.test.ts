@@ -103,9 +103,9 @@ describe('our archives’ build', () => {
     const coverage = [id - Z14_FIRST_TILE_ID, 1];
     const bounds = { west: 8, east: 14, south: 45, north: 50 };
     const manifest: PmtilesManifest = { version: 1, build: 'one', archives: [
-      { url: 'hole.pmtiles', bounds, z14: [coverage[0] + 1, 1] },
-      { url: 'first.pmtiles', bounds, z14: coverage },
-      { url: 'second.pmtiles', bounds, z14: coverage },
+      { url: 'hole.pmtiles', bounds, z14: [coverage[0] + 1, 1], roadRules: { markingColor: 'white' } },
+      { url: 'first.pmtiles', bounds, z14: coverage, roadRules: { markingColor: 'yellow', priorityRoadSigns: false } },
+      { url: 'second.pmtiles', bounds, z14: coverage, roadRules: { pedestrianPhase: 'parallel' } },
     ] };
     const tileData = gzipSync(mvt(layer('points', [{ type: 1, props: { name: 'First region' }, parts: [[[100, 100]]] }])));
     const root = [1, ...varint(id), 1, ...varint(tileData.length), 1];
@@ -126,15 +126,26 @@ describe('our archives’ build', () => {
     expect(requests).toEqual(['/tiles/index.json']);
 
     const empty = { ...TILE, x: TILE.x + 20 };
-    expect(JSON.parse((await osm.fetchJson(empty))!).elements).toEqual([]);
+    const blank = JSON.parse((await osm.fetchJson(empty))!);
+    expect(blank.elements).toEqual([]);
+    expect(blank.roadRules).toBeUndefined();
     expect(requests.filter((path) => path.endsWith('.pmtiles'))).toEqual([]);
     const raw = JSON.parse((await osm.fetchJson(TILE))!);
+    expect(parseOverpass(raw).roadRules).toEqual(manifest.archives[1].roadRules);
     expect(raw.elements).toEqual([expect.objectContaining({ tags: { name: 'First region' } })]);
     expect([...new Set(requests.filter((path) => path.endsWith('.pmtiles')))]).toEqual(['/tiles/first.pmtiles']);
     expect(requests.filter((path) => path.endsWith('.aerodromes.json'))).toHaveLength(3);
 
+    manifest.archives[1].roadRules!.priorityRoadSigns = true;
+    expect(await new PmtilesOsm(setting, fetchImpl).stamp()).not.toBe(stamp);
+    manifest.archives[1].roadRules!.priorityRoadSigns = false;
     manifest.build = 'two';
     expect(await new PmtilesOsm(setting, fetchImpl).stamp()).not.toBe(stamp);
+  });
+  it('rejects a malformed regional rule before opening the archive', async () => {
+    const archive = { url: 'bad.pmtiles', bounds: tileBounds(TILE), z14: [], roadRules: { priorityRoadSigns: 'false' } };
+    const osm = new PmtilesOsm('https://x/index.json', async () => Response.json({ version: 1, build: 'one', archives: [archive] }));
+    await expect(osm.stamp()).rejects.toThrow('invalid roadRules for bad.pmtiles');
   });
   it.each(['archive URL', 'indexed manifest'])('preserves whole water and foundation outlines with an %s', async (input) => {
     const corner = { z: 14, x: 8192, y: 8192 };

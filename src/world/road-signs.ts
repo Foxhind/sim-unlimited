@@ -188,6 +188,26 @@ const regular = (n: number, r: number, turn: number): P2[] =>
   Array.from({ length: n }, (_, k): P2 => [r * Math.cos(turn + (2 * Math.PI * k) / n), r * Math.sin(turn + (2 * Math.PI * k) / n)]);
 const bar = (hw: number, hh: number): P2[] => [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
 
+/** Keep STOP distinct from the white bar on a no-entry sign, even without a texture atlas. */
+function stopLetters(): P2[][] {
+  const strokes: P2[][] = [];
+  const rect = (x: number, y: number, w: number, h: number) => {
+    strokes.push(bar(w * 0.02, h * 0.02).map(([dx, dy]) => [x * 0.04 + dx, y * 0.04 + dy]));
+  };
+  // Four 3 by 5 letters with a one-unit gap.
+  for (const y of [-2, 0, 2]) rect(-6, y, 3, 1);
+  rect(-7, 1, 1, 1);
+  rect(-5, -1, 1, 1);
+  rect(-2, 2, 3, 1);
+  rect(-2, -0.5, 1, 4);
+  for (const y of [-2, 2]) rect(2, y, 3, 1);
+  for (const x of [1, 3]) rect(x, 0, 1, 3);
+  rect(5, 0, 1, 5);
+  for (const y of [0, 2]) rect(6.5, y, 2, 1);
+  rect(7, 1, 1, 1);
+  return strokes;
+}
+
 /** Three counter-clockwise arrows, each made of a curved shaft and a triangular head. */
 function roundaboutArrows(): P2[][] {
   const polys: P2[][] = [];
@@ -208,7 +228,7 @@ function roundaboutArrows(): P2[][] {
 /**
  * A sign's plate as convex polygons about its centre, metres (x to the right as one faces the sign,
  * y up): its outline in its ground colour, then what is drawn on it. Give way: a white triangle point
- * down in a red border; stop: a red octagon with a white band; the priority road: a yellow diamond
+ * down in a red border; stop: a red octagon with white lettering; the priority road: a yellow diamond
  * in a white border; a pedestrian crossing: a blue square with a white triangle; no entry: a red
  * disc with a white bar; roundabout: a blue disc with white arrows.
  */
@@ -216,7 +236,7 @@ export function signPlate(kind: SignKind): { face: P2[]; ramp: number; art: { pt
   const C = SIGN_RGB;
   switch (kind) {
     case 'giveWay': return { face: regular(3, 0.52, -Math.PI / 2), ramp: C.RED, art: [{ pts: regular(3, 0.31, -Math.PI / 2), ramp: C.WHITE }] };
-    case 'stop': return { face: regular(8, 0.42, Math.PI / 8), ramp: C.RED, art: [{ pts: bar(0.27, 0.07), ramp: C.WHITE }] };
+    case 'stop': return { face: regular(8, 0.42, Math.PI / 8), ramp: C.RED, art: stopLetters().map(pts => ({ pts, ramp: C.WHITE })) };
     case 'priority': return { face: regular(4, 0.46, 0), ramp: C.WHITE, art: [{ pts: regular(4, 0.3, 0), ramp: C.YELLOW }] };
     case 'crossing': return { face: bar(0.35, 0.35), ramp: C.BLUE, art: [{ pts: regular(3, 0.27, Math.PI / 2), ramp: C.WHITE }] };
     case 'noEntry': return { face: regular(8, 0.38, Math.PI / 8), ramp: C.RED, art: [{ pts: bar(0.25, 0.06), ramp: C.WHITE }] };

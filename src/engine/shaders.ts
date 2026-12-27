@@ -1366,7 +1366,7 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
   bool atEnd = uv.x < 0.0;
   float d = abs(uv.x) - ${ROAD_U_BASE.toFixed(1)};
   bool metric = edge.x < ${ROAD_FORK_WIDTH}.0;
-  highp uint code = uint(round(edge.z)), wp = metric ? uint(edge.y) : uint(round(edge.y)), tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
+  highp uint code = uint(round(abs(edge.z))), wp = metric ? uint(edge.y) : uint(round(edge.y)), tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
   float gap = float(atEnd ? (code >> 13u) & 63u : (code >> 7u) & 63u) * 0.5;
   // A skew cut extends beyond the branch endpoint on one side. Its polygon clips the paint there.
   if (metric && (wp & ${ROAD_SHARED_CUT}u) != 0u) d = max(d, 0.0);
@@ -1416,7 +1416,9 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
       if (k < backward && mid - k * lw > 0.35) a = max(a, paintLine(vl - mid + k * lw, fw.y) * dash);
     }
   }
-  return mix(c, min(c * 3.0, vec3(0.92)), a * (1.0 - fog));
+  vec3 paint = min(c * 3.0, vec3(0.92));
+  if (edge.z < 0.0) paint *= vec3(1.0, 0.83, 0.19);
+  return mix(c, paint, a * (1.0 - fog));
 }
 `;
 

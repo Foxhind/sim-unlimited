@@ -557,7 +557,7 @@ function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
   return zone && TOWN_ZONES.has(zone) ? 'zone' : 'area';
 }
 
-type CoverData = Pick<OsmTileData, 'lines' | 'areas' | 'points'> & Partial<Pick<OsmTileData, 'buildings'>>;
+type CoverData = Pick<OsmTileData, 'lines' | 'areas' | 'points' | 'roadRules'> & Partial<Pick<OsmTileData, 'buildings'>>;
 
 /** Build the same covers for the terrain, the OSM drape and ground collision. */
 export async function loadGroundCover(tile: Tile, grid: number, data?: CoverData, roads?: RoadSurface, coarseAreas: OsmArea[] = []): Promise<GroundCover | undefined> {
@@ -573,6 +573,8 @@ export async function loadGroundCover(tile: Tile, grid: number, data?: CoverData
  * `belts` false leaves the areas' transition belts out.
  */
 export function buildGroundCover(tile: Tile, grid: number, data: CoverData, roads?: RoadSurface, belts = true, tulips: TulipBand[] = []): GroundCover {
+  const { roadRules } = data;
+  const markingColor = roadRules?.markingColor;
   const center = tileCenter(tile);
   /** ENU metres (x east, z south) about the tile's centre, as the OSM mesh has them */
   const enu = (lon: number, lat: number): P2 => {
@@ -1245,10 +1247,11 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const tags = keys.map(k => signalNodes.get(k)).find(t => t !== undefined) ?? {};
     const duty = group.every(j => [...j.arms, ...j.inner].every(({ line }) => isMinorRoad(line.tags)));
     const walks = junctionWalks.get(group) ?? [];
-    const plan = signalPlan(approaches, keys[0], duty, tags, Math.max(0, ...walks.map(c => c.width)));
     // The outermost crossing determines the single stop line on each arm.
     walks.sort((a, b) => (b.near?.distance ?? 0) - (a.near?.distance ?? 0));
-    for (const c of walks) walkHeads(c, plan.pedestrian);
+    const crossings = roadRules?.pedestrianPhase === 'parallel' ? { parallel: walks } : Math.max(0, ...walks.map(c => c.width));
+    const plan = signalPlan(approaches, keys[0], duty, tags, crossings);
+    walks.forEach((c, i) => walkHeads(c, plan.walks[i] ?? plan.pedestrian));
     incoming.forEach((a, n) => {
       const u = approaches[n].facing, timing = plan.vehicles[n];
       const crossing = walks.find(c => c.near?.arm === a);
@@ -1272,8 +1275,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
    * A junction's signs (road-signs.ts), each at its arm's trim SIGN_SETBACK_M off the carriageway.
    * Without traffic lights (`lit`), at each approach of a road of standing, on the right of its
    * traffic and facing it: the sign of a highway=stop or give_way node mapped on the approach within
-   * SIGN_NODE_REACH_M, else, where a road is painted through the junction, the priority road's on
-   * that road (none round a roundabout) and give way on the others. And a one-way road arriving: no
+   * SIGN_NODE_REACH_M, else the archive's defaults where a road is painted through the junction.
+   * Never put a priority diamond on a roundabout. And a one-way road arriving: no
    * entry, on the right of whoever would turn into it, facing the junction. Their places are settled
    * once every shape is in, as the traffic lights'.
    */
@@ -1289,7 +1292,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         let kind: SignKind | undefined;
         const pts = a.line.points, at = a.nodeIndex, dAt = wayLength(a.line);
         for (let m = at + a.out; m >= 0 && m < pts.length && Math.abs(dAt[m] - dAt[at]) <= SIGN_NODE_REACH_M && !kind; m += a.out) kind = signNodes.get(nodeKey(pts[m]));
-        if (!kind && j.through.size) kind = !j.through.has(a.line) ? 'giveWay' : isRound(a.line) ? undefined : 'priority';
+        if (!kind && j.through.size) {
+          if (!j.through.has(a.line)) kind = roadRules?.minorRoadSign ?? 'giveWay';
+          else if (!isRound(a.line) && roadRules?.priorityRoadSigns !== false) kind = 'priority';
+        }
         if (kind) pendingSigns.push({ tries: [1, 2, 4].map((f): P2 => [kerb[0] + side[0] * off * f, kerb[1] + side[1] * off * f]), facing: u, kind });
       }
       if (ow !== 0 && ow !== a.out && !isRound(a.line)) {
@@ -1367,13 +1373,13 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       if (any && pr > arrowPrio) { arrowPrio = pr; arrowLead = a.line; }
     }
   };
-  /** the lanes' arrows: white paint over the carriageways' faces, one overlay (a zebra) */
+  /** The lanes' arrows share one paint overlay over the carriageways. */
   const buildArrows = (): void => {
     if (!arrowLead || !arrowPaint.length) return;
     const outline: P2[][] = [];
     for (let k = 0; k < arrowPaint.length; k += 3) outline.push([arrowPaint[k], arrowPaint[k + 1], arrowPaint[k + 2], arrowPaint[k]]);
     const d = add('zebra', arrowLead, arrowPrio, flat(arrowPaint), outline);
-    if (d) Object.assign(d.shape, { overlay: true, paint: ZEBRA_WHITE });
+    if (d) Object.assign(d.shape, { overlay: true, paint: markingColor === 'yellow' ? ZEBRA_YELLOW : ZEBRA_WHITE });
   };
 
   /** A narrower side road takes the fillets up to the straight edge between the wider road's ends. */
@@ -1550,7 +1556,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
    * The pedestrian crossings' zebras: at each node mapped as a crossing (highway=crossing) or where a
    * crossing way (footway=crossing, cycleway=crossing) meets a carriageway on the ground, but an
    * unmarked one, stripes across the whole carriageway of the senior road there, ZEBRA_STRIPE_M wide
-   * with ZEBRA_GAP_M of asphalt between, ZEBRA_LENGTH_M long along it, white and yellow in turn — two
+   * with ZEBRA_GAP_M of asphalt between, ZEBRA_LENGTH_M long along it, alternating by default — two
    * overlays (drawn over its faces). And its signs (road-signs.ts): one for each direction of the
    * road's traffic, before the stripes on its right SIGN_SETBACK_M off the carriageway, facing it
    */
@@ -1632,7 +1638,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         for (let s2 = 0; s2 < count; s2++) {
           const a = first + s2 * (sw + gap), b = a + sw;
           const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
-          (s2 % 2 ? yellow : white).push(q(a, -hl), q(b, -hl), q(b, hl), q(a, -hl), q(b, hl), q(a, hl));
+          const stripes = markingColor === 'yellow' || (!markingColor && s2 % 2) ? yellow : white;
+          stripes.push(q(a, -hl), q(b, -hl), q(b, hl), q(a, -hl), q(b, hl), q(a, hl));
         }
         const ow = onewayOf(line.tags), off = SIGN_SETBACK_M * latticePerMetre;
         for (const way of [1, -1] as const) {
