@@ -19,7 +19,7 @@ import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
 import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, splitJunctionPieces, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
 import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
-import { isMinorRoad, signalPlan, signalShift } from './traffic-signals';
+import { isMinorRoad, signalPlan, type SignalTiming } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, ROUNDABOUT_SIGN_GAP_M, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
 import { bridgeDecks, type RoadSurface } from './road-pull';
 import { tulipBands, type TulipBand } from './tulip-fields';
@@ -105,7 +105,7 @@ export interface GroundCover {
   outside(line: ReadonlyArray<P2>, before: number, over?: (shape: number) => boolean): P2[][];
   /** the nodes (`lon,lat`) of the junctions' surfaces: a road's paint runs on to its trim there, no gap (painted) */
   junctionNodes: ReadonlySet<string>;
-  /** the traffic lights of the junctions mapped with them (placeSignals) */
+  /** Vehicle and pedestrian signal heads at junctions and standalone crossings. */
   signals: ReadonlyArray<JunctionSignal>;
   /** Stop lines measured along the original ways, including approaches whose posts are outside the tile. */
   stops: ReadonlyMap<OsmLine, readonly TrafficStop[]>;
@@ -117,14 +117,10 @@ export interface GroundCover {
   junctionGradeAt(x: number, y: number): { lines: ReadonlySet<OsmLine>; weight: number } | undefined;
 }
 
-/**
- * a traffic light at a junction's approach: its post (lattice), the way its head faces (lattice,
- * unit), the slots of the cycle it is open in (a bit each), its junction's shift, whether it
- * flashes yellow at night (traffic-signals.ts)
- */
-export interface JunctionSignal { at: P2; facing: P2; phases: number; shift: number; duty: boolean }
+/** Signal position in the lattice and unit direction towards the approaching traffic. */
+export interface JunctionSignal extends SignalTiming { at: P2; facing: P2; pedestrian: boolean }
 /** Position along the way in metres and direction of the approaching traffic. */
-export interface TrafficStop { d: number; dir: 1 | -1; phases: number; shift: number; duty: boolean }
+export interface TrafficStop extends SignalTiming { d: number; dir: 1 | -1 }
 
 /** a road sign (road-signs.ts): its post (lattice), the way its plate faces (lattice, unit: against the traffic it is for) */
 export interface RoadSign { at: P2; facing: P2; kind: SignKind }
@@ -237,6 +233,9 @@ const JUNCTION_GRADE_BLEND_M = 3;
 const CROSS_COS = Math.SQRT1_2;
 /** a traffic light's post stands this far off the carriageway's edge, metres */
 const SIGNAL_SETBACK_M = 0.8;
+/** Follow the junction arm up to this far, never jumping to a parallel street. */
+const CROSSING_REACH_M = 30;
+const CROSSING_STOP_M = ZEBRA_LENGTH_M / 2 + 1;
 /** Maximum distance along a median crossing between signal-controlled carriageway centrelines, metres. */
 const SIGNAL_MEDIAN_SPAN_M = 45;
 /** Opposing carriageway headings may differ from antiparallel by up to 30 degrees. */
@@ -437,6 +436,30 @@ export function runPart(cl: P2[], cum: number[], half: number | number[], ends: 
 
 /** a node of the ways by its lon/lat */
 const nodeKey = (p: LonLat): string => `${p[0]},${p[1]}`;
+
+/** Crossing nodes and paths can carry complementary or conflicting tags. */
+function crossingSources(data: CoverData) {
+  const at = new Map<string, OsmPoint['tags'][]>();
+  function remember(p: LonLat, tags: OsmPoint['tags']) {
+    const key = nodeKey(p), sources = at.get(key);
+    if (sources) sources.push(tags); else at.set(key, [tags]);
+  }
+  for (const { at: p, tags } of data.points) {
+    if (tags.highway === 'crossing' || tags.crossing === 'traffic_signals' || tags.crossing === 'uncontrolled' ||
+      tags.crossing === 'no' || tags['crossing:signals'] !== undefined ||
+      tags['crossing:traffic_signals'] !== undefined ||
+      tags.highway === 'traffic_signals' && (tags.crossing || tags.traffic_signals === 'pedestrian_crossing')) remember(p, tags);
+  }
+  for (const l of data.lines) {
+    const t = l.tags;
+    const path = PATH_KINDS[t.highway] && (t.crossing || t['crossing:signals'] || t['crossing:traffic_signals']);
+    if (!path && t.footway !== 'crossing' && t.cycleway !== 'crossing' && t.highway !== 'crossing') continue;
+    if (isTunnel(l.tags) || roadLayer(l.tags) !== 0) continue;
+    for (const p of l.points) remember(p, l.tags);
+  }
+  return at;
+}
+
 /** ways that can continue one another: the roads, the railways, the waterways, the aerodrome's */
 const family = (tags: Record<string, string>): string => (tags.highway ? 'highway' : tags.railway ? 'railway' : tags.waterway ? 'waterway' : 'aeroway');
 
@@ -660,10 +683,19 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     m.set(nodeKey(at), Math.max(m.get(nodeKey(at)) ?? 0, d));
   };
   /** the nodes mapped as traffic lights (highway=traffic_signals), and the lights the junctions there get */
-  const signalNodes = new Set(data.points.filter((p) => p.tags.highway === 'traffic_signals').map((p) => nodeKey(p.at)));
+  const signalNodes = new Map(data.points.filter(p => p.tags.highway === 'traffic_signals').map(p => [nodeKey(p.at), p.tags]));
+  const armSignals = new Map<JArm, OsmPoint['tags']>();
+  interface Nearby { group: Junction[]; arm?: JArm; distance: number }
+  interface CrossingEntry { line: OsmLine; d: number; dir: 1 | -1; facing: P2 }
+  interface Crossing {
+    key: string; tags: OsmPoint['tags']; width: number; u: P2; normal: P2; near?: Nearby;
+    at: (across: number, along: number) => P2; entries: CrossingEntry[];
+  }
+  const nearSignal = new Map<string, Nearby>();
+  const junctionWalks = new Map<Junction[], Crossing[]>();
   const signals: JunctionSignal[] = [];
   const stops = new Map<OsmLine, TrafficStop[]>();
-  const pendingSignals: { tries: P2[]; facing: P2; phases: number; shift: number; duty: boolean }[] = [];
+  const pendingSignals: (Omit<JunctionSignal, 'at'> & { tries: P2[] })[] = [];
   /** the nodes mapped as a stop or give-way sign (highway=stop, give_way): their approach's sign */
   const signNodes = new Map<string, SignKind>();
   for (const p of data.points) if (p.tags.highway === 'stop' || p.tags.highway === 'give_way') signNodes.set(nodeKey(p.at), p.tags.highway === 'stop' ? 'stop' : 'giveWay');
@@ -683,10 +715,12 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     return [(c[i][0] - c[0][0]) / l, (c[i][1] - c[0][1]) / l];
   };
   const isRound = (l: OsmLine): boolean => l.tags.junction === 'roundabout' || l.tags.junction === 'circular';
+  type WayNode = { line: OsmLine; i: number };
+  const atNode = new Map<string, WayNode[]>();
+  const lengths = new Map<OsmLine, number[]>();
+  const lengthOf = (l: OsmLine) => { let v = lengths.get(l); if (!v) lengths.set(l, v = wayLength(l)); return v; };
   {
     const carriageway = (l: OsmLine) => { const st = l.tags.highway ? classifyLine(l.tags) : undefined; return !!st && !st.path && !isTunnel(l.tags) && l.points.length >= 2; };
-    type WayNode = { line: OsmLine; i: number };
-    const atNode = new Map<string, WayNode[]>();
     for (const line of data.lines) {
       if (!carriageway(line)) continue;
       line.points.forEach((p, i) => {
@@ -695,8 +729,6 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         if (list) list.push({ line, i }); else atNode.set(k, [{ line, i }]);
       });
     }
-    const lengths = new Map<OsmLine, number[]>();
-    const lengthOf = (l: OsmLine) => { let v = lengths.get(l); if (!v) lengths.set(l, v = wayLength(l)); return v; };
     const nodeId = (k: string, layer: number) => `${k}|${layer}`;
     // the candidate nodes, each with its arms
     const candidates = new Set<string>();
@@ -893,17 +925,20 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       for (const j of junctions) for (const a of j.arms) owner.set(a.node, j);
 
       // Follow the cross street to the next junction, including a way split inside the median.
-      const acrossMedian = (a: JArm): JArm | undefined => {
+      const followArm = (a: JArm, visit?: (key: string, distance: number, out: number) => void): JArm | undefined => {
         let { line, out, nodeIndex: i } = a;
         let distance = 0;
         const layer = roadLayer(line.tags);
         while (!isRound(line)) {
           const next = i + out;
           const lengths = lengthOf(line);
-          distance += Math.abs(lengths[next] - lengths[i]);
-          if (distance > SIGNAL_MEDIAN_SPAN_M || lifted(line, lengths[next])) return;
+          const step = Math.abs(lengths[next] - lengths[i]);
+          if (!(step > 0)) return;
+          distance += step;
+          if (distance > (visit ? CROSSING_REACH_M : SIGNAL_MEDIAN_SPAN_M) || lifted(line, lengths[next])) return;
           const key = nodeKey(line.points[next]), id = nodeId(key, layer);
           if (candidates.has(id)) return owner.get(id)?.arms.find((b) => b.node === id && b.line === line && b.out === -out);
+          visit?.(key, distance, out);
           const here = atNode.get(key)!.filter((o) => roadLayer(o.line.tags) === layer);
           if (next > 0 && next < line.points.length - 1) {
             if (here.length !== 1) return;
@@ -926,15 +961,27 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
           .map((b) => ({ tags: b.line.tags, dir: armOut(b) }))
           .filter(({ dir }) => Math.abs(u[0] * dir[0] + u[1] * dir[1]) < CROSS_COS);
       };
+      // Some mappers tag the individual stop lines instead of the shared node.
+      for (const j of junctions) for (const a of j.arms) {
+        if (onewayOf(a.line.tags) === a.out) continue;
+        followArm(a, (key, _, out) => {
+          const tags = signalNodes.get(key);
+          if (!tags || tags.traffic_signals === 'pedestrian_crossing') return;
+          if (!tags['traffic_signals:direction'] && (tags.crossing === 'traffic_signals' || tags['crossing:signals'] === 'yes')) return;
+          const dir = tags['traffic_signals:direction'];
+          if (dir === (out === 1 ? 'forward' : 'backward')) return;
+          if (!armSignals.has(a)) armSignals.set(a, tags);
+        });
+      }
       for (const start of junctions) {
-        if (litJunctions.has(start) || !start.keys.some((k) => signalNodes.has(k))) continue;
+        if (litJunctions.has(start) || (!start.keys.some(k => signalNodes.has(k)) && !start.arms.some(a => armSignals.has(a)))) continue;
         const group = [start];
         litJunctions.add(start);
         for (const j of group) for (const a of j.arms) {
           if (medianArms.has(a)) continue;
           const flows = crossingFlows(a);
           if (!flows.length) continue;
-          const b = acrossMedian(a);
+          const b = followArm(a);
           if (!b) continue;
           const neighbor = owner.get(b.node)!;
           if (neighbor === j) continue;
@@ -954,6 +1001,15 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
           }
         }
         signalGroups.push(group);
+        for (const j of group) {
+          for (const key of j.keys) nearSignal.set(key, { group, distance: 0 });
+          for (const arm of j.arms) {
+            if (roadLayer(arm.line.tags) !== 0) continue;
+            followArm(arm, (key, distance) => {
+              if (distance < (nearSignal.get(key)?.distance ?? Infinity)) nearSignal.set(key, { group, arm, distance });
+            });
+          }
+        }
       }
     }
   }
@@ -1134,40 +1190,81 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const lo = half(p), hi = half([...p].reverse());
     return [...lo.slice(0, -1), ...hi.slice(0, -1)];
   };
-  /**
-   * A junction with a traffic light on one of its nodes: a post at each approach (an arm traffic
-   * comes in on: not a one-way road leaving), at its stop line (the trim) beside the kerb on the
-   * right of the traffic coming in, SIGNAL_SETBACK_M off the carriageway, its head facing that
-   * traffic. Its cycle (traffic-signals signalPlan) over the approaches, turned by the junction's
-   * place (its least node key: the same in every tile); flashing yellow at night where every road
-   * of the junction is minor. The plan is made before the posts find their places (or none).
-   */
+  function addStop(line: OsmLine, d: number, dir: 1 | -1, timing: SignalTiming): void {
+    const list = stops.get(line) ?? [];
+    list.push({ d, dir, ...timing });
+    stops.set(line, list);
+  }
+
+  function approach(line: OsmLine, dir: 1 | -1, facing: P2, tags = line.tags) {
+    const style = classifyLine(line.tags)!;
+    const total = (style.marks ?? 0) & ROAD_MARK.LANES;
+    const forward = forwardLaneCount(net.laneTags(line), total);
+    const lanes = onewayOf(line.tags) ? total : forward === undefined ? Math.floor(total / 2) : dir === 1 ? forward : total - forward;
+    return { facing, prio: roadPriority(line.tags, style.width), lanes: Math.max(1, lanes), tags };
+  }
+
+  /** One head on either kerb, looking across the road at the opposite kerb. */
+  function walkHeads(c: Crossing, timing: SignalTiming): void {
+    for (const side of [-1, 1]) {
+      // A narrow island may allow only a small setback. At flared corners,
+      // try along the kerb as far as the edge of the crossing.
+      const tries: P2[] = [];
+      const along = [0, ZEBRA_LENGTH_M / 2, -ZEBRA_LENGTH_M / 2];
+      // A crossing on the junction node itself needs the corner beyond the side street.
+      if (c.near?.distance === 0) along.push(5, 8, 12, -5, -8, -12);
+      for (const t of along) {
+        for (const offset of [SIGNAL_SETBACK_M, 0.3, 1.6, 3.2]) tries.push(c.at(side * (c.width / 2 + offset), t));
+      }
+      pendingSignals.push({ tries, facing: [-side * c.normal[0], -side * c.normal[1]], pedestrian: true, ...timing });
+    }
+  }
+
+  /** Stop upstream of the stripes, including where the road changes OSM ways at the crossing. */
+  function crossingStop(c: Crossing, entry: CrossingEntry, timing: SignalTiming): void {
+    const { line, dir, d, facing } = entry;
+    const side = facing[0] * c.u[0] + facing[1] * c.u[1] > 0 ? 1 : -1;
+    const tries = [1, 2, 4, -1, -2].map(f => c.at(-side * (Math.sign(f) * c.width / 2 + f * SIGNAL_SETBACK_M), side * CROSSING_STOP_M));
+    pendingSignals.push({ tries, facing, pedestrian: false, ...timing });
+    addStop(line, Math.max(0, Math.min(lengthOf(line).at(-1)!, d - dir * CROSSING_STOP_M)), dir, timing);
+  }
+
+  /** A mapped mid-block crossing gets its own stop lines and complementary vehicle phase. */
+  function standaloneCrossing(c: Crossing): void {
+    const approaches = c.entries.map(e => approach(e.line, e.dir, e.facing));
+    const plan = signalPlan(approaches, c.key, false, c.tags, c.width);
+    walkHeads(c, plan.pedestrian);
+    c.entries.forEach((e, i) => crossingStop(c, e, plan.vehicles[i]));
+  }
+
   const placeSignals = (group: Junction[]): void => {
-    const arms = group.flatMap((j) => j.arms);
-    const incoming = arms.filter((a) => !medianArms.has(a) && onewayOf(a.line.tags) !== a.out);
-    const approaches = incoming.map((a) => {
-      const [p, q] = a.arm.c, length = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
-      const facing: P2 = [(q[0] - p[0]) / length, (q[1] - p[1]) / length];
-      return { facing, prio: roadPriority(a.line.tags, classifyLine(a.line.tags)!.width) };
-    });
-    const plan = signalPlan(approaches);
-    const shift = signalShift(group.flatMap((j) => j.keys).sort()[0]);
-    const duty = group.every((j) => [...j.arms, ...j.inner].every(({ line }) => isMinorRoad(line.tags)));
+    const arms = group.flatMap(j => j.arms);
+    const incoming = arms.filter(a => !medianArms.has(a) && onewayOf(a.line.tags) !== a.out);
+    const approaches = incoming.map(a => approach(a.line, a.out === 1 ? -1 : 1, armOut(a), armSignals.get(a) ?? a.line.tags));
+    const keys = group.flatMap(j => j.keys).sort();
+    const tags = keys.map(k => signalNodes.get(k)).find(t => t !== undefined) ?? {};
+    const duty = group.every(j => [...j.arms, ...j.inner].every(({ line }) => isMinorRoad(line.tags)));
+    const walks = junctionWalks.get(group) ?? [];
+    const plan = signalPlan(approaches, keys[0], duty, tags, Math.max(0, ...walks.map(c => c.width)));
+    // The outermost crossing determines the single stop line on each arm.
+    walks.sort((a, b) => (b.near?.distance ?? 0) - (a.near?.distance ?? 0));
+    for (const c of walks) walkHeads(c, plan.pedestrian);
     incoming.forEach((a, n) => {
-      const u = approaches[n].facing, corners = a.corners ?? trimCorners(a.arm, a.trim, 0);
-      // the traffic comes in against u: its right is the arm's right looking out (corners[0]; the
-      // lattice's y runs south, so that side is u turned by (u.y, −u.x))
+      const u = approaches[n].facing, timing = plan.vehicles[n];
+      const crossing = walks.find(c => c.near?.arm === a);
+      if (crossing?.near && crossing.near.distance + CROSSING_STOP_M > Math.abs(a.dTrim - a.dNode)) {
+        const entry = crossing.entries.find(e => e.facing[0] * u[0] + e.facing[1] * u[1] > 0);
+        if (entry) return crossingStop(crossing, entry, timing);
+      }
+      const corners = a.corners ?? trimCorners(a.arm, a.trim, 0);
       const kerb = corners[0], off = SIGNAL_SETBACK_M * latticePerMetre;
       const side: P2 = [u[1], -u[0]];
-      // where that is another road's carriageway (a median too narrow, a slip road beside it): further
-      // out, or on its left (a median's island), else none (settled once every shape is in: settleSignals)
+      // Try the right kerb first, then the left if a slip road blocks it.
       const left = corners[1];
       const tries: P2[] = [1, 2, 4].map((f): P2 => [kerb[0] + side[0] * off * f, kerb[1] + side[1] * off * f])
         .concat([1, 2].map((f): P2 => [left[0] - side[0] * off * f, left[1] - side[1] * off * f]));
-      pendingSignals.push({ tries, facing: u, phases: plan[n], shift, duty });
-      const list = stops.get(a.line) ?? [];
-      list.push({ d: a.dTrim, dir: a.out === 1 ? -1 : 1, phases: plan[n], shift, duty });
-      stops.set(a.line, list);
+      pendingSignals.push({ tries, facing: u, pedestrian: false, ...timing });
+      addStop(a.line, a.dTrim, a.out === 1 ? -1 : 1, timing);
     });
   };
 
@@ -1458,24 +1555,22 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
    * road's traffic, before the stripes on its right SIGN_SETBACK_M off the carriageway, facing it
    */
   function buildZebras(): void {
-    const unmarked = (tags: Record<string, string>) => ['no', 'unmarked', 'informal'].includes(tags.crossing ?? '');
-    const at = new Map<string, LonLat>();
-    for (const p of data.points) if (p.tags.highway === 'crossing' && !unmarked(p.tags)) at.set(nodeKey(p.at), p.at);
-    for (const l of data.lines) {
-      if (!(l.tags.footway === 'crossing' || l.tags.cycleway === 'crossing' || l.tags.highway === 'crossing') || unmarked(l.tags)) continue;
-      for (const p of l.points) at.set(nodeKey(p), p);
-    }
+    const at = crossingSources(data);
     if (!at.size) return;
     const white: P2[] = [], yellow: P2[] = [];
     let lead: OsmLine | undefined, leadPrio = -Infinity;
     for (const line of data.lines) {
       const style = line.tags.highway ? classifyLine(line.tags) : undefined;
       if (!style || style.path || isTunnel(line.tags) || roadLayer(line.tags) !== 0) continue;
-      const dAt = wayLength(line);
+      const dAt = lengthOf(line);
       line.points.forEach((p, i) => {
-        if (!at.has(nodeKey(p)) || lifted(line, dAt[i])) return;
-        // the senior road at the node takes it
-        at.delete(nodeKey(p));
+        const key = nodeKey(p), sources = at.get(key);
+        if (!sources || lifted(line, dAt[i]) || sources.some(t => t.crossing === 'no')) return;
+        // Select the main carriageway independently of the OSM ways' order.
+        const priority = roadPriority(line.tags, style.width);
+        if (atNode.get(key)?.some(({ line: other }) => other !== line && roadLayer(other.tags) === 0 &&
+          roadPriority(other.tags, classifyLine(other.tags)!.width) > priority)) return;
+        at.delete(key);
         const pts = paintOf(line)?.c ?? drawnPts(line)?.map((q) => q.c);
         if (!pts || pts.length < 2) return;
         const node = toLattice(p);
@@ -1499,6 +1594,37 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         if (Math.hypot(dx, dy) < 1e-9) { dx = sx; dy = sy; }
         const l = Math.hypot(dx, dy) || 1;
         const u: P2 = [dx / l, dy / l], n: P2 = [-u[1], u[0]];
+        const unmarked = sources.some(t => t.crossing === 'unmarked' || t.crossing === 'informal');
+        const marked = !unmarked && !sources.some(t => t['crossing:markings'] === 'no');
+        // A veto on either the node or its crossing way wins over inference and positive tags.
+        const denied = sources.some(t => t['crossing:signals'] === 'no' || t['crossing:traffic_signals'] === 'no' ||
+          t.traffic_signals === 'no' || t.crossing === 'uncontrolled');
+        const explicit = sources.find(t => t['crossing:signals'] === 'yes' || t['crossing:traffic_signals'] === 'yes' ||
+          t.crossing === 'traffic_signals' || t.traffic_signals === 'pedestrian_crossing');
+        const near = nearSignal.get(key);
+        if (!denied && (explicit || near && !unmarked)) {
+          const entries: CrossingEntry[] = [];
+          for (const { line: way, i: index } of atNode.get(key) ?? []) {
+            if (roadLayer(way.tags) !== 0) continue;
+            for (const dir of [1, -1] as const) {
+              const prev = way.points[index - dir];
+              if (!prev || onewayOf(way.tags) === -dir) continue;
+              const [x, y] = toLattice(prev);
+              const sign = (x - node[0]) * u[0] + (y - node[1]) * u[1] > 0 ? 1 : -1;
+              entries.push({ line: way, d: lengthOf(way)[index], dir, facing: [sign * u[0], sign * u[1]] });
+            }
+          }
+          const crossing: Crossing = {
+            key, tags: explicit ?? sources[0], width: style.width, u, normal: n, near, entries,
+            at: (o, t) => [node[0] + (n[0] * o + u[0] * t) * latticePerMetre, node[1] + (n[1] * o + u[1] * t) * latticePerMetre],
+          };
+          if (near) {
+            const list = junctionWalks.get(near.group) ?? [];
+            list.push(crossing);
+            junctionWalks.set(near.group, list);
+          } else standaloneCrossing(crossing);
+        }
+        if (!marked) return;
         // stripes apart, the asphalt between them, centred on the road: as many as fit
         const w = style.width * latticePerMetre, sw = ZEBRA_STRIPE_M * latticePerMetre, gap = ZEBRA_GAP_M * latticePerMetre, hl = (ZEBRA_LENGTH_M / 2) * latticePerMetre;
         const count = Math.max(1, Math.floor((w - gap) / (sw + gap)));
@@ -1515,8 +1641,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
           const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
           pendingSigns.push({ tries: [1, 2, 4].map((f) => q(way * (w / 2 + off * f), -way * hl)), facing: [-way * u[0], -way * u[1]], kind: 'crossing' });
         }
-        const pr = roadPriority(line.tags, style.width);
-        if (pr > leadPrio) { leadPrio = pr; lead = line; }
+        if (priority > leadPrio) { leadPrio = priority; lead = line; }
       });
     }
     if (!lead) return;
@@ -1613,10 +1738,10 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     buildLine(line);
     buildPisteLine(line);
   }
-  for (const group of signalGroups) placeSignals(group);
   for (const j of junctions) buildJunction(j);
   buildArrows();
   buildZebras();
+  for (const group of signalGroups) placeSignals(group);
   for (const area of data.areas) buildArea(area);
   for (const band of tulips) buildArea(band.source, band.ramp);
   for (const p of data.points) buildPoint(p);
@@ -1784,9 +1909,9 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   };
 
   // each traffic light's post at the first of its places off every carriageway
-  for (const p of pendingSignals) {
-    const at = p.tries.find(([x, y]) => { const si = find(x, y, -1); return si < 0 || shapes[triShape[si]].kind !== 'carriageway'; });
-    if (at) signals.push({ at, facing: p.facing, phases: p.phases, shift: p.shift, duty: p.duty });
+  for (const { tries, ...head } of pendingSignals) {
+    const at = tries.find(([x, y]) => { const si = find(x, y, -1); return si < 0 || shapes[triShape[si]].kind !== 'carriageway'; });
+    if (at) signals.push({ at, ...head });
   }
   // and each sign's, the same way
   for (const p of pendingSigns) {

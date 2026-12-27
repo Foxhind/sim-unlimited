@@ -1,5 +1,5 @@
 import { CAR_SHAPES } from './traffic';
-import { LENS, SIGNAL, signalAspect } from './traffic-signals';
+import { LENS, redElapsed, signalAspect, type SignalTiming } from './traffic-signals';
 
 /** One pair of consecutive states drives all intervening frames. */
 export const TRAFFIC_HZ = 4;
@@ -39,14 +39,7 @@ export function hash(n: number): number {
   return (n ^ (n >>> 16)) >>> 0;
 }
 
-const CYCLE = SIGNAL.PHASE_S * SIGNAL.PHASES;
-
-export interface Gate {
-  distance: number;
-  phases: number;
-  shift: number;
-  duty: boolean;
-}
+export interface Gate extends SignalTiming { distance: number }
 
 /**
  * Cell transmission in cumulative coordinates. N[i] counts cars that have crossed boundary i.
@@ -104,12 +97,7 @@ export class LaneFlow {
     const phase = time * this.rate + this.seed / 65536;
     for (let i = 0; i < x.length; i++) n[i] = phase - x[i] * this.rate / this.speed;
     for (const { index, signal } of this.gates) {
-      // All phase changes are on whole slot boundaries. Walk back at most one cycle.
-      let start = time;
-      while (time - start < CYCLE && (signalAspect(signal.phases, signal.shift, signal.duty, start, hour, 0) & LENS.RED)) {
-        start = Math.floor(start / SIGNAL.PHASE_S) * SIGNAL.PHASE_S - DT;
-      }
-      if (start < time) n[index] -= this.rate * (time - start - DT);
+      n[index] -= this.rate * redElapsed(signal, time, hour);
     }
     // Each closed gate bounds the downstream count and the queue behind it by the available space.
     for (let i = 1; i < n.length; i++) n[i] = Math.min(n[i], n[i - 1]);
@@ -134,7 +122,7 @@ export class LaneFlow {
     for (let k = 0; k < this.gates.length; k++) {
       const { index, signal } = this.gates[k];
       // Flashing yellow at night permits traffic throughout the blink cycle.
-      const aspect = signalAspect(signal.phases, signal.shift, signal.duty, tick * DT, hour, 0);
+      const aspect = signalAspect(signal, tick * DT, hour);
       this.gates[k].closed = (aspect & LENS.RED) !== 0;
       if (this.gates[k].closed) to[index] = from[index];
     }

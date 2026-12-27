@@ -7,7 +7,7 @@ import { solarHour } from '../src/engine/palette';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { data, osmMeshOf, road } from './roads-helpers';
 
-const gate = { distance: 500, phases: 3, shift: 0, duty: false };
+const gate = { distance: 500, cycle: 60, start: 0, green: 27, duty: false };
 const flowAt = (time: number, duty = false, hour = 12) => {
   const flow = new LaneFlow(900, 15, 65, 177, [{ ...gate, duty }]);
   flow.advance(time * TRAFFIC_HZ, hour);
@@ -62,7 +62,7 @@ describe('cumulative traffic', () => {
   });
 
   it('holds a delayed vehicle when a downstream light turns red before it arrives', () => {
-    const gates = [115, 367, 605].map((distance, shift) => ({ ...gate, distance, shift }));
+    const gates = [115, 367, 605].map((distance, shift) => ({ ...gate, distance, start: -15 * shift }));
     const flow = new LaneFlow(720, 12, 55, 22000, gates);
     let held = false;
     for (let tick = 0; tick < 90 * TRAFFIC_HZ; tick++) {
@@ -123,8 +123,8 @@ describe('traffic detail', () => {
     const { ways, cars } = buildOsmMesh({ ...opts, cover }).traffic;
     const tiles = [new TrafficTile(ways, cars, vec4.create())];
     const scene = new TrafficScene();
-    const shift = cover.signals[0].shift;
-    scene.update(tiles, 59 - shift * 15, 12, vec3.create(), 1500, 3500);
+    const main = cover.signals.find(s => Math.abs(s.facing[0]) > 0.9)!;
+    scene.update(tiles, main.start + main.cycle - 5, 12, vec3.create(), 1500, 3500);
     const stopped = rows(scene.near).filter(r => Math.hypot(r[0] - r[4], r[2] - r[6]) < 0.01);
     expect(stopped.some(r => r[0] < 0 && r[8] > 0)).toBe(true);
     expect(stopped.some(r => r[0] > 0 && r[8] < 0)).toBe(true);

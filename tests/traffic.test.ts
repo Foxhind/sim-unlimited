@@ -88,12 +88,12 @@ describe('TrafficBuilder', () => {
   it('stores a lane once, including only lights facing the incoming traffic', () => {
     const b = new TrafficBuilder();
     b.addWay([...piece(400, 500), ...piece(500, 600)], 1000, flow, trafficLanes(1, true, false, 4), 7, 2, [
-      { d: 430, dir: -1, phases: 12, shift: 1, duty: true },
-      { d: 560, dir: 1, phases: 3, shift: 1, duty: true },
+      { d: 430, dir: -1, cycle: 65, start: 31, green: 27, duty: true },
+      { d: 560, dir: 1, cycle: 65, start: 1, green: 23, duty: true },
     ]);
     const { ways, cars } = b.result();
     expect(ways.length).toBe(2 * WAY_PIECE_FLOATS);
-    expect([...cars]).toEqual([0, 2, 1000, 0, 50, 20, 7, 1, 1, 2, 0.125, 0.75, 560, 3, 1, 1]);
+    expect([...cars]).toEqual([0, 2, 1000, 0, 50, 20, 7, 1, 1, 2, 0.125, 0.75, 560, 65, 1, 23, 1]);
   });
 
   it('ways index their pieces one after another; lanes of a way differ in seed', () => {

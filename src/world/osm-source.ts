@@ -32,7 +32,8 @@ import { STANDING_WATER_TAG, type BuildingFoundation, type OsmArea, type OsmDeta
 // 62: radio telescopes and tower:construction=dish antennas.
 // 63: tagged boarding bridges, terminal outlines and adjacent aprons.
 // 64: mapped Christmas trees and their heights.
-export const OSM_SCHEMA_VERSION = 64;
+// 65: signal timing tags and crossing controls on nodes without a highway tag.
+export const OSM_SCHEMA_VERSION = 65;
 
 // Overpass rejects browser User-Agents (406) and fetch cannot override UA,
 // so dev goes through a same-origin Vite proxy that injects a descriptive UA (Q42).

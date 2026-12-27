@@ -52,6 +52,13 @@ const LANDMARK_AREAS = '^(water|wood|scrub|beach|bare_rock|glacier|wetland|scree
 const POWER_SUPPORT = /^(tower|pole|portal|catenary_mast)$/;
 export const isLandmarkPoint = (tags: Record<string, string>): boolean =>
   isBuildingAmenityPoint(tags) || tags.natural === 'rock' || tags.natural === 'stone' || POWER_SUPPORT.test(tags.power);
+
+/** Keep the signal and crossing nodes selected by REACH_SELECTORS, including at tile borders. */
+export const isSignalPoint = (tags: Record<string, string>): boolean =>
+  tags.highway === 'traffic_signals' || tags.highway === 'crossing' || tags['crossing:signals'] !== undefined ||
+  tags['crossing:traffic_signals'] !== undefined || tags.crossing === 'traffic_signals' ||
+  tags.crossing === 'uncontrolled' || tags.crossing === 'no';
+
 /**
  * A near tile also gets the drawn roads this far round it: how a road's ribbon starts or ends
  * (a fork's branches shifted onto the trunk over FORK_TAPER_M, a lane tapering over ROAD_TAPER_M,
@@ -88,6 +95,9 @@ export const REACH_SELECTORS = [
   'node["highway"="traffic_signals"]',
   // a road's pedestrian crossings (ground-cover zebras)
   'node["highway"="crossing"]',
+  'node["crossing:signals"]',
+  'node["crossing:traffic_signals"]',
+  'node["crossing"~"^(traffic_signals|uncontrolled|no)$"]',
   // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
   'node["highway"~"^(stop|give_way)$"]',
   OPENING_NODE_SELECTOR,
@@ -328,7 +338,7 @@ export function parseOverpass(json: OverpassJson): OsmTileData {
   for (const el of json.elements) {
     if (el.type === 'node') {
       nodes.set(el.id, [el.lon, el.lat]);
-      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.amenity === 'refugee_site' || isStreetFixture(el.tags) || isBusShelter(el.tags) || el.tags.barrier === 'gate' || el.tags.barrier === 'entrance' || isPointBarrier(el.tags.barrier) || isTollBooth(el.tags) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || el.tags.highway === 'traffic_signals' || el.tags.highway === 'crossing' || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || isRailTrackPoint(el.tags) || isRailSite(el.tags) || isWindTurbine(el.tags) ||
+      if (el.tags && (el.tags.aeroway !== undefined || el.tags.man_made !== undefined || el.tags.entrance !== undefined || el.tags.amenity === 'loading_dock' || el.tags.amenity === 'refugee_site' || isStreetFixture(el.tags) || isBusShelter(el.tags) || el.tags.barrier === 'gate' || el.tags.barrier === 'entrance' || isPointBarrier(el.tags.barrier) || isTollBooth(el.tags) || el.tags.natural === 'peak' || el.tags.leisure === 'marina' || el.tags.aerialway !== undefined || el.tags['seamark:type'] !== undefined || el.tags.tomb !== undefined || el.tags.natural === 'tree' || isSignalPoint(el.tags) || el.tags.highway === 'stop' || el.tags.highway === 'give_way' || isRailTrackPoint(el.tags) || isRailSite(el.tags) || isWindTurbine(el.tags) ||
         el.tags['xmas:feature'] === 'tree' || isLandmarkPoint(el.tags) || isDishAntenna(el.tags))) {
         points.push({ at: [el.lon, el.lat], tags: el.tags });
       }

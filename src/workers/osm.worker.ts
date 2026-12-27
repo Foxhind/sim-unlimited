@@ -153,7 +153,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 237: separate covered roads and sidewalks from overlapping bridge landings.
 // 238: include mapped Christmas tree instances.
 // 239: preserve carriageway and traffic heights at overlapping footbridge landings.
-export const OSM_MESH_SCHEMA = 239;
+// 240: variable signal windows, pedestrian heads and matching vehicle stops.
+export const OSM_MESH_SCHEMA = 240;
 
 export interface OsmRequest {
   drawLayout?: boolean;

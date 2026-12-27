@@ -4,10 +4,10 @@ import type { TrafficStop } from './ground-cover';
 export const WAY_PIECE_FLOATS = 8;
 /**
  * One row per lane: first piece, piece count, way length, offset, spacing, speed, seed,
- * stop count, direction, glow, minimum and peak density. Each stop follows as distance, mask, shift, duty.
+ * stop count, direction, glow, minimum and peak density. Each stop follows as distance, cycle, start, green, duty.
  */
 export const LANE_STRIDE = 12;
-export const STOP_STRIDE = 4;
+export const STOP_STRIDE = 5;
 /** Timed front axles, end tangent and appearance, start tangent, then steering and hinge at both ends, acceleration. */
 export const CAR_STRIDE = 20;
 /** Slant distance to a mesh. Distant traffic is rendered as points. */
@@ -135,7 +135,7 @@ export class TrafficBuilder {
       for (const stop of stops) {
         if (stop.dir !== lane.dir) continue;
         this.cars[header + 7]++;
-        this.cars.push(stop.d, stop.phases, stop.shift, Number(stop.duty));
+        this.cars.push(stop.d, stop.cycle, stop.start, stop.green, Number(stop.duty));
       }
     });
   }

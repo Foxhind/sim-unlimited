@@ -14,7 +14,7 @@ function road(turn: boolean, signal = false, length = 120) {
   const flow = { minimum: 1, peak: 1, speed: 15, spacing: 50 };
   const lanes = trafficLanes(1, true, false, 3.5);
   builder.addWay(turn ? [0, 0, 0, 0, 0, 0, length, length] : [-length, 0, 0, 0, 0, 0, 0, length],
-    length, flow, lanes, 43, 0, signal ? [{ d: 90, dir: 1, phases: 3, duty: false, shift: 0 }] : []);
+    length, flow, lanes, 43, 0, signal ? [{ d: 90, dir: 1, cycle: 60, start: 0, green: 27, duty: false }] : []);
   const { ways, cars } = builder.result();
   const route = new Route(new TrafficTile(ways, cars, vec4.create()).prepare()[0]);
   route.active = true;

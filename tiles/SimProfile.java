@@ -125,7 +125,7 @@ public class SimProfile implements Profile {
     "water", "intermittent", "leaf_type", "leaf_cycle", "wood", "hedge", "icao", "iata", "aerodrome", "aerodrome:type", "area", "name", "name:en",
     "service", "tracktype", "amenity", "parking", "junction", "sport", "shop", "healthcare", "trees", "ele", "religion", "power", "voltage", "indoor", "historic", "ruins", "aerialway", "tomb", "barrier", "material", "wall", "genus", "species", "taxon", "fence_type",
     // pedestrian crossings: their nodes and the crossing ways (ground-cover zebras)
-    "crossing", "footway", "cycleway",
+    "crossing", "footway", "cycleway", "traffic_signals",
     "electrified", "electrified:contact_line", "usage", "railway:preferred_direction",
     "train", "tram", "light_rail", "subway", "station", "level_crossing", "platform:height", "driving_side",
     // Directional lane counts and their turn arrows on junction approaches.
@@ -146,7 +146,7 @@ public class SimProfile implements Profile {
     "start_date");
   /** the charted lights' keys, the buoys' shapes, colours and topmarks (lighthouse-mesher.ts) */
   static final String[] SEAMARK_PREFIXES = {"seamark:light:", "seamark:beacon_cardinal:", "seamark:buoy_", "seamark:topmark:"};
-  static final String[] KEY_PREFIXES = {"building:", "roof:", "railway:signal:", "crossing:"};
+  static final String[] KEY_PREFIXES = {"building:", "roof:", "railway:signal:", "crossing:", "traffic_signals:"};
 
   static final String[] AREA_KEYS = {"natural", "landuse", "leisure", "aeroway", "waterway", "building"};
 
@@ -277,6 +277,8 @@ public class SimProfile implements Profile {
       "tree".equals(s(f, "xmas:feature")) ||
       // traffic lights at junctions (osm-mesher: a post at each approach's stop line)
       "traffic_signals".equals(s(f, "highway")) || "crossing".equals(s(f, "highway")) ||
+      f.hasTag("crossing:signals") || f.hasTag("crossing:traffic_signals") || "traffic_signals".equals(s(f, "crossing")) ||
+      "uncontrolled".equals(s(f, "crossing")) || "no".equals(s(f, "crossing")) ||
       // the stop and give-way signs mapped on a junction's approaches (ground-cover placeSigns)
       "stop".equals(s(f, "highway")) || "give_way".equals(s(f, "highway")) ||
       find(RAIL_TRACK_POINT, s(f, "railway")) || isRailSite(f) ||

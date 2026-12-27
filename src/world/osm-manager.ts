@@ -324,7 +324,7 @@ export function propLines(inst: Float32Array): ArrayBuffer {
     const x = inst[i], y = inst[i + 1], z = inst[i + 2], yaw = inst[i + 7];
     const c = PROP_LINE_INDEX;
     if (type === INSTANCE.SIGNAL) {
-      out.push(x, y, z, c, x, y + SIGNAL_SHAPE.HEAD_TOP, z, c);
+      out.push(x, y, z, c, x, y + SIGNAL_SHAPE.HEAD_TOP * inst[i + 3], z, c);
       continue;
     }
     const top = y + LAMP_SHAPE.HEIGHT;

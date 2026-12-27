@@ -62,11 +62,11 @@ export function sampleVehicle(car: Vehicle, lane: Lane, s: number, row: Float32A
 }
 
 function mustStop(gate: Gate, seconds: number, hour: number, distance: number, braking: number): boolean {
-  const aspect = signalAspect(gate.phases, gate.shift, gate.duty, seconds, hour, 0);
+  const aspect = signalAspect(gate, seconds, hour);
   if (aspect & LENS.RED) return true;
   // Brake on steady amber only if there is still room. Flashing amber stays permissive.
   return !!(aspect & LENS.YELLOW) && distance + 1e-6 >= braking &&
-    !!(signalAspect(gate.phases, gate.shift, gate.duty, seconds + SIGNAL.YELLOW_S, hour, 0) & LENS.RED);
+    !!(signalAspect(gate, seconds + SIGNAL.YELLOW_S, hour) & LENS.RED);
 }
 
 function turnSpeed(exit: Exit, distance: number, car: Vehicle): number {
@@ -237,7 +237,7 @@ export class Route {
         if (distance >= nearest) continue;
         const stops = other.lane.stops, gate = stops[stops.length - 1];
         if (gate && gate.distance - STOP_M >= other.lane.length - distance &&
-            (signalAspect(gate.phases, gate.shift, gate.duty, tick * DT, hour, 0) & LENS.RED)) continue;
+            (signalAspect(gate, tick * DT, hour) & LENS.RED)) continue;
         nearest = distance;
         this.approach = other;
       }

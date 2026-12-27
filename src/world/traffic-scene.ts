@@ -112,7 +112,7 @@ export class Lane {
       const s = row + LANE_STRIDE + k * STOP_STRIDE;
       const distance = (this.dir > 0 ? lanes[s] : lanes[row + 2] - lanes[s]) - this.base;
       if (distance >= 0 && distance <= this.length) {
-        this.stops.push({ distance, phases: lanes[s + 1], shift: lanes[s + 2], duty: lanes[s + 3] !== 0 });
+        this.stops.push({ distance, cycle: lanes[s + 1], start: lanes[s + 2], green: lanes[s + 3], duty: lanes[s + 4] !== 0 });
       }
     }
     this.stops.sort((a, b) => a.distance - b.distance);

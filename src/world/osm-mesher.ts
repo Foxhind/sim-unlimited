@@ -9,7 +9,7 @@ import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLatti
 import { buildBuildingMesh, hangarTargets, WINDOW_ATTR_FLOATS } from './building-mesher';
 import { clipTileData } from './clip';
 import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './props-mesher';
-import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY } from './traffic-signals';
+import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY, WALK_SCALE } from './traffic-signals';
 import { SIGN_KINDS } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
 import { aerowayMarkings, apronJunctionCuts, apronServiceWidth, SQUARE_ENDS } from './aeroway-markings';
@@ -2595,8 +2595,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
   /**
    * With the cover: the junctions' traffic lights in this tile (ground-cover signals), each a post
-   * on the ground facing its traffic, its three lenses dark on its head's face — red above, yellow,
-   * green below; which are lit is the cycle's (traffic-signals.ts), drawn over them each frame from
+   * on the ground facing its traffic, two or three dark lenses on its face; which are lit is the cycle's (traffic-signals.ts), drawn over them each frame from
    * the light's row in `signals`
    */
   const placeSignals = (): void => {
@@ -2609,11 +2608,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // the head faces along `facing`: the lattice's x east and y south, as x and z
       const [fx, fz] = world(s.at[0] + s.facing[0] * 1e-3, s.at[1] + s.facing[1] * 1e-3), yaw = Math.atan2(fz - z, fx - x);
       const ll = enuToLatLon(center, x, -z, 0), y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0);
-      pushInstance(lampPosts, x, y0, z, 1, LAMP_RAMP, INSTANCE.SIGNAL, yaw);
-      signals.push(x, y0, z, yaw, s.phases, s.shift, s.duty ? 1 : 0);
+      pushInstance(lampPosts, x, y0, z, s.pedestrian ? WALK_SCALE : 1, LAMP_RAMP, INSTANCE.SIGNAL, yaw);
+      signals.push(x, y0, z, yaw, s.cycle, s.start, s.green, Number(s.duty), Number(s.pedestrian));
       // the lenses unlit: squares on the face, a hair in front of it
       for (const lens of [LENS.RED, LENS.YELLOW, LENS.GREEN]) {
-        const [a, b, c, d] = lensCorners(x, y0 + lensY(lens), z, yaw, LENS_OUT.DARK);
+        if (s.pedestrian && lens === LENS.YELLOW) continue;
+        const [a, b, c, d] = lensCorners(x, y0 + lensY(lens, s.pedestrian), z, yaw, LENS_OUT.DARK, s.pedestrian);
         // both windings: whatever the side drawn
         emitTri(a, b, c, LENS_RGB.DARK);
         emitTri(a, c, d, LENS_RGB.DARK);

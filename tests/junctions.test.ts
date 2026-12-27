@@ -186,7 +186,7 @@ describe('junctions in the ground cover', () => {
     expect(codeAt(cover, TILE, 32, 32)).toBeUndefined();
     for (const sh of cover.shapes.filter((s) => s.junction)) for (const l of sh.outline) expect(closed(l)).toBe(true);
   });
-  it('traffic lights on the node: a post at each approach, by the kerb on the right of its traffic, the road through on its own half of the cycle', () => {
+  it('traffic lights on the node: a post at each approach, by the kerb on the right of its traffic, the through road getting more green', () => {
     const street = road({ highway: 'tertiary' }, [[32, 32], [32, 56]]);
     // a one-way street leaving north: no traffic comes in on it
     const out = road({ highway: 'tertiary', oneway: 'yes' }, [[32, 32], [32, 8]]);
@@ -206,13 +206,13 @@ describe('junctions in the ground cover', () => {
     }
     // the post of the approach from the east (its traffic driving west) stands north of the road
     expect(cover.signals.find((s) => s.facing[0] > 0)!.at[1]).toBeLessThan(32);
-    // east and west the road through: one group, the senior, open the cycle's first half; the street
-    // from the south the second half; one junction, one shift; a secondary road: no night duty
-    expect(cover.signals.filter((s) => s.phases === 0b0011).map((s) => Math.sign(s.facing[0])).sort()).toEqual([-1, 1]);
-    expect(cover.signals.filter((s) => s.phases === 0b1100).map((s) => Math.sign(s.facing[1]))).toEqual([1]);
-    expect(new Set(cover.signals.map((s) => s.shift)).size).toBe(1);
-    expect(cover.signals[0].shift).toBeGreaterThanOrEqual(0);
-    expect(cover.signals[0].shift).toBeLessThan(4);
+    const main = cover.signals.filter(s => Math.abs(s.facing[0]) > 0.9);
+    const side = cover.signals.find(s => s.facing[1] > 0.9)!;
+    expect(main).toHaveLength(2);
+    expect(main[0].start).toBe(main[1].start);
+    expect(main[0].start).not.toBe(side.start);
+    expect(main[0].green).toBeGreaterThan(side.green);
+    expect(new Set(cover.signals.map(s => s.cycle)).size).toBe(1);
     expect(cover.signals.every((s) => !s.duty)).toBe(true);
     // no light on the node: no posts
     expect(buildGroundCover(TILE, GRID, data([ew, street, out])).signals).toHaveLength(0);
@@ -240,8 +240,11 @@ describe('junctions in the ground cover', () => {
         expect(across).toHaveLength(2);
         expect(across.find((s) => s.facing[1] > 0)!.at[1]).toBeGreaterThan(south);
         expect(across.find((s) => s.facing[1] < 0)!.at[1]).toBeLessThan(north);
-        expect(new Set(signals.map((s) => s.shift)).size).toBe(1);
-        for (const s of signals) expect(s.phases).toBe(across.includes(s) ? 0b1100 : 0b0011);
+        expect(new Set(signals.map((s) => s.cycle)).size).toBe(1);
+        expect(across[0].start).toBe(across[1].start);
+        const along = signals.filter(s => !across.includes(s));
+        expect(along[0].start).toBe(along[1].start);
+        expect(along[0].start).not.toBe(across[0].start);
       }
     });
 
@@ -298,7 +301,8 @@ describe('junctions in the ground cover', () => {
     expect(m.signals).toHaveLength(3 * SIGNAL_STRIDE);
     for (let i = 0; i < m.signals.length; i += SIGNAL_STRIDE) {
       expect(posts.some((p) => Math.hypot(p.x - m.signals[i], p.z - m.signals[i + 2]) < 1e-3 && Math.abs(p.yaw - m.signals[i + 3]) < 1e-4)).toBe(true);
-      expect([0b0011, 0b1100]).toContain(m.signals[i + 4]);
+      const head = cover.signals[i / SIGNAL_STRIDE];
+      expect([...m.signals.slice(i + 4, i + SIGNAL_STRIDE)]).toEqual([head.cycle, head.start, head.green, 0, 0]);
     }
     // the lit lenses by the clock: self-lit, over the dark ones (a hair further out), one or two a head
     const aspects = new Uint8Array(3);
@@ -416,9 +420,9 @@ describe('the regression set of real junctions (fixtures/junctions.json)', () =>
       // have some; an interchange's may have none, its traffic coming in between its nodes), off the carriageways
       if (['j01', 'j02', 'j04', 'j19', 'j20'].includes(fx.name)) expect(cover.signals.length, `${fx.name}: posts`).toBeGreaterThan(0);
       if (fx.name === 'j02') {
-        const posts = cover.signals.filter((s) => Math.hypot(s.at[0] - centre[0], s.at[1] - centre[1]) < 35 * perM);
+        const posts = cover.signals.filter((s) => !s.pedestrian && Math.hypot(s.at[0] - centre[0], s.at[1] - centre[1]) < 35 * perM);
         expect(posts).toHaveLength(4);
-        expect(new Set(posts.map((s) => s.shift)).size).toBe(1);
+        expect(new Set(posts.map((s) => s.cycle)).size).toBe(1);
         const across = posts.filter((s) => Math.abs(s.facing[1]) > 0.9);
         expect(across).toHaveLength(2);
         for (const s of across) expect((s.at[1] - centre[1]) * s.facing[1]).toBeGreaterThan(7 * perM);

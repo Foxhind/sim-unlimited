@@ -17,7 +17,7 @@ import { RetryableError } from '../engine/queue';
 import { isEnclosurePoint, isTollBooth } from './barrier-tags';
 import type { TileBounds } from './geodesy';
 import type { OsmDetail } from './osm-types';
-import { isLandmarkPoint, osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
+import { isLandmarkPoint, isSignalPoint, osmFilter, REACH_SELECTORS, roadReachBounds, type OverpassJson, type RawNode, type RawRelation, type RawWay } from './overpass';
 import { isRailSite, isRailTrackPoint } from './rail-sites-tags';
 
 export const OSM_API = 'https://api.openstreetmap.org/api/0.6';
@@ -79,7 +79,10 @@ export function filterOsmApi(json: OverpassJson, detail: OsmDetail): OverpassJso
   const keepNode = new Map<number, boolean>();
   const keepRel = new Set<number>();
   for (const el of json.elements) {
-    if (!matches(el, selectors)) continue;
+    // Overpass fetches signal nodes in the enlarged bbox. The map API reads the
+    // interior here and its four surrounding strips separately in withRoadReach.
+    const signal = detail === 'full' && el.type === 'node' && el.tags && isSignalPoint(el.tags);
+    if (!signal && !matches(el, selectors)) continue;
     if (el.type === 'node') keepNode.set(el.id, true);
     else if (el.type === 'way') keepWay.set(el.id, true);
     else {
@@ -238,7 +241,7 @@ async function withRoadReach(tile: OverpassJson, b: TileBounds, fetchImpl: typeo
     const nodes = new Map<number, Element>();
     for (const el of raw) if (el.type === 'node') nodes.set(el.id, el);
     for (const el of raw) {
-      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags) || isTollBooth(el.tags) || isLandmarkPoint(el.tags))) {
+      if (el.type === 'node' && el.tags && (isRailTrackPoint(el.tags) || isRailSite(el.tags) || isEnclosurePoint(el.tags) || isTollBooth(el.tags) || isLandmarkPoint(el.tags) || isSignalPoint(el.tags))) {
         taggedNodes.set(el.id, el);
       }
       // a summit pulls up the ground over the border too (peaks.ts)
