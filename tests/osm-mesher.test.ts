@@ -1032,11 +1032,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // The pitch overlay's palette index includes the expanded world material bank.
     // The main mesh's material ramps now mark paved parking for rain reflections.
     // Bridge tops now share the slab sections, including the closed parapets and pier ends.
+    // The shrub silhouette shifts the lamp post instance type from 6 to 7.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
   2856, 4016387443, 4222037106, 20802, 4145149098, 1920109182, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
-  275609523, 3846229633, 502236304, 1538648268,
+  275609523, 3846229633, 502236304, 1126348780,
 ];

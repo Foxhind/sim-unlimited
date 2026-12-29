@@ -19,7 +19,7 @@ export interface PropsOptions {
   sampleHeight: HeightSampler;
   /** foliage ramp at a lon/lat (the land colour under the tree); default RAMP.FOREST */
   treeRamp?: (lon: number, lat: number) => number;
-  /** scattered trees in woods, forests and parks × the game's density */
+  /** scattered vegetation in woods, forests, scrub and parks × the game's density */
   treeDensity?: number;
   roadCover?: TreeRoadCover & Partial<Pick<GroundCover, 'locate'>>;
 }
@@ -33,6 +33,7 @@ export const FOREST = {
 } as const;
 
 const PARK_DENSITY = 1 / 3;
+const SCRUB = { M2_PER_SHRUB: 12, MAX_SHRUBS: 4000 } as const;
 
 export interface PropsData {
   /** tree instances (TREE_STRIDE), sorted by type */
@@ -68,7 +69,7 @@ function insideRing(lon: number, lat: number, ring: LonLat[]): boolean {
 }
 
 type BoundedArea = TileBounds & { outer: LonLat[]; holes: LonLat[][] };
-type TreeArea = BoundedArea & { tags: Record<string, string>; park: boolean };
+type TreeArea = BoundedArea & { tags: Record<string, string> };
 
 function treeAreaBounds(outer: LonLat[]): TileBounds {
   let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
@@ -126,8 +127,8 @@ function shuffleInstances(inst: number[], seed: number): void {
 }
 
 /** tree silhouettes; the instance's type field picks one */
-export const TREE = { SPRUCE: 0, BROADLEAF: 1, PINE: 2, CYPRESS: 3, PALM: 4 } as const;
-export const TREE_TYPES = 5;
+export const TREE = { SPRUCE: 0, BROADLEAF: 1, PINE: 2, CYPRESS: 3, PALM: 4, SHRUB: 5 } as const;
+export const TREE_TYPES = 6;
 /**
  * floats per instance (trees and the other instanced props: INSTANCE): x, y, z, scale (a tree's
  * height; 1 for a prop modelled in metres), colour payload, type, colour flags, yaw (radians: the
@@ -484,6 +485,8 @@ const SHAPES: Shape[] = [
   // cypress: a narrow dark column
   new Shape().lathe([[0.11, 0.25], [0, 1]], 4, CROWN).lathe([[0, 0], [0.11, 0.25]], 4, CROWN),
   palm(),
+  // Scrub has a broad, low crown with a skirt that reaches the ground.
+  new Shape().lathe([[0.86, 0.42], [0, 1]], 4, CROWN).lathe([[0.64, 0], [0.86, 0.42]], 4, CROWN),
   // INSTANCE.AC
   new Shape().box(0, 0, -AC_SIZE.WIDTH / 2, AC_SIZE.DEPTH, AC_SIZE.HEIGHT, AC_SIZE.WIDTH / 2, CROWN),
   // INSTANCE.LAMP: the pole, the arm raised over the road, the head at its end
@@ -523,6 +526,7 @@ export const TREE_PROXY_MESHES: Partial<Record<number, { first: number; count: n
   [TREE.PINE]: { first: TREE_MESHES[TREE.PINE].first, count: 12 },
   [TREE.CYPRESS]: { first: TREE_MESHES[TREE.CYPRESS].first, count: 12 },
   [TREE.PALM]: { first: TREE_MESHES[TREE.PALM].first, count: 12 },
+  [TREE.SHRUB]: { first: TREE_MESHES[TREE.SHRUB].first, count: 12 },
   [INSTANCE.VINE]: { first: TREE_MESHES[INSTANCE.VINE].first, count: 12 },
   // The cone follows the overall envelope of the tiered crown. Lights retain their own geometry.
   [INSTANCE.CHRISTMAS_TREE]: { first: christmasProxyFirst, count: 12 + CHRISTMAS_BULBS.length / TREE_VERTEX_FLOATS },
@@ -541,7 +545,7 @@ export const TREE_RADII = TREE_MESHES.slice(0, TREE_TYPES).map(({ first, count }
 });
 
 /** height range (m) of each tree type */
-const TREE_HEIGHT: [number, number][] = [[10, 20], [8, 16], [8, 14], [10, 18], [8, 14]];
+const TREE_HEIGHT: [number, number][] = [[10, 20], [8, 16], [8, 14], [10, 18], [8, 14], [0.8, 2.2]];
 const SPRUCE_SCALE = 0.75;
 
 /**
@@ -641,7 +645,9 @@ export const ORCHARD = {
 } as const;
 
 const MAX_TREE_HEIGHT_M = Math.max(LONE_TREE.HEIGHT_M[1], ORCHARD.HEIGHT_M[1], ...TREE_HEIGHT.map(([, max]) => max));
-const MAX_TREE_RADIUS = MAX_TREE_HEIGHT_M * Math.max(...TREE_RADII) * MAX_TREE_WIDTH_SCALE;
+// Only actual trees can take the mapped height limit. Shrubs are wide relative to their height.
+const MAX_TREE_RADIUS = MAX_TREE_WIDTH_SCALE * Math.max(...TREE_RADII.map((radius, type) =>
+  radius * (type === TREE.SHRUB ? TREE_HEIGHT[type][1] : MAX_TREE_HEIGHT_M)));
 
 /** deterministic 0..1 hash of two integers and a salt (the same in every tile) */
 function hash2(i: number, j: number, salt: number): number {
@@ -796,7 +802,7 @@ function mooredYachts(
 export function buildProps(opts: PropsOptions): PropsData {
   const { tile, data, sampleHeight } = opts;
   if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0), vines: new Float32Array(0) };
-  // trees in OSM woods, forests and parks, cut at the tile border;
+  // trees and shrubs in OSM areas, cut at the tile border;
   // lights follow whole runways but only those inside the tile are kept
   const areas = clipTileData({ ...data, lines: [], points: [], buildings: [] }, tile).areas;
   const b = tileBounds(tile);
@@ -808,12 +814,13 @@ export function buildProps(opts: PropsOptions): PropsData {
   };
   const rng = mulberry32((tile.z * 73856093) ^ (tile.x * 19349663) ^ (tile.y * 83492791));
 
-  const forests: TreeArea[] = [], parks: TreeArea[] = [], water: BoundedArea[] = [];
+  const forests: TreeArea[] = [], parks: TreeArea[] = [], scrub: TreeArea[] = [], water: BoundedArea[] = [];
   for (const { rings: [outer, ...holes], tags } of areas) {
     const forest = tags.landuse === 'forest' || tags.natural === 'wood';
     if (isWaterArea(tags)) water.push({ outer, holes, ...treeAreaBounds(outer) });
-    else if (forest || tags.leisure === 'park') {
-      (forest ? forests : parks).push({ outer, holes, tags, park: !forest, ...treeAreaBounds(outer) });
+    else if (tags.natural === 'scrub' || forest || tags.leisure === 'park') {
+      const group = tags.natural === 'scrub' ? scrub : forest ? forests : parks;
+      group.push({ outer, holes, tags, ...treeAreaBounds(outer) });
     }
   }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
@@ -835,29 +842,37 @@ export function buildProps(opts: PropsOptions): PropsData {
     return true;
   };
   const density = Math.max(0, opts.treeDensity ?? 1);
-  for (const area of [...forests, ...parks]) {
-    const { outer, holes, tags, park, west, east, south, north } = area;
-    const overlap = park ? forests.filter((f) => f.west < east && f.east > west && f.south < north && f.north > south) : [];
-    const areaM2 = ringAreaM2(outer, cosLat) - (park ? holes.reduce((sum, hole) => sum + ringAreaM2(hole, cosLat), 0) : 0);
-    const count = Math.round(Math.min(FOREST.MAX_TREES, areaM2 / FOREST.M2_PER_TREE) * density * (park ? PARK_DENSITY : 1));
+  const woodland = forests.concat(scrub);
+  const scatter = (area: TreeArea, exclude: TreeArea[] = [], park = false) => {
+    const { outer, holes, tags, west, east, south, north } = area;
+    const shrubs = tags.natural === 'scrub';
+    const overlap = exclude.filter(f => f.west < east && f.east > west && f.south < north && f.north > south);
+    const areaM2 = ringAreaM2(outer, cosLat) - (park || shrubs ? holes.reduce((sum, hole) => sum + ringAreaM2(hole, cosLat), 0) : 0);
+    const target = shrubs ? Math.min(SCRUB.MAX_SHRUBS, areaM2 / SCRUB.M2_PER_SHRUB)
+      : Math.min(FOREST.MAX_TREES, areaM2 / FOREST.M2_PER_TREE) * (park ? PARK_DENSITY : 1);
+    const count = Math.max(0, Math.round(target * density));
     let placed = 0;
     for (let attempt = 0; attempt < count * 4 && placed < count; attempt++) {
       const lon = west + rng() * (east - west);
       const lat = south + rng() * (north - south);
       if (!insideRing(lon, lat, outer)) continue;
       if (holes.some((hole) => insideRing(lon, lat, hole))) continue;
-      // Count covered park slots so their trees are not redistributed to the uncovered part.
+      // Count covered slots so their trees are not redistributed to the uncovered part.
       if (overlap.some((f) => containsPoint(f, lon, lat))) {
         placed++;
         continue;
       }
       const y = sampleHeight(lon, lat);
       if (y <= 0) continue;
-      const type = pickType(treeWeights(climateLatitude(lat, y), tags), rng());
+      const type = shrubs ? TREE.SHRUB : pickType(treeWeights(climateLatitude(lat, y), tags), rng());
       const [h0, h1] = TREE_HEIGHT[type];
       if (plant(lon, lat, y, type, h0 + rng() * (h1 - h0), 1)) placed++;
     }
-  }
+  };
+  // More specific cover takes priority. Scatter scrub last to keep existing tree seeds stable.
+  for (const area of forests) scatter(area, scrub);
+  for (const area of parks) scatter(area, woodland, true);
+  for (const area of scrub) scatter(area);
   const vines: number[] = [];
   // orchards from their whole outlines (plantOrchard keeps the trees inside the tile)
   for (const area of data.areas) {

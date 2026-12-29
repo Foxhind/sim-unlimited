@@ -154,7 +154,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 239: preserve carriageway and traffic heights at overlapping footbridge landings.
 // 240: variable signal windows, pedestrian heads and matching vehicle stops.
 // 241: terrain-following vine instances with road clearance.
-export const OSM_MESH_SCHEMA = 241;
+// 243: low shrubs on natural=scrub and the updated instance type indices.
+export const OSM_MESH_SCHEMA = 243;
 
 export interface OsmRequest {
   drawLayout?: boolean;

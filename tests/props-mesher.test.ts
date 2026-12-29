@@ -90,14 +90,14 @@ describe('tree geometry', () => {
     expect([...parts].filter((part) => part < CHRISTMAS_TREE.TOPPER_PART)).toHaveLength(5);
   });
 
-  it('gives broadleaves, pines and palms a trunk and spruces and cypresses none', () => {
+  it('gives broadleaves, pines and palms a trunk and spruces, cypresses and shrubs none', () => {
     const hasTrunk = (type: number) => {
       const { first, count } = TREE_MESHES[type];
       for (let i = first; i < first + count; i++) if (TREE_GEOMETRY[i * TREE_VERTEX_FLOATS + 6] === 1) return true;
       return false;
     };
     expect([TREE.BROADLEAF, TREE.PINE, TREE.PALM].every(hasTrunk)).toBe(true);
-    expect([TREE.SPRUCE, TREE.CYPRESS].some(hasTrunk)).toBe(false);
+    expect([TREE.SPRUCE, TREE.CYPRESS, TREE.SHRUB].some(hasTrunk)).toBe(false);
   });
 });
 
@@ -346,6 +346,26 @@ describe('tree clearance at roads and sports pitches', () => {
     return radius * tree[3] * tree[8];
   }
 
+  it('scatters low shrubs on scrub, respecting holes, road clearance and forest density settings', () => {
+    const outer = [at(-40, -30), at(40, -30), at(40, 30), at(-40, 30), at(-40, -30)];
+    const hole = [at(-10, 10), at(10, 10), at(10, 20), at(-10, 20), at(-10, 10)];
+    const scrub = { rings: [outer, hole], tags: { natural: 'scrub' } };
+    const data = { ...empty, lines: [road], areas: [scrub, { rings: [outer, hole], tags: { leisure: 'park' } }] };
+    const shrubs = (treeDensity: number) => buildProps({ tile: TILE, detail: 'full', data, sampleHeight: flat, treeDensity }).trees;
+    const all = shrubs(1);
+    expect(all).toEqual(shrubs(1));
+    expect(all.length).toBeGreaterThan(100 * TREE_STRIDE);
+    expect(shrubs(0)).toHaveLength(0);
+    expect(Math.abs(shrubs(0.5).length - all.length / 2)).toBeLessThanOrEqual(TREE_STRIDE);
+    for (const shrub of instances(all)) {
+      expect(shrub[5]).toBe(TREE.SHRUB);
+      expect(shrub[3]).toBeGreaterThanOrEqual(0.8);
+      expect(shrub[3]).toBeLessThanOrEqual(2.2);
+      expect(Math.abs(shrub[2]) - maxCrownRadius(shrub)).toBeGreaterThan(6.45);
+      expect(Math.abs(shrub[0]) < 9.9 && shrub[2] < -10.1 && shrub[2] > -19.9).toBe(false);
+    }
+  });
+
   it('leaves an elevated lake clear of trees while keeping them on its island and shore', () => {
     const rectangle = (w: number, e: number, s: number, n: number) => [at(w, s), at(e, s), at(e, n), at(w, n), at(w, s)];
     const lake = { rings: [rectangle(-100, 100, -100, 100), rectangle(-30, 30, -30, 30)], tags: { natural: 'water' } };
@@ -358,7 +378,7 @@ describe('tree clearance at roads and sports pitches', () => {
       return inLake && !onIsland ? 150 : 100;
     };
     const positions = (trees: Float32Array[]) => trees.map((tree) => [tree[0], tree[2]].join(',')).sort();
-    const treeTags: Record<string, string>[] = [{ landuse: 'forest' }, { leisure: 'park' }, { landuse: 'orchard' }];
+    const treeTags: Record<string, string>[] = [{ landuse: 'forest' }, { leisure: 'park' }, { landuse: 'orchard' }, { natural: 'scrub' }];
     for (const tags of treeTags) {
       const data = { ...empty, areas: [{ rings: land, tags }] };
       const before = props(data, 'full', height).trees;

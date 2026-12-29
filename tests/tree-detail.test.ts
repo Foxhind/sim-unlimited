@@ -32,7 +32,7 @@ describe('textured tree geometry', () => {
           maxUV = Math.max(maxUV, mesh[i + 7], mesh[i + 8]);
         }
       }
-      expect(parts).toEqual(new Set([0, 1]));
+      expect(parts).toEqual(new Set(type === TREE.SHRUB ? [0] : [0, 1]));
       expect([minUV, maxUV]).toEqual([0, 1]);
       expect(radius).toBeLessThanOrEqual(TREE_RADII[type] + 1e-6);
       expect(height).toBe(1);
@@ -97,7 +97,7 @@ describe('textured tree geometry', () => {
         if (mesh[i + 6] === 1) woodVertices++;
         else crownHeight = Math.max(crownHeight, mesh[i + 1]);
       }
-      expect(woodVertices).toBe(30);
+      expect(woodVertices).toBe(type === TREE.SHRUB ? 0 : 30);
       expect(crownHeight).toBeCloseTo(1, 6);
     }
   });

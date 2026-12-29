@@ -7,9 +7,9 @@ export const TREE_DETAIL = {
 // Short orchard trees reach the same angular size sooner. Keep the close-up
 // model at least halfway out and leave the distant transition unchanged.
 export const TREE_BRANCH_RANGE = { referenceHeight: 8, minScale: 0.5 } as const;
-/** Short trellises switch to clumps and then folded foliage sooner than trees. */
+/** Short trellises and shrubs switch to simpler foliage sooner than trees. */
 export function texturedRange(type: number, scale: number): number {
-  return type === INSTANCE.VINE ? scale * 0.6 : scale;
+  return type === INSTANCE.VINE || type === TREE.SHRUB ? scale * 0.6 : scale;
 }
 export const TREE_LOD = { original: 0, proxy: 1, low: 2, middle: 3, near: 4 } as const;
 export const TREE_TILE = { sprays: 1, low: 2, proxy: 4 } as const;
@@ -24,6 +24,8 @@ export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CL
 export const TREE_ATLAS_LAYERS = SPRAY.VINE_CLUMP + 1;
 export const SPRAY_LAYER: number[] = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
 export const MIDDLE_SPRAY_LAYER: number[] = [SPRAY.NEEDLE_CLUMP, SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.FROND];
+SPRAY_LAYER[TREE.SHRUB] = SPRAY.LEAVES;
+MIDDLE_SPRAY_LAYER[TREE.SHRUB] = SPRAY.LEAF_CLUMP;
 SPRAY_LAYER[INSTANCE.VINE] = SPRAY.VINE;
 MIDDLE_SPRAY_LAYER[INSTANCE.VINE] = SPRAY.VINE_CLUMP;
 SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE] = SPRAY.FIR;
@@ -187,7 +189,25 @@ export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'
   }
 
   const foot: Point = [0, -0.035, 0];
-  if (type === TREE.PALM) {
+  if (type === TREE.SHRUB) {
+    // Fill the base first so the uphill side can sink into a steep slope.
+    for (let i = 0; i < 4; i++) {
+      const angle = i * tau / 4;
+      const base = step(foot, angle, 0.21, 0.12);
+      if (level === 'middle') clump(base, angle, 0.67, 0.62, 0.7);
+      else tuft(base, angle, 0.34, 0.7);
+    }
+    // Layer the outer foliage into an uneven dome.
+    for (let i = 0; i < 16; i++) {
+      const angle = i * golden;
+      const t = i / 15;
+      const radius = 0.5 * Math.sqrt(1 - t) * range(0.84, 1.1);
+      const at = step(foot, angle, radius, 0.18 + 0.56 * t);
+      const tone = range(0.72, 0.93) + 0.18 * t;
+      if (level === 'middle') clump(at, angle, 0.78, 0.73, tone);
+      else tuft(at, angle, 0.39, tone);
+    }
+  } else if (type === TREE.PALM) {
     const heart: Point = [0.04, 0.84, 0];
     const middle = level === 'middle';
     wood(foot, heart, 0.03, 0.019, middle ? 5 : 10);

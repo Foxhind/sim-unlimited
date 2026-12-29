@@ -1789,7 +1789,7 @@ export class Renderer {
     gl.uniform1f(this.treeU.uOriginLat, this.originLat);
     gl.uniform1f(this.treeU.uSeason, this.season);
     gl.uniform1f(this.treeU.uSeasonCooling, this.seasonCooling);
-    gl.uniform1f(this.treeU.uAutumnCrown, type === TREE.BROADLEAF ? 1 : type === TREE.PALM ? 0.5 : 0);
+    gl.uniform1f(this.treeU.uAutumnCrown, type === TREE.BROADLEAF || type === TREE.SHRUB ? 1 : type === TREE.PALM ? 0.5 : 0);
     if (type === INSTANCE.CHRISTMAS_TREE) {
       gl.uniform1f(this.treeU.uEmit, this.hdr ? CHRISTMAS_TREE.HDR_EMISSION : 1);
       // Size against the resolved output, including when rendering at twice its resolution.
@@ -2387,6 +2387,7 @@ const CLOUD_NOISE_UNIT = 14;
 const OVERLAY_UNIT = 14; // The persistent cloud binding is 3D, independent of the 2D HUD.
 const FOLIAGE_LAYER: Partial<Record<number, number>> = {
   [TREE.BROADLEAF]: 0,
+  [TREE.SHRUB]: 0,
   [TREE.SPRUCE]: 1,
   [TREE.PINE]: 1,
   [TREE.CYPRESS]: 1,
