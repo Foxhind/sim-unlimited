@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, withGlow, withoutPavingDirection } from '../src/engine/palette';
+import { colour, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, snowy, withGlow, withoutPavingDirection } from '../src/engine/palette';
 import { surfaceMaterial } from '../src/world/surface-materials';
 import { WORLD_FS } from '../src/engine/shaders';
-import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
+import { wallRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
 import { parseFilter } from '../src/world/osm-api';
 import {
@@ -108,6 +108,27 @@ describe('road kinds', () => {
       expect(band(terrain, ramp).n, surface).toBeGreaterThan(0);
       expect(band(ribbons.roads, ramp).n, surface).toBeGreaterThan(0);
       if (highway !== 'footway') expect(band(near.roads, ramp).n, surface).toBeGreaterThan(0);
+    }
+  });
+
+  it('applies the first recognised road colour to terrain covers and standalone ribbons', () => {
+    const street = { highway: 'tertiary', surface: 'asphalt' };
+    const colouredStreet = { ...street, colour: 'red', color: 'blue' };
+    const colouredPath = { highway: 'footway', surface: 'gravel', colour: 'unknown', color: 'rgb(72, 143, 91)' };
+    const streetRamp = wallRamp({ 'building:colour': 'red' });
+    const pathRamp = snowy(colour(72, 143, 91));
+    expect(classifyLine(colouredStreet)).toEqual({ ...classifyLine(street), ramp: streetRamp });
+    expect(classifyLine(colouredPath)?.ramp).toBe(pathRamp);
+    expect(classifyLine({ ...street, colour: 'constructor', color: 'invalid' })).toEqual(classifyLine(street));
+
+    const lines = [road(colouredStreet, [[8, 20], [56, 20]]), road(colouredPath, [[8, 40], [56, 40]])];
+    const flat = () => GROUND;
+    const { opts, cover, tin } = osmMeshOf({ lines, points: [], areas: [] }, flat);
+    const terrain = buildTerrainMesh({ tile: COVER_TILE, grid: COVER_GRID, heights: lattice(flat), surface: tin, cover });
+    const ribbons = buildOsmMesh(opts);
+    for (const ramp of [streetRamp, pathRamp]) {
+      expect(band(terrain, ramp).n).toBeGreaterThan(0);
+      expect(band(ribbons.roads, ramp).n).toBeGreaterThan(0);
     }
   });
 

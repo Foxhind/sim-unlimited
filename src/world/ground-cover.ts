@@ -30,7 +30,7 @@ import { CROP_EDGE_REACH_M } from './crop-edges';
 import { computeHeights, isCanopy } from './building-mesher';
 import { clipToBox } from './depth-levels';
 import {
-  aerowayRamp, BALLAST_RAMP, beltFilter, carParkRamp, classifyArea, classifyLine, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
+  aerowayRamp, BALLAST_RAMP, beltFilter, carParkRamp, classifyArea, classifyLine, highwaySurfaceRamp, isBridge, isLitRoad, isOpenCarPark, isPisteType, isTunnel, landZone,
   LINK_RANK, PATH_KINDS, roadRank, LIT_ROAD_GLOW, pisteRamp, pisteWidth, PITCH_GLOW, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, isOnewayRoad,
   roadLayer, roadPriority, SHOULDER_RAMP, tieBreak, TOWN_ZONES, UNLIT_ROAD_GLOW, waterwayWidth, type AreaStyle,
 } from './way-styles';
@@ -144,7 +144,7 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     case 'path':
     case 'carriageway': {
       let ramp = classifyLine(tags)?.ramp ?? RAMP.ASPHALT;
-      if (isPisteType(tags['piste:type']) && (ramp & SNOW_FLAG) !== 0) ramp = pisteRamp(tags, onGlacier);
+      if (isPisteType(tags['piste:type']) && (ramp & SNOW_FLAG) !== 0) ramp = highwaySurfaceRamp(tags, pisteRamp(tags, onGlacier));
       return lit ? withGlow(ramp, LIT_ROAD_GLOW) : tags.highway ? withGlow(ramp, Math.max(rampGlowLevel(ramp), UNLIT_ROAD_GLOW)) : ramp;
     }
     case 'ballast': return BALLAST_RAMP;

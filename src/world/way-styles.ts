@@ -4,9 +4,10 @@
  * biases and glows the ground cover is drawn with
  */
 import { surfaceMaterial } from './surface-materials';
-import { colour, colourOf, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, snowy, withGlow, type RGB } from '../engine/palette';
+import { colour, colourOf, GLOW_LEVEL_MASK, GLOW_SHIFT, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, SNOW_FLAG, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
+import { taggedColourRamp } from './osm-colour';
 import type { LonLat } from './osm-types';
 import { pitchSurface } from './pitch-markings';
 export { PITCH_LIT_MIN_M2 } from './pitch-markings';
@@ -30,6 +31,16 @@ export function isLitRoad(tags: Record<string, string>): boolean {
 export const LIT_ROAD_GLOW = 7;
 /** glow level of an unlit road at night: just above the night sky's ground */
 export const UNLIT_ROAD_GLOW = 2;
+
+const HIGHWAY_COLOUR_KEYS = ['colour', 'color'] as const;
+
+/** A tagged highway colour keeps the default surface's snow and lighting flags. */
+export function highwaySurfaceRamp(tags: Record<string, string>, fallback: number): number {
+  if (!tags.colour && !tags.color) return fallback;
+  const tagged = taggedColourRamp(tags, HIGHWAY_COLOUR_KEYS);
+  const flags = fallback & (SNOW_FLAG | (GLOW_LEVEL_MASK << GLOW_SHIFT));
+  return tagged === undefined ? fallback : tagged | flags;
+}
 
 export interface AreaStyle {
   ramp: number;
@@ -194,7 +205,8 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (natural === 'wetland') return ground(RAMP.GRASS, 0.5, 'wetland');
   const zone = landZone(tags);
   if (zone) return ground(ZONE_RAMP[zone], ZONE_BIAS[zone], zone);
-  return material === undefined ? undefined : { ramp: material, bias: 0.6, water: false };
+  if (material === undefined) return undefined;
+  return { ramp: tags.highway ? highwaySurfaceRamp(tags, material) : material, bias: 0.6, water: false };
 }
 
 /**
@@ -458,7 +470,8 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
       const unpaved = surface !== undefined && (GRAVEL_SURFACES.has(surface) || DIRT_SURFACES.has(surface) ||
         surface === 'rock' || surface === 'scree' || surface === 'stone' || surface === 'snow' || surface === 'ice');
       const paved = surface === undefined ? path.paved : PAVED_SURFACES.has(surface) || (path.paved && !unpaved);
-      const ramp = surfaceMaterial(surface, !paved) ?? (paved ? PAVING_RAMP : TRAIL_RAMP);
+      const base = surfaceMaterial(surface, !paved) ?? (paved ? PAVING_RAMP : TRAIL_RAMP);
+      const ramp = highwaySurfaceRamp(tags, base);
       return { ramp, width: Math.min(osmWidthM(tags.width) ?? path.width, 8), shoulder: 0, minor: true, marks: 0, path: true };
     }
     let kind = ROAD_KINDS[hw] ?? (/^(motorway|trunk|primary|secondary|tertiary)_link$/.test(hw) ? LINK_ROAD : undefined);
@@ -475,7 +488,7 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
     const dirt = surface !== undefined && (DIRT_SURFACES.has(surface) || (hw === 'track' && (tags.tracktype === 'grade4' || tags.tracktype === 'grade5')));
     const taggedSurface = tags.surface === 'unpaved' && dirt ? 'earth' : tags.surface;
     const fallback = unpaved ? (dirt ? DIRT_ROAD_RAMP : GRAVEL_ROAD_RAMP) : hw === 'pedestrian' ? RAMP.CONCRETE : RAMP.ASPHALT;
-    const ramp = surfaceMaterial(taggedSurface, unpaved) ?? fallback;
+    const ramp = highwaySurfaceRamp(tags, surfaceMaterial(taggedSurface, unpaved) ?? fallback);
     // a bridge has railings, not shoulders (and no strip painted over the water under it)
     const shoulder = unpaved || (tags.bridge && tags.bridge !== 'no') ? 0 : kind.shoulder;
     return { ramp, width, shoulder, minor: kind.minor, marks: unpaved ? 0 : roadMarks(hw, tags) };

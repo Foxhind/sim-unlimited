@@ -41,7 +41,7 @@ import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, surfaceMaterial 
 import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
-  AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
+  AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, highwaySurfaceRamp, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
   PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
   SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
@@ -1123,7 +1123,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const lit = road && !iceRoad && isLitRoad(line.tags);
     const bridge = !iceRoad && isBridge(line.tags);
     const timber = bridge && !style.rail && timberDeck(line);
-    const ramp = timber && line.tags.surface !== 'wood' ? surfaceMaterial('wood')! : style.ramp;
+    const ramp = timber && line.tags.surface !== 'wood' ? highwaySurfaceRamp(line.tags, surfaceMaterial('wood')!) : style.ramp;
     return {
       half: style.width / 2,
       road,
@@ -1152,7 +1152,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         : LINE_BIAS,
       // a street-lit surface glows at night (the shader shows the level only then); an unlit road
       // a little too, lighter than the ground round it
-      ramp: iceRoad ? ICE_ROAD_RAMP : lit ? withGlow(ramp, LIT_ROAD_GLOW) : road ? withGlow(ramp, UNLIT_ROAD_GLOW) : ramp,
+      ramp: iceRoad ? highwaySurfaceRamp(line.tags, ICE_ROAD_RAMP) : lit ? withGlow(ramp, LIT_ROAD_GLOW) : road ? withGlow(ramp, UNLIT_ROAD_GLOW) : ramp,
     };
   };
   /** where roads meet (the whole ways, not this tile's share): ribbon ends, forks, paint gaps */

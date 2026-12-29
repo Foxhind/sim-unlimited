@@ -67,7 +67,8 @@
 // 228: grade tunnel forks and align bridge decks, landings and canal banks.
 // 229: pave the shared banks of mapped road and sidewalk decks.
 // 230: align repeating surface patterns with roads and bridge decks.
-export const SCHEMA_VERSION = 230;
+// 231: apply tagged colours to highway surfaces.
+export const SCHEMA_VERSION = 231;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
