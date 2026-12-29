@@ -29,6 +29,7 @@ import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SLOPE_ASPECT_ATTR, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
 import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
+import { VINE } from '../world/landuse-mesher';
 import { TURBINE_PART } from '../world/wind-turbine';
 import { CAR_GLASS, CAR_PAINTS, CAR_PART, CAR_SHAPES, CARGO_PAINTS, HEAD_LIGHT, TAIL_LIGHT } from '../world/traffic';
 
@@ -1615,8 +1616,10 @@ layout(location=8) in vec3 aSpray;
 layout(location=9) in float aOriginalIndex;
 flat out vec2 vTreeCoverage;
 uniform float uThinCount;
-uniform vec3 uTreeRanges; // textured and proxy LOD scales, squared horizontal fade radius (-1 for props)
+uniform vec4 uTreeRanges; // textured and proxy LOD scales, squared fade radius (-1 for props), vine flag
+bool vineBay() { return uTreeRanges.w > 0.5; }
 vec2 treeThin(vec3 at, float widthLimit) {
+  if (vineBay()) widthLimit = 1.0;
   float distanceM = length(at - uCamPos);
   vTreeCoverage = vec2(0.0, 1.0);
   if (uTreeLod != ${TREE_LOD.original}) {
@@ -1659,6 +1662,16 @@ const PROP_TRANSFORM_GLSL = `
 uniform vec2 uTurbine; // rotor angle and nacelle yaw
 vec3 propLocal(vec3 p, bool normal) {
   float yaw = aInstYaw;
+  if (vineBay()) {
+    // Stretch only along the row and shear it by the rise between the feet of the posts.
+    // The caller applies the uniform instance scale after this transform.
+    float slope = aInstWidthLimit / ${VINE.span};
+    if (normal) p.x = (p.x - slope * p.y) / aInstSR.x;
+    else {
+      p.y += p.x * slope;
+      p.yz /= aInstSR.x;
+    }
+  }
   if (aPart >= ${TURBINE_PART.TOWER}.0) {
     if (aPart == ${TURBINE_PART.TOWER}.0) return p;
     if (aPart == ${TURBINE_PART.ROTOR}.0) {
@@ -3868,7 +3881,7 @@ precision highp float;
 layout(location=0) in vec3 aPos;
 // Self-lit bulbs use this attribute for their pivot.
 layout(location=1) in vec3 aNormal;
-// 0 crown, 1 trunk, 2–4 turbine parts, negative for garland and topper bulbs
+// 0 crown, 1 trunk, 1.5 trellis wire, 2–4 turbine parts, negative for garland and topper bulbs
 layout(location=2) in float aPart;
 layout(location=3) in vec3 aInstPos;
 // x: height, y: the face colour's payload (RGB or material id), exact in a float
@@ -3963,7 +3976,11 @@ void main() {
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
-  if (texturedTree() && aPart == 0.0) {
+  if (vineBay() && aPart == 0.0) {
+    // Give shoots and distant foliage the same outward light from either side of the row.
+    n = normalize(toWorldDir(vec3(-sin(aInstYaw) * aNormal.z, max(0.72, aNormal.y), cos(aInstYaw) * aNormal.z)));
+    vStreetNormal = n;
+  } else if (texturedTree() && aPart == 0.0) {
     // Light the volume of the crown. A flat spray normal alone lights every
     // needle in a cluster identically and gives away the supporting quad.
     vec3 canopy = normalize(toWorldDir(vec3(lp.x, 0.11, lp.z)));
@@ -3974,6 +3991,7 @@ void main() {
   float fog = fogAt(rel, uCamPos.y);
   uint packed = (uint(aInstFlags) << 24u) | uint(aInstSR.y);
   if (aPart == 1.0) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | ${TREE_TRUNK_RAMP}u;
+  if (aPart == ${VINE.wirePart}) packed = (packed & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0x77736Bu;
   if (bulb) {
     uint rgb = uint(-aPart);
     if (aPart == ${CHRISTMAS_TREE.TOPPER_PART}.0) {

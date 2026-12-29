@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collectTrees } from '../src/engine/tree-batch';
 import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_DETAIL, TREE_TILE, treeTileLevels } from '../src/engine/tree-detail';
+import { VINE } from '../src/world/landuse-mesher';
 import { detailFor } from '../src/world/detail';
 import { CHRISTMAS_BULBS, INSTANCE, TREE, TREE_RADII, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS } from '../src/world/props-mesher';
 
@@ -37,6 +38,35 @@ describe('textured tree geometry', () => {
       expect(height).toBe(1);
       expect(error).toBeLessThan(1e-6);
     }
+  });
+
+  it('keeps vine shoots within the road setback and preserves slope and colour across the LOD fade', () => {
+    const nearMesh = detailedTree(INSTANCE.VINE);
+    const middleMesh = detailedTree(INSTANCE.VINE, 'middle');
+    expect(middleMesh.length).toBeLessThan(nearMesh.length / 3);
+    for (const mesh of [nearMesh, middleMesh]) {
+      expect(mesh.every(Number.isFinite)).toBe(true);
+      let half = 0, width = 0, height = 0;
+      const parts = new Set<number>();
+      for (let i = 0; i < mesh.length; i += TREE_DETAIL.stride) {
+        half = Math.max(half, Math.abs(mesh[i]));
+        width = Math.max(width, Math.abs(mesh[i + 2]));
+        height = Math.max(height, mesh[i + 1]);
+        parts.add(mesh[i + 6]);
+      }
+      expect(half).toBeCloseTo(VINE.span / 2);
+      expect(width).toBeLessThanOrEqual(VINE.halfWidth + 1e-6);
+      expect(height).toBeGreaterThanOrEqual(VINE.height);
+      expect(parts).toEqual(new Set(mesh === nearMesh ? [0, 1, VINE.wirePart] : [0, 1]));
+    }
+    const rows = Float32Array.of(51, 0, 0, 1, 1234, INSTANCE.VINE, 8, 0.5, -0.7);
+    const near = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
+    const middle = { data: new Float32Array(TREE_STRIDE + 1), count: 0 };
+    collectTrees({ type: INSTANCE.VINE, rows }, 1, [0, 0, 0, 0], [0, 0, 0], near, middle);
+    expect([near.count, middle.count]).toEqual([1, 1]);
+    expect(near.data).toEqual(middle.data);
+    expect(near.data[4]).toBe(rows[4]);
+    expect(near.data[8]).toBe(rows[8]);
   });
 
   it('reuses spruce branches and keeps the garlands and topper fixed at every distance', () => {

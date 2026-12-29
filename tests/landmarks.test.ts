@@ -4,7 +4,8 @@ import { DEFAULT_AREA_STYLES } from '../src/world/area-styles';
 import { FUEL_SITE_TAG } from '../src/world/building-amenities';
 import { buildFuelPumps } from '../src/world/fuel-mesher';
 import { gridLatLon, latLonToEnu, tileCenter, type Tile } from '../src/world/geodesy';
-import { buildLandUse } from '../src/world/landuse-mesher';
+import { VINE } from '../src/world/landuse-mesher';
+import { buildProps, INSTANCE, TREE_STRIDE } from '../src/world/props-mesher';
 import { filterOsmApi } from '../src/world/osm-api';
 import type { LonLat } from '../src/world/osm-types';
 import { parseOverpass, type RawNode, type RawWay } from '../src/world/overpass';
@@ -93,10 +94,27 @@ describe('session landmarks', () => {
     expect(isWaterArea({ landuse: 'basin', water: 'pond', intermittent: 'yes' })).toBe(false);
   });
 
-  it('keeps vine geometry and confines quarry terraces to the footprint', () => {
-    const outline = ring(-110, -100, 220, 200);
-    expect(buildLandUse(tile, [{ rings: [outline], tags: { landuse: 'vineyard' } }], ground).vertices.length).toBeGreaterThan(0);
-    expect(buildLandUse(tile, [{ rings: [outline], tags: { landuse: 'allotments' } }], ground).vertices.length).toBe(0);
+  it('fits whole vine bays to the slope and splits them around a crossing road and its shoulders', () => {
+    const vineyard = { rings: [ring(-60, -15, 120, 30)], tags: { landuse: 'vineyard' } };
+    const road = { points: [at(0, -40), at(0, 40)], tags: { highway: 'residential' } };
+    const data = { areas: [vineyard], lines: [road], points: [], buildings: [] };
+    const sampleHeight = (lon: number, lat: number) => 50 + 0.15 * latLonToEnu(center, lat, lon, 0)[0];
+    const { vines } = buildProps({ tile, data, detail: 'full', sampleHeight });
+    const sides = new Set<number>();
+    for (let i = 0; i < vines.length; i += TREE_STRIDE) {
+      const x = vines[i], length = vines[i + 3] * VINE.span;
+      sides.add(Math.sign(x));
+      expect(vines[i + 5]).toBe(INSTANCE.VINE);
+      expect(Math.abs(x) - length / 2).toBeGreaterThan(4);
+      expect(vines[i + 1]).toBeCloseTo(50 + 0.15 * x, 4);
+      expect(vines[i + 8]).toBeCloseTo(0.15 * Math.cos(vines[i + 7]) * length, 4);
+    }
+    expect(sides).toEqual(new Set([-1, 1]));
+    vineyard.tags.landuse = 'allotments';
+    expect(buildProps({ tile, data, detail: 'full', sampleHeight }).vines).toHaveLength(0);
+  });
+
+  it('confines quarry terraces to the footprint', () => {
     const grid = 32, side = grid + 1;
     const heights = Float32Array.from({ length: side ** 2 }, (_, i) => 30 + i % side * 23);
     const original = heights.slice();

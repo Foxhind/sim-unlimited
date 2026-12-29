@@ -1,5 +1,5 @@
 import type { DetailDraw, DetailDraws } from './tree-batch';
-import { TREE_ATLAS_LAYERS, TREE_DETAIL, TREE_LOD } from './tree-detail';
+import { texturedRange, TREE_ATLAS_LAYERS, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { treeTexturePixels } from './tree-texture';
 import { type mat3, mat4, vec3, vec4 } from 'gl-matrix';
 import { CloudMirrorView, WaterTarget, WaterView } from './water-view';
@@ -845,7 +845,7 @@ export class Renderer {
   }
 
   private drawTreeRun(u: Uniforms, vao: WebGLVertexArrayObject, first: number, vertices: number, count: number,
-    detail: DetailDraws | undefined, detailScale: number, proxy?: { first: number; count: number }, treeRange?: number): void {
+    type: number, detail: DetailDraws | undefined, detailScale: number, proxy?: { first: number; count: number }, treeRange?: number): void {
     const gl = this.gl;
     if (detail && !this.treeAtlas) {
       this.treeAtlas = must(gl.createTexture(), 'tree sprays and bark');
@@ -858,8 +858,8 @@ export class Renderer {
       gl.activeTexture(gl.TEXTURE0);
     }
     gl.uniform1i(u.uTreeAtlas, TREE_ATLAS_UNIT);
-    gl.uniform3f(u.uTreeRanges, detail ? detailScale : 0, proxy && vertices ? detailScale : 0,
-      treeRange === undefined ? -1 : treeRange * treeRange);
+    gl.uniform4f(u.uTreeRanges, detail ? texturedRange(type, detailScale) : 0, proxy && vertices ? detailScale : 0,
+      treeRange === undefined ? -1 : treeRange * treeRange, type === INSTANCE.VINE ? 1 : 0);
     if (vertices) {
       gl.uniform1i(u.uTreeLod, detail || proxy ? TREE_LOD.low : TREE_LOD.original);
       gl.bindVertexArray(vao);
@@ -884,13 +884,13 @@ export class Renderer {
 
   /** Sun shadows, step 2: instanced trees, as drawTrees draws them. */
   shadowTrees(vao: WebGLVertexArrayObject, count: number, first: number, vertexCount: number, offset: vec3 | vec4,
-    thinCount = 0, detail?: DetailDraws, detailScale = 1, proxy?: { first: number; count: number }, treeRange?: number): void {
+    type: number, thinCount = 0, detail?: DetailDraws, detailScale = 1, proxy?: { first: number; count: number }, treeRange?: number): void {
     const gl = this.gl;
     gl.useProgram(this.shadowTreeProg);
     setPlacement(gl, this.shadowTreeU.uOffset, offset);
     gl.uniform1f(this.shadowTreeU.uThinCount, thinCount);
     gl.uniform2f(this.shadowTreeU.uTurbine, this.turbineAngle, this.turbineYaw);
-    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, detail, detailScale, proxy, treeRange);
+    this.drawTreeRun(this.shadowTreeU, vao, first, vertexCount, count, type, detail, detailScale, proxy, treeRange);
   }
 
   /** Sun shadows, step 3: the map is done; the world passes after beginFrame take shadows from it. */
@@ -1802,7 +1802,7 @@ export class Renderer {
     gl.uniform1f(this.treeU.uOutlined, 0);
     this.setShadow(this.treeU, true);
     this.setWire(this.treeU);
-    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, detail, detailScale, proxy, treeRange);
+    this.drawTreeRun(this.treeU, vao, first, vertexCount, count, type, detail, detailScale, proxy, treeRange);
     this.trianglesDrawn += (vertexCount + (proxy?.count ?? 0)) * count / 3;
     if (detail?.middle) this.trianglesDrawn += detail.middle.vertices * detail.middle.count / 3;
     if (detail?.near) this.trianglesDrawn += detail.near.vertices * detail.near.count / 3;

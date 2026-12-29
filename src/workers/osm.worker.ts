@@ -1,6 +1,5 @@
 import { applyQuarryBenches } from '../world/quarry-benches';
 import { buildRocks } from '../world/rock-mesher';
-import { buildLandUse } from '../world/landuse-mesher';
 import { CROP_ROWS_SIZE } from '../world/crop-rows';
 import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
@@ -154,7 +153,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 238: include mapped Christmas tree instances.
 // 239: preserve carriageway and traffic heights at overlapping footbridge landings.
 // 240: variable signal windows, pedestrian heads and matching vehicle stops.
-export const OSM_MESH_SCHEMA = 240;
+// 241: terrain-following vine instances with road clearance.
+export const OSM_MESH_SCHEMA = 241;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -526,7 +526,6 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     const cranes = buildCranes(tile, data.points, data.lines, data.areas, drape);
     const docks = buildDocks(tile, data.areas, drape);
     const rocks = await buildRocks(tile, data.areas, data.points, drape, tin);
-    const landUse = buildLandUse(tile, data.areas, drape);
     const pumps = buildFuelPumps(tile, own, drape, data.lines);
     // each part of the solids with its structure kind (structure-kinds), in this order
     const parts = [
@@ -536,7 +535,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       ...manMade.parts,
       [fixtures.billboards, STRUCTURE.BILLBOARD], [fixtures.containers, STRUCTURE.WASTE_CONTAINER],
       [busShelters, STRUCTURE.BUS_SHELTER],
-      [rocks, STRUCTURE.ROCK], [landUse, STRUCTURE.MAN_MADE], [pumps, STRUCTURE.CANOPY],
+      [rocks, STRUCTURE.ROCK], [pumps, STRUCTURE.CANOPY],
       ...(mesh.railSites ? [
         [mesh.railSites.platforms, STRUCTURE.RAIL_PLATFORM],
         [mesh.railSites.stations, STRUCTURE.RAIL_STATION],
@@ -625,7 +624,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);
     const turbines = turbineInstances(clipped.points, tile, drape);
-    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines, props.christmasTrees].reduce(concatF32);
+    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines, props.christmasTrees, props.vines].reduce(concatF32);
     applyGlowToTrees(instances, tile, locate, levels);
     // each mesh welded into an index (weld.ts): its ranges (the core, the kinds' runs) are the index's
     const welded = (vertices: Float32Array, ramps: Uint32Array, ...more: [Float32Array | Uint32Array, number][]) => {

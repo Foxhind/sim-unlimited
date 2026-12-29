@@ -578,10 +578,13 @@ describe('orchards (landuse=orchard)', () => {
     expect(props(orchard(plot(900, 900))).trees.length / TREE_STRIDE).toBeLessThanOrEqual(ORCHARD.MAX_TREES);
   });
 
-  it('palms for trees=palm_trees, nothing on vineyards', () => {
+  it('palms for trees=palm_trees, trellises instead of trees on vineyards', () => {
     for (const [, , , type] of trees(props(orchard(plot(60, 40), { trees: 'palm_trees' })).trees)) expect(type).toBe(TREE.PALM);
     const vineyard: OsmTileData = { ...empty, areas: [{ rings: [plot(60, 40)], tags: { landuse: 'vineyard' } }] };
-    expect(props(vineyard).trees.length).toBe(0);
+    const planted = props(vineyard);
+    expect(planted.trees).toHaveLength(0);
+    expect(planted.vines.length).toBeGreaterThan(0);
+    expect(props(vineyard, 'large').vines).toHaveLength(0);
   });
 });
 

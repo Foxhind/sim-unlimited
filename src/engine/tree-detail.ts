@@ -1,3 +1,4 @@
+import { VINE } from '../world/landuse-mesher';
 import { CHRISTMAS_BULBS, CHRISTMAS_TREE, INSTANCE, mulberry32, TREE, TREE_RADII, TREE_VERTEX_FLOATS } from '../world/props-mesher';
 
 export const TREE_DETAIL = {
@@ -6,6 +7,10 @@ export const TREE_DETAIL = {
 // Short orchard trees reach the same angular size sooner. Keep the close-up
 // model at least halfway out and leave the distant transition unchanged.
 export const TREE_BRANCH_RANGE = { referenceHeight: 8, minScale: 0.5 } as const;
+/** Short trellises switch to clumps and then folded foliage sooner than trees. */
+export function texturedRange(type: number, scale: number): number {
+  return type === INSTANCE.VINE ? scale * 0.6 : scale;
+}
 export const TREE_LOD = { original: 0, proxy: 1, low: 2, middle: 3, near: 4 } as const;
 export const TREE_TILE = { sprays: 1, low: 2, proxy: 4 } as const;
 
@@ -15,10 +20,12 @@ export function treeTileLevels(near: number, far: number, scale: number): number
     | (near <= TREE_DETAIL.proxyEnd * scale ? TREE_TILE.low : 0)
     | (far >= TREE_DETAIL.proxyStart * scale ? TREE_TILE.proxy : 0);
 }
-export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CLUMP: 5, NEEDLE_CLUMP: 6 } as const;
-export const TREE_ATLAS_LAYERS = SPRAY.NEEDLE_CLUMP + 1;
-export const SPRAY_LAYER = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
-export const MIDDLE_SPRAY_LAYER = [SPRAY.NEEDLE_CLUMP, SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.FROND];
+export const SPRAY = { LEAVES: 0, NEEDLES: 1, FIR: 2, FROND: 3, BARK: 4, LEAF_CLUMP: 5, NEEDLE_CLUMP: 6, VINE: 7, VINE_CLUMP: 8 } as const;
+export const TREE_ATLAS_LAYERS = SPRAY.VINE_CLUMP + 1;
+export const SPRAY_LAYER: number[] = [SPRAY.FIR, SPRAY.LEAVES, SPRAY.NEEDLES, SPRAY.FIR, SPRAY.FROND];
+export const MIDDLE_SPRAY_LAYER: number[] = [SPRAY.NEEDLE_CLUMP, SPRAY.LEAF_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.NEEDLE_CLUMP, SPRAY.FROND];
+SPRAY_LAYER[INSTANCE.VINE] = SPRAY.VINE;
+MIDDLE_SPRAY_LAYER[INSTANCE.VINE] = SPRAY.VINE_CLUMP;
 SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE] = SPRAY.FIR;
 MIDDLE_SPRAY_LAYER[INSTANCE.CHRISTMAS_TREE] = SPRAY.NEEDLE_CLUMP;
 
@@ -44,7 +51,7 @@ export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'
   const random = mulberry32(991 + type);
   const out: number[] = [];
   const range = (a: number, b: number) => a + (b - a) * random();
-  function wood(a: Point, b: Point, r: number, tip: number, sides = 5) {
+  function wood(a: Point, b: Point, r: number, tip: number, sides = 5, part = 1) {
     const dir: Point = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const axis = unit(dir);
     const u = unit(cross(axis, Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]));
@@ -60,7 +67,7 @@ export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'
         p[1] + normal[1] * scale,
         p[2] + normal[2] * scale,
         ...normal,
-        1,
+        part,
         (repeat * i) / sides,
         y,
         0.73 + 0.25 * Math.min(1, Math.max(0, p[1] * 8)),
@@ -92,7 +99,8 @@ export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'
     const side = unit(cross([0, 1, 0], axis));
     const up = cross(axis, side);
     const across = side.map((s, k) => s * Math.cos(roll) + up[k] * Math.sin(roll)) as Point;
-    const normal = cross(axis, across);
+    // Both triangles of a shoot take the same light from the outside of the row.
+    const normal = instance === INSTANCE.VINE ? unit([0, 0.48, a[2] + b[2]]) : cross(axis, across);
     const corner = (p: Point, x: number, y: number) => {
       const w = (x - 0.5) * width;
       out.push(p[0] + across[0] * w, p[1] + across[1] * w, p[2] + across[2] * w, ...normal, 0, x, y, tone * (0.6 + 0.55 * y));
@@ -113,6 +121,71 @@ export function detailedTree(instance: number, level: 'near' | 'middle' = 'near'
       spray(root, tip, len * 1.12, range(-1.6, 1.6), tone * range(0.8, 1.13));
     }
   }
+  if (instance === INSTANCE.VINE) {
+    // One bay in metres. The vertex shader fits it between two posts on the slope.
+    const half = VINE.span / 2;
+    const near = level === 'near';
+    for (const sign of [-1, 1]) {
+      // Adjacent half-posts meet at the bay boundary and share a flat top.
+      const x = sign * (half - 0.024);
+      wood([x, -0.18, 0], [x, VINE.height, 0], 0.049, 0.046, near ? 6 : 3);
+      if (near) {
+        const corner = (dx: number, z: number) =>
+          out.push(x + dx, VINE.height, z, 0, 1, 0, 1, dx * 6, z * 6, 1);
+        for (const side of [-1, 1]) {
+          corner(-0.04, 0.04);
+          corner(0.04, -0.04);
+          corner(side * 0.04, side * 0.04);
+        }
+      }
+    }
+    if (near) {
+      for (const y of [0.69, 1.07, 1.47]) wood([-half, y, 0], [half, y, 0], 0.006, 0.006, 3, VINE.wirePart);
+    }
+    for (const x of [-1.5, 0, 1.5]) {
+      const root: Point = [x + range(-0.12, 0.12), -0.16, 0];
+      const fork: Point = [x, 0.66, 0];
+      if (!near) {
+        wood(root, fork, 0.044, 0.032, 3);
+        // Stagger the shoots and break the skyline, even when viewed along the wires.
+        for (const side of [-1, 1]) {
+          for (const dx of [-0.48, 0, 0.48]) {
+            const base: Point = [x + dx, range(0.52, 0.71), side * 0.13];
+            const tip: Point = [x + dx + range(-0.1, 0.1), range(1.48, 1.85), side * range(0.16, 0.28)];
+            spray(base, tip, 0.68, range(-0.69, 0.69), range(0.74, 0.9));
+          }
+        }
+        spray([x, 1.29, -0.41], [x, 1.48, 0.41], 1.5, 0, 0.84);
+        continue;
+      }
+      const knee: Point = [x + range(-0.13, 0.13), 0.38, 0.035];
+      wood(root, knee, 0.052, 0.034);
+      wood(knee, fork, 0.037, 0.026);
+      for (const sign of [-1, 1]) {
+        const arm: Point = [x + sign * 0.6, 0.7, 0];
+        wood(fork, arm, 0.026, 0.012, 4);
+        for (let j = 0; j < 3; j++) {
+          const stem: Point = [x + sign * (0.09 + 0.245 * j), 0.68, 0];
+          const tip: Point = [stem[0] + range(-0.1, 0.1), range(1.37, 1.75), range(-0.08, 0.08)];
+          wood(stem, tip, 0.012, 0.005, 3);
+          for (let k = 0; k < 8; k++) {
+            const t = (k + 0.3) / 8;
+            const base = stem.map((v, i) => v + (tip[i] - v) * t) as Point;
+            const side = k % 2 ? 1 : -1;
+            const end: Point = [base[0] + range(-0.18, 0.18), base[1] + range(-0.21, 0.31), side * range(0.22, 0.41)];
+            spray(base, end, range(0.43, 0.58), range(-1.32, 1.32), range(0.76, 1.08) + t * 0.12);
+          }
+        }
+      }
+    }
+    // Keep every leaf inside the clearance envelope used during placement.
+    for (let i = 0; i < out.length; i += TREE_DETAIL.stride) {
+      out[i] = Math.max(-half, Math.min(half, out[i]));
+      out[i + 2] = Math.max(-VINE.halfWidth, Math.min(VINE.halfWidth, out[i + 2]));
+    }
+    return new Float32Array(out);
+  }
+
   const foot: Point = [0, -0.035, 0];
   if (type === TREE.PALM) {
     const heart: Point = [0.04, 0.84, 0];

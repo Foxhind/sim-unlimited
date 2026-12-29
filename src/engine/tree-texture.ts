@@ -113,5 +113,57 @@ export function treeTexturePixels(): Uint8Array<ArrayBuffer> {
     }
     saveLayer(layer);
   }
+  // A short shoot with overlapping five-lobed grape leaves and pale radial veins.
+  ctx.clearRect(0, 0, n, n);
+  line(0.5, 0, 0.5, 0.82, 4, 0.57);
+  for (let i = 0; i < 7; i++) {
+    const side = i % 2 ? -1 : 1;
+    const h = 0.06 + i * 0.105;
+    const x = i === 6 ? 0.5 : 0.5 + side * (0.16 + random() * 0.09);
+    const y = h + 0.1;
+    line(0.5, h, x, y, 3, 0.66);
+    ctx.save();
+    ctx.translate(x * n, y * n);
+    ctx.rotate(i === 6 ? 0 : -side * (0.65 + random() * 0.7));
+    const size = n * (0.18 + 0.04 * random());
+    ctx.scale(size, size);
+    const light = 119 + 55 * random() + i * 4;
+    ctx.fillStyle = `rgb(${light},0,0)`;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    for (let j = 0; j <= 60; j++) {
+      const a = (j / 60 - 0.5) * 5.16;
+      const radius = (0.77 + 0.2 * Math.cos(6 * a) + (j % 2) * 0.09) * (1 - 0.19 * Math.abs(a));
+      ctx.lineTo(Math.sin(a) * radius, Math.cos(a) * radius);
+    }
+    ctx.fill();
+    ctx.strokeStyle = `rgb(${light + 43},0,0)`;
+    ctx.lineWidth = 0.023;
+    ctx.beginPath();
+    for (let j = -2; j <= 2; j++) {
+      const r = 0.84 - 0.16 * Math.abs(j);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(r * Math.sin(j * 1.04), r * Math.cos(j * 1.04));
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  saveLayer(SPRAY.VINE);
+  // Bake the same shoots into a clump for the middle distance.
+  const shoot = ctx.canvas.transferToImageBitmap();
+  for (let i = 0; i < 3; i++) {
+    const x = (i + 0.5) / 3;
+    const h = 0.7 + 0.23 * random();
+    line(x, 0.05, x, h, 3, 0.58);
+    for (let k = 0; k < 6; k++) {
+      ctx.save();
+      ctx.translate(x * n, n * (0.09 + k * h / 6));
+      ctx.rotate((k % 2 ? 1 : -1) * (0.23 + random() * 1.85));
+      ctx.drawImage(shoot, -n * 0.21, 0, n * 0.42, n * 0.27);
+      ctx.restore();
+    }
+  }
+  shoot.close();
+  saveLayer(SPRAY.VINE_CLUMP);
   return data;
 }

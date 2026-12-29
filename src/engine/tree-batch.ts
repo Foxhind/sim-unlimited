@@ -1,10 +1,11 @@
+import { VINE } from '../world/landuse-mesher';
 import type { vec3, vec4 } from 'gl-matrix';
 import { EARTH_R } from '../world/geodesy';
 import { CHRISTMAS_TREE, INSTANCE, TREE_RADII, TREE_STRIDE } from '../world/props-mesher';
 import { weld } from '../world/weld';
 import { SLOPE_ASPECT_ATTR } from './palette';
 import { must } from './gl';
-import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, TREE_BRANCH_RANGE, TREE_DETAIL } from './tree-detail';
+import { detailedTree, MIDDLE_SPRAY_LAYER, SPRAY_LAYER, texturedRange, TREE_BRANCH_RANGE, TREE_DETAIL } from './tree-detail';
 
 export interface TreeRun {
   rows: Float32Array;
@@ -49,6 +50,8 @@ function copyTreeRow(run: TreeRun, out: TreeRows, start: number, index: number):
 /** Partition the visible prefix in one scan, including both models in the transition band. */
 export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec3, near: TreeRows, middle: TreeRows,
   planes?: readonly Float32Array[], detailScale = 1): void {
+  const vine = run.type === INSTANCE.VINE;
+  detailScale = texturedRange(run.type, detailScale);
   const nearEnd2 = (TREE_DETAIL.end * detailScale + 0.1) ** 2;
   const middleStart2 = (TREE_DETAIL.full * detailScale - 0.1) ** 2;
   const middleEnd2 = (TREE_DETAIL.middleEnd * detailScale + 0.1) ** 2;
@@ -64,7 +67,7 @@ export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec
   // Both textured levels end before tree thinning starts to widen the crown.
   // Enclose the trunk below ground as well as the crown at every yaw.
   const radius = run.type === INSTANCE.CHRISTMAS_TREE ? CHRISTMAS_TREE.RADIUS : TREE_RADII[run.type];
-  const extent = Math.hypot(radius, 0.6);
+  const extent = vine ? VINE.span / 2 : Math.hypot(radius, 0.6);
   instances: for (let i = 0; i < count; i++) {
     const start = i * TREE_STRIDE;
     const horizontal2 = (rows[start] - x) ** 2 + (rows[start + 2] - z) ** 2;
@@ -72,10 +75,12 @@ export function collectTrees(run: TreeRun, count: number, offset: vec4, eye: vec
     if (dist2 > middleEnd2) continue;
     const h = rows[start + 3];
     if (planes) {
-      const radius = h * extent + 0.05;
+      const radius = vine
+        ? Math.hypot(h * extent, VINE.halfWidth, 1.25 + Math.abs(rows[start + 8]) / 2)
+        : h * extent + 0.05;
       const wx = offset[0] + rows[start] * c - rows[start + 2] * s;
       const wz = offset[2] + rows[start] * s + rows[start + 2] * c;
-      const wy = offset[1] + rows[start + 1] + h * 0.5 - horizontal2 / (2 * EARTH_R);
+      const wy = offset[1] + rows[start + 1] + (vine ? 0.9 : h * 0.5) - horizontal2 / (2 * EARTH_R);
       // Depth is assigned separately by the shaders. Only the side planes apply.
       for (let j = 0; j < 4 && j < planes.length; j++) {
         const p = planes[j];

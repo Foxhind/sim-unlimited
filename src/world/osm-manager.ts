@@ -1,3 +1,4 @@
+import { VINE } from './landuse-mesher';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL, treeFadeRadius } from './detail';
 import { christmasTreeLamps, type LampSet } from './street-light';
@@ -837,6 +838,14 @@ export class OsmManager {
       for (let i = 0; i + TREE_STRIDE <= inst.length; i += TREE_STRIDE) {
         lo = Math.min(lo, inst[i + 1]);
         const type = inst[i + 5], scale = inst[i + 3];
+        if (type === INSTANCE.VINE) {
+          const halfRise = Math.abs(inst[i + 8]) / 2;
+          const below = halfRise + 0.2, above = halfRise + VINE.height + 0.25;
+          bounds.include(inst[i], inst[i + 1], inst[i + 2], Math.hypot(scale * VINE.span / 2, VINE.halfWidth), below, above);
+          lo = Math.min(lo, inst[i + 1] - below);
+          hi = Math.max(hi, inst[i + 1] + above);
+          continue;
+        }
         if (type === INSTANCE.TURBINE) {
           const rotor = scale * inst[i + 8];
           (turbines ??= []).push({ x: inst[i], y: inst[i + 1], z: inst[i + 2], hub: scale, radius: rotor, phase: inst[i + 7] });
@@ -984,7 +993,7 @@ export class OsmManager {
         }
         gl.bindVertexArray(null);
         chunk.vaos.push(vao);
-        const detail = type < TREE_TYPES || type === INSTANCE.CHRISTMAS_TREE ? {
+        const detail = type < TREE_TYPES || type === INSTANCE.CHRISTMAS_TREE || type === INSTANCE.VINE ? {
           rows: inst.subarray(start * TREE_STRIDE, end * TREE_STRIDE),
           slopes: sb ? new Int8Array(data.treeSlopeAspect!, start, end - start) : undefined,
           type,
@@ -1465,7 +1474,7 @@ export class OsmManager {
           ? this.treeBatch.prepare(this.gl, t.detail, n, c.offset, camPos, renderer.shadowFrustum, detail.treeDetailScale) : undefined;
         const proxy = levels & TREE_TILE.proxy ? TREE_PROXY_MESHES[t.type] : undefined;
         const vertices = proxy && !(levels & TREE_TILE.low) ? 0 : t.vertexCount;
-        renderer.shadowTrees(t.vao, n, t.first, vertices, c.offset, thinRun(t), meshes, detail.treeDetailScale, proxy,
+        renderer.shadowTrees(t.vao, n, t.first, vertices, c.offset, t.type, thinRun(t), meshes, detail.treeDetailScale, proxy,
           t.detail ? this.treeRange : undefined);
       }
     }

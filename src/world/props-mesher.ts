@@ -3,6 +3,7 @@ import { AIRFIELD_EDGE_SETBACK_M, AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_EDGE, AI
 import { latLonToEnu, tileBounds, tileCenter, tileLattice, type Tile, type TileBounds } from './geodesy';
 import { clipTileData } from './clip';
 import type { LonLat, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-types';
+import { plantVines, VINE } from './landuse-mesher';
 import { parseLength } from './osm-length';
 import { pierWidth } from './pier-mesher';
 import type { HeightSampler } from './terrain-source';
@@ -42,6 +43,8 @@ export interface PropsData {
   yachts: Float32Array;
   /** Mapped Christmas trees (INSTANCE.CHRISTMAS_TREE). */
   christmasTrees: Float32Array;
+  /** Trellis bays use the scale slot for longitudinal stretch and the width slot for end-to-end rise. */
+  vines: Float32Array;
 }
 
 export function mulberry32(seed: number): () => number {
@@ -133,7 +136,7 @@ export const TREE_TYPES = 5;
  */
 export const TREE_STRIDE = 9;
 /** instanced props drawn with the trees, by their type (after the tree types) */
-export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5, CHRISTMAS_TREE: TREE_TYPES + 6 } as const;
+export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5, CHRISTMAS_TREE: TREE_TYPES + 6, VINE: TREE_TYPES + 7 } as const;
 
 /** appends one instance (TREE_STRIDE floats) */
 export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number, widthLimit = MAX_TREE_WIDTH_SCALE): void {
@@ -449,6 +452,25 @@ const christmas = christmasTree();
 export const CHRISTMAS_BULBS = new Float32Array(christmas.bulbs);
 christmas.shape.out.push(...christmas.bulbs);
 
+/** A folded canopy above open ground. Its upper faces alone form the distant silhouette. */
+function vineCanopy(): Shape {
+  const shape = new Shape();
+  const half = VINE.span / 2;
+  for (const side of [-1, 1]) {
+    const a: V3 = [-half, 1.66, 0], b: V3 = [half, 1.66, 0];
+    const c: V3 = [-half, 1.19, side * 0.36], d: V3 = [half, 1.19, side * 0.36];
+    shape.tri(a, b, c, CROWN);
+    shape.tri(b, c, d, CROWN);
+  }
+  for (const side of [-1, 1]) {
+    const a: V3 = [-half, 1.19, side * 0.36], b: V3 = [half, 1.19, side * 0.36];
+    const c: V3 = [-half, 0.72, side * 0.22], d: V3 = [half, 0.72, side * 0.22];
+    shape.tri(a, b, c, CROWN, [0, 1, 0]);
+    shape.tri(b, c, d, CROWN, [0, 1, 0]);
+  }
+  return shape;
+}
+
 const SHAPES: Shape[] = [
   // spruce: the old pyramid, as a narrow four-sided cone
   new Shape().lathe([[0.3 * Math.SQRT2, 0], [0, 1]], 4, CROWN, Math.PI / 4),
@@ -479,6 +501,7 @@ const SHAPES: Shape[] = [
     .box(-SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_BOTTOM, -SIGNAL_SHAPE.HEAD_HALF, SIGNAL_SHAPE.HEAD_FRONT, SIGNAL_SHAPE.HEAD_TOP, SIGNAL_SHAPE.HEAD_HALF, CROWN),
   turbine(),
   christmas.shape,
+  vineCanopy(),
 ];
 
 /** per instance type (tree types, then INSTANCE): first vertex and vertex count in TREE_GEOMETRY */
@@ -500,6 +523,7 @@ export const TREE_PROXY_MESHES: Partial<Record<number, { first: number; count: n
   [TREE.PINE]: { first: TREE_MESHES[TREE.PINE].first, count: 12 },
   [TREE.CYPRESS]: { first: TREE_MESHES[TREE.CYPRESS].first, count: 12 },
   [TREE.PALM]: { first: TREE_MESHES[TREE.PALM].first, count: 12 },
+  [INSTANCE.VINE]: { first: TREE_MESHES[INSTANCE.VINE].first, count: 12 },
   // The cone follows the overall envelope of the tiered crown. Lights retain their own geometry.
   [INSTANCE.CHRISTMAS_TREE]: { first: christmasProxyFirst, count: 12 + CHRISTMAS_BULBS.length / TREE_VERTEX_FLOATS },
 };
@@ -771,7 +795,7 @@ function mooredYachts(
 /** Q36 instanced trees of several types + Q7 runway/taxiway light points, deterministic per tile. */
 export function buildProps(opts: PropsOptions): PropsData {
   const { tile, data, sampleHeight } = opts;
-  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0) };
+  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0), vines: new Float32Array(0) };
   // trees in OSM woods, forests and parks, cut at the tile border;
   // lights follow whole runways but only those inside the tile are kept
   const areas = clipTileData({ ...data, lines: [], points: [], buildings: [] }, tile).areas;
@@ -794,12 +818,15 @@ export function buildProps(opts: PropsOptions): PropsData {
   }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
   let crownRoom: ReturnType<typeof treeClearance> | undefined;
+  const room = (x: number, z: number, mapped = false) => {
+    crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
+    return crownRoom(x, z, mapped);
+  };
   const plant = (lon: number, lat: number, y: number, type: number, baseHeight: number, minWidth: number, mapped = false): boolean => {
     const [x, z] = enu(lon, lat);
     const height = type === TREE.SPRUCE ? baseHeight * SPRUCE_SCALE : baseHeight;
-    crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
-    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, crownRoom(x, z, mapped) / (height * TREE_RADII[type]));
-    if (!mapped && widthLimit === 0 && crownRoom(x, z, true) > 0) return true;
+    const widthLimit = Math.min(MAX_TREE_WIDTH_SCALE, room(x, z, mapped) / (height * TREE_RADII[type]));
+    if (!mapped && widthLimit === 0 && room(x, z, true) > 0) return true;
     if (widthLimit < minWidth) return false;
     // A submerged slot still counts toward the scatter budget so the shore keeps its density.
     if (water.some((area) => containsPoint(area, lon, lat))) return true;
@@ -831,8 +858,14 @@ export function buildProps(opts: PropsOptions): PropsData {
       if (plant(lon, lat, y, type, h0 + rng() * (h1 - h0), 1)) placed++;
     }
   }
+  const vines: number[] = [];
   // orchards from their whole outlines (plantOrchard keeps the trees inside the tile)
   for (const area of data.areas) {
+    if (area.tags.landuse === 'vineyard') {
+      plantVines(tile, area, sampleHeight, enu, room, (x, y, z, stretch, colour, yaw, rise) => {
+        pushInstance(vines, x, y, z, stretch, colour, INSTANCE.VINE, yaw, rise);
+      });
+    }
     if (area.tags.landuse === 'orchard') plantOrchard(area, tile, sampleHeight, plant);
   }
   // single trees and tree rows, from the whole rows (each tree kept by the tile it stands in)
@@ -966,5 +999,5 @@ export function buildProps(opts: PropsOptions): PropsData {
 
   // yachts at the marinas' pontoons, from the whole pontoons (their sterns in the tile)
   const yachts = mooredYachts(marinaPontoons(data), tile, sampleHeight, enu).flat();
-  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts), christmasTrees: new Float32Array(christmasTrees) };
+  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts), christmasTrees: new Float32Array(christmasTrees), vines: new Float32Array(vines) };
 }
