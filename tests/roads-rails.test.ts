@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { colour, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, RAMP, ROAD_EDGE_OFF, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_FORK_FROM_RIGHT, ROAD_SHARED_CUT, SNOW_FLAG, rampIndex, snowy, withGlow, withoutPavingDirection } from '../src/engine/palette';
-import { surfaceMaterial } from '../src/world/surface-materials';
+import { markHardSurface, surfaceMaterial } from '../src/world/surface-materials';
 import { WORLD_FS } from '../src/engine/shaders';
 import { wallRamp, WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { gridLatLon, latLonToEnu, tileBounds, tileCenter, type Tile } from '../src/world/geodesy';
@@ -115,7 +115,7 @@ describe('road kinds', () => {
     const street = { highway: 'tertiary', surface: 'asphalt' };
     const colouredStreet = { ...street, colour: 'red', color: 'blue' };
     const colouredPath = { highway: 'footway', surface: 'gravel', colour: 'unknown', color: 'rgb(72, 143, 91)' };
-    const streetRamp = wallRamp({ 'building:colour': 'red' });
+    const streetRamp = markHardSurface(wallRamp({ 'building:colour': 'red' }));
     const pathRamp = snowy(colour(72, 143, 91));
     expect(classifyLine(colouredStreet)).toEqual({ ...classifyLine(street), ramp: streetRamp });
     expect(classifyLine(colouredPath)?.ramp).toBe(pathRamp);

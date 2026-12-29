@@ -70,7 +70,8 @@
 // 231: apply tagged colours to highway surfaces.
 // 234: outdoor pools in the water mesh and their walls in the ground edge index.
 // 235: orient pool floor tiles along the longest outer wall.
-export const SCHEMA_VERSION = 235;
+// 236: keep hard ground covers sharp while blending soft shoulders.
+export const SCHEMA_VERSION = 236;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

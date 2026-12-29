@@ -3,7 +3,7 @@
  * paint, ramp) and of an area, a road's rank, priority and layer where it meets others, and the
  * biases and glows the ground cover is drawn with
  */
-import { surfaceMaterial } from './surface-materials';
+import { isHardSurface, markHardSurface, surfaceMaterial } from './surface-materials';
 import { colour, colourOf, GLOW_LEVEL_MASK, GLOW_SHIFT, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, RAIL_GROUND_MULTIPLIER, RAMP, ROAD_MARK, SNOW_FLAG, snowy, withGlow, type RGB } from '../engine/palette';
 import { halfFilter, type AreaFilter, type AreaKind, type AreaStyles } from './area-styles';
 import { CLIFF_TAG } from './cliffs';
@@ -34,12 +34,14 @@ export const UNLIT_ROAD_GLOW = 2;
 
 const HIGHWAY_COLOUR_KEYS = ['colour', 'color'] as const;
 
-/** A tagged highway colour keeps the default surface's snow and lighting flags. */
+/** A tagged highway colour keeps the default surface's snow, lighting and edge behaviour. */
 export function highwaySurfaceRamp(tags: Record<string, string>, fallback: number): number {
   if (!tags.colour && !tags.color) return fallback;
   const tagged = taggedColourRamp(tags, HIGHWAY_COLOUR_KEYS);
+  if (tagged === undefined) return fallback;
   const flags = fallback & (SNOW_FLAG | (GLOW_LEVEL_MASK << GLOW_SHIFT));
-  return tagged === undefined ? fallback : tagged | flags;
+  const ramp = tagged | flags;
+  return isHardSurface(fallback) ? markHardSurface(ramp) : ramp;
 }
 
 export interface AreaStyle {
@@ -345,7 +347,7 @@ export const PATH_KINDS: Record<string, { width: number; paved: boolean }> = {
   bridleway: { width: 2, paved: false },
 };
 /** footways and paved paths: light paving slabs */
-export const PAVING_RAMP = colour(184, 176, 160);
+export const PAVING_RAMP = markHardSurface(colour(184, 176, 160));
 /** unpaved paths: light beaten earth in summer, trodden compacted snow in winter */
 export const TRAIL_RAMP = snowy(RAMP.TRAIL);
 /** service=parking_aisle / driveway: narrower, no shoulder */

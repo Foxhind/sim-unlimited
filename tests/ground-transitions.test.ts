@@ -3,8 +3,9 @@ import { material, PAVING_STONES_ID, RAMP, snowy, withGlow } from '../src/engine
 import { VEGETATION } from '../src/engine/grass';
 import { BEACH_EDGE, COAST_EDGE, DUNE_EDGE, SAND_LEFT, groundEdgeTexture, GROUND_EDGE_GRID, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID, groundEdges, type GroundEdgeSurface } from '../src/world/ground-transitions';
 import { buildTerrainMesh, fillBeachGaps } from '../src/world/terrain-mesher';
-import { areaOf, data, square, townMesh } from './roads-helpers';
+import { areaOf, data, GRID, lattice, osmMeshOf, road, square, TILE, townMesh } from './roads-helpers';
 import { pavingSegment, surfaceMaterial } from '../src/world/surface-materials';
+import { classifyLine, SHOULDER_RAMP } from '../src/world/way-styles';
 
 const triangles = [{ a: 0, b: 1, c: 2 }, { a: 1, b: 0, c: 3 }];
 const x = [-4, 4, 0, 0];
@@ -13,11 +14,11 @@ const grass: GroundEdgeSurface = { shape: 0, kind: 'area', ramp: RAMP.GRASS, pla
 const field: GroundEdgeSurface = { shape: 1, kind: 'area', ramp: RAMP.FIELD, plants: VEGETATION.crop, water: false };
 
 describe('ground cover transitions', () => {
-  it('keeps the bank and water under a bridge out of the approach paving', () => {
-    const paving: GroundEdgeSurface = { ...field, kind: 'carriageway', ramp: surfaceMaterial('sett')!, plants: VEGETATION.none };
-    expect(groundEdges(triangles, [paving, grass], x, z, 24)).toBeDefined();
+  it('keeps the bank and water under a bridge out of the approach surface', () => {
+    const approach: GroundEdgeSurface = { ...field, kind: 'path', ramp: surfaceMaterial('compacted')!, plants: VEGETATION.none };
+    expect(groundEdges(triangles, [approach, grass], x, z, 24)).toBeDefined();
     for (const water of [false, true]) {
-      expect(groundEdges(triangles, [{ ...paving, bridge: true }, { ...grass, water }], x, z, 24)).toBeUndefined();
+      expect(groundEdges(triangles, [{ ...approach, bridge: true }, { ...grass, water }], x, z, 24)).toBeUndefined();
     }
   });
 
@@ -114,6 +115,46 @@ describe('ground cover transitions', () => {
       const road = { ...grass, kind: 'carriageway' as const, ramp };
       expect(groundEdges(triangles, [road, shoulder], x, z, 24)).toBeUndefined();
     }
+  });
+
+  it('keeps hard paths sharp against every neighbouring surface, including with a tagged colour', () => {
+    const neighbours = [grass, { ...field, ramp: surfaceMaterial('earth')! }, { ...field, kind: 'shoulder' as const, ramp: SHOULDER_RAMP }];
+    const surfaces = [undefined, 'paved', 'asphalt', 'concrete', 'concrete:lanes', 'concrete:plates', 'paving_stones',
+      'sett', 'cobblestone', 'grass_paver', 'wood', 'metal'];
+    for (const surface of surfaces) {
+      const tags: Record<string, string> = { highway: 'cycleway' };
+      if (surface) tags.surface = surface;
+      for (const way of [tags, { ...tags, colour: '#93785a' }]) {
+        const path = { ...grass, kind: 'path' as const, ramp: classifyLine(way)!.ramp };
+        for (const neighbour of neighbours) {
+          const packed = groundEdges(triangles, [path, { ...neighbour, shape: 1 }], x, z, 24);
+          if (surface === 'paving_stones' && !way.colour) {
+            expect(packed).toBeDefined();
+            expect(packed![packed![1] * 4] >>> GROUND_EDGE_WIDTH_SHIFT).toBe(PAVING_EDGE_REF_CM);
+          } else expect(packed).toBeUndefined();
+        }
+      }
+    }
+    const gravel = { ...grass, kind: 'path' as const, ramp: surfaceMaterial('gravel')! };
+    expect(groundEdges(triangles, [gravel, field], x, z, 24)).toBeDefined();
+  });
+
+  it.each([undefined, 0])('only blends the outer shoulder of a hard carriageway at mesh budget %s', (maxSurfaceVerts) => {
+    const lines = [road({ highway: 'residential', surface: 'concrete', color: '#96768c' }, [[8, 20], [56, 20]]),
+      road({ highway: 'cycleway', surface: 'sett' }, [[8, 40], [56, 40]])];
+    const flat = () => 10;
+    const { cover, tin } = osmMeshOf(data(lines), flat, maxSurfaceVerts, false);
+    expect(!!tin.loose?.has(lines[0])).toBe(maxSurfaceVerts === 0);
+    expect(!!tin.loose?.has(lines[1])).toBe(maxSurfaceVerts === 0);
+    const { groundEdges: packed } = buildTerrainMesh({ tile: TILE, grid: GRID, heights: lattice(flat), surface: tin, cover });
+    expect(packed).toBeDefined();
+    const dataStart = (1 + GROUND_EDGE_GRID ** 2) * 4;
+    const sideRamps = [];
+    for (let at = dataStart; at < packed![1] * 4; at += 8) {
+      sideRamps.push(withGlow(packed![at + 4], 0), withGlow(packed![at + 5], 0));
+    }
+    expect(sideRamps).toContain(SHOULDER_RAMP);
+    for (const line of lines) expect(sideRamps).not.toContain(classifyLine(line.tags)!.ramp);
   });
 
   it('records one shared paving joint and a one-sided perimeter, with no blend or triangulation seams', () => {

@@ -217,6 +217,7 @@ export const SLOPE_ASPECT_ATTR = 12;
  *                strength whatever the sun or night, and only half as hazed by the fog;
  *   bit 30       WOOD_FLAG: a face of wooden boards (WORLD_FS draws them: BOARDS).
  *   bit 31       ELEVATED_SURFACE_FLAG: a raised road receives street light at its own height.
+ *   bits 29+30   HARD_SURFACE_FLAGS: a sharp ground boundary, with ordinary lighting.
  * Any RGB colour is allowed: it is lit, fogged and tinted for the time of day in the shader by the
  * same stepped law as the material ramps (shadeColour), not snapped to a palette.
  */
@@ -233,6 +234,8 @@ export const SNOW_FLAG = 1 << 27;
 export const MATERIAL_FLAG = 1 << 28;
 export const SELF_LIT_FLAG = 1 << 29;
 export const WOOD_FLAG = 1 << 30;
+/** Combined only on ground covers, where the edge must follow the geometry even for literal RGB. */
+export const HARD_SURFACE_FLAGS = SELF_LIT_FLAG | WOOD_FLAG;
 /** An elevated road surface takes its light from lamps at the deck elevation. */
 export const ELEVATED_SURFACE_FLAG = 0x80000000;
 /**

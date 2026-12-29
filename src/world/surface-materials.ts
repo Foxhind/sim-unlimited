@@ -1,4 +1,4 @@
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, LAID_SURFACES, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, RAMP, material, snowy, withoutPavingDirection } from '../engine/palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, LAID_SURFACES, MAT, MATERIAL_FLAG, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, RAMP, material, snowy, withoutPavingDirection } from '../engine/palette';
 import { ringFrame } from './ring-frame';
 import type { P2 } from './ribbon-shapes';
 
@@ -16,6 +16,20 @@ export function surfaceMaterial(surface: string | undefined, collectsSnow = true
 
 function surfaceKey(ramp: number): number {
   return withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG));
+}
+
+export const HARD_SURFACE_MATERIAL_IDS = [MAT.ASPHALT, MAT.CONCRETE,
+  ...([...PAVED_GROUND_SURFACES, 'grass_paver', 'wood', 'metal'] as const).map(name => GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)),
+];
+const hardSurfaces = new Set(HARD_SURFACE_MATERIAL_IDS.map(material));
+
+export function isHardSurface(ramp: number): boolean {
+  return (ramp & HARD_SURFACE_FLAGS) === HARD_SURFACE_FLAGS ||
+    ((ramp & MATERIAL_FLAG) !== 0 && hardSurfaces.has(surfaceKey(ramp)));
+}
+
+export function markHardSurface(ramp: number): number {
+  return (ramp | HARD_SURFACE_FLAGS) >>> 0;
 }
 
 const laidSurfaces = new Set(LAID_SURFACES.map(([name]) => surfaceMaterial(name, false)!));

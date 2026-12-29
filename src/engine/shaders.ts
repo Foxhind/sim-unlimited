@@ -5,7 +5,7 @@
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
@@ -20,6 +20,7 @@ import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
 import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, POOL_DEPTH_M, POOL_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
+import { HARD_SURFACE_MATERIAL_IDS } from '../world/surface-materials';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -1984,8 +1985,16 @@ bool groundIsAsphalt(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u & ~${PAVED_PARKING_FLAG}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
 }
-bool groundIsPaving(uint ramp) {
-  return (ramp & ${MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG)}u) == ${MATERIAL_FLAG | PAVING_STONES_ID}u;
+bool groundHasHardSurfaceFlags(uint ramp) {
+  return (ramp & ${HARD_SURFACE_FLAGS}u) == ${HARD_SURFACE_FLAGS}u;
+}
+bool groundIsHardSurface(uint ramp) {
+  uint id = ramp & ${PAYLOAD_MASK & ~(PAVED_PARKING_FLAG | PAVING_DIRECTION_MASK)}u;
+  return groundHasHardSurfaceFlags(ramp) ||
+    ((ramp & ${MATERIAL_FLAG}u) != 0u && (${HARD_SURFACE_MATERIAL_IDS.map(id => `id == ${id}u`).join(' || ')}));
+}
+uint groundLightingRamp(uint ramp) {
+  return groundHasHardSurfaceFlags(ramp) ? ramp & ~${HARD_SURFACE_FLAGS}u : ramp;
 }
 bool groundCanSnow(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
@@ -2175,6 +2184,7 @@ void main() {
   vGroundXZ = aPos.xz;
   vGroundRamp = ramp;
 #endif
+  ramp = groundLightingRamp(ramp);
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
@@ -2470,7 +2480,7 @@ float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, float widePix
   other = 0u;
   otherPlants = 0u;
   // A paved terrace can carry the coping but must still reject soft cover edges.
-  bool hard = groundIsAsphalt(ramp) || groundIsPaving(ramp);
+  bool hard = groundIsHardSurface(ramp);
   if (!uGroundBlend || widePixel >= 14.0 || (hard && !showCoping)) return 0.0;
   uvec3 candidates = groundEdgeCandidates(local, footprint >= 4.0);
   float best = ${GROUND_BLEND_REACH.toFixed(2)};
@@ -3429,7 +3439,7 @@ float pavingEdgeGrout(vec2 local, vec4 jac) {
 vec3 groundShade(uint ramp, float temperature, float visibility, float grassAutumn) {
   vec4 lit = vGroundLight, dim = vGroundShade;
   vec3 inSun, inShade;
-  shadeColours(ramp, lit.a * 11.0, lit.rgb, dim.a * 11.0, dim.rgb, visibility < 1.0 && lit.a > dim.a,
+  shadeColours(groundLightingRamp(ramp), lit.a * 11.0, lit.rgb, dim.a * 11.0, dim.rgb, visibility < 1.0 && lit.a > dim.a,
     fogAt(vRay, uCamPos.y), vHaze, temperature, grassAutumn, inSun, inShade);
   return shadowColour(inSun, inShade, visibility);
 }

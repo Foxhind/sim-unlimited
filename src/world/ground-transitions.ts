@@ -1,11 +1,11 @@
 import { VEGETATION } from '../engine/grass';
 import { must } from '../engine/gl';
-import { GLOW_LEVEL_MASK, GLOW_SHIFT, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, MAT, MATERIAL_FLAG, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAYLOAD_MASK } from '../engine/palette';
+import { GLOW_LEVEL_MASK, GLOW_SHIFT, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, MAT, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAYLOAD_MASK } from '../engine/palette';
 import type { Tri } from './contours';
 import { clipSegment } from './clip';
 import type { CoverKind, GroundCover } from './ground-cover';
 import type { P2 } from './ribbon-shapes';
-import { isPaving, type PavingSegment } from './surface-materials';
+import { isHardSurface, isPaving, type PavingSegment } from './surface-materials';
 
 export const GROUND_EDGE_GRID = 48;
 export const GROUND_EDGE_SUBGRID = 8;
@@ -51,13 +51,6 @@ function colourKey(ramp: number): number {
   return (ramp & ~(GROUND_EDGE_IGNORED_FLAGS | parking)) >>> 0;
 }
 
-function asphalt(ramp: number): boolean {
-  const id = ramp & PAYLOAD_MASK & ~PAVED_PARKING_FLAG;
-  return (ramp & MATERIAL_FLAG) !== 0 && (id === MAT.ASPHALT || id === TAGGED_ASPHALT_ID);
-}
-
-const pavingIds = new Set<number>([MAT.ASPHALT, MAT.CONCRETE,
-  ...PAVED_GROUND_SURFACES.map(name => GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name))]);
 const taggedSand = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('sand');
 
 export function sandy(face: GroundEdgeSurface): boolean {
@@ -68,17 +61,18 @@ export function sandy(face: GroundEdgeSurface): boolean {
 
 function openGround(face: GroundEdgeSurface): boolean {
   if (face.kind && face.kind !== 'area' && face.kind !== 'belt' && face.kind !== 'zone') return false;
-  return (face.ramp & MATERIAL_FLAG) === 0 || !pavingIds.has(face.ramp & PAYLOAD_MASK & ~PAVED_PARKING_FLAG);
+  return !isHardSurface(face.ramp);
 }
 
 function blendCode(a: GroundEdgeSurface, b: GroundEdgeSurface): number {
+  if (isHardSurface(a.ramp) || isHardSurface(b.ramp)) return 0;
   if (a.water || b.water) {
     if (a.water === b.water) return 0;
     const sea = a.water ? a : b, land = a.water ? b : a;
     if ((sea.ramp & (MATERIAL_FLAG | PAYLOAD_MASK)) !== (MATERIAL_FLAG | MAT.SEA) || !openGround(land)) return 0;
     return sandy(land) ? BEACH_EDGE : COAST_EDGE;
   }
-  if (colourKey(a.ramp) === colourKey(b.ramp) || asphalt(a.ramp) || asphalt(b.ramp)) return 0;
+  if (colourKey(a.ramp) === colourKey(b.ramp)) return 0;
   if (a.shape === b.shape && (a.shape >= 0 || (a.ramp & b.ramp & MATERIAL_FLAG) === 0)) return 0;
   if (a.kind === 'zebra' || b.kind === 'zebra' || a.kind === 'pitchPaint' || b.kind === 'pitchPaint') return 0;
   if (a.kind === 'pool' || b.kind === 'pool') return 0;

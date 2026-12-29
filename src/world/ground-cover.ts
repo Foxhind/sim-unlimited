@@ -9,7 +9,7 @@
  * run over it; a bridge the levels leave on the ground is a cover like any way. A way ends square
  * where it meets a lifted one at a joint (liftedJoints).
  */
-import { isLaidSurface, pavingSegment, pavingSegments, poolRamp, surfaceMaterial, type PavingSegment } from './surface-materials';
+import { isHardSurface, isLaidSurface, markHardSurface, pavingSegment, pavingSegments, poolRamp, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
 import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -148,7 +148,10 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     case 'path':
     case 'carriageway': {
       let ramp = classifyLine(tags)?.ramp ?? RAMP.ASPHALT;
-      if (isPisteType(tags['piste:type']) && (ramp & SNOW_FLAG) !== 0) ramp = highwaySurfaceRamp(tags, pisteRamp(tags, onGlacier));
+      if (isPisteType(tags['piste:type']) && (ramp & SNOW_FLAG) !== 0) {
+        const piste = pisteRamp(tags, onGlacier);
+        ramp = highwaySurfaceRamp(tags, isHardSurface(ramp) ? markHardSurface(piste) : piste);
+      }
       return lit ? withGlow(ramp, LIT_ROAD_GLOW) : tags.highway ? withGlow(ramp, Math.max(rampGlowLevel(ramp), UNLIT_ROAD_GLOW)) : ramp;
     }
     case 'ballast': return BALLAST_RAMP;

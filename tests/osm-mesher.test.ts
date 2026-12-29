@@ -1032,12 +1032,13 @@ describe('roads and water as the terrain’s own faces', () => {
     // The lit pitch line index includes the extra palette row for swimming pools.
     // The main mesh's material ramps now mark paved parking for rain reflections.
     // Bridge tops now share the slab sections, including the closed parapets and pier ends.
+    // RGB paving ramps now carry the hard-surface flags for ground transitions.
     // The shrub silhouette shifts the lamp post instance type from 6 to 7.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  2856, 4016387443, 4222037106, 20802, 4145149098, 1920109182, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
+  2856, 4016387443, 4222037106, 20802, 4145149098, 31327710, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
   275609523, 3040969921, 502236304, 1126348780,
 ];
