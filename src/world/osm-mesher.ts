@@ -23,7 +23,7 @@ import { VEGETATION, type Vegetation } from '../engine/grass';
 import { faceVegetation, latticeToWorld, terrainFaceRamp, vegetationCover, type TerrainMeshData } from './terrain-mesher';
 import type { SurfaceTin } from './surface-tin';
 import { isSeaFace, latticeLocator } from './terrain-tin';
-import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
+import { COVER_RANK, coverRamp, cumulative, groundRuns, isRailGround, isWaterCover, liftedJoints, liftedRuns, runPart, type CoverKind, type GroundCover } from './ground-cover';
 import { buildRoadLevels, coverLifted, LIFT_EPS_M, type RoadLevels } from './road-levels';
 import type { DeckHeightSampler } from './wall-mesher';
 import { bridgeDecks, DECK_CLEAR_M, LANDING_BLEND_M, roadPullOf, type RoadSurface } from './road-pull';
@@ -36,7 +36,7 @@ import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
 import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
-import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, surfaceMaterial } from './surface-materials';
+import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, poolRamp, surfaceMaterial } from './surface-materials';
 
 import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
@@ -124,7 +124,7 @@ const FACE_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'b
 /** the covers a lifted ribbon barely over them gives way to (liftedRibbons onJunction) */
 const JUNCTION_KINDS: ReadonlySet<CoverKind> = new Set<CoverKind>(['carriageway', 'ballast', 'runway', 'path']);
 /** the covers a junction's shoulders (an overlay) are not drawn over: the ways' own, water and a railway's strip */
-const OVERLAY_OFF: ReadonlySet<CoverKind> = new Set<CoverKind>(['runway', 'ballast', 'carriageway', 'shoulder', 'path', 'water', 'railZone']);
+const OVERLAY_OFF: ReadonlySet<CoverKind> = new Set<CoverKind>(['runway', 'ballast', 'carriageway', 'shoulder', 'path', 'water', 'pool', 'railZone']);
 /**
  * on a deck a carriageway's (a railway's) ribbon lies this far over a path's: a cycle track's link
  * across the bridge's carriageway (Lambeth Bridge's) goes under the road, not over its paint, metres
@@ -598,6 +598,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (coveredAreas?.has(area.tags)) return;
     let style = classifyArea(area.tags, opts.areaStyles ?? DEFAULT_AREA_STYLES);
     if (!style) return;
+    if (style.ramp === RAMP.POOL) style = { ...style, ramp: poolRamp(wholeRing(area).map(([lon, lat]) => enu(lon, lat))) };
     // a floodlit pitch is lit at night (its rect, from the whole outline: the same in every tile)
     if (area.tags.leisure === 'pitch' && litPitch(area)) style = { ...style, ramp: withGlow(style.ramp, PITCH_GLOW) };
     const flat: number[] = [];
@@ -663,13 +664,13 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
     return pts;
   };
-  /**
-   * the whole outline (not this tile's share of it) decides, so the tiles a pitch spans agree; the
-   * clipped share keeps the tags object of the whole (clip.ts)
-   */
-  const wholePitch = new Map<Record<string, string>, OsmArea>();
-  for (const a of opts.data.areas) if (a.tags.leisure === 'pitch') wholePitch.set(a.tags, a);
-  const litPitch = (area: OsmArea): boolean => isLitPitch((wholePitch.get(area.tags) ?? area).rings[0] ?? []);
+  // Pitch lighting and pool tile direction use the whole outline. ClipTileData preserves the tags object.
+  const wholeRings = new Map<Record<string, string>, LonLat[]>();
+  for (const a of opts.data.areas) {
+    if (a.tags.leisure === 'pitch' || a.tags.leisure === 'swimming_pool') wholeRings.set(a.tags, a.rings[0]);
+  }
+  const wholeRing = (area: OsmArea) => wholeRings.get(area.tags) ?? area.rings[0] ?? [];
+  const litPitch = (area: OsmArea): boolean => isLitPitch(wholeRing(area));
 
   /**
    * A pitch's markings (big-field sports, 1 px lines on the terrain faces, this tile's share) and the
@@ -1477,7 +1478,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const bias = AEROWAY_LINE_BIAS + (runway ? 0.02 : 0.01);
     const over: LeftOut = (si, _lifts, face) => {
       const surface = cover?.shapes[si];
-      return isSeaFace(tin!, face) || surface?.kind === 'water' || (!runway && surface?.source.tags.aeroway === 'runway');
+      return isSeaFace(tin!, face) || isWaterCover(surface?.kind) || (!runway && surface?.source.tags.aeroway === 'runway');
     };
     const { tris } = paint;
     for (let i = 0; i < tris.length; i += 3) onFaces([tris[i], tris[i + 1], tris[i + 2]], paint.ramp, cover ? 0 : bias, part, undefined, undefined, undefined, over);
@@ -1564,7 +1565,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const onBank = (f: number): boolean => (banks[f] ||= tin.bank?.(f) ? 1 : 2) === 1;
     const hasGlacier = cover.shapes.some((s) => s.kind === 'glacier');
     for (const si of tin.looseShapes) {
-      const shape = cover.shapes[si], wet = shape.kind === 'water';
+      const shape = cover.shapes[si], wet = isWaterCover(shape.kind);
       if (shape.kind === 'railZone') {
         const t = shape.tris;
         for (let k = 0; k < t.length; k += 6) {
@@ -1741,7 +1742,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const low = partOf(out);
       const floor = deck ? {
         clear,
-        low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || cover!.shapes[si].kind === 'water') ? low : undefined),
+        low: (si: number) => (si < 0 || !(JUNCTION_KINDS.has(cover!.shapes[si].kind) || isWaterCover(cover!.shapes[si].kind)) ? low : undefined),
         joinRoad: look.road,
       } : undefined;
       // Lifted ballast needs a tie at overlapping tracks; steel follows the same surface.
@@ -2532,7 +2533,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const [u, v] = latticeAt(x, z);
       const face = (locate ??= latticeLocator(tin, g))(u, v)?.tri;
       const shape = cover?.shapes[cover.locate(u, v)];
-      return shape?.kind === 'water' || (face !== undefined && (isSeaFace(tin, face) || !!tin.standingWater?.[face]));
+      return isWaterCover(shape?.kind) || (face !== undefined && (isSeaFace(tin, face) || !!tin.standingWater?.[face]));
     }, (x, z) => {
       const { lon, lat } = enuToLatLon(center, x, -z, 0);
       return lon >= bounds.west && lon < bounds.east && lat > bounds.south && lat <= bounds.north;
@@ -2564,7 +2565,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const railGroundHidden: LeftOut = (si, _lifts, f) => {
     const base = tin!.groundCover?.[f] ?? si;
     const kind = base >= 0 ? cover!.shapes[base].kind : undefined;
-    return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || kind === 'water' || (kind !== undefined && roadSurface(kind));
+    return isSeaFace(tin!, f) || !!tin!.standingWater?.[f] || isWaterCover(kind) || (kind !== undefined && roadSurface(kind));
   };
   /**
    * With the cover: the TIN's own faces of the carriageways and ballast (to `roads`, their
@@ -2592,10 +2593,10 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const shape = cover.shapes[si];
       const base = tin.groundCover?.[f] ?? si;
       const onRailGround = isRailGround(shape);
-      if (base !== si && base >= 0 && cover.shapes[base].kind === 'water') {
-        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), RAMP.WATER, water);
+      if (base !== si && base >= 0 && isWaterCover(cover.shapes[base].kind)) {
+        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), coverRamp(cover.shapes[base], styles, undefined), water);
       }
-      const out = shape.kind === 'water' ? water : !onRailGround && FACE_KINDS.has(shape.kind) ? roads : undefined;
+      const out = isWaterCover(shape.kind) ? water : !onRailGround && FACE_KINDS.has(shape.kind) ? roads : undefined;
       if (!out) return;
       let ramp = rampOf.get(si);
       // these kinds take no imagery colour

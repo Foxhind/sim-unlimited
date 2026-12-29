@@ -1,4 +1,5 @@
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, LAID_SURFACES, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, material, snowy, withoutPavingDirection } from '../engine/palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, LAID_SURFACES, MATERIAL_FLAG, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, RAMP, material, snowy, withoutPavingDirection } from '../engine/palette';
+import { ringFrame } from './ring-frame';
 import type { P2 } from './ribbon-shapes';
 
 const ALIASES = { paved: 'asphalt', unpaved: 'gravel', ground: 'earth', dirt: 'earth' } as const;
@@ -35,6 +36,12 @@ export function pavingSegment(a: P2, b: P2): PavingSegment {
   const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) / Math.PI;
   const bins = PAVING_DIRECTION_STEPS - 1;
   return { direction: 1 + ((Math.round(angle * bins) % bins) + bins) % bins };
+}
+
+/** One tile grid for the whole floor, parallel to the longest outer wall in tile metres. */
+export function poolRamp(outer: P2[]): number {
+  const { u } = ringFrame(outer);
+  return RAMP.POOL | (pavingSegment([0, 0], u).direction << PAVING_DIRECTION_SHIFT);
 }
 
 export function pavingSegments(points: P2[], original: ReadonlySet<P2>): PavingSegment[] {

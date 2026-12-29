@@ -80,11 +80,6 @@ export function carParkRamp(surface: string | undefined): number {
   return withGlow(paved ? ramp | PAVED_PARKING_FLAG : ramp, UNLIT_ROAD_GLOW);
 }
 
-/**
- * Swimming pools (leisure=swimming_pool): from the air a resort town is its pools, bright turquoise
- * by every hotel. One flat colour; over the park or garden they lie in (ground-cover 'pool').
- */
-export const POOL_RGB: RGB = [62, 196, 214];
 /** over the areas round it on the drape (no cover) */
 export const POOL_BIAS = 0.62;
 
@@ -116,6 +111,7 @@ export function isWetDock(tags: Record<string, string>): boolean {
 
 /** Area tags that make the surface open water. */
 export function isWaterArea(tags: Record<string, string>): boolean {
+  if (tags.leisure === 'swimming_pool') return isOpenPool(tags);
   const { natural, waterway } = tags;
   return natural === 'water' || waterway === 'riverbank' || waterway === 'river' || waterway === 'canal' ||
     tags.man_made === 'tailings_pond' || isWetDock(tags) ||
@@ -166,6 +162,8 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   const landuse = tags.landuse;
   const leisure = tags.leisure;
   const aeroway = tags.aeroway;
+  // A dual-tagged pool still has a lining and must pass the outdoor check.
+  if (leisure === 'swimming_pool') return isOpenPool(tags) ? { ramp: RAMP.POOL, bias: POOL_BIAS, water: true } : undefined;
   if (isWaterArea(tags)) {
     return { ramp: RAMP.WATER, bias: 0.3, water: true };
   }
@@ -176,8 +174,6 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   }
   // open car parks: the roads' asphalt, a little lit at night like an unlit road
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: carParkRamp(tags.surface), bias: CAR_PARK_BIAS, water: false };
-  // an open-air pool: a turquoise patch of its own, not the sea's colour (none under a roof or on one)
-  if (leisure === 'swimming_pool') return isOpenPool(tags) ? { ramp: colourOf(POOL_RGB), bias: POOL_BIAS, water: false } : undefined;
   if (isPisteType(tags['piste:type'])) return { ramp: material ?? pisteRamp(tags), bias: PISTE_BIAS, water: false };
   if (natural === 'glacier') return { ramp: material ?? RAMP.GLACIER, bias: GLACIER_BIAS, water: false };
   // a wood's floor under its trees (props-mesher plants them): the shade between the crowns

@@ -68,7 +68,9 @@
 // 229: pave the shared banks of mapped road and sidewalk decks.
 // 230: align repeating surface patterns with roads and bridge decks.
 // 231: apply tagged colours to highway surfaces.
-export const SCHEMA_VERSION = 231;
+// 234: outdoor pools in the water mesh and their walls in the ground edge index.
+// 235: orient pool floor tiles along the longest outer wall.
+export const SCHEMA_VERSION = 235;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

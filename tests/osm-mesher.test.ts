@@ -1029,7 +1029,7 @@ describe('roads and water as the terrain’s own faces', () => {
     // and for the width limit in every prop instance, including lamp posts
     // and for the lamp colour of streets whose tags now include their explicit width
     // and for the separate rail ground mask, narrower sleeper ribbons and elevated-light flags on roads and slabs.
-    // The pitch overlay's palette index includes the expanded world material bank.
+    // The lit pitch line index includes the extra palette row for swimming pools.
     // The main mesh's material ramps now mark paved parking for rain reflections.
     // Bridge tops now share the slab sections, including the closed parapets and pier ends.
     // The shrub silhouette shifts the lamp post instance type from 6 to 7.
@@ -1039,5 +1039,5 @@ describe('roads and water as the terrain’s own faces', () => {
 
 const GOLDEN_OSM_NO_COVER = [
   2856, 4016387443, 4222037106, 20802, 4145149098, 1920109182, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
-  275609523, 3846229633, 502236304, 1126348780,
+  275609523, 3040969921, 502236304, 1126348780,
 ];

@@ -44,6 +44,8 @@ export const MAT = {
   GLACIER: 29,
   PISTE: 30,
   TRAIL: 31,
+  /** Entries 32..47 are the tagged ground surfaces. */
+  POOL: 48,
 } as const;
 
 /** Order used in the Dutch tulip field archive. */
@@ -330,6 +332,7 @@ export const RAMP = {
   GRASS: material(MAT.GRASS),
   FOREST: material(MAT.FOREST),
   WATER: material(MAT.WATER),
+  POOL: material(MAT.POOL),
   CONCRETE: material(MAT.CONCRETE),
   BRICK: material(MAT.BRICK),
   ASPHALT: material(MAT.ASPHALT),
@@ -387,13 +390,13 @@ export const LAID_SURFACES = [
 ] as const satisfies ReadonlyArray<readonly [keyof typeof GROUND_SURFACE_RGB, number, number]>;
 export const PAVING_STONES_ID = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('paving_stones');
 export const PAVING_JOINT = { halfWidthM: 0.009, shade: 0.15 } as const;
-export const RAMP_COUNT = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length;
+export const RAMP_COUNT = MAT.POOL + 1;
 export const RAMP_STEPS = 16;
 /** Explicit ice geometry is a crossing. Water uses the ice ramp only as a shader result. */
 export const ICE_ROAD_RAMP = material(MAT.ICE);
 export const ICE_ROAD_LINE_INDEX = MAT.ICE * RAMP_STEPS + 8;
 /** LUT entries of one world palette: the material ramps, 16 steps each (256-wide rows) */
-export const LUT_SIZE = RAMP_COUNT * RAMP_STEPS;
+export const LUT_SIZE = Math.ceil(RAMP_COUNT * RAMP_STEPS / 256) * 256;
 export const LIT_STEPS = 12; // steps 0..11: lighting range, 12..15: fog range toward haze
 
 /**
@@ -1173,6 +1176,7 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
     }
   }
   writeMaterial(MAT.SEA, MATERIALS[WATER_INDEX], p.waterSky);
+  writeMaterial(MAT.POOL, { dark: [14, 72, 94], light: [62, 196, 214] });
   writeMaterial(MAT.ICE, ICE);
   writeMaterial(MAT.SEA_ICE, SEA_STEEL);
   writeMaterial(MAT.GLACIER, GLACIER);

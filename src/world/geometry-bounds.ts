@@ -1,10 +1,12 @@
 import type { mat4, vec3, vec4 } from 'gl-matrix';
-import { MATERIAL_FLAG, PAYLOAD_MASK, RAMP } from '../engine/palette';
+import { MATERIAL_FLAG, PAVING_DIRECTION_MASK, PAYLOAD_MASK, RAMP } from '../engine/palette';
 
 const EARTH_DIAMETER_M = 2 * 6371000;
 
 /** Limit the animated reflection pass to tiles with nearby water in the view. */
 export const WATER_REFLECTION_M = 800;
+/** Swimming pools only need local reflections and lining detail at close range. */
+export const POOL_DETAIL_M = 90;
 /** Maximum length of a water ray to a distant hill or cloud. */
 export const WATER_TRACE_M = 12000;
 
@@ -28,13 +30,17 @@ export function frustumPlanes(vp: mat4, lowerNdcMargin = 0): Float32Array[] {
   return planes;
 }
 
-/** Terrain interleaves land and water. The separate OSM water mesh needs no ramp filter. */
-export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer): WaterBounds | undefined {
+/** Keep pools out of the river and lake mirror plane. Only the OSM draw needs their bounds. */
+export function waterBounds(vertices: ArrayBuffer, ramps?: ArrayBuffer, pools?: GeometryBounds): WaterBounds | undefined {
   const v = new Float32Array(vertices), r = ramps && new Uint32Array(ramps);
   let bounds: WaterBounds | undefined;
   for (let i = 0; i < v.length; i += 6) {
     if (r) {
-      const material = r[i / 6] & (MATERIAL_FLAG | PAYLOAD_MASK);
+      const material = r[i / 6] & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVING_DIRECTION_MASK));
+      if (material === RAMP.POOL) {
+        pools?.include(v[i], v[i + 1], v[i + 2]);
+        continue;
+      }
       if (material !== RAMP.WATER && material !== RAMP.SEA) continue;
       if (material === RAMP.SEA) (bounds ??= new WaterBounds()).sea = true;
     }

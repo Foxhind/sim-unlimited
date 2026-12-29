@@ -11,7 +11,7 @@ import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
 import { LANDSCAPE_MASK_SCALE, PUDDLE_PERIOD_M } from '../world/precipitation';
-import { WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
+import { POOL_DETAIL_M, WATER_REFLECTION_M, WATER_TRACE_M } from '../world/geometry-bounds';
 import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAWS, GRASS_GROUND, GRASS_MAP_SIZE, GRASS_PATCH_SIDE, GRASS_RANGE_M, VEGETATION, VEGETATION_ATTR, WOODLAND_BLADE_HEIGHT_SCALE } from './grass';
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
@@ -19,7 +19,7 @@ import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
-import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
+import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, POOL_DEPTH_M, POOL_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -490,6 +490,7 @@ vec3 hazeAt(vec3 dir) {
   return uWinterSun > 0.0 ? mix(haze, winterHaze, uWinterSun) : haze;
 }
 `;
+const WATER_ID_GLSL = `(id == ${MAT.WATER}u || id == ${MAT.SEA}u || id == ${MAT.POOL}u)`;
 const FACE_COLOUR_GLSL = `
 uniform int uGlow;
 // tint: the colour of the light on the face (sceneLight), faded out with the fog; street-lit faces
@@ -497,7 +498,7 @@ uniform int uGlow;
 // water frozen at this temperature
 bool frozenWater(uint packedRamp, float tempC) {
   uint id = packedRamp & ${PAYLOAD_MASK}u;
-  return (packedRamp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u) && iceThaw(tempC) <= 0.0;
+  return (packedRamp & ${MATERIAL_FLAG}u) != 0u && ${WATER_ID_GLSL} && iceThaw(tempC) <= 0.0;
 }
 // tempC: the climate at the face (climateTemp); a high value for what never holds snow or ice
 vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze, float tempC) {
@@ -517,7 +518,7 @@ vec3 shadeColour(uint packedRamp, float litStep, float fog, vec3 tint, vec3 haze
   vec3 k = lvl > 0u ? vec3(1.0) : mix(tint, vec3(1.0), f);
   uint id = packedRamp & ${PAYLOAD_MASK}u;
   bool material = (packedRamp & ${MATERIAL_FLAG}u) != 0u;
-  bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool water = material && ${WATER_ID_GLSL};
   bool frozen = frozenWater(packedRamp, tempC);
   bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;
   bool trail = material && id == ${MAT.TRAIL}u;
@@ -545,7 +546,7 @@ void shadeColours(uint packedRamp, float litA, vec3 tintA, float litB, vec3 tint
   float f = clamp(fog, 0.0, 1.0);
   // hazeMix's share of the haze, and the tint's of the light
   vec3 w = 1.0 - pow(vec3(1.0 - f), vec3(${AIR_HAZE.SPECTRUM.map((v) => v.toFixed(2)).join(', ')}));
-  bool water = material && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool water = material && ${WATER_ID_GLSL};
   bool frozen = water && iceThaw(tempC) <= 0.0;
   bool seasonalPiste = material && id == ${MAT.PISTE}u && (packedRamp & ${SNOW_FLAG}u) != 0u;
   bool trail = material && id == ${MAT.TRAIL}u;
@@ -718,11 +719,14 @@ float glintFacets(vec2 q, float fp) {
   float b = surfaceNoise(uv / (2.0 * span), 2.0 * span, 0.65 * fp).r;
   return mix(a, b, smoothstep(0.0, 1.0, fract(level)));
 }
-vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, float shore, float visibility) {
+#if defined(GROUND_TRANSITIONS) && !defined(NO_WATER)
+vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun);
+#endif
+vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, bool pool, float shore, float visibility) {
   if (uGlitter.y <= 0.0 || d.y >= 0.0) return c;
   float fp = max(length(abs(jac.xy) + abs(jac.zw)), 1e-3);
   float footprint = max(sqrt(abs(jac.x * jac.w - jac.y * jac.z)), 1e-3);
-  vec2 g = waterSlope(p, fp);
+  vec2 g = waterSlope(p, fp) * (pool ? 0.60 : 1.0);
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
   vec3 r = reflect(d, n);
   r.y = abs(r.y);
@@ -731,29 +735,36 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, float sh
   float dusk = uGlitter.x * smoothstep(-0.12, -0.02, sun.y);
   float wind = waterChop();
   vec2 q = p * waveAxes();
-  // Broad patches of suspended sediment and narrower wind streaks.
-  float drift = surfaceNoise(p / 32768.0, 32768.0, fp).r;
-  float band = surfaceNoise((q * vec2(0.32, 1.0) + 240.0 * drift) / 8192.0, 8192.0, fp).r;
-  float streak = surfaceNoise(q * vec2(0.24, 1.0) / 1536.0, 1536.0, fp).r;
-  float current = clamp(0.68 * drift + 0.24 * band + 0.08 * streak, -0.5, 0.5);
-  float shelf = 0.0;
-  if (shore < 1.0) {
-    float shoal = surfaceNoise(p / 384.0, 384.0, fp).r;
-    float width = 0.40 + 0.70 * band + 0.28 * streak + 0.32 * shoal;
-    shelf = 1.0 - smoothstep(0.0, clamp(width, 0.12, 0.98), shore);
+  float band = 0.0, streak = 0.0;
+  if (pool) {
+#if defined(GROUND_TRANSITIONS) && !defined(NO_WATER)
+    c = poolInterior(c, d, n, fp, day * visibility * uDirect.x);
+#endif
+  } else {
+    // Broad patches of suspended sediment and narrower wind streaks.
+    float drift = surfaceNoise(p / 32768.0, 32768.0, fp).r;
+    band = surfaceNoise((q * vec2(0.32, 1.0) + 240.0 * drift) / 8192.0, 8192.0, fp).r;
+    streak = surfaceNoise(q * vec2(0.24, 1.0) / 1536.0, 1536.0, fp).r;
+    float current = clamp(0.68 * drift + 0.24 * band + 0.08 * streak, -0.5, 0.5);
+    float shelf = 0.0;
+    if (shore < 1.0) {
+      float shoal = surfaceNoise(p / 384.0, 384.0, fp).r;
+      float width = 0.40 + 0.70 * band + 0.28 * streak + 0.32 * shoal;
+      shelf = 1.0 - smoothstep(0.0, clamp(width, 0.12, 0.98), shore);
+    }
+    float silt = smoothstep(0.015, 0.21, current + 0.08 * shelf);
+    vec3 deep = sea ? mix(vec3(0.66, 0.88, 1.04), vec3(0.94, 0.96, 1.11), smoothstep(0.5, 0.95, -d.y))
+                    : vec3(0.69, 0.98, 0.86);
+    vec3 body = c * deep * (1.0 + 0.30 * current);
+    body = mix(body, c.b * vec3(0.52, 0.98, 0.94), 0.84 * silt);
+    // A sandy bed contributes most near the waterline and disappears
+    // quickly at grazing angles as the underwater optical path grows.
+    vec3 shallows = c.b * (sea ? vec3(0.26, 1.40, 1.34) : vec3(0.42, 1.13, 0.94));
+    shallows += c.b * vec3(0.54, 0.23, 0.07) * (shelf * shelf);
+    shallows = mix(shallows, c.b * vec3(0.62, 0.93, 0.90), wind * 0.85);
+    body = mix(body, shallows, shelf * smoothstep(0.04, 0.74, -d.y));
+    c = mix(c, body, day);
   }
-  float silt = smoothstep(0.015, 0.21, current + 0.08 * shelf);
-  vec3 deep = sea ? mix(vec3(0.66, 0.88, 1.04), vec3(0.94, 0.96, 1.11), smoothstep(0.5, 0.95, -d.y))
-                  : vec3(0.69, 0.98, 0.86);
-  vec3 body = c * deep * (1.0 + 0.30 * current);
-  body = mix(body, c.b * vec3(0.52, 0.98, 0.94), 0.84 * silt);
-  // A sandy bed contributes most near the waterline and disappears
-  // quickly at grazing angles as the underwater optical path grows.
-  vec3 shallows = c.b * (sea ? vec3(0.26, 1.40, 1.34) : vec3(0.42, 1.13, 0.94));
-  shallows += c.b * vec3(0.54, 0.23, 0.07) * (shelf * shelf);
-  shallows = mix(shallows, c.b * vec3(0.62, 0.93, 0.90), wind * 0.85);
-  body = mix(body, shallows, shelf * smoothstep(0.04, 0.74, -d.y));
-  c = mix(c, body, day);
   float facet = glintFacets(q, footprint);
   c *= 1.0 + 0.36 * dot(g, vec2(0.6, 0.8)) + (0.11 + 0.13 * wind) * facet;
   // Short wind waves tilt the sky reflection most in the foreground.
@@ -1956,7 +1967,7 @@ float depthPullM(vec3 wp, vec3 n) {
 `;
 const GROUND_MATERIAL_GLSL = `
 bool groundIsNatural(uint ramp) {
-  // Raw terrain and filtered ground covers carry the snow flag, unlike paint and pool colours.
+  // Raw terrain and filtered ground covers carry the snow flag, unlike paint.
   if ((ramp & ${MATERIAL_FLAG}u) == 0u) return (ramp & ${SNOW_FLAG}u) != 0u;
   uint id = ramp & ${PAYLOAD_MASK}u;
   return id == ${MAT.GRASS}u || id == ${MAT.FOREST}u || id == ${MAT.SAND}u || id == ${MAT.ROCK}u
@@ -1978,7 +1989,7 @@ bool groundIsPaving(uint ramp) {
 }
 bool groundCanSnow(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
-  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && ${WATER_ID_GLSL};
   return (ramp & ${SNOW_FLAG}u) != 0u && !water && !groundIsAsphalt(ramp);
 }
 `;
@@ -2112,7 +2123,7 @@ flat out vec3 vCitySurface;
 #endif
 flat out mediump vec3 vColor;
 out float vLogW;
-// water (WATER, SEA material ramps, not snowed over) and the ray from the eye: the glitter path
+// water (WATER, SEA and POOL material ramps, not snowed over) and the ray from the eye: the glitter path
 flat out float vWater;
 out float vIceThaw;
 // the haze along the ray (hazeAt), for open water's per-pixel haze (WORLD_FS)
@@ -2196,7 +2207,7 @@ void main() {
   vCityFog = fog;
 #endif
   uint id = ramp & ${PAYLOAD_MASK}u;
-  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.WATER}u || id == ${MAT.SEA}u);
+  bool water = (ramp & ${MATERIAL_FLAG}u) != 0u && ${WATER_ID_GLSL};
   // the climate at the foot of the face: a building's face without windows (aWinEdge 0) carries its
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
@@ -2232,6 +2243,8 @@ void main() {
   }
   vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
+  // Pool floors share the heading bits but skip the dry surface pattern.
+  if (water && id == ${MAT.POOL}u) vGroundMaterial = pavingDirection;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = groundIsPaved(ramp);
 #ifdef CITY_SURFACE
@@ -2442,11 +2455,23 @@ struct Coast {
 const float coastReach = ${(COAST_WIDTH_M * GROUND_BLEND_REACH).toFixed(1)};
 const Coast noCoast = Coast(coastReach, 0u, false);
 const uint seaRamp = ${MATERIAL_FLAG | MAT.SEA}u;
-float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, float widePixel, out uint other, out uint otherPlants, out Coast coast) {
+struct Coping {
+  float metres;
+  float t;
+  float span;
+};
+const float copingWidth = 0.36;
+const float copingMaxPixel = 0.50;
+const Coping noCoping = Coping(1.0, 0.0, 0.0);
+float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, float widePixel, bool showCoping,
+                 out uint other, out uint otherPlants, out Coast coast, out Coping coping) {
   coast = noCoast;
+  coping = noCoping;
   other = 0u;
   otherPlants = 0u;
-  if (!uGroundBlend || widePixel >= 14.0 || groundIsAsphalt(ramp) || groundIsPaving(ramp)) return 0.0;
+  // A paved terrace can carry the coping but must still reject soft cover edges.
+  bool hard = groundIsAsphalt(ramp) || groundIsPaving(ramp);
+  if (!uGroundBlend || widePixel >= 14.0 || (hard && !showCoping)) return 0.0;
   uvec3 candidates = groundEdgeCandidates(local, footprint >= 4.0);
   float best = ${GROUND_BLEND_REACH.toFixed(2)};
   float signedDistance = 0.0;
@@ -2459,13 +2484,20 @@ float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, float widePix
   for (uint i = candidates.x; i < candidates.y; ++i) {
     uint ref = groundReference(candidates.z, i);
     uint code = ref >> ${GROUND_EDGE_WIDTH_SHIFT}u;
-    if (code == ${PAVING_EDGE_REF_CM}u || (code < ${COAST_EDGE}u && sea) || (code < ${DUNE_EDGE}u && footprint >= 4.0)) continue;
+    bool poolEdge = code == ${POOL_EDGE_REF_CM}u;
+    if (poolEdge) {
+      if (!showCoping) continue;
+    } else if (hard || code == ${PAVING_EDGE_REF_CM}u || (code < ${COAST_EDGE}u && sea) || (code < ${DUNE_EDGE}u && footprint >= 4.0)) continue;
     uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
     vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
     vec2 along = line.zw - line.xy;
     vec2 from = local - line.xy;
     float t = clamp(dot(from, along) / dot(along, along), 0.0, 1.0);
     float distance = length(from - along * t);
+    if (poolEdge) {
+      if (distance < coping.metres) coping = Coping(distance, t, length(along));
+      continue;
+    }
     if (code >= ${COAST_EDGE}u) {
       if (distance < coast.metres && (sea || (!uGroundDrape && groundIsNatural(ramp)))) {
         uvec2 pair = groundEdgeTexel(edge + 1u).xy;
@@ -2714,7 +2746,9 @@ void main() {
     uint other, otherPlants;
     const float footprint = 2.0 * ${GRASS_RANGE_M}.0 / ${GRASS_MAP_SIZE}.0;
     Coast coast;
-    float border = groundMask(vCropXZ, vGroundWorld, vRamp, footprint, footprint, other, otherPlants, coast);
+    Coping coping;
+    float border = groundMask(vCropXZ, vGroundWorld, vRamp, footprint, footprint, true, other, otherPlants, coast, coping);
+    if (coping.metres <= copingWidth + 0.5 * footprint) coverage = 0.0;
     if (otherPlants == 0u) coverage *= 1.0 - border;
     if (uSnowEdge) coverage *= 1.0 - groundSnowMask(vGroundWorld, vGroundTemperature, footprint);
     else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;
@@ -3304,6 +3338,69 @@ float shoreDistance(vec2 local) {
   return mix(mix(bankDistance(header.z, a), bankDistance(header.z, a + uvec2(1, 0)), f.x),
              mix(bankDistance(header.z, a + uvec2(0, 1)), bankDistance(header.z, a + uvec2(1)), f.x), f.y);
 }
+#ifndef NO_WATER
+// Trace only the short submerged part of the refracted ray, in tile metres.
+// The water surface still writes depth and receives the usual sky and sun reflections.
+vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun) {
+  float detail = (1.0 - smoothstep(35.0, ${POOL_DETAIL_M}.0, length(vRay))) * smoothstep(0.03, 0.32, -d.y);
+  if (detail <= 0.0) return c;
+  const float depth = ${POOL_DEPTH_M};
+  vec3 ray = refract(d, n, 1.0 / 1.333);
+  float cs = cos(uOffset.w), sn = sin(uOffset.w);
+  vec2 travel = ray.xz * mat2(cs, sn, -sn, cs) * (depth / max(-ray.y, 0.5));
+  float hit = 1.0;
+  vec2 tangent = vec2(0.0);
+  float rim = 1.0;
+  if (uGroundBlend) {
+    uvec3 candidates = groundEdgeCandidates(vGroundXZ, false);
+    for (uint i = candidates.x; i < candidates.y; ++i) {
+      uint ref = groundReference(candidates.z, i);
+      if ((ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) != ${POOL_EDGE_REF_CM}u) continue;
+      vec4 line = uintBitsToFloat(groundEdgeTexel(ref & ${GROUND_EDGE_INDEX_MASK}u));
+      vec2 edge = line.zw - line.xy, delta = line.xy - vGroundXZ;
+      float nearest = clamp(-dot(delta, edge) / dot(edge, edge), 0.0, 1.0);
+      rim = min(rim, length(delta + nearest * edge));
+      float det = travel.x * edge.y - travel.y * edge.x;
+      if (abs(det) < 1e-6) continue;
+      float t = (delta.x * edge.y - delta.y * edge.x) / det;
+      float u = (delta.x * travel.y - delta.y * travel.x) / det;
+      if (t > 0.0 && t < hit && u >= 0.0 && u <= 1.0) {
+        hit = t;
+        tangent = edge;
+      }
+    }
+  }
+  vec2 point = vGroundXZ + hit * travel;
+  bool wall = hit < 1.0;
+  vec2 uv = point;
+  uint heading = vGroundMaterial >> ${PAVING_DIRECTION_SHIFT}u;
+  if (wall) uv = vec2(dot(point, normalize(tangent)), depth * hit);
+  else if (heading != 0u) {
+    // The floor axis and the refracted hit point are both in tile space.
+    float angle = float(heading - 1u) * ${Math.PI / (PAVING_DIRECTION_STEPS - 1)};
+    vec2 along = vec2(cos(angle), sin(angle));
+    uv = point * mat2(along, -along.y, along.x);
+  }
+  // Filter the grout before individual tiles become too small to resolve.
+  vec2 joint = abs(fract(uv / 0.25 + 0.5) - 0.5) * 0.25;
+  float grout = (1.0 - smoothstep(0.003, 0.006 + fp, min(joint.x, joint.y)))
+    * (1.0 - smoothstep(0.015, 0.12, fp));
+  vec3 lining = wall ? mix(vec3(1.95, 1.12, 1.03), vec3(0.42, 0.69, 0.82), hit)
+                     : vec3(0.83, 1.02, 1.06);
+  if (wall) lining *= 1.0 - 0.20 * smoothstep(0.88, 1.0, hit);
+  else lining *= 0.78 + 0.22 * smoothstep(0.0, 0.65, rim);
+  vec3 bed = c * lining * (1.0 - 0.13 * grout);
+  // Moving caustics on the lining fade in shade and below pixel resolution.
+  if (sun > 0.0 && fp < 0.18) {
+    vec2 drift = vec2(0.23, -0.13) * uTime;
+    vec2 warp = surfaceNoise((point + drift) / 48.0, 48.0, fp);
+    float focus = surfaceNoise((point - drift + 0.34 * warp) / 27.0, 27.0, fp).r;
+    float glow = 1.0 - smoothstep(0.0, 0.085, abs(focus));
+    bed += c.g * vec3(0.23, 0.16, 0.12) * glow * sun * (1.0 - smoothstep(0.03, 0.18, fp));
+  }
+  return mix(c, bed, detail);
+}
+#endif
 float pavingEdgeGrout(vec2 local, vec4 jac) {
   if (!uGroundBlend) return 0.0;
   uvec3 candidates = groundEdgeCandidates(local, false);
@@ -3381,11 +3478,31 @@ vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility) {
 }
 #endif
 
-vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, float visibility, out float original, out float snowFree, out Coast coast) {
+vec3 poolCoping(vec3 colour, Coping edge, float fp, float visibility, vec3 illumination) {
+  float aa = max(0.5 * fp, 0.001);
+  float band = 1.0 - smoothstep(copingWidth - aa, copingWidth + aa, edge.metres);
+  // Centre an end tile on each vertex so the rounded corner stays free of grout.
+  float count = max(1.0, round(edge.span / 0.48));
+  float tile = edge.t * count;
+  float joint = abs(fract(tile) - 0.5) * edge.span / count;
+  float index = floor(tile + 0.5);
+  float variation = index == 0.0 || index == count ? 0.0 : 0.07 * (glitterHash(vec2(index, count)) - 0.5);
+  float shade = variation - 0.30 * pavingGrout(joint, fp);
+  shade -= 0.24 * pavingGrout(abs(copingWidth - edge.metres) * 0.55, fp * 0.55);
+  shade += 0.12 * pavingGrout(edge.metres * 0.45, fp * 0.45);
+  uint stone = 0xe8dfccu | (vGroundRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u);
+  vec3 lit = groundShade(stone, 99.0, visibility, 0.0) * (1.0 + illumination);
+  lit *= 1.0 + shade * (1.0 - smoothstep(0.06, 0.22, fp));
+  return mix(colour, lit, band * (1.0 - smoothstep(0.22, copingMaxPixel, fp)));
+}
+
+vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, float visibility,
+                     out float original, out float snowFree, out Coast coast, out Coping coping) {
   coast = noCoast;
+  coping = noCoping;
   original = 1.0;
   snowFree = 1.0;
-  if (vSelfLit > 0.5 || vElevated > 0.5 || groundIsAsphalt(vGroundRamp)) return colour;
+  if (vSelfLit > 0.5 || vElevated > 0.5 || (uSpeckle == 0 && groundIsAsphalt(vGroundRamp))) return colour;
   if (vWater > 0.5 && (vGroundRamp & ${PAYLOAD_MASK}u) != ${MAT.SEA}u) return colour;
   const float snowTemp = ${CLIMATE.SNOW_C.toFixed(1)};
   const float bareTemp = ${CLIMATE.SNOW_C.toFixed(1)} + 0.1;
@@ -3399,7 +3516,10 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   }
 
   uint other, otherPlants;
-  float blend = groundMask(vGroundXZ, wxz, vGroundRamp, footprint, widePixel, other, otherPlants, coast);
+  uint id = vGroundRamp & ${PAYLOAD_MASK}u;
+  bool water = (vGroundRamp & ${MATERIAL_FLAG}u) != 0u && ${WATER_ID_GLSL};
+  bool showCoping = uSpeckle == 1 && footprint < copingMaxPixel && !water && vStreetNormal.y > 0.0;
+  float blend = groundMask(vGroundXZ, wxz, vGroundRamp, footprint, widePixel, showCoping, other, otherPlants, coast, coping);
   if (blend <= 0.0) return colour;
   original -= blend;
   float grassAutumn = uSpeckle == 1 && otherPlants == ${VEGETATION.grass}u
@@ -3532,7 +3652,8 @@ void main() {
   // Use its area for wide bands so a distant coastline stays continuous.
   float widePixel = sqrt(abs(jac.x * jac.w - jac.y * jac.z));
   Coast coast;
-  c = coverTransition(c, wxz, max(fw.x, fw.y), widePixel, visibility, groundOriginal, snowFree, coast);
+  Coping coping;
+  c = coverTransition(c, wxz, max(fw.x, fw.y), widePixel, visibility, groundOriginal, snowFree, coast, coping);
   bool paved = groundIsPaved(vGroundRamp);
   if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
@@ -3694,6 +3815,7 @@ void main() {
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
     c = landscapeColour(c, vEdgeNoiseUV, max(fw.x, fw.y), clear);
   }
+  if (coping.metres < copingWidth + 0.5 * copingMaxPixel) c = poolCoping(c, coping, max(fw.x, fw.y), visibility, illumination);
 #endif
   vec2 winFw = fwidth(vWinUV);
 #ifndef NO_WINDOWS
@@ -3717,11 +3839,13 @@ void main() {
   if (vWater > 0.5) {
     float shore = 1.0;
     sea = true;
+    bool pool = false;
 #ifdef GROUND_TRANSITIONS
     sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
-    shore = shoreDistance(vGroundXZ);
+    pool = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.POOL}u;
+    if (!pool && uSpeckle == 1) shore = shoreDistance(vGroundXZ);
 #endif
-    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, shore, direct);
+    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, pool, shore, direct);
     // Apply haze once, after reflections, just as for the base sea.
     float fog = fogAt(vRay, uCamPos.y);
     if (sea && uOrthoFar <= 0.0) fog = max(fog, surfaceHorizonFog(gWinD.y, uCamPos.y));
@@ -4971,7 +5095,7 @@ void main() {
       bool ocean = uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC);
       oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC), 1.0);
       if (ocean) {
-        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, true, 1.0, 1.0);
+        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, true, false, 1.0, 1.0);
         oColor.rgb = hazeMix(water, haze, fog);
       }
       return;

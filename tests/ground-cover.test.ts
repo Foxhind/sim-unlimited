@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BELT_M, buildGroundCover, COVER_RANK, coverRamp, type CoverShape } from '../src/world/ground-cover';
 import { DEFAULT_AREA_STYLES, filterColour, halfFilter } from '../src/world/area-styles';
-import { colourOf, snowy } from '../src/engine/palette';
-import { isOpenPool, POOL_RGB } from '../src/world/way-styles';
+import { colourOf, RAMP, snowy, withoutPavingDirection } from '../src/engine/palette';
+import { isOpenPool } from '../src/world/way-styles';
 import { overpassQuery } from '../src/world/overpass';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileCenter, tileLattice } from '../src/world/geodesy';
 import { buildOsmMesh } from '../src/world/osm-mesher';
@@ -377,7 +377,9 @@ describe('ground cover', () => {
     expect(c.shapes.map((s) => s.kind)).toEqual(['pool', 'area', 'belt']);
     expect(c.locate(22, 22)).toBe(0);
     expect(c.locate(15, 15)).toBe(1);
-    expect(coverRamp(c.shapes[0], DEFAULT_AREA_STYLES, [90, 120, 60])).toBe(colourOf(POOL_RGB));
+    expect(withoutPavingDirection(coverRamp(c.shapes[0], DEFAULT_AREA_STYLES, [90, 120, 60]))).toBe(RAMP.POOL);
+    expect(classifyArea({ ...pool.tags, natural: 'water' }, DEFAULT_AREA_STYLES)).toMatchObject({ ramp: RAMP.POOL, water: true });
+    expect(classifyArea({ ...pool.tags, natural: 'water', indoor: 'yes' }, DEFAULT_AREA_STYLES)).toBeUndefined();
     const indoor = buildGroundCover(TILE, GRID, data([], [{ ...pool, tags: { leisure: 'swimming_pool', indoor: 'yes' } }]));
     expect(indoor.shapes).toEqual([]);
     expect(isOpenPool({ leisure: 'swimming_pool', location: 'roof' })).toBe(false);

@@ -16,6 +16,9 @@ export const GROUND_EDGE_INDEX_MASK = 0x00ffffff;
 export const GROUND_EDGE_WIDTH_SHIFT = 24;
 /** Reserved reference width, in centimetres. It bounds the paving joint's antialiasing band. */
 export const PAVING_EDGE_REF_CM = 8;
+/** At 1.6 m depth even a grazing view refracts less than 2 m sideways. */
+export const POOL_DEPTH_M = 1.6;
+export const POOL_EDGE_REF_CM = 200;
 export const DUNE_EDGE = 253;
 export const COAST_EDGE = 254;
 export const BEACH_EDGE = 255;
@@ -148,7 +151,7 @@ export function uploadGroundEdges(gl: WebGL2RenderingContext, data: Uint32Array<
 
 /** Shared edges of the actual terrain faces, indexed by the cells their blend band reaches. */
 export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurface[], x: readonly number[], z: readonly number[], halfSide: number,
-  drapes?: Iterable<DrapeEdge>, shore?: Uint8Array,
+  drapes?: Iterable<DrapeEdge>, shore?: Uint8Array, poolRings?: Iterable<P2[]>,
 ): Uint32Array<ArrayBuffer> | undefined {
   const size = 2 * halfSide / GROUND_EDGE_GRID;
   const subSize = size / GROUND_EDGE_SUBGRID;
@@ -159,14 +162,7 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
   const awaiting = new Map<number, number>();
   const lines: number[] = [], sides: number[] = [], widths: number[] = [];
   let entries = 0;
-  const add = (ax: number, az: number, bx: number, bz: number, left: GroundEdgeSurface, right: GroundEdgeSurface, inside = 0) => {
-    // A bridge's paved approach ends at the deck. The terrain beyond
-    // that edge lies underneath it and must not tint the paving.
-    if ((left.bridge && (right.water || openGround(right))) || (right.bridge && (left.water || openGround(left)))) return;
-    const paving = left.shape !== right.shape || left.paving !== right.paving
-      ? Number(isPaving(left.ramp)) | (Number(isPaving(right.ramp)) << 1) : 0;
-    const code = paving ? PAVING_EDGE_REF_CM : blendCode(left, right);
-    if (!code) return;
+  const indexLine = (ax: number, az: number, bx: number, bz: number, code: number, left: number, right: number, flags: number, paving: number) => {
     const dx = bx - ax, dz = bz - az, squared = dx * dx + dz * dz;
     if (squared < 1e-8) return;
     const reach = bandMetres(code) * GROUND_BLEND_REACH;
@@ -175,8 +171,7 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
     const minZ = cellAt(Math.min(az, bz) - reach), maxZ = cellAt(Math.max(az, bz) + reach);
     const index = lines.length / 4;
     lines.push(ax, az, bx, bz);
-    const sandSide = code === DUNE_EDGE && sandy(left) ? SAND_LEFT : 0;
-    sides.push(left.ramp, right.ramp, inside | (left.plants << 2) | (right.plants << 4) | sandSide, paving);
+    sides.push(left, right, flags, paving);
     widths.push(code);
     for (let j = minZ; j <= maxZ; j++) {
       for (let i = minX; i <= maxX; i++) {
@@ -193,6 +188,17 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
         }
       }
     }
+  };
+  const add = (ax: number, az: number, bx: number, bz: number, left: GroundEdgeSurface, right: GroundEdgeSurface, inside = 0) => {
+    // A bridge's paved approach ends at the deck. The terrain beyond
+    // that edge lies underneath it and must not tint the paving.
+    if ((left.bridge && (right.water || openGround(right))) || (right.bridge && (left.water || openGround(left)))) return;
+    const paving = left.shape !== right.shape || left.paving !== right.paving
+      ? Number(isPaving(left.ramp)) | (Number(isPaving(right.ramp)) << 1) : 0;
+    const code = paving ? PAVING_EDGE_REF_CM : blendCode(left, right);
+    if (!code) return;
+    const sandSide = code === DUNE_EDGE && sandy(left) ? SAND_LEFT : 0;
+    indexLine(ax, az, bx, bz, code, left.ramp, right.ramp, inside | (left.plants << 2) | (right.plants << 4) | sandSide, paving);
   };
   const edge = (a: number, b: number, corner: number, face: number) => {
     const key = Math.min(a, b) * x.length + Math.max(a, b);
@@ -211,6 +217,13 @@ export function groundEdges(tris: readonly Tri[], faces: readonly GroundEdgeSurf
     edge(c, a, b, face);
   });
   if (drapes) for (const { a, b, left, right, inside } of drapes) add(a[0], a[1], b[0], b[1], left, right, inside);
+  // Use the mapped rings even for loose pools. Neither triangle edges nor tile cuts are walls.
+  if (poolRings) for (const ring of poolRings) {
+    for (let i = 1; i < ring.length; i++) {
+      const a = ring[i - 1], b = ring[i];
+      indexLine(a[0], a[1], b[0], b[1], POOL_EDGE_REF_CM, 0, 0, 0, 0);
+    }
+  }
   if (!entries && !shore) return;
 
   const firstEdge = 1 + cells.length;

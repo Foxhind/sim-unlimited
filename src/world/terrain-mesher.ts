@@ -4,7 +4,7 @@ import { weld } from './weld';
 import { CROP_ROWS_SIZE, writeCropRows, type CropRows } from './crop-rows';
 import { cropEdges } from './crop-edges';
 import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
-import { coverRamp, type CoverShape, type GroundCover } from './ground-cover';
+import { coverRamp, isWaterCover, type CoverShape, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
 import { encodeSlopeAspect, latticeSlopeAspect, sampleAspectLattice, type TileBorders } from './terrain-source';
 import { isSeaFace, latticeLocator, type TerrainTin, type TinOptions } from './terrain-tin';
@@ -221,8 +221,9 @@ export function latticeToWorld(tile: Tile, grid: number): (gx: number, gy: numbe
     }
   }
   return (gx, gy) => {
-    const i = Math.min(grid - 1, Math.floor(gx));
-    const j = Math.min(grid - 1, Math.floor(gy));
+    // An unclipped pool outline may extend beyond the tile. Extrapolate the border cell.
+    const i = Math.max(0, Math.min(grid - 1, Math.floor(gx)));
+    const j = Math.max(0, Math.min(grid - 1, Math.floor(gy)));
     const tx = gx - i, ty = gy - j;
     const k00 = j * side + i, k10 = k00 + 1, k01 = k00 + side, k11 = k01 + 1;
     const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
@@ -427,7 +428,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const s = opts.cover.shapes[shape];
       const { kind } = s;
       const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
-      group = kind === 'water' ? WATER : causeway && kind !== 'runway' && shape === surface.cover?.[ti] ? ROAD : GROUND;
+      group = isWaterCover(kind) ? WATER : causeway && kind !== 'runway' && shape === surface.cover?.[ti] ? ROAD : GROUND;
       // the sea stays the sea, but for a road across it
       // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
       const imagery = imageryOf(t);
@@ -570,6 +571,12 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   }
 
   const cover = opts.cover;
+  function* poolRings() {
+    for (const shape of cover.shapes) {
+      if (shape.kind !== 'pool') continue;
+      for (const ring of shape.outline) yield ring.map(([x, y]) => world(x, y));
+    }
+  }
   let drapes: ReturnType<typeof drapeEdges> | undefined;
   if (!opts.liveAreaColours && (surface.loose?.size || surface.looseShapes?.length)) {
     const loose = new Set(surface.looseShapes);
@@ -584,14 +591,14 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const paving = coverShape.pavingAt?.(x, y);
       if (face.shape === shape) return paving ? { ...face, paving } : face;
       const ramp = coverRamp(coverShape, styles, imageryOf(tris[at]));
-      return { shape, kind: coverShape.kind, sand: sandCover(coverShape), ramp, water: coverShape.kind === 'water', plants: vegetationCover(coverShape) ?? face.plants, paving };
+      return { shape, kind: coverShape.kind, sand: sandCover(coverShape), ramp, water: isWaterCover(coverShape.kind), plants: vegetationCover(coverShape) ?? face.plants, paving };
     };
     drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt);
   }
   return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
-    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, drapes, shore) : undefined,
+    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, drapes, shore, poolRings()) : undefined,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
     slopeAspect: slopeAspect.subarray(0, ri),
   };

@@ -9,7 +9,7 @@
  * run over it; a bridge the levels leave on the ground is a cover like any way. A way ends square
  * where it meets a lifted one at a joint (liftedJoints).
  */
-import { isLaidSurface, pavingSegment, pavingSegments, surfaceMaterial, type PavingSegment } from './surface-materials';
+import { isLaidSurface, pavingSegment, pavingSegments, poolRamp, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
 import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
@@ -36,6 +36,10 @@ import {
 } from './way-styles';
 
 export type CoverKind = 'runway' | 'ballast' | 'zebra' | 'carriageway' | 'shoulder' | 'path' | 'water' | 'railZone' | 'aeroArea' | 'carPark' | 'pitchPaint' | 'pitch' | 'pool' | 'piste' | 'tulips' | 'glacier' | 'area' | 'zone' | 'belt';
+
+export function isWaterCover(kind: CoverKind | undefined): boolean {
+  return kind === 'water' || kind === 'pool';
+}
 
 /**
  * seniority of the covers: the lower lies over the higher where they overlap. A path over a road's
@@ -76,7 +80,7 @@ export interface CoverShape {
    * a pedestrian crossing's stripes, lane arrows and the rail ground tint
    */
   overlay?: boolean;
-  /** The material of a road marking or a tulip band. */
+  /** The material of a road marking, a tulip band or an oriented pool lining. */
   paint?: number;
   cropRows?: CropRows;
 }
@@ -158,8 +162,8 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     case 'carPark': return carParkRamp(tags.surface);
     case 'pitchPaint': return isLitPitch(shape.source) ? withGlow(RAMP.SNOW, PITCH_GLOW) : RAMP.SNOW;
     case 'water': return RAMP.WATER;
+    case 'pool': return shape.paint ?? RAMP.POOL;
     case 'pitch':
-    case 'pool':
     case 'area':
     case 'zone': {
       const style = classifyArea(tags, styles);
@@ -544,7 +548,7 @@ export function liftedJoints(
 
 /** the kind of cover of an area classifyArea draws, in classifyArea's order */
 function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
-  if (style.water) return 'water';
+  if (style.water) return style.ramp === RAMP.POOL ? 'pool' : 'water';
   const a = tags.aeroway;
   if (a === 'runway' || a === 'taxiway' || a === 'apron' || a === 'helipad') return 'aeroArea';
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return 'carPark';
@@ -552,7 +556,6 @@ function areaKind(tags: Record<string, string>, style: AreaStyle): CoverKind {
   if (isPisteType(tags['piste:type'])) return 'piste';
   if (n === 'glacier') return 'glacier';
   if (n === 'scrub' || n === 'beach' || n === 'bare_rock' || n === 'scree' || tags.landuse === 'farmland') return 'area';
-  if (tags.leisure === 'swimming_pool') return 'pool';
   if (tags.leisure === 'pitch') return 'pitch';
   // a town's zone: the ground under its parks, pitches, pools and car parks, whatever order they came in
   const zone = landZone(tags);
@@ -1058,7 +1061,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       x0 = Math.min(x0, tris[k]); x1 = Math.max(x1, tris[k]);
       y0 = Math.min(y0, tris[k + 1]); y1 = Math.max(y1, tris[k + 1]);
     }
-    if (cropReach && (kind === 'carriageway' || kind === 'shoulder' || kind === 'path' || kind === 'water')
+    if (cropReach && (kind === 'carriageway' || kind === 'shoulder' || kind === 'path' || isWaterCover(kind))
       && x1 >= -cropReach && x0 <= grid + cropReach && y1 >= -cropReach && y0 <= grid + cropReach) {
       cropObstacles.push(...edge);
     }
@@ -1732,6 +1735,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         const kind = style ? areaKind(area.tags, style) : 'tulips';
         // A mapped cliff face interrupts the surrounding woodland.
         const draft = add(kind, area, style?.kind === 'cliff' ? 1 : 0, tris, kept.map((r) => [...r, r[0]]));
+        if (draft && kind === 'pool') draft.shape.paint = poolRamp(area.rings[0].map(([lon, lat]) => enu(lon, lat)));
         if (draft && tulipRamp !== undefined) draft.shape.paint = tulipRamp;
         if (draft && style?.kind === 'farmland') draft.shape.cropRows = cropRows(area.tags.landuse, kept[0], tile, grid);
         if (style && belts && beltFilter(area.tags, DEFAULT_AREA_STYLES)) buildBelt(area, kept);

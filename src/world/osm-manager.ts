@@ -14,7 +14,7 @@ import { must } from '../engine/gl';
 import { TreeBatch, type TreeRun } from '../engine/tree-batch';
 import { TREE_TILE, treeTileLevels } from '../engine/tree-detail';
 import { curvatureDrop, drawsOsmDetail, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
-import { GeometryBounds, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
+import { GeometryBounds, POOL_DETAIL_M, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
@@ -119,6 +119,7 @@ interface OsmChunk {
   /** water areas and river ribbons: drawn after every drape */
   wmesh?: Mesh;
   waterBounds?: WaterBounds;
+  poolBounds?: GeometryBounds;
   roadLines?: PropSet;
   /** pitch markings (near) */
   pitchLines?: PropSet;
@@ -924,7 +925,9 @@ export class OsmManager {
     chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
     if (chunk.wmesh) chunk.wmesh.opaque = 'ground';
-    chunk.waterBounds = waterBounds(data.wVertices);
+    const pools = new GeometryBounds();
+    chunk.waterBounds = waterBounds(data.wVertices, data.wRamps, pools);
+    chunk.poolBounds = pools.minX <= pools.maxX ? pools : undefined;
     chunk.roadLines = this.points(chunk, data.roadLines);
     chunk.pitchLines = this.points(chunk, data.pitchLines);
     // Only the points with physical fixtures get drawn. The full list lights the streets.
@@ -1242,6 +1245,11 @@ export class OsmManager {
       if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) {
         renderer.waterLevel = c.offset[1] + c.waterBounds.level;
       }
+      // Borrow the matching terrain tile's edge index for submerged pool walls.
+      if (c.poolBounds?.intersects(this.planes, c.offset, camPos, undefined, POOL_DETAIL_M)) {
+        renderer.waterLevel ??= c.offset[1] + c.poolBounds.maxY;
+        c.wmesh.groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
+      } else c.wmesh.groundEdges = undefined;
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     // The main frustum may miss buildings and lamp lenses whose reflections are still in view.
