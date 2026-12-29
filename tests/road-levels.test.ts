@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LonLat, OsmArea, OsmLine } from '../src/world/osm-types';
-import { buildRoadLevels, CANAL_CLEAR_M, FORK_GRADE_MAX, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, MIN_BRIDGE_LIFT_M, PATH_CROSSING_CLEAR_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
+import { buildRoadLevels, CANAL_CLEAR_M, FORK_GRADE_MAX, LEVEL_M, LIFT_EPS_M, LIFT_GRADE, LIFT_REACH_M, PATH_CROSSING_CLEAR_M, STREAM_CLEAR_M, WATER_CLEAR_M } from '../src/world/road-levels';
 
 /** points are given in metres (x east, y north) and stored as "degrees" of 1e-5 */
 const P = (x: number, y: number): LonLat => [x / 1e5, y / 1e5];
@@ -14,11 +14,11 @@ const LOWER_HALF = 5.5;
 const lowerRoad = (x: number, tags: Record<string, string> = { highway: 'secondary' }) => way(tags, [x, -100], [x, 100]);
 
 describe('road levels', () => {
-  it('keeps a covered sidewalk below a shared vertex and the upper walkway level up to its stairs', () => {
+  it.each(['0', '1', '3'])('keeps the walkway on layer %s level up to its stairs and the covered sidewalk below', (layer) => {
     const street = lowerRoad(0);
     const span = way({ highway: 'footway', bridge: 'yes', layer: '1' }, [-8, 0], [7, 0], [9, 0]);
     const under = way({ highway: 'footway', covered: 'yes', layer: '-1' }, [7, -40], [7, 0], [7, 40]);
-    const walk = way({ highway: 'footway', layer: '1' }, [9, 0], [14, 0]);
+    const walk = way({ highway: 'footway', layer }, [9, 0], [14, 0]);
     const stairs = way({ highway: 'steps' }, [14, 0], [14, 15]);
     const l = levels([street, span, under, walk, stairs]);
     expect(l.maxLift(under)).toBe(0);
@@ -77,18 +77,23 @@ describe('road levels', () => {
     expect(l.liftAt(bridge, 100)).toBe(0);
   });
 
-  it('stacked: a level-2 bridge over a level-1 bridge is 12 m up', () => {
-    const top = way({ ...BRIDGE, layer: '2' }, [0, 0], [400, 0]);
-    const lower = lowerRoad(200, { highway: 'secondary', bridge: 'yes', layer: '1' });
-    const l = levels([top, lower]);
+  it.each([['2', '1'], ['5', '3']])('uses the lower deck height at a crossing of layers %s and %s', (above, below) => {
+    const top = way({ ...BRIDGE, layer: above }, [0, 0], [400, 0]);
+    const lower = lowerRoad(200, { highway: 'secondary', bridge: 'yes', layer: below });
+    expect(levels([top, lower]).liftAt(top, 200)).toBeCloseTo(LEVEL_M, 2);
+    const street = way({ highway: 'primary' }, [150, 0], [250, 0]);
+    const l = levels([top, lower, street]);
     expect(l.liftAt(top, 200)).toBeCloseTo(2 * LEVEL_M, 2);
-    expect(l.maxLift(lower)).toBeLessThanOrEqual(LEVEL_M);
+    expect(l.maxLift(lower)).toBeCloseTo(LEVEL_M, 2);
+    const river = way({ waterway: 'river' }, [150, 0], [250, 0]);
+    expect(levels([top, lower, river]).liftAt(top, 200)).toBeCloseTo(WATER_CLEAR_M + LEVEL_M, 2);
   });
 
   it('steeper past 12 m so the reach stays LIFT_REACH_M', () => {
     const top = way({ ...BRIDGE, layer: '3' }, [0, 0], [800, 0]);
     const lower = lowerRoad(400, { highway: 'secondary', bridge: 'yes', layer: '2' });
-    const l = levels([top, lower]);
+    const bottom = way({ ...BRIDGE, highway: 'secondary' }, [350, 0], [450, 0]);
+    const l = levels([top, lower, bottom, lowerRoad(400)]);
     expect(l.liftAt(top, 400)).toBeCloseTo(3 * LEVEL_M, 2);
     expect(l.liftAt(top, 400 + LOWER_HALF + (2 * LEVEL_M * LIFT_REACH_M) / (3 * LEVEL_M))).toBeCloseTo(LEVEL_M, 1);
     expect(l.liftAt(top, 400 + LOWER_HALF + LIFT_REACH_M)).toBeCloseTo(0, 6);
@@ -243,7 +248,8 @@ describe('road levels', () => {
   it('a higher bridge has less room to stay level (the fall takes more of the reach)', () => {
     const west = way({ highway: 'primary' }, [-100, 0], [140, 0]);
     const top = way({ ...BRIDGE, layer: '2' }, [140, 0], [270, 0]);
-    const l = levels([west, top, lowerRoad(200, { highway: 'secondary', bridge: 'yes', layer: '1' })]);
+    const street = way({ highway: 'primary' }, [150, 0], [250, 0]);
+    const l = levels([west, top, lowerRoad(200, { highway: 'secondary', bridge: 'yes', layer: '1' }), street]);
     expect(l.liftAt(top, 60)).toBeCloseTo(2 * LEVEL_M, 2);
     expect(l.liftAt(top, 0)).toBeLessThan(2 * LEVEL_M - 3);
     expect(l.liftAt(west, 240 - 100)).toBe(0);
@@ -312,19 +318,14 @@ describe('a bridge over a river with the roads’ and the river’s own heights'
 });
 
 describe('a bridge over nothing that the levels know of', () => {
-  it('stands at least MIN_BRIDGE_LIFT_M over the ground without a layer or on layer 0', () => {
-    const cases: Array<Record<string, string>> = [{ highway: 'residential', bridge: 'yes' }, { highway: 'residential', bridge: 'yes', layer: '0' }, { highway: 'footway', bridge: 'yes' }, { railway: 'rail', bridge: 'yes' }];
-    for (const tags of cases) {
-      const b = way(tags, [0, 0], [30, 0]), approach = way({ highway: 'residential' }, [-100, 0], [tags.highway === 'footway' ? -10 : 0, 0]);
-      const l = levels([approach, b]);
-      for (const d of [0, 15, 30]) expect(l.liftAt(b, d), JSON.stringify(tags)).toBeGreaterThanOrEqual(MIN_BRIDGE_LIFT_M - 1e-9);
-      // the approach comes down at the grade
-      if (tags.highway === 'residential') expect(l.liftAt(approach, 100 - 5)).toBeCloseTo(MIN_BRIDGE_LIFT_M - 5 * LIFT_GRADE, 6);
+  it('does not lift a bridge or its approach just because of a layer tag', () => {
+    const approach = way({ highway: 'residential' }, [-100, 0], [0, 0]);
+    for (const layer of [undefined, '-1', '0', '1', '3']) {
+      const span = way({ highway: 'primary', bridge: 'yes', ...(layer === undefined ? {} : { layer }) }, [0, 0], [30, 0]);
+      const l = levels([approach, span]);
+      expect(l.maxLift(span)).toBe(0);
+      expect(l.maxLift(approach)).toBe(0);
     }
-  });
-  it('is lifted only where it crosses something on layer 1 and up', () => {
-    const b = way({ highway: 'residential', bridge: 'yes', layer: '1' }, [0, 0], [30, 0]);
-    expect(levels([b]).maxLift(b)).toBe(0);
   });
 
   it('keeps a rising fork continuous at a nearby side road with unevenly spaced samples', () => {

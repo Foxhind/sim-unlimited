@@ -114,7 +114,8 @@ describe('ground cover', () => {
   it('leaves no cover on a lifted bridge, and none past the start of a rail approach', () => {
     // the bridge over a road: lifted (a bridge over nothing the levels leave on the ground)
     const c = buildGroundCover(TILE, GRID, data([road({ highway: 'primary', bridge: 'yes' }, [[10, 32], [54, 32]]), road({ highway: 'tertiary' }, [[32, 20], [32, 44]]), railOverRoad()]));
-    expect(c.shapes.some((s) => (s.source as OsmLine).tags?.bridge === 'yes')).toBe(false);
+    expect(c.shapes[c.locate(32, 32)].source.tags.highway).toBe('tertiary');
+    expect(c.shapes[c.locate(12, 32)].source.tags.bridge).toBe('yes');
     expect(c.locate(...pointOnLiftedApproach)).toBe(-1);   // Review Focus 3
     expect(c.shapes[c.locate(...roadUnderRailBridge)].kind).toBe('carriageway');
   });
@@ -303,7 +304,6 @@ describe('ground cover', () => {
     }
   });
   it('a bridge the levels leave on the ground is a cover like any way: a taxiway bridge, an aqueduct', () => {
-    // (a road bridge is never on the ground: MIN_BRIDGE_LIFT_M)
     const taxiway = road({ aeroway: 'taxiway', bridge: 'yes' }, [[10, 20], [54, 20]]);
     const aqueduct = road({ waterway: 'canal', bridge: 'aqueduct' }, [[10, 44], [54, 44]]);
     for (const roads of [undefined, roadsOf([taxiway, aqueduct])]) {

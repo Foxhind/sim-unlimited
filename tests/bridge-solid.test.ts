@@ -78,6 +78,38 @@ const crossing = road({ highway: 'residential' }, [at(-30, 10), at(30, 10)]);
 const flat = () => 100;
 
 describe('bridge shell in the final tile buffers', () => {
+  it.each([['1', 3.5], ['3', 3.5], ['3', 5.6]] as const)(
+    'meets a bank street and both staggered sidewalks on one grade (road layer %s, sidewalk end at %s m)',
+    (layer, walkEnd) => {
+      // Barış Manço Bulvarı, Fethiye. The sidewalk ways run back towards
+      // the crossing and end inside the bank street.
+      const span = road({ highway: 'tertiary', lanes: '2', bridge: 'yes', layer }, [at(0, 0), at(48, 0)]);
+      const walks = [-4.5, 3].map(z => road({ highway: 'footway', footway: 'sidewalk', bridge: 'yes', layer: '1' },
+        [at(39, z), at(walkEnd, z)]));
+      const bank = road({ highway: 'tertiary' }, [at(0, -80), at(0, -4), at(0, 0)]);
+      const { opts, cover } = osmMeshOf(data([
+        span, ...walks, bank, road({ highway: 'residential' }, [at(0, 0), at(0, 3), at(0, 80)]),
+        road({ highway: 'footway', footway: 'crossing' }, [at(-5, -4), at(0, -4), at(walkEnd, -4.5)]),
+        road({ waterway: 'stream', width: '8' }, [at(24, -80), at(24, 80)]),
+      ]), flat);
+      for (const walk of walks) expect(opts.roads!.deckGroups?.get(walk)).toBe(span);
+      const mesh = buildOsmMesh({ ...opts, cover });
+      const deck = faces(mesh.roads, i => !!(mesh.roads.ramps[i] & ELEVATED_SURFACE_FLAG)).flat();
+      const kerb = classifyLine(bank.tags)!.width / 2 + classifyLine(bank.tags)!.shoulder!;
+      expect(Math.min(...deck.map(p => p[0]))).toBeCloseTo(kerb, 1);
+      const seam = deck.filter(p => Math.abs(p[0] - kerb) < 0.04);
+      expect(seam.some(p => p[2] < -4)).toBe(true);
+      expect(seam.some(p => p[2] > 3)).toBe(true);
+      for (const [x, y, z] of seam) {
+        const { lon, lat } = enuToLatLon(tileCenter(TILE), x, -z, 0);
+        expect(Math.abs(opts.sampleHeight(lon, lat) - y)).toBeLessThan(0.02);
+      }
+      for (let i = 0; i < mesh.signs.length; i += 5) {
+        expect(mesh.signs[i] < kerb || Math.abs(mesh.signs[i + 2]) > 3.5).toBe(true);
+      }
+    },
+  );
+
   it('keeps the entire deck above a covered slip road at a skew landing', () => {
     const low = road({ highway: 'primary_link', lanes: '2', covered: 'yes' }, [at(-60, 0), at(60, 0)]);
     const sidewalk = road({ highway: 'footway', layer: '-1', covered: 'yes' }, [at(-60, 6), at(60, 6)]);

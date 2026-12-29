@@ -6,7 +6,6 @@ import { buildWalls, WALL, wallKind } from '../src/world/wall-mesher';
 import type { LonLat, OsmLine } from '../src/world/osm-types';
 import { overpassQuery, parseOverpass } from '../src/world/overpass';
 import { buildOsmMesh } from '../src/world/osm-mesher';
-import { ROAD_LAYER_STEP_M } from '../src/world/way-styles';
 import { data, M, osmMeshOf, road, TILE as BRIDGE_TILE } from './roads-helpers';
 import { pmtilesToOverpass } from '../src/world/osm-pmtiles';
 import { layer, mvt } from './mvt-encoder';
@@ -316,7 +315,7 @@ describe('buildWalls', () => {
     const barrier = (line: OsmLine) => buildWalls(BRIDGE_TILE, [line], terrain, roads, mesh.deckHeight);
     const lowerFence = barrier(fence('1')), upperFence = barrier(fence('2'));
     expect(lowerFence.lines[1]).toBeGreaterThan(109);
-    expect(upperFence.lines[1] - lowerFence.lines[1]).toBeCloseTo(9 + ROAD_LAYER_STEP_M, 4);
+    expect(upperFence.lines[1] - lowerFence.lines[1]).toBeCloseTo(9, 4);
     expect(Math.max(...col(upperFence.vertices, 1))).toBeGreaterThan(upperFence.lines[1] + 2);
     expect(barrier(wall).lines[1]).toBeCloseTo(upperFence.lines[1] + 0.15, 4);
     expect(barrier(fence('0')).lines[1]).toBeCloseTo(101.35, 4);

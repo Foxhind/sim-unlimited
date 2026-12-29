@@ -187,6 +187,8 @@ interface Landing {
   x: number; y: number; dx: number; dy: number; half: number; h: number;
   /** Clearance under the first span, measured inward from a shared abutment. */
   span?: { length: number; grade: number };
+  /** Half width of the transverse road at a bridge junction, in metres. */
+  bank?: { width: number; grade: number };
   fork?: boolean;
   pathBridge?: boolean;
   railBridge?: boolean;
@@ -663,6 +665,15 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         const clearance = DECK_CLEAR_M * Math.min(1, -along / LANDING_BLEND_M);
         ceiling = Math.min(ceiling, s.h - along * s.span.grade - clearance);
       }
+      if (s.bank) {
+        const d = Math.max(0, Math.abs(along) - s.bank.width, across - s.half);
+        const blend = smoothStep(1 - d / LANDING_BLEND_M);
+        if (blend > amount && Math.abs(h - s.h) <= SHARED_SIDEWALK_LIFT_M) {
+          amount = blend;
+          target = s.h + Math.max(0, along) * s.bank.grade;
+        }
+        continue;
+      }
       // Both arms, their crossing and the island between them share one falling grade.
       // Keep the steep bank behind the end of the deck and leave lower roads alone.
       if (s.fork && along >= -END_SLACK_M) {
@@ -708,6 +719,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
   /** per network bridge (its way's index): its lifted stretches, metres along it (the network's) */
   const decks = new Map<number, Array<[number, number]>>();
+  type BankLanding = Landing & { bank: NonNullable<Landing['bank']> };
+  const bankEnds = new Map<OsmLine, BankLanding[]>();
   if (covered && roads.dem) liftDecks(roads.dem);
   const landings = new Map<number, Landing[]>();
   const landingPoints: Pt[] = [];
@@ -724,6 +737,9 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
     }
   };
+  for (const sections of bankEnds.values()) for (const section of sections) {
+    addLanding(section, (section.half + section.bank.width + LANDING_BLEND_M) / mpc(section.y));
+  }
   const pinLanding = (s: Landing, m: number): void => {
     const { x, y, dx, dy, half, span } = s;
     const reach = (half + (s.fork ? FORK_REACH_M : Math.max(span?.length ?? 0, LANDING_BLEND_M)) + BANK_M) / m;
@@ -1235,6 +1251,37 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   function liftDecks(dem: ArrayLike<number>): void {
     const lows: Array<{ way: number; a: number; b: number }> = [];
     const nWays = ways.length;
+    // A bridge mapped to the centre of a transverse street begins at its
+    // kerb. Keep the junction, including its crossings, on the ground.
+    for (const w of net.ways) {
+      const group = roads.deckGroups?.get(w.line);
+      if (!group || !isCarriageway(w.line.tags) || w.count < 2) continue;
+      const first = w.first, last = first + w.count - 1;
+      for (const [end, inside] of [[first, first + 1], [last, last - 1]]) {
+        if (!Number.isFinite(z[end]) || !Number.isFinite(z[inside])) continue;
+        const dx = sx[inside] - sx[end], dy = sy[inside] - sy[end];
+        let width = 0, arms = 0;
+        for (const [other, distance] of net.next[end]) {
+          const bank = ways[net.samples[other].way];
+          if (distance || bank.bridge || bank.tunnel || !isCarriageway(bank.line.tags)) continue;
+          for (const [j, d] of net.next[other]) {
+            if (!d) continue;
+            arms++;
+            const x = sx[j] - sx[other], y = sy[j] - sy[other];
+            const sin = Math.abs(dx * y - dy * x) / (Math.hypot(dx, dy) * Math.hypot(x, y));
+            if (sin > Math.cos(Math.PI / 6)) width = Math.max(width, bank.half / sin);
+          }
+        }
+        // A single turning approach already meets the deck at its mitre.
+        if (arms >= 2 && width > 0) {
+          const len = Math.hypot(dx, dy);
+          const sections = bankEnds.get(group) ?? [];
+          sections.push({ x: sx[end], y: sy[end], dx: dx / len, dy: dy / len, h: z[end],
+            half: w.half + LANDING_BLEND_M, bank: { width, grade: (z[inside] - z[end]) / (len * mpc(sy[end])) } });
+          bankEnds.set(group, sections);
+        }
+      }
+    }
     for (let wi = 0; wi < nWays; wi++) {
       const w = ways[wi];
       if (!w.bridge || w.tunnel || w.count < 2) continue;
@@ -1248,6 +1295,23 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       // and so would its low stretches, which pull
       const over = roads.over?.[wi] ?? [];
       const lift = roads.lift;
+      // Project the same kerb onto the separately mapped sidewalks, which
+      // can run in the opposite direction and start inside the junction.
+      const group = roads.deckGroups?.get(w.line);
+      const banks = group && bankEnds.get(group);
+      const bankWidth = (end: number, inside: number): number => {
+        let width = 0;
+        if (banks) for (const s of banks) {
+          const m = mpc(s.y), x = (sx[end] - s.x) * m, y = (sy[end] - s.y) * m;
+          const dx = sx[inside] - sx[end], dy = sy[inside] - sy[end];
+          const cosine = (dx * s.dx + dy * s.dy) / Math.hypot(dx, dy);
+          if (cosine < Math.cos(Math.PI / 6) || Math.abs(x * s.dy - y * s.dx) > s.half + w.half) continue;
+          const along = x * s.dx + y * s.dy;
+          if (Math.abs(along) <= s.bank.width) width = Math.max(width, (s.bank.width - along) / cosine);
+        }
+        return width;
+      };
+      const startBank = bankWidth(first, first + 1), endBank = bankWidth(last, last - 1);
       // A separately mapped sidewalk on a road bridge generally continues on a graded bank.
       // Standalone footbridges and stairs still get their elevated approaches.
       let approachClear = DECK_CLEAR_M;
@@ -1265,6 +1329,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
       const lifted = (d: number): boolean => {
         if (over.some(([a, b]) => d >= a && d <= b)) return true;
+        if (d < startBank || len - d < endBank) return false;
         const { i, t } = along(first, last, d);
         // a footbridge's approach: only where the bridge's lift holds it up, DECK_CLEAR_M or more (a
         // long pavement's height lies over the raw DEM here and there by itself: the window along
@@ -1300,8 +1365,9 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (prevRun && r[0] - prevRun[1] < DECK_LOW_MIN_M) prevRun[1] = r[1];
         else merged.push([...r]);
       }
-      if (merged.length && merged[0][0] < DECK_LOW_MIN_M) merged[0][0] = 0;
-      if (merged.length && len - merged[merged.length - 1][1] < DECK_LOW_MIN_M) merged[merged.length - 1][1] = len;
+      // Keep a mapped kerb even when a sidewalk ends just inside the junction.
+      if (merged.length && !startBank && merged[0][0] < DECK_LOW_MIN_M) merged[0][0] = 0;
+      if (merged.length && !endBank && len - merged[merged.length - 1][1] < DECK_LOW_MIN_M) merged[merged.length - 1][1] = len;
       decks.set(wi, merged);
       // what they leave low
       let at = 0;

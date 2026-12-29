@@ -388,7 +388,7 @@ const EDGE_LINE_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 
 /**
  * Priority of a road where it meets others: the higher one lies over the lower (its ribbon a little
  * higher, ROAD_RANK_STEP_M a rank) and keeps its paint through the junction; links yield to whatever
- * they join. A bridge or a higher layer lies over everything under it (ROAD_LAYER_STEP_M a layer).
+ * they join. Bridge clearance is computed at crossings in road-levels.ts.
  */
 const ROAD_RANK: Record<string, number> = {
   motorway: 9, trunk: 8, primary: 7, secondary: 6, tertiary: 5, unclassified: 4, road: 3.5, busway: 3.5,
@@ -397,7 +397,6 @@ const ROAD_RANK: Record<string, number> = {
 };
 export const LINK_RANK = 4.5;
 export const ROAD_RANK_STEP_M = 0.02;
-export const ROAD_LAYER_STEP_M = 0.25;
 /** at most this far apart, roads of equal priority (by a hash of their first point: always the same) */
 export const ROAD_TIE_M = 0.012;
 /** 0..1 from a point, the same in every tile */

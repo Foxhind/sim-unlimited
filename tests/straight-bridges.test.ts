@@ -44,6 +44,15 @@ describe('a bridge straight from end to end (Westminster Bridge)', () => {
     });
   });
 
+  it('keeps one profile through connected spans with different layers', () => {
+    const { net, z, lift, xOf, chord } = westminster(3);
+    net.ways[2].line.tags = { ...net.ways[2].line.tags, layer: '3' };
+    straightBridges(net, z, lift);
+    net.samples.forEach((s, i) => {
+      if (net.ways[s.way].bridge) expect(z[i]).toBeCloseTo(chord(xOf(i)), 6);
+    });
+  });
+
   it('one that sags less than BRIDGE_SAG_M is left as it is', () => {
     const { net, z, lift } = westminster(BRIDGE_SAG_M / 2);
     const before = Float64Array.from(z);
@@ -53,6 +62,17 @@ describe('a bridge straight from end to end (Westminster Bridge)', () => {
 });
 
 describe('bridges side by side one deck (Waterloo Bridge)', () => {
+  it('keeps shallow crossings on different layers separate even when the decks are close', () => {
+    const tags = { highway: 'secondary', bridge: 'yes' };
+    const road: OsmLine = { tags: { ...tags, layer: '1' }, points: [at(-40), at(40)] };
+    const over: OsmLine = { tags: { ...tags, layer: '3' }, points: [
+      [at(-40)[0], LAT0 + 4 / M_LAT], [at(40)[0], LAT0 - 4 / M_LAT],
+    ] };
+    const net = buildRoadNet([road, over]);
+    const z = Float64Array.from(net.samples, (s) => 10 + s.way);
+    expect(straightBridges(net, z, new Float64Array(z.length)).size).toBe(0);
+  });
+
   it('joins an offset sidewalk to a wide carriageway and ties its raised end back to the bank', () => {
     const atY = (x: number, y: number): LonLat => [LON0 + x / M_LON, LAT0 + y / M_LAT];
     const bridge = { bridge: 'yes', layer: '1' };

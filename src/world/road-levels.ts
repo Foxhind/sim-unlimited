@@ -3,7 +3,7 @@
  * approaches to them.
  *
  * A bridge asks for a lift only where it crosses something, by the tags of what is under it (a road
- * or a railway LEVEL_M, a bridge of level m under it LEVEL_M · (m + 1), water WATER_CLEAR_M...).
+ * or railway LEVEL_M above its surface, including any lift of its own, water WATER_CLEAR_M...).
  * From there the lift falls along the road network at LIFT_GRADE (a path's at PATH_GRADE), on over the ways that join the
  * bridge: the approaches come by themselves, and ways sharing a node share its lift. The roads, the
  * railways and the paths are three networks: steps from a bridge down to the street under it do
@@ -45,12 +45,6 @@ export const PATH_GRADE = 1;
  * roads within 150 m of it (overpass.ts ROAD_REACH_M)
  */
 export const LIFT_REACH_M = 90;
-/**
- * A bridge without a `layer` or on layer 0 (most small bridges: over a ditch, a stream mapped as
- * an area or not at all) stands at least this far over the ground along its whole length, its
- * approaches coming down at LIFT_GRADE: a bridge never lies flat on the ground
- */
-export const MIN_BRIDGE_LIFT_M = 1;
 /** less than this is no lift */
 export const LIFT_EPS_M = 0.02;
 
@@ -95,6 +89,12 @@ const isBridge = (tags: Record<string, string>): boolean => !!tags.bridge && tag
 
 type XZ = [number, number];
 
+interface LiftRequest {
+  d: number;
+  req: number;
+  below?: { way: Way; d: number };
+}
+
 interface Way {
   line: OsmLine;
   p: XZ[];
@@ -102,12 +102,13 @@ interface Way {
   cum: number[];
   half: number;
   level: number;
+  stairLanding?: boolean;
   bridge: boolean;
   path: boolean;
   /** the network its lift runs along: roads, railways or paths */
   net: string;
   /** what the way asks for: at `d` metres from its start, `req` metres of lift */
-  asks: { d: number; req: number }[];
+  asks: LiftRequest[];
   /** the graph's nodes along the way, in order */
   stops: { d: number; node: number }[];
 }
@@ -116,7 +117,7 @@ interface Way {
 const isStepsApproach = (w: Way): boolean => w.line.tags.highway === 'steps' && !w.asks.length;
 const pathSlope = (w: Way): number => {
   // A raised sidewalk follows the roadway to the stairs. Only the stairs descend steeply.
-  if (w.line.tags.highway === 'footway' && w.level > 0) return 0;
+  if (w.stairLanding) return 0;
   return w.path && (!w.bridge || isStepsApproach(w)) ? PATH_GRADE : 0;
 };
 
@@ -139,7 +140,7 @@ interface Under {
 const key = (p: LonLat): string => `${p[0]},${p[1]}`;
 
 /** where pq crosses ab as fractions of each, or undefined */
-function cross(p: XZ, q: XZ, a: XZ, b: XZ): [number, number] | undefined {
+export function crossingFractions(p: XZ, q: XZ, a: XZ, b: XZ): [number, number] | undefined {
   const rx = q[0] - p[0], rz = q[1] - p[1], sx = b[0] - a[0], sz = b[1] - a[1];
   const den = rx * sz - rz * sx;
   if (Math.abs(den) < 1e-12) return undefined;
@@ -254,8 +255,19 @@ export function buildRoadLevels(
   // covers stairways mapped as part of the bridge instead of as separate ways.
   const groundRoadNodes = new Set<string>();
   if (bridges.some((w) => w.path)) {
-    for (const w of ways) if (!w.bridge && w.net === 'road') {
-      for (const p of w.line.points) groundRoadNodes.add(key(p));
+    const steps = new Set<string>(), spans = new Set<string>();
+    for (const w of ways) {
+      if (!w.bridge && w.net === 'road') {
+        for (const p of w.line.points) groundRoadNodes.add(key(p));
+      }
+      if (!w.path || (!w.bridge && w.line.tags.highway !== 'steps')) continue;
+      const ends = w.line.tags.highway === 'steps' ? steps : spans;
+      ends.add(key(w.line.points[0]));
+      ends.add(key(w.line.points.at(-1)!));
+    }
+    for (const w of ways) if (!w.bridge && w.line.tags.highway === 'footway') {
+      const a = key(w.line.points[0]), b = key(w.line.points.at(-1)!);
+      w.stairLanding = (spans.has(a) && steps.has(b)) || (spans.has(b) && steps.has(a));
     }
   }
   const landings = new Set<string>();
@@ -298,15 +310,9 @@ export function buildRoadLevels(
     const total = w.cum[w.cum.length - 1];
     const waterHits: { d: number; height: number; clear: number }[] = [];
     const waterRuns = new Map<(typeof water)[number], [number, number][]>();
-    const ask = (d: number, req: number): void => {
-      if (req > 0 && Number.isFinite(d)) w.asks.push({ d: Math.max(0, Math.min(total, d)), req });
+    const ask = (d: number, req: number, below?: LiftRequest['below']): void => {
+      if ((req > 0 || below) && Number.isFinite(d)) w.asks.push({ d: Math.max(0, Math.min(total, d)), req, below });
     };
-    // on no layer (or layer 0): at least MIN_BRIDGE_LIFT_M all along it
-    const layer = w.line.tags.layer;
-    if (layer === undefined || Number(layer) === 0) {
-      const n = Math.max(1, Math.ceil(total / HOLD_STEP_M));
-      for (let k = 0; k <= n; k++) ask((total * k) / n, MIN_BRIDGE_LIFT_M);
-    }
     for (let i = 0; i + 1 < w.p.length; i++) {
       const p = w.p[i], q = w.p[i + 1], len = w.cum[i + 1] - w.cum[i];
       if (len < 1e-6) continue;
@@ -322,24 +328,25 @@ export function buildRoadLevels(
           let req = u.clear ?? 0;
           if (u.way) {
             if (u.way.level >= w.level || (w.path && u.way.path)) continue;
-            req = u.way.path ? PATH_CROSSING_CLEAR_M : u.way.bridge ? LEVEL_M * u.way.level + LEVEL_M : LEVEL_M;
+            req = u.way.path ? PATH_CROSSING_CLEAR_M : LEVEL_M;
           }
-          const hit = cross(p, q, u.a, u.b);
+          const hit = crossingFractions(p, q, u.a, u.b);
           if (!hit) continue;
           const d = w.cum[i] + hit[0] * len;
           // with the ways' own heights: what is left to the clearance over what is under it
           const under = u.way ?? u.water;
+          const du = under ? under.cum[u.seg] + hit[1] * (under.cum[u.seg + 1] - under.cum[u.seg]) : 0;
+          const below = u.way?.bridge ? { way: u.way, d: du } : undefined;
           if (under && opts.height) {
-            const du = under.cum[u.seg] + hit[1] * (under.cum[u.seg + 1] - under.cum[u.seg]);
             const height = opts.height(under.line, du);
             if (u.water && Number.isFinite(height)) waterHits.push({ d, height, clear: req });
             const gap = opts.height(w.line, d) - height;
-            if (Number.isFinite(gap)) req = Math.max(0, req - gap);
+            if (Number.isFinite(gap)) req -= gap;
           }
           // held over the whole width of what is crossed
-          ask(d, req);
-          ask(d - u.half, req);
-          ask(d + u.half, req);
+          ask(d, req, below);
+          ask(d - u.half, req, below);
+          ask(d + u.half, req, below);
         }
       }
       for (const a of water) {
@@ -347,7 +354,7 @@ export function buildRoadLevels(
         const ts = [0, 1];
         for (const r of a.rings) {
           for (let k = 0; k < r.length; k++) {
-            const hit = cross(p, q, r[k], r[(k + 1) % r.length]);
+            const hit = crossingFractions(p, q, r[k], r[(k + 1) % r.length]);
             if (hit) ts.push(hit[0]);
           }
         }
@@ -407,6 +414,7 @@ export function buildRoadLevels(
   };
   /** the most asked for at a node */
   const asked = new Map<number, number>();
+  const stacked = new Map<number, { node: number; request: LiftRequest }[]>();
   const grounded = new Set<number>();
   const landingStations = new Map<Way, number[]>();
   ways.forEach((w, wi) => {
@@ -423,7 +431,11 @@ export function buildRoadLevels(
     });
     for (const a of w.asks) {
       const n = node(`ask:${wi}:${a.d}`);
-      asked.set(n, Math.max(asked.get(n) ?? 0, a.req));
+      if (a.below) {
+        const requests = stacked.get(w.level) ?? [];
+        requests.push({ node: n, request: a });
+        stacked.set(w.level, requests);
+      } else asked.set(n, Math.max(asked.get(n) ?? 0, a.req));
       w.stops.push({ d: a.d, node: n });
     }
     // stable: a way's own points keep their order where they coincide
@@ -644,7 +656,20 @@ export function buildRoadLevels(
     }
     return best;
   };
-  const sol = solve();
+  // Solve stacked crossings from the bottom up. Skipped layer numbers
+  // do not create extra storeys, and each span uses the lift at the crossing.
+  let sol = solve();
+  for (const level of [...stacked.keys()].sort((a, b) => a - b)) {
+    let changed = false;
+    for (const { node, request } of stacked.get(level)!) {
+      const below = request.below!;
+      request.req += rawLift(sol, below.way, below.d);
+      if (request.req <= (asked.get(node) ?? 0)) continue;
+      asked.set(node, request.req);
+      changed = true;
+    }
+    if (changed) sol = solve();
+  }
   /** per way the bounds on its lift: from d0 to d1 at most (cap) or at least (floor) v0 to v1 */
   type Bound = { d0: number; d1: number; v0: number; v1: number };
   const caps = new Map<Way, Bound[]>(), floors = new Map<Way, Bound[]>();

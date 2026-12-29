@@ -10,7 +10,7 @@ import { buildBuildingMesh, hangarTargets, WINDOW_ATTR_FLOATS } from './building
 import { clipTileData } from './clip';
 import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './props-mesher';
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY, WALK_SCALE } from './traffic-signals';
-import { SIGN_KINDS } from './road-signs';
+import { SIGN_KINDS, SIGN_SHAPE } from './road-signs';
 import { isLitPitch, pitchFrame } from './pitch-markings';
 import { aerowayMarkings, apronJunctionCuts, apronServiceWidth, SQUARE_ENDS } from './aeroway-markings';
 import { MAX_TRIM_M } from './junctions';
@@ -42,13 +42,13 @@ import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberD
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
   AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, highwaySurfaceRamp, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
-  PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_LAYER_STEP_M, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
+  PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP, ROAD_RANK_STEP_M, ROAD_TIE_M, roadLayer, roadPriority,
   SHOULDER_RAMP, tieBreak, UNLIT_ROAD_GLOW,
 } from './way-styles';
 export {
   AEROWAY_AREA_BIAS, AEROWAY_LINE_BIAS, BALLAST_RAMP, BALLAST_WIDTH_M, CAR_PARK_BIAS, classifyLine, DIRT_ROAD_RAMP, GRAVEL_ROAD_RAMP, isLitRoad,
   isOnewayRoad, isOpenCarPark, isTunnel, LIT_ROAD_GLOW, osmWidthM, PAVING_RAMP, PITCH_BIAS, PITCH_GLOW, PITCH_LINE_BIAS, RAIL_ZONE_WIDTH_M, RAIL_ZONE_RAMP,
-  roadClassWidth, ROAD_LAYER_STEP_M, roadLayer, roadMarks, roadPriority, roadRank, ROAD_RANK_STEP_M, ROAD_TIE_M, SHOULDER_RAMP, TRAIL_RAMP,
+  roadClassWidth, roadLayer, roadMarks, roadPriority, roadRank, ROAD_RANK_STEP_M, ROAD_TIE_M, SHOULDER_RAMP, TRAIL_RAMP,
   UNLIT_ROAD_GLOW, waterwayWidth,
 } from './way-styles';
 
@@ -836,7 +836,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     /**
      * A bridge mapped as several ways (Westminster Bridge: four): the ways end to end, each where it
      * lies along the whole (`off` metres from its start, `rev` drawn the other way) and how long it is.
-     * Ways of one kind (a road, a railway) in one layer, two of them at each joint and no more.
+     * Ways of one kind (a road, a railway), two of them at each joint and no more.
      */
     interface Chain { ways: Array<{ line: OsmLine; off: number; len: number; rev: boolean }>; runs: Array<{ d: number[]; h: number[] }> | null }
     const nodeKey = (p: LonLat): string => `${p[0]},${p[1]}`;
@@ -848,7 +848,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       return len;
     };
-    const kindOf = (l: OsmLine): string => `${l.tags.railway ? 'r' : 'h'}|${l.tags.layer ?? ''}`;
+    const kindOf = (l: OsmLine): string => l.tags.railway ? 'r' : 'h';
     const bridgeEnds = new Map<string, OsmLine[]>();
     for (const l of opts.data.lines) {
       if (!isBridge(l.tags) || (!l.tags.highway && !l.tags.railway) || l.points.length < 2) continue;
@@ -1147,7 +1147,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // runways and taxiways lie on the flat aerodrome pad: just above its asphalt areas, not a
       // ribbon raised over bumps (the aircraft stands on the pad, it sank into a 1.4 m ribbon)
       bias: line.tags.aeroway ? AEROWAY_LINE_BIAS
-        : road ? LINE_BIAS + roadPriority(line.tags, style.width) * ROAD_RANK_STEP_M + roadLayer(line.tags) * ROAD_LAYER_STEP_M
+        : road ? LINE_BIAS + roadPriority(line.tags, style.width) * ROAD_RANK_STEP_M
           // equals (two merging branches alike): one over the other by the way's first point, never in a tie
           + tieBreak(line.points[0]) * ROAD_TIE_M
         : LINE_BIAS,
@@ -2653,10 +2653,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const [x, z] = world(s.at[0], s.at[1]);
       const [fx, fz] = world(s.at[0] + s.facing[0] * 1e-3, s.at[1] + s.facing[1] * 1e-3), yaw = Math.atan2(fz - z, fx - x);
       const ll = enuToLatLon(center, x, -z, 0), y0 = Math.max(sampleHeight(ll.lon, ll.lat), 0);
+      // The ground cover omits the lifted part of the road. Reject posts
+      // intersecting the slab even where its underside is below ground.
+      if (deckClearance.blocks([x, y0, z], [x, y0 + SIGN_SHAPE.HEIGHT, z], SIGN_SHAPE.POLE_HALF, -Infinity, {})) continue;
       signs.push(x, y0, z, yaw, SIGN_KINDS.indexOf(s.kind));
     }
   };
-  placeSigns();
 
   /**
    * The cars of a road (traffic.ts): the whole way cut by the terrain faces under it, like its
@@ -2749,6 +2751,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   for (const p of data.points) buildPoint(p);
   buildPortals();
   const { deckHeight, beacons, ...bridges } = buildBridges();
+  placeSigns();
   if (tin) for (const line of data.lines) buildLine(line);
   const trackHeight: RailHeight = (line, [lon, lat], d) => {
     const lift = levels?.liftAt(line, d) ?? 0;

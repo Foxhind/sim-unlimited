@@ -457,13 +457,23 @@ describe('junctions', () => {
     return out;
   };
 
-  it('ranks by class, links yield; bridges and layers lie over the ground', () => {
+  it('ranks by class and defaults bridges to layer one', () => {
     expect(roadRank({ highway: 'motorway' })).toBeGreaterThan(roadRank({ highway: 'primary' }));
     expect(roadRank({ highway: 'motorway_link' })).toBeLessThan(roadRank({ highway: 'tertiary' }));
     expect(roadRank({ highway: 'residential' })).toBeGreaterThan(roadRank({ highway: 'service' }));
     expect(roadLayer({ highway: 'primary', bridge: 'yes' })).toBe(1);
     expect(roadLayer({ highway: 'primary', layer: '2' })).toBe(2);
     expect(roadLayer({ highway: 'primary', layer: '-1' })).toBe(0);
+  });
+
+  it('does not offset an isolated road by its layer in the ribbon mesh', () => {
+    const ribbon = (layer: string) => build({
+      areas: [], points: [], buildings: [],
+      lines: [{ points: [[west, c.lat], [east, c.lat]], tags: { highway: 'secondary', layer } }],
+    }).roads.vertices;
+    const base = ribbon('0');
+    expect(base.length).toBeGreaterThan(0);
+    expect(ribbon('3')).toEqual(base);
   });
 
   it('the road that yields lies under the other and stops its paint short of it', () => {

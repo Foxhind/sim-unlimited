@@ -1034,11 +1034,12 @@ describe('roads and water as the terrain’s own faces', () => {
     // Bridge tops now share the slab sections, including the closed parapets and pier ends.
     // RGB paving ramps now carry the hard-surface flags for ground transitions.
     // The shrub silhouette shifts the lamp post instance type from 6 to 7.
+    // The bridge, its asphalt and its markings no longer receive a 0.25 m layer offset.
     expect(digest(buildOsmMesh(opts))).toEqual(GOLDEN_OSM_NO_COVER);
   });
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  2856, 4016387443, 4222037106, 20802, 4145149098, 31327710, 19701403, 2685, 849177254, 243433191, 888, 435470680, 2833730053,
-  275609523, 3040969921, 502236304, 1126348780,
+  2856, 4016387443, 4222037106, 20802, 1732495959, 31327710, 19701403, 2685, 849177254, 243433191, 888, 4168100036, 2833730053,
+  2412065291, 3040969921, 502236304, 1126348780,
 ];
