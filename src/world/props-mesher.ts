@@ -6,6 +6,7 @@ import type { LonLat, OsmDetail, OsmLine, OsmPoint, OsmTileData } from './osm-ty
 import { plantVines, VINE } from './landuse-mesher';
 import { parseLength } from './osm-length';
 import { pierWidth } from './pier-mesher';
+import type { HedgeShrub } from './wall-mesher';
 import type { HeightSampler } from './terrain-source';
 import { treeClearance, type TreeRoadCover } from './tree-clearance';
 import type { GroundCover } from './ground-cover';
@@ -21,6 +22,7 @@ export interface PropsOptions {
   treeRamp?: (lon: number, lat: number) => number;
   /** scattered vegetation in woods, forests, scrub and parks × the game's density */
   treeDensity?: number;
+  hedges?: readonly HedgeShrub[];
   roadCover?: TreeRoadCover & Partial<Pick<GroundCover, 'locate'>>;
 }
 
@@ -46,6 +48,8 @@ export interface PropsData {
   christmasTrees: Float32Array;
   /** Trellis bays use the scale slot for longitudinal stretch and the width slot for end-to-end rise. */
   vines: Float32Array;
+  /** Shrubs in mapped rows keep their spacing even when forests are thinned. */
+  hedges: Float32Array;
 }
 
 export function mulberry32(seed: number): () => number {
@@ -137,7 +141,7 @@ export const TREE_TYPES = 6;
  */
 export const TREE_STRIDE = 9;
 /** instanced props drawn with the trees, by their type (after the tree types) */
-export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5, CHRISTMAS_TREE: TREE_TYPES + 6, VINE: TREE_TYPES + 7 } as const;
+export const INSTANCE = { AC: TREE_TYPES, LAMP: TREE_TYPES + 1, SAILBOAT: TREE_TYPES + 2, MOTORBOAT: TREE_TYPES + 3, SIGNAL: TREE_TYPES + 4, TURBINE: TREE_TYPES + 5, CHRISTMAS_TREE: TREE_TYPES + 6, VINE: TREE_TYPES + 7, HEDGE: TREE_TYPES + 8 } as const;
 
 /** appends one instance (TREE_STRIDE floats) */
 export function pushInstance(out: number[], x: number, y: number, z: number, scale: number, packed: number, type: number, yaw: number, widthLimit = MAX_TREE_WIDTH_SCALE): void {
@@ -472,6 +476,9 @@ function vineCanopy(): Shape {
   return shape;
 }
 
+// Scrub has a broad, low crown with a skirt that reaches the ground.
+const shrub = new Shape().lathe([[0.86, 0.42], [0, 1]], 4, CROWN).lathe([[0.64, 0], [0.86, 0.42]], 4, CROWN);
+
 const SHAPES: Shape[] = [
   // spruce: the old pyramid, as a narrow four-sided cone
   new Shape().lathe([[0.3 * Math.SQRT2, 0], [0, 1]], 4, CROWN, Math.PI / 4),
@@ -485,8 +492,7 @@ const SHAPES: Shape[] = [
   // cypress: a narrow dark column
   new Shape().lathe([[0.11, 0.25], [0, 1]], 4, CROWN).lathe([[0, 0], [0.11, 0.25]], 4, CROWN),
   palm(),
-  // Scrub has a broad, low crown with a skirt that reaches the ground.
-  new Shape().lathe([[0.86, 0.42], [0, 1]], 4, CROWN).lathe([[0.64, 0], [0.86, 0.42]], 4, CROWN),
+  shrub,
   // INSTANCE.AC
   new Shape().box(0, 0, -AC_SIZE.WIDTH / 2, AC_SIZE.DEPTH, AC_SIZE.HEIGHT, AC_SIZE.WIDTH / 2, CROWN),
   // INSTANCE.LAMP: the pole, the arm raised over the road, the head at its end
@@ -505,6 +511,7 @@ const SHAPES: Shape[] = [
   turbine(),
   christmas.shape,
   vineCanopy(),
+  shrub,
 ];
 
 /** per instance type (tree types, then INSTANCE): first vertex and vertex count in TREE_GEOMETRY */
@@ -801,7 +808,7 @@ function mooredYachts(
 /** Q36 instanced trees of several types + Q7 runway/taxiway light points, deterministic per tile. */
 export function buildProps(opts: PropsOptions): PropsData {
   const { tile, data, sampleHeight } = opts;
-  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0), vines: new Float32Array(0) };
+  if (opts.detail !== 'full') return { trees: new Float32Array(0), lights: new Float32Array(0), yachts: new Float32Array(0), christmasTrees: new Float32Array(0), vines: new Float32Array(0), hedges: new Float32Array(0) };
   // trees and shrubs in OSM areas, cut at the tile border;
   // lights follow whole runways but only those inside the tile are kept
   const areas = clipTileData({ ...data, lines: [], points: [], buildings: [] }, tile).areas;
@@ -825,7 +832,7 @@ export function buildProps(opts: PropsOptions): PropsData {
   }
   const byType: number[][] = Array.from({ length: TREE_TYPES }, () => []);
   let crownRoom: ReturnType<typeof treeClearance> | undefined;
-  const room = (x: number, z: number, mapped = false) => {
+  const room = (x: number, z: number, mapped: boolean | 'hedge' = false) => {
     crownRoom ??= treeClearance(tile, data.lines, data.areas, enu, MAX_TREE_RADIUS, opts.roadCover);
     return crownRoom(x, z, mapped);
   };
@@ -873,6 +880,15 @@ export function buildProps(opts: PropsOptions): PropsData {
   for (const area of forests) scatter(area, scrub);
   for (const area of parks) scatter(area, woodland, true);
   for (const area of scrub) scatter(area);
+  const hedges: number[] = [];
+  for (const { at: [lon, lat], base, height, radius, raised, colour } of opts.hedges ?? []) {
+    const [x, z] = enu(lon, lat);
+    const available = raised ? radius : Math.min(radius, room(x, z, 'hedge'));
+    if (available < 0.5 * radius) continue;
+    const width = Math.min(1, available / (height * TREE_RADII[TREE.SHRUB]));
+    const packed = snowy(colour ?? opts.treeRamp?.(lon, lat) ?? RAMP.FOREST);
+    pushInstance(hedges, x, base, z, height, packed, INSTANCE.HEDGE, yawAt(x, z), width);
+  }
   const vines: number[] = [];
   // orchards from their whole outlines (plantOrchard keeps the trees inside the tile)
   for (const area of data.areas) {
@@ -1014,5 +1030,5 @@ export function buildProps(opts: PropsOptions): PropsData {
 
   // yachts at the marinas' pontoons, from the whole pontoons (their sterns in the tile)
   const yachts = mooredYachts(marinaPontoons(data), tile, sampleHeight, enu).flat();
-  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts), christmasTrees: new Float32Array(christmasTrees), vines: new Float32Array(vines) };
+  return { trees: new Float32Array(byType.flat()), lights: new Float32Array(lights), yachts: new Float32Array(yachts), christmasTrees: new Float32Array(christmasTrees), vines: new Float32Array(vines), hedges: new Float32Array(hedges) };
 }

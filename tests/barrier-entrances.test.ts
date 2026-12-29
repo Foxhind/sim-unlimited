@@ -27,11 +27,20 @@ function expectOpening(mesh: { vertices: Float32Array; lines: Float32Array }, ha
 }
 
 describe('entrances in linear barriers', () => {
-  it.each(['wall', 'retaining_wall', 'city_wall', 'fence', 'gate', 'hedge'])('cuts %s in both geometry and top lines', (barrier) => {
+  it.each(['wall', 'retaining_wall', 'city_wall', 'fence', 'gate'])('cuts %s in both geometry and top lines', (barrier) => {
     const line = { points: [point(-16), point(16)], tags: { barrier } };
     const mesh = buildWalls(tile, [line], flat, undefined, undefined, [entrance(point(0, 0.2))]);
     expect(mesh.lines.length).toBeGreaterThan(0);
     expectOpening(mesh, 0.62);
+  });
+
+  it('keeps hedge foliage outside an entrance snapped to a way', () => {
+    const line = { points: [point(-16), point(16)], tags: { barrier: 'hedge' } };
+    const { hedges } = buildWalls(tile, [line], flat, undefined, undefined, [entrance(point(0, 0.2))]);
+    const x = hedges.map(({ at }) => (at[0] - centre.lon) * 111195 * Math.cos(centre.lat * Math.PI / 180));
+    expect(x.some(v => v < 0)).toBe(true);
+    expect(x.some(v => v > 0)).toBe(true);
+    expect(x.every((v, i) => Math.abs(v) - hedges[i].radius >= 0.62)).toBe(true);
   });
 
   it.each(WAY_BARRIERS)('cuts linear %s ways at a mapped node', (barrier) => {

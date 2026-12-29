@@ -17,13 +17,10 @@ interface Strip {
   b: Point;
   half: number;
   clearing?: boolean;
+  margin?: number;
 }
-interface PavementTriangle {
-  a: Point;
-  b: Point;
+interface PavementTriangle extends Strip {
   c: Point;
-  half: number;
-  clearing?: boolean;
 }
 
 const CELL_M = 48;
@@ -59,7 +56,7 @@ export function treeClearance(
   enu: (lon: number, lat: number) => Point,
   maxRadius: number,
   cover?: TreeRoadCover,
-): (x: number, z: number, mappedTree?: boolean) => number {
+): (x: number, z: number, mappedTree?: boolean | 'hedge') => number {
   const cells = new Map<number, Array<Strip | PavementTriangle>>();
   const limit = Math.ceil(tileSizeMeters(tile) / (2 * CELL_M)) + 1;
   const cell = (m: number) => Math.floor(m / CELL_M);
@@ -91,13 +88,14 @@ export function treeClearance(
     const cutline = tags.man_made === 'cutline';
     const clearing = cutline || pisteW !== undefined;
     if (!style && !clearing) continue;
-    const roadHalf = style ? style.width / 2 + (style.shoulder ?? 0) + (style.path ? PATH_MARGIN_M : ROAD_MARGIN_M) : 0;
+    const margin = style?.path ? PATH_MARGIN_M : ROAD_MARGIN_M;
+    const roadHalf = style ? style.width / 2 + (style.shoulder ?? 0) + margin : 0;
     const cutHalf = cutline ? Math.min(100, parseLength(tags.width) || CUTLINE_WIDTH_M) / 2 : 0;
     const clearHalf = Math.max(cutHalf, pisteW ? pisteW / 2 : 0);
     let a = enu(...points[0]);
     for (let i = 1; i < points.length; i++) {
       const b = enu(...points[i]);
-      if (roadHalf) index({ a, b, half: roadHalf });
+      if (roadHalf) index({ a, b, half: roadHalf, margin });
       if (clearHalf) index({ a, b, half: clearHalf, clearing });
       a = b;
     }
@@ -130,20 +128,22 @@ export function treeClearance(
         const a = toEnu(tris[i], tris[i + 1]);
         const b = toEnu(tris[i + 2], tris[i + 3]);
         const c = toEnu(tris[i + 4], tris[i + 5]);
-        if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half });
+        if (side(c[0], c[1], a, b) !== 0) index({ a, b, c, half, margin: half });
       }
     }
   }
 
-  return (x, z, mappedTree = false) => {
+  return (x, z, mappedTree: boolean | 'hedge' = false) => {
     let room = maxRadius;
     const nearby = cells.get(key(cell(x), cell(z)));
     if (nearby) {
       for (const surface of nearby) {
         if (mappedTree && surface.clearing) continue;
         const d2 = distanceSq(x, z, surface);
-        if (d2 <= surface.half ** 2) return 0;
-        if (d2 < (surface.half + room) ** 2) room = Math.sqrt(d2) - surface.half;
+        // A mapped hedge can grow right up to the shoulder or path edge.
+        const half = mappedTree === 'hedge' ? surface.half - (surface.margin ?? 0) : surface.half;
+        if (d2 <= half ** 2) return 0;
+        if (d2 < (half + room) ** 2) room = Math.sqrt(d2) - half;
       }
     }
     return room;

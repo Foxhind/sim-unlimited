@@ -155,7 +155,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 240: variable signal windows, pedestrian heads and matching vehicle stops.
 // 241: terrain-following vine instances with road clearance.
 // 243: low shrubs on natural=scrub and the updated instance type indices.
-export const OSM_MESH_SCHEMA = 243;
+// 245: mapped hedges use rows of shrubs up to the pavement edge.
+export const OSM_MESH_SCHEMA = 245;
 
 export interface OsmRequest {
   drawLayout?: boolean;
@@ -618,14 +619,14 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // The far window dots use facade cells once the building meshes are out of range.
     const night = buildingNightLights(own, tile, drape);
     const props = buildProps({
-      tile, detail, data, sampleHeight: drape, treeRamp, treeDensity,
+      tile, detail, data, sampleHeight: drape, treeRamp, treeDensity, hedges: walls.hedges,
       roadCover: cover && { shapes: cover.shapes, grid, locate: cover.locate },
     });
     if (!liveAreaColours) applyGlow(mesh.vertices, mesh.ramps, tile, locate, levels);
     applyGlow(mesh.roads.vertices, mesh.roads.ramps, tile, locate, levels);
     applyGlow(mesh.water.vertices, mesh.water.ramps, tile, locate, levels);
     const turbines = turbineInstances(clipped.points, tile, drape);
-    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines, props.christmasTrees, props.vines].reduce(concatF32);
+    const instances = [props.trees, houses.acs, mesh.lampPosts, props.yachts, turbines, props.christmasTrees, props.vines, props.hedges].reduce(concatF32);
     applyGlowToTrees(instances, tile, locate, levels);
     // each mesh welded into an index (weld.ts): its ranges (the core, the kinds' runs) are the index's
     const welded = (vertices: Float32Array, ramps: Uint32Array, ...more: [Float32Array | Uint32Array, number][]) => {

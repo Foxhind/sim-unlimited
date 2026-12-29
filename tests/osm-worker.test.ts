@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BARRIER_TEXTURE, BUILDING_TEXTURE, rgbOf } from '../src/engine/palette';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
-import { bordersOf, GRID, lattice, road, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
+import { bordersOf, GRID, lattice, M, road, TILE, townOverpassJson, parkOverpassJson } from './roads-helpers';
 import type { SurfaceTin } from '../src/world/surface-tin';
 import { PmtilesOsm } from '../src/world/osm-pmtiles';
 import type { OsmTerrainSource } from '../src/world/osm-source';
@@ -192,6 +192,23 @@ describe('the OSM worker with the covers', () => {
     expect(new Float32Array(cached.bTextures)).toEqual(textures);
     expect(new Float32Array(cached.bEaveShade)).toEqual(eaveShade);
     expect(new Uint32Array(cached.bWindowLight)).toEqual(spill);
+  });
+
+  it('streams a mapped hedge as an unthinned shrub row and caches it without a solid wall', async () => {
+    const { points } = road({}, [[31, 31], [31 + 15 * M, 31]]);
+    const nodes = points.map(([lon, lat], id) => ({ type: 'node', id: id + 1, lon, lat }));
+    osmJson = JSON.stringify({ elements: [...nodes, { type: 'way', id: 3, nodes: [1, 2], tags: { barrier: 'hedge' } }] });
+    const { res } = await osmReply();
+    const row = new Float32Array(res.trees);
+    expect(row.length).toBeGreaterThan(TREE_STRIDE * 10);
+    expect(res.bVertices.byteLength).toBe(0);
+    for (let i = 0; i < row.length; i += TREE_STRIDE) {
+      expect(row[i + 5]).toBe(INSTANCE.HEDGE);
+      expect(row[i + 3]).toBeGreaterThan(1.3);
+      expect(row[i + 3]).toBeLessThanOrEqual(1.55);
+    }
+    expect(new Float32Array((await osmReply()).res.trees)).toEqual(row);
+    expect(new Float32Array((await osmReply('full', { treeDensity: 0 })).res.trees)).toEqual(row);
   });
 
   it('keeps barrier surface attributes with the coloured vertices through welding and caching', async () => {

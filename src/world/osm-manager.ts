@@ -27,7 +27,7 @@ import { buildingLod, uploadBuildingSilhouettes } from './building-silhouettes';
 import { FLASH_STRIDE, LANTERN_SURFACE_M, LIGHTHOUSE, LIGHTHOUSE_BEAM_STRIDE, lighthouseBeams, litFlashes } from './lighthouse-mesher';
 import { SIGN_DETAIL_M, SIGN_MAX_VERTICES, SIGN_REFRESH_M, SIGN_SHAPE, SIGN_STRIDE, signFaces } from './road-signs';
 import { LENS_OUT, LENS_VERTICES, litLenses, MAX_LIT, signalAspects, SIGNAL_STRIDE } from './traffic-signals';
-import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE_GEOMETRY, TREE_MESHES, TREE_PROXY_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
+import { INSTANCE, LAMP_SHAPE, lampLenses, SIGNAL_SHAPE, TREE, TREE_GEOMETRY, TREE_MESHES, TREE_PROXY_MESHES, TREE_STRIDE, TREE_THIN, TREE_TYPES, TREE_VERTEX_FLOATS, treeKeep } from './props-mesher';
 import { AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_GEOMETRY, AIRFIELD_LIGHT_HEIGHT_M, AIRFIELD_LIGHT_RADIUS_M, AIRFIELD_LIGHT_TOP_M } from './aeroway-lights';
 import { CAR_GEOMETRY, CAR_STRIDE, CAR_VERTEX_FLOATS, TRAFFIC_DETAIL_M, TRAFFIC_FAR_M } from './traffic';
 import { TRAFFIC_HZ } from './traffic-flow';
@@ -83,6 +83,7 @@ interface PropSet {
 /** the instances of one tree type: their VAO and the type's slice of TREE_GEOMETRY */
 interface TreeSet extends PropSet {
   detail?: TreeRun;
+  thin: boolean;
   /** the instance type (props-mesher: tree types, then INSTANCE) */
   type: number;
   first: number;
@@ -290,14 +291,14 @@ export function farLightSize(pointSize: number): number {
  * shader thins the rest by each one's own distance); every other prop.
  */
 function thinned(t: TreeSet, c: { centerEnu: vec3; radius: number }, camPos: vec3): number {
-  if (t.type >= TREE_TYPES) return t.count;
+  if (!t.thin) return t.count;
   const near = Math.hypot(camPos[0] - c.centerEnu[0], camPos[2] - c.centerEnu[2]) - c.radius * 0.71;
   return Math.ceil(t.count * detail.treeShare * treeKeep(near));
 }
 
 /** the run a tree set is thinned over (renderer.drawTrees thinCount): only the profile's share of it (detail.ts) */
 function thinRun(t: TreeSet): number {
-  return t.type >= TREE_TYPES ? 0 : t.count * detail.treeShare;
+  return t.thin ? t.count * detail.treeShare : 0;
 }
 
 /** Use the full tile elevation interval so forested slopes get the same LOD in both passes. */
@@ -956,9 +957,11 @@ export class OsmManager {
       const sets: TreeSet[] = [];
       const vStride = TREE_VERTEX_FLOATS * 4, iStride = TREE_STRIDE * 4;
       for (let start = 0; start < total;) {
-        const type = inst[start * TREE_STRIDE + 5];
+        const instance = inst[start * TREE_STRIDE + 5];
+        // Hedges use every shrub LOD and the same seasonal lighting, but keep the whole row.
+        const type = instance === INSTANCE.HEDGE ? TREE.SHRUB : instance;
         let end = start + 1;
-        while (end < total && inst[end * TREE_STRIDE + 5] === type) end++;
+        while (end < total && inst[end * TREE_STRIDE + 5] === instance) end++;
         const mesh = TREE_MESHES[Math.min(TREE_MESHES.length - 1, Math.max(0, type | 0))];
         const vao = must(gl.createVertexArray(), 'tree VAO');
         gl.bindVertexArray(vao);
@@ -999,7 +1002,7 @@ export class OsmManager {
           type,
         } : undefined;
         if (type === INSTANCE.CHRISTMAS_TREE && detail) chunk.christmasLamps = christmasTreeLamps(detail.rows);
-        sets.push({ vao, buffer: ib, detail, type: type | 0, first: mesh.first, count: end - start, vertexCount: mesh.count });
+        sets.push({ vao, buffer: ib, detail, thin: instance < TREE_TYPES, type: type | 0, first: mesh.first, count: end - start, vertexCount: mesh.count });
         start = end;
       }
       chunk.trees = sets;

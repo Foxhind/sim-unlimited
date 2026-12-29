@@ -19,7 +19,7 @@ import { cutBarrierEntrances } from './barrier-entrances';
  * mitred joints, clipped to the tile so heights are always sampled on its own terrain, and subdivided
  * along undulating ground or raised decks. A 1 px line along a wall's top or a fence's upper rail
  * keeps thin barriers visible from above and far away.
- * Hedges use the same joins, grade and openings, with a faceted canopy instead of a wall face.
+ * Hedges follow the same grade and openings, with overlapping shrubs above any earthen bank.
  * Barriers on a raised layer follow the deck where one supports them.
  */
 export const WALL = {
@@ -90,7 +90,18 @@ function finish(tags: Record<string, string>, material: string, fallback: RGB) {
   return { ramp, texture, lineValue: pointValue(colourOf([shade(r), shade(g), shade(b)])) };
 }
 
+export interface HedgeShrub {
+  at: LonLat;
+  base: number;
+  height: number;
+  radius: number;
+  raised: boolean;
+  colour?: number;
+}
+
 export interface WallData {
+  /** Mapped crowns, kept separate from solid barriers for the tree LOD passes. */
+  hedges: HedgeShrub[];
   /** pos + normal (stride 6) with face colours, as the building mesh */
   vertices: Float32Array;
   ramps: Uint32Array;
@@ -108,18 +119,22 @@ export type DeckHeightSampler = (x: number, z: number, layer: number, ground: nu
 const GRADE_SAMPLE_M = 5;
 /** Maximum vertical chord error before inserting a ground-following vertex on a straight barrier. */
 const GROUND_TOL_M = 0.05;
-const HEDGE_STEP_M = 3;
-const HEDGE_BANK = { height: 2.6, width: 2.5, ramp: colourOf([112, 94, 66]) };
-const HEDGE_FOLIAGE = {
-  broadleaved: [80, 106, 59] as RGB, needleleaved: [56, 84, 61] as RGB, deciduous: [87, 110, 59] as RGB,
-};
+const HEDGE_BANK = { height: 2.6, width: 2.5, share: 0.27, ramp: colourOf([112, 94, 66]) };
+const HEDGE_SPACING = { min: 0.3, diameterShare: 0.52 };
 
-function hedgeFinish(tags: Record<string, string>) {
-  const bank = tags.hedge === 'hedge_bank' || tags.hedge === 'cornish';
-  const [r, g, b] = tags.leaf_type === 'needleleaved' ? HEDGE_FOLIAGE.needleleaved
-    : tags.leaf_cycle === 'deciduous' ? HEDGE_FOLIAGE.deciduous : HEDGE_FOLIAGE.broadleaved;
-  const ramps = [0.78, 0.94, 1.04, 1.16].map((s) => colourOf([Math.round(r * s), Math.round(g * s), Math.round(b * s)]));
-  return { bank, ramps, ramp: ramps[0], texture: 0, lineValue: pointValue(ramps[0]) };
+/** Fit overlapping crowns between the ends of an uncut interval, leaving gates clear. */
+function hedgeStations(a: LonLat, b: LonLat, diameter: number, capStart: boolean, capEnd: boolean) {
+  // Use the same projection in both tiles so rounding cannot add a bush at the seam.
+  const [east, north] = latLonToEnu({ lon: a[0], lat: a[1] }, b[1], b[0], 0);
+  const length = Math.hypot(east, north);
+  const spacing = Math.max(HEDGE_SPACING.min, diameter * HEDGE_SPACING.diameterShare);
+  const radius = Math.min(diameter, length) / 2;
+  const joint = Math.min(radius, spacing / 2);
+  const start = capStart ? radius : joint;
+  const span = length - start - (capEnd ? radius : joint);
+  if (span < spacing * 0.4) return { radius, start: 0.5, step: 1, gaps: 0 };
+  const gaps = Math.ceil(span / spacing);
+  return { radius, start: start / length, step: span / (gaps * length), gaps };
 }
 
 /** Foliage undulates in geographic coordinates so adjacent tiles agree at their border. */
@@ -138,6 +153,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   const padLat = 12 / 111320;
   const padLon = padLat / Math.max(0.08, Math.cos((center.lat * Math.PI) / 180));
   const paddedB = { west: b.west - padLon, east: b.east + padLon, south: b.south - padLat, north: b.north + padLat };
+  const hedges: HedgeShrub[] = [];
   const verts: number[] = [];
   const attrs: number[] = [];
   const tops: number[] = [];
@@ -178,27 +194,6 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     }
   };
 
-  const hedgePrism = (a: V3[], c: V3[], dir: XZ, left: XZ, finish: ReturnType<typeof hedgeFinish>,
-    shade: number, capStart: boolean, capEnd: boolean): void => {
-    const { bank, ramps } = finish;
-    // Profile runs from the left foot over the crown to the right foot.
-    const uvs: XZ[] = [[0, 0], [0, 0], [0, 0], [0, 0]];
-    const plain: V3 = [0, 0, 0];
-    for (let i = 0; i + 1 < a.length; i++) {
-      const ground = i === 0 || i === a.length - 2;
-      const crown = i >= 2 && i <= 3;
-      const side = i < 3 ? 1 : -1;
-      const ramp = ground && bank ? HEDGE_BANK.ramp : ground ? ramps[0] : ramps[shade + Number(crown)];
-      face([a[i], a[i + 1], c[i + 1], c[i]], uvs, [side * left[0], Number(crown), side * left[1]], crown ? snowy(ramp) : ramp, plain);
-    }
-    for (const [cap, profile, side] of [[capStart, a, -1], [capEnd, c, 1]] as const) {
-      if (!cap) continue;
-      const centre: V3 = [(profile[0][0] + profile[6][0]) / 2, (profile[0][1] + profile[3][1]) / 2, (profile[0][2] + profile[6][2]) / 2];
-      for (let j = 0; j < profile.length; j++) {
-        face([centre, profile[j], profile[(j + 1) % profile.length]], uvs, [side * dir[0], 0, side * dir[1]], ramps[0], plain);
-      }
-    }
-  };
   /** a T-shaped open fence panel: one two-sided centerline web, a top-rail flange, and end-post faces */
   const tPanel = (
     p0: XZ, p1: XZ, l0: XZ, l1: XZ, edgeDir: XZ, edgeLeft: XZ,
@@ -266,7 +261,8 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
   for (const l of barrierLines) {
     const kind = wallKind(l.tags);
     if (!kind || l.points.length < 2 || !isSurfaceBarrier(l.tags)) continue;
-    const hedge = kind === 'hedge' ? hedgeFinish(l.tags) : undefined;
+    const hedge = kind === 'hedge';
+    const bank = hedge && (l.tags.hedge === 'hedge_bank' || l.tags.hedge === 'cornish');
     const type = tagValue(kind === 'fence' ? l.tags.fence_type : l.tags.wall);
     const inferred = kind === 'fence' && Object.hasOwn(MATERIAL_BY_TYPE, type) ? MATERIAL_BY_TYPE[type] : type;
     const material = tagValue(l.tags.material) || inferred || '';
@@ -281,13 +277,13 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const sink = minHeight > 0 ? 0 : WALL.SINK_M;
     const bottomOffset = minHeight - sink;
     // A gate's width is across the entrance. Its thickness is independent of that width.
-    const defaultThick = hedge?.bank ? HEDGE_BANK.width : dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
+    const defaultThick = bank ? HEDGE_BANK.width : dry ? WALL.DRY.THICK_M : isSolidFence && material !== 'metal_sheet' ? 0.15 : WALL.THICK_M[kind];
     const width = kind === 'gate' ? undefined : parseLength(l.tags.width);
     const T = hedge ? (width || defaultThick) : (width ?? defaultThick);
     const fallback = Object.hasOwn(WALL.COLOURS, material) ? WALL.COLOURS[material]! :
       isChainLink ? WALL.COLOURS.chain_link! :
       kind === 'gate' ? WALL.GATE : kind === 'fence' ? WALL.FENCE : kind === 'wall' ? WALL.CONCRETE : WALL.STONE;
-    const surface = hedge ?? finish(l.tags, material, fallback);
+    const surface = hedge ? { ramp: HEDGE_BANK.ramp, texture: 0, lineValue: 0 } : finish(l.tags, material, fallback);
     const layer = roadLayer(l.tags);
     const sampleDeck = layer > 0 ? deckHeight : undefined;
     const lineCutouts = isEnclosureLine(l.tags) ? fenceBarriers?.cutouts.get(l) : undefined;
@@ -303,7 +299,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     const M = WALL.MERLON;
     const merlonHeight = taggedHeight === undefined ? M.HIGH_M : Math.min(M.HIGH_M, taggedHeight / 3);
     const crenellated = kind === 'city_wall' && rawLengths.some((len) => len > (M.EVERY_M + M.LONG_M) / 2);
-    const H = taggedHeight === undefined ? hedge?.bank ? HEDGE_BANK.height : dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]
+    const H = taggedHeight === undefined ? bank ? HEDGE_BANK.height : dry ? WALL.DRY.HEIGHT_M : WALL.HEIGHT_M[kind]
       : taggedHeight - (crenellated ? merlonHeight : 0);
     const topOffset = minHeight + H;
     const closed = rawN > 3 && rawPts[0][0] === rawPts[rawN - 1][0] && rawPts[0][1] === rawPts[rawN - 1][1];
@@ -423,37 +419,32 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
           return { u, xz, left: lv, y0: base + bottomOffset, top: top + minHeight };
         };
 
-        const steps = Math.max(1, Math.ceil(clipLen / (hedge && !gate ? HEDGE_STEP_M : GRADE_SAMPLE_M)));
+        if (hedge && !gate) {
+          // Space the whole interval before clipping. Only the tile owning a centre plants it.
+          const bankHeight = bank ? H * HEDGE_BANK.share : 0;
+          const height = H - bankHeight;
+          const diameter = Math.min(T, 1.6 * height);
+          const capStart = cutStart || segFrom > 0 || e === 0 && !closed;
+          const capEnd = cutEnd || segTo < 1 || i === rawN - 1 && !closed;
+          const { radius, start, step, gaps } = hedgeStations(segALL, segBLL, diameter, capStart, capEnd);
+          const first = Math.max(0, Math.floor((clipU0 - start) / step));
+          const last = Math.min(gaps, Math.ceil((clipU1 - start) / step));
+          const colour = l.tags.leaf_type === 'needleleaved' ? colourOf([56, 84, 61])
+            : l.tags.leaf_cycle === 'deciduous' ? colourOf([87, 110, 59]) : undefined;
+          for (let k = first; k <= last; k++) {
+            const u = start + k * step;
+            const at = segLLAt(u);
+            if (!owns(at)) continue;
+            const base = segSpanAt(u).top - height;
+            const wave = hedgeWave(...at);
+            hedges.push({ at, base, height: height * (1 - 0.1 * wave), radius: radius * (1 - 0.05 * wave),
+              raised: layer > 0 || minHeight > 0, colour });
+          }
+          if (!bank) continue;
+        }
+        const steps = Math.max(1, Math.ceil(clipLen / GRADE_SAMPLE_M));
         const samples = Array.from({ length: steps + 1 }, (_, k) =>
           segSpanAt(k === 0 ? clipU0 : k === steps ? clipU1 : clipU0 + (clipU1 - clipU0) * k / steps));
-        if (hedge && !gate) {
-          const wide = hedge.bank || T >= 2;
-          const profile = (s: typeof samples[number]): V3[] => {
-            const [lon, lat] = segLLAt(s.u);
-            const wave = hedgeWave(lon, lat);
-            const half = T / 2 * (1 - (wide ? 0.22 : 0.10) * wave);
-            const top = s.top - H * (wide ? 0.22 : 0.11) * wave;
-            const shoulder = top - H * (wide ? 0.26 : 0.18);
-            const base = s.y0 + sink;
-            const point = (w: number, y: number): V3 => [s.xz[0] + half * w * s.left[0], y, s.xz[1] + half * w * s.left[1]];
-            const crown = wide ? 0.45 : 0.64;
-            return [point(wide ? 0.86 : 0.62, s.y0), point(1, hedge.bank ? base + H * 0.27 : shoulder),
-              point(crown, top - H * 0.05), point(0, top), point(-crown, top - H * 0.06),
-              point(-1, hedge.bank ? base + H * 0.27 : shoulder), point(wide ? -0.86 : -0.62, s.y0)];
-          };
-          let a = profile(samples[0]);
-          for (let k = 1; k < samples.length; k++) {
-            const s0 = samples[k - 1], s1 = samples[k], c = profile(s1);
-            const [lon, lat] = segLLAt((s0.u + s1.u) / 2);
-            const shade = hedgeWave(lon, lat) > 0.55 ? 2 : 1;
-            const capStart = s0.u === 0 && (cutStart || segFrom > 0 || e === 0 && !closed);
-            const capEnd = s1.u === 1 && (cutEnd || segTo < 1 || i === rawN - 1 && !closed);
-            hedgePrism(a, c, segDir, segLeft, hedge, shade, capStart, capEnd);
-            tops.push(...a[3], hedge.lineValue, ...c[3], hedge.lineValue);
-            a = c;
-          }
-          continue;
-        }
         let kept = samples;
         if (!sampleDeck && steps > 1) {
           const indices = [0];
@@ -480,7 +471,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
         }
 
         const { ramp, texture, lineValue } = gate?.finish ?? surface;
-        const pieceHeight = gate?.height ?? (gate && hedge ? WALL.HEIGHT_M.gate : H);
+        const pieceHeight = gate?.height ?? (gate && hedge ? WALL.HEIGHT_M.gate : bank ? H * HEDGE_BANK.share : H);
         const thick = gate ? WALL.THICK_M.gate : T;
         const isGate = kind === 'gate' || gate !== undefined;
         const style: 'picket' | 'wood' | 'chain_link' = (ramp & WOOD_FLAG) !== 0 ? 'wood' : isChainLink ? 'chain_link' : 'picket';
@@ -510,7 +501,7 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
               corner(s0, 1, ya1), corner(s1, 1, yb1), corner(s1, -1, yb1), corner(s0, -1, ya1)],
             ramp, texture, uFrom, uTo, ya0 + sink, yb0 + sink, fence, s0.u > 0, s1.u < 1);
           }
-          tops.push(s0.xz[0], ya1 - railOffset, s0.xz[1], lineValue, s1.xz[0], yb1 - railOffset, s1.xz[1], lineValue);
+          if (!bank || gate) tops.push(s0.xz[0], ya1 - railOffset, s0.xz[1], lineValue, s1.xz[0], yb1 - railOffset, s1.xz[1], lineValue);
           if (!crenellated) continue;
           const pieceFrom = s0.u * edgeLen, pieceTo = s1.u * edgeLen, pieceLen = pieceTo - pieceFrom;
           if (pieceLen < 1e-4) continue;
@@ -535,5 +526,5 @@ export function buildWalls(tile: Tile, lines: ReadonlyArray<OsmLine>, sampleHeig
     }
     // the ends of an open wall are its blocks' end faces already
   }
-  return { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), attrs: new Float32Array(attrs), lines: new Float32Array(tops) };
+  return { hedges, vertices: new Float32Array(verts), ramps: new Uint32Array(ramps), attrs: new Float32Array(attrs), lines: new Float32Array(tops) };
 }

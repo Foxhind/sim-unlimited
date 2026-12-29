@@ -136,35 +136,57 @@ describe('buildWalls', () => {
     expect(borderHere === 0).not.toBe(borderEast === 0);
   });
 
-  it('drapes a faceted hedge, preserves its tagged scale and cuts an opening or a gate', () => {
+  it('drapes overlapping shrubs, respects tagged dimensions and leaves openings and gates clear', () => {
     const ground = (lon: number) => 20 + (lon - c.lon) * KX / 10;
     const hedge = { tags: { barrier: 'hedge', width: '2', height: '1.9' }, points: [at(-12, 0), at(0, 0), at(12, 0)] };
     const opening = { at: at(0, 0), tags: { barrier: 'entrance', width: '2' } };
     const build = (node: typeof opening) => buildWalls(TILE, [hedge], ground, undefined, undefined, [node]);
     const mesh = build(opening);
-    const x = col(mesh.vertices, 0), z = col(mesh.vertices, 2);
-    expect(x.every((v) => Math.abs(v) >= 0.99)).toBe(true);
-    expect(Math.max(...z)).toBeGreaterThan(0.9);
-    expect(Math.max(...z)).toBeLessThan(1.02);
-    for (let i = 0; i < mesh.lines.length; i += 4) {
-      const [x, y] = mesh.lines.subarray(i, i + 2);
-      expect(y - (20 + 0.1 * x)).toBeGreaterThan(1.45);
-      expect(y - (20 + 0.1 * x)).toBeLessThanOrEqual(1.901);
-    }
-    expect(new Set(mesh.ramps).size).toBeGreaterThanOrEqual(4);
-    windingAgrees(mesh.vertices);
-
+    expect(mesh.vertices).toHaveLength(0);
+    expect(mesh.lines).toHaveLength(0);
     const gate = build({ ...opening, tags: { ...opening.tags, barrier: 'gate' } });
     expect(col(gate.vertices, 0).some((v, i) => Math.abs(v) < 1.01 && gate.attrs[i * WINDOW_ATTR_FLOATS + 2] < 0)).toBe(true);
+    for (const { hedges } of [mesh, gate]) {
+      expect(hedges.length).toBeGreaterThan(18);
+      for (const { at: [lon], radius, base, height } of hedges) {
+        const x = Math.abs((lon - c.lon) * KX);
+        expect(x - radius).toBeGreaterThan(0.99);
+        expect(x + radius).toBeLessThan(12.01);
+        expect(radius).toBeGreaterThan(0.94);
+        expect(radius).toBeLessThanOrEqual(1);
+        expect(base).toBeCloseTo(ground(lon), 5);
+        expect(height).toBeGreaterThan(1.7);
+        expect(height).toBeLessThanOrEqual(1.9);
+      }
+    }
   });
 
-  it('keeps the hedge crown continuous where neighbouring tiles cut the same way', () => {
+  it('keeps a continuous row on the earth bank at a tile boundary', () => {
     const b = tileBounds(TILE);
     const hedge: OsmLine = { tags: { barrier: 'hedge', hedge: 'hedge_bank' }, points: [[b.east - 0.001, c.lat], [b.east + 0.002, c.lat + 0.0003]] };
     const west = buildWalls(TILE, [hedge], flat), east = buildWalls({ ...TILE, x: TILE.x + 1 }, [hedge], flat);
-    expect(west.lines.length).toBeGreaterThan(0);
-    expect(east.lines.length).toBeGreaterThan(0);
-    expect(west.lines.at(-3)).toBeCloseTo(east.lines[1], 4);
+    expect(west.vertices.length).toBeGreaterThan(0);
+    windingAgrees(west.vertices);
+    const row = [...west.hedges, ...east.hedges];
+    expect(west.hedges.at(-1)!.at[0]).toBeLessThan(b.east);
+    expect(east.hedges[0].at[0]).toBeGreaterThanOrEqual(b.east);
+    expect(Math.max(...col(west.vertices, 1))).toBeCloseTo(row[0].base, 4);
+    expect(row[0].base).toBeGreaterThan(flat());
+    const step = row[1].at[0] - row[0].at[0];
+    for (let i = 1; i < row.length; i++) {
+      expect(row[i].at[0] - row[i - 1].at[0]).toBeCloseTo(step, 10);
+      expect(step * KX).toBeLessThan(row[i].radius + row[i - 1].radius);
+    }
+  });
+
+  it('plants a short elevated hedge on its own deck and omits underground hedges', () => {
+    const points = [at(0, 0), at(0.8, 0)];
+    const tags = { barrier: 'hedge', layer: '1', min_height: '0.3', height: '1.5' };
+    const walls = buildWalls(TILE, [{ points, tags }, { points, tags: { ...tags, tunnel: 'yes' } }], flat, undefined, () => 35);
+    expect(walls.hedges).toHaveLength(1);
+    expect(walls.hedges[0].base).toBeCloseTo(35.3);
+    expect(walls.hedges[0].height).toBeLessThanOrEqual(1.2);
+    expect(walls.hedges[0].radius).toBeLessThanOrEqual(0.4);
   });
 
   it('subdivides a long ground fence over undulating terrain so it does not float over a dip', () => {

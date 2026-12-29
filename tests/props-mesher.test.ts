@@ -346,6 +346,17 @@ describe('tree clearance at roads and sports pitches', () => {
     return radius * tree[3] * tree[8];
   }
 
+  it('fits a mapped hedge up to the road shoulder without leaving a tree margin or planting on the road', () => {
+    const hedges = [0, 6.4, 7, 10].map(n => ({ at: at(0, n), base: 100, height: 1.5, radius: 0.6, raised: false }));
+    const data = { ...empty, lines: [road] };
+    const result = buildProps({ tile: TILE, detail: 'full', data, sampleHeight: flat, hedges, treeRamp: () => 77 });
+    const row = instances(result.hedges);
+    expect(row).toHaveLength(2);
+    expect(Math.abs(row[0][2]) - maxCrownRadius(row[0])).toBeCloseTo(6.5, 2);
+    expect(maxCrownRadius(row[1])).toBeCloseTo(0.6);
+    expect(treeColour(result.hedges, 0)).toBe(snowy(77));
+  });
+
   it('scatters low shrubs on scrub, respecting holes, road clearance and forest density settings', () => {
     const outer = [at(-40, -30), at(40, -30), at(40, 30), at(-40, 30), at(-40, -30)];
     const hole = [at(-10, 10), at(10, 10), at(10, 20), at(-10, 20), at(-10, 10)];
