@@ -50,6 +50,19 @@ describe('cloud altitude', () => {
     expect(field.referenceElevation(() => 2000)).toBe(600);
   });
 
+  it('can place existing layers at their departure heights before drawing', () => {
+    const field = new CloudField(fakeGl, at);
+    const layersAt = (elevation: number) => cloudLayers({ cloudPct: 100, baseAgl: 500, elevation });
+    field.setLayers(layersAt(0));
+    const layer = field.current[0];
+    field.setLayers(layersAt(600));
+    field.snapAltitudes();
+
+    expect(field.current[0]).toBe(layer);
+    expect(layer).toMatchObject({ base: 1100, top: 1700 });
+    expect(field.easeAltitudes(1 / 60)).toBe(false);
+  });
+
   it('moves the same deck meshes smoothly as the terrain or weather elevation is refined', () => {
     const field = new CloudField(fakeGl, at);
     const view = mat4.lookAt(mat4.create(), [0, 1000, 0], [0, 1000, -1], [0, 1, 0]);

@@ -199,6 +199,10 @@ const [cloudsOverride, cloudBaseOverride] = ((): [number | undefined, number | u
   if (!Number.isFinite(pct)) return [undefined, undefined];
   return [Math.max(0, Math.min(100, pct)), Number.isFinite(base) ? Math.max(50, base) : undefined];
 })();
+const startMayHaveClouds = cloudsOverride === undefined ? start.weather !== 'clear' : cloudsOverride > 0;
+const START_FORECAST_WAIT_MS = 2500;
+let startForecastDeadline = 0;
+let cloudsHaveForecast = false;
 /**
  * The live weather, or the preset picked on the start screen in its place (Q48). On the start
  * screen the choice shows at once in the backdrop; in flight it is the one the link carries.
@@ -474,6 +478,9 @@ function moveToDeparture(): void {
 }
 
 async function beginDeparture(): Promise<void> {
+  const now = performance.now();
+  startForecastDeadline = now + START_FORECAST_WAIT_MS;
+  weather.update(spawnAt, now);
   moveToDeparture();
   const search = findRunway ? departureRunway(start.latLon) : undefined;
   if (!search) return;
@@ -1126,6 +1133,21 @@ function frame(now: number): void {
   if (state === 'loading') camWorld.latLon = spawnAt;
   if (!searchingIndex) ground.update(camWorld.latLon, now);
 
+  if (state === 'menu' && menu.screen === 'start') {
+    // The preview follows the selected place and time of day.
+    const ll = startLocation(menu.config);
+    const key = `${menu.config.timeOfDay}|${ll.lat}|${ll.lon}`;
+    if (key !== previewKey) {
+      previewKey = key;
+      simTime = timeForPreset(menu.config.timeOfDay, ll, new Date());
+      sunLoc = ll;
+      lastSunUpdate = 0;
+    }
+  } else {
+    sunLoc = camWorld.latLon;
+  }
+  weather.update(sunLoc, now);
+
   const anchor = towerAnchor(camWorld.latLon);
   const [te, tn] = latLonToEnu(chunks.origin, anchor.lat, anchor.lon, 0);
   vec3.set(towerPos, te, (ground.heightAt(anchor.lon, anchor.lat) ?? 0) + 2, -tn);
@@ -1191,7 +1213,8 @@ function frame(now: number): void {
       profiler.frameEnd();
       return;
     }
-    if (findRunway || !progress.ready || !spawned) {
+    const waitingForForecast = startMayHaveClouds && weather.awaitingFirstForecast && now < startForecastDeadline;
+    if (findRunway || !progress.ready || !spawned || waitingForForecast) {
       if (findRunway && progress.osmCount === departure.keys.length) snapToRunway();
       else if (!findRunway && progress.ready && !spawned) spawn();
       // Keep the streaming queues moving without drawing an incomplete world.
@@ -1203,7 +1226,11 @@ function frame(now: number): void {
 
   profiler.stage('облака: тайлы');
   clouds.setLayers(cloudLayers(cloudInput()));
-  clouds.easeAltitudes(dt);
+  // A late first forecast replaces the provisional heights in one frame.
+  const firstCloudForecast = !cloudsHaveForecast && weather.current !== undefined;
+  cloudsHaveForecast ||= firstCloudForecast;
+  if (state === 'loading' || firstCloudForecast) clouds.snapAltitudes();
+  else clouds.easeAltitudes(dt);
   // the clouds drift with the wind at their height (the clock runs as fast as the sim's)
   const cloudDt = state === 'flying' && !rimLab.frozen ? dt * menu.config.timeAccel : state === 'menu' ? dt : 0;
   if (cloudDt > 0) clouds.advance(cloudDt, (alt) => air.meanWind(alt, alt - air.surfaceElevation));
@@ -1254,20 +1281,6 @@ function frame(now: number): void {
   const skyFlash = lightning.flash(now / 1000);
 
   profiler.stage('солнце, погода, палитра');
-  if (state === 'menu' && menu.screen === 'start') {
-    // live backdrop follows the chosen place and time of day
-    const ll = startLocation(menu.config);
-    const key = `${menu.config.timeOfDay}|${ll.lat}|${ll.lon}`;
-    if (key !== previewKey) {
-      previewKey = key;
-      simTime = timeForPreset(menu.config.timeOfDay, ll, new Date());
-      sunLoc = ll;
-      lastSunUpdate = 0;
-    }
-  } else {
-    sunLoc = camWorld.latLon;
-  }
-  weather.update(sunLoc, now);
   // fast clocks need a finer refresh than the 1 s default or the sky visibly steps
   // climbing or sinking through a deck changes the light at once, not at the next refresh
   if (Math.abs(decksHere.light - decksLit.light) > 0.01 || Math.abs(decksHere.under - decksLit.under) > 0.03) lastSunUpdate = 0;

@@ -85,6 +85,14 @@ export class CloudField {
     for (const [k, t] of this.tiles) if (!keys.has(t.layer.key)) this.drop(k, t);
   }
 
+  /** Place the current meshes at their target heights before showing the departure. */
+  snapAltitudes(): void {
+    for (let i = 0; i < this.layers.length; i++) {
+      this.layers[i].base = this.targetLayers[i].base;
+      this.layers[i].top = this.targetLayers[i].top;
+    }
+  }
+
   /** Ease altitude changes in real time. Returns whether another animation frame is needed. */
   easeAltitudes(dt: number): boolean {
     let moving = false;

@@ -119,6 +119,26 @@ describe('WeatherService', () => {
     expect(parseAod({ current: { aerosol_optical_depth: null } })).toBeUndefined();
   });
 
+  it('makes the first forecast available while the air quality request is still pending', async () => {
+    let finishAir = () => {};
+    const airPending = new Promise<void>((resolve) => { finishAir = resolve; });
+    const s = new WeatherService(async (url) => {
+      const quality = url.startsWith('https://air-quality-api.');
+      if (quality) await airPending;
+      return { ok: true, status: 200, json: async () => quality ? { current: { aerosol_optical_depth: 0.21 } } : SAMPLE };
+    });
+    s.update(AT, 0);
+    expect(s.awaitingFirstForecast).toBe(true);
+    await flush();
+    expect(s.awaitingFirstForecast).toBe(false);
+    expect(s.current?.tempC).toBe(-16.4);
+    expect(s.current?.aod).toBeUndefined();
+
+    finishAir();
+    await flush();
+    expect(s.current?.aod).toBe(0.21);
+  });
+
   it('keeps going after a failure, retrying a minute later', async () => {
     let n = 0;
     const s = new WeatherService((url) => {

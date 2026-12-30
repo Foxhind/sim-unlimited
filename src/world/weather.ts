@@ -231,6 +231,10 @@ export class WeatherService {
     return this.tempOverride ?? this.current?.tempC;
   }
 
+  get awaitingFirstForecast(): boolean {
+    return this.pending && this.current === undefined;
+  }
+
   /** call every frame with the position and performance.now(); starts a request when due */
   update(at: LatLon, nowMs: number): void {
     if (this.pending || nowMs < this.retryAt) return;
@@ -248,10 +252,12 @@ export class WeatherService {
         if (!res.ok) throw new Error(`open-meteo ${res.status}`);
         const w = parseWeather(await res.json(), where);
         if (!w) throw new Error('open-meteo: no current weather');
-        const a = await aod;
-        this.current = a === undefined ? w : { ...w, aod: a };
+        this.current = w;
         this.fetchedAt = nowMs;
         this.fetchedFor = where;
+        void aod.then((a) => {
+          if (a !== undefined && this.current === w) this.current = { ...w, aod: a };
+        });
       })
       .catch((err: unknown) => {
         this.retryAt = nowMs + RETRY_MS;
