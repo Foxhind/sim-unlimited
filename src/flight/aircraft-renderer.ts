@@ -179,8 +179,8 @@ export class AircraftRenderer {
    * The engine at the start: standing on the ground it is started (the propeller turns up from rest),
    * in the air it is already running.
    */
-  startPropeller(model: FlightModel, running: boolean): void {
-    this.rpm = running && model.cfg.prop ? propellerRpm(0, model.airspeed, model.cfg.prop) : 0;
+  startPropeller(model: FlightModel, throttle: number): void {
+    this.rpm = !model.onGround && model.cfg.prop ? propellerRpm(throttle, model.airspeed, model.cfg.prop) : 0;
     this.propStep = 0;
   }
 

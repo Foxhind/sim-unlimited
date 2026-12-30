@@ -137,29 +137,33 @@ export class GroundProbe {
   probe(pos: vec3, surfaceOnly = false): GroundContact {
     const ll = enuToLatLon(this.origin(), pos[0], -pos[2], pos[1]);
     const height = this.heightAt(ll.lon, ll.lat) ?? 0;
-    const contact: GroundContact = { height, water: height <= 0, building: false };
-    if (surfaceOnly) return contact;
-    const cosLat = Math.cos((ll.lat * Math.PI) / 180);
-    const center = tileForLatLon(ll.lat, ll.lon, 14);
+    return { height, water: height <= 0, building: !surfaceOnly && this.buildingTopAt(ll.lon, ll.lat, pos[1]) !== undefined };
+  }
+
+  /** Highest roof over this point. With an altitude, only consider collision prisms it intersects. */
+  buildingTopAt(lon: number, lat: number, altitude?: number): number | undefined {
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    const center = tileForLatLon(lat, lon, 14);
     const n = 2 ** 14;
-    for (let dx = -1; dx <= 1 && !contact.building; dx++) {
-      for (let dy = -1; dy <= 1 && !contact.building; dy++) {
+    let top: number | undefined;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
         const key = `14/${((center.x + dx) % n + n) % n}/${Math.max(0, Math.min(n - 1, center.y + dy))}`;
         const list = this.prisms.get(key);
         if (!list) continue;
         for (const p of list) {
-          const ex = (ll.lon - p.lon) * 111320 * cosLat;
-          const nz = -(ll.lat - p.lat) * 111320;
+          if (altitude !== undefined && (altitude > p.top || altitude < p.base - 10)) continue;
+          if (top !== undefined && p.top <= top) continue;
+          const ex = (lon - p.lon) * 111320 * cosLat;
+          const nz = -(lat - p.lat) * 111320;
           if (Math.hypot(ex, nz) > p.boundR + 30) continue;
-          if (pos[1] > p.top || pos[1] < p.base - 10) continue;
           if (!pointInRing(ex, nz, p.rings[0])) continue;
           if (p.rings.slice(1).some((hole) => pointInRing(ex, nz, hole))) continue;
-          contact.building = true;
-          break;
+          top = p.top;
         }
       }
     }
-    return contact;
+    return top;
   }
 
   /** runway/tower anchor: tile center of the start tile, grounded */

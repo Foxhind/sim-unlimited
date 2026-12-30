@@ -170,7 +170,7 @@ const cloudGroundAt = (lon: number, lat: number) => ground.heightAt(lon, lat);
 const camWorld: CameraWorld = {
   pos: model.pos, // shared reference: rebase zeroes the model position in place
   latLon: start.latLon,
-  alt: start.alt ?? 1500,
+  alt: start.alt ?? cfg.airStartAgl,
   velocity: model.vel,
 };
 
@@ -443,6 +443,10 @@ const hasHash = window.location.hash.length > 1;
 let state: SimState = consent !== null && hasHash ? 'loading' : 'menu';
 let spawned = false;
 let crashTime = 0;
+const AIR_START_THROTTLE = 0.5;
+const AIR_START_OBSTACLE_CLEARANCE_M = 25;
+const CRASH_RESTART_CLIMB_M = 200;
+let crashRestartClimb = 0;
 const crashPos = vec3.create();
 const towerPos = vec3.create();
 
@@ -464,7 +468,7 @@ const splash = new DepartureSplash();
 
 function moveToDeparture(): void {
   const [e, n] = latLonToEnu(chunks.origin, spawnAt.lat, spawnAt.lon, 0);
-  vec3.set(model.pos, e, start.alt ?? 1500, -n);
+  vec3.set(model.pos, e, (start.alt ?? cfg.airStartAgl) + crashRestartClimb, -n);
   vec3.zero(model.vel);
   splash.show(settings.lang, cfg, spawnAt, findRunway);
 }
@@ -509,29 +513,39 @@ function snapToRunway(): void {
 if (state === 'loading') void beginDeparture();
 
 function spawn(): void {
-  const groundH = Math.max(0, ground.heightAt(spawnAt.lon, spawnAt.lat) ?? 0);
+  const height = ground.heightAt(spawnAt.lon, spawnAt.lat);
+  if (height === undefined) return;
+  const groundH = Math.max(0, height);
   const [e, n] = latLonToEnu(chunks.origin, spawnAt.lat, spawnAt.lon, 0);
-  if (start.alt === 0) {
+  const onRunway = start.alt === 0 && crashRestartClimb === 0;
+  if (onRunway) {
     model.spawnGround(vec3.fromValues(e, groundH + cfg.gearHeight, -n), spawnAt.hdg, groundH, (p, surfaceOnly) => ground.probe(p, surfaceOnly));
   } else {
-    const alt = start.alt ?? groundH + 1500;
+    const roof = ground.buildingTopAt(spawnAt.lon, spawnAt.lat) ?? groundH;
+    const safeAlt = Math.max(groundH, roof) + AIR_START_OBSTACLE_CLEARANCE_M;
+    const defaultAlt = start.alt === 0 ? groundH : Math.max(groundH + cfg.airStartAgl, safeAlt);
+    // Shared flights keep their explicit MSL altitude when it clears the terrain and buildings.
+    const requestedAlt = start.alt !== undefined && start.alt >= safeAlt ? start.alt : defaultAlt;
+    const alt = Math.max(requestedAlt + crashRestartClimb, safeAlt);
     model.spawnAir(vec3.fromValues(e, alt, -n), spawnAt.hdg);
   }
   // an air start begins clean: gear up (the model snaps its actuators to this on the first step), unless it is fixed
+  controls.throttle = onRunway ? 0 : AIR_START_THROTTLE;
   controls.gearFixed = !!cfg.fixedGear;
-  controls.gearDown = start.alt === 0 || controls.gearFixed;
+  controls.gearDown = onRunway || controls.gearFixed;
   controls.flaps = false;
   prevGear = controls.gearDown;
   prevFlaps = controls.flaps;
   camWorld.alt = model.pos[1];
   rig.setMode('cockpit', model);
-  aircraftRenderer.startPropeller(model, start.alt !== 0);
+  aircraftRenderer.startPropeller(model, controls.throttle);
   airTraffic.reset();
   for (const tile of departure.tiles) void ingestAerowayTile(tile);
   spawned = true;
 }
 
 function respawn(): void {
+  crashRestartClimb = state === 'crashed' ? crashRestartClimb + CRASH_RESTART_CLIMB_M : 0;
   spawned = false;
   frameResolved = false;
   state = 'loading';

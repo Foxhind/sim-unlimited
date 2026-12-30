@@ -179,6 +179,8 @@ export interface AircraftConfig {
   fixedGear?: boolean;
   /** m/s at altitude, used for Q41 air start (70% of cruise) */
   cruiseSpeed: number;
+  /** Default air start clearance over terrain, m. */
+  airStartAgl: number;
   maxSpeed: number;
   gearHeight: number;
   /** the undercarriage legs, measured on the model, with the steering leg(s) marked `steer` */
@@ -341,6 +343,7 @@ function fromModel(cfg: AircraftConfig): AircraftConfig {
 
 export const SU27: AircraftConfig = fromModel({
   id: 'su27',
+  airStartAgl: 1000,
   name: 'SU-27 FLANKER',
   hudLang: 'ru',
   mass: 18000,
@@ -408,6 +411,7 @@ export const SU27: AircraftConfig = fromModel({
 
 export const F117: AircraftConfig = fromModel({
   id: 'f117',
+  airStartAgl: 1000,
   name: 'F-117A NIGHTHAWK',
   hudLang: 'en',
   mass: 15000,
@@ -463,6 +467,7 @@ export const F117: AircraftConfig = fromModel({
 
 export const AN225: AircraftConfig = fromModel({
   id: 'an225',
+  airStartAgl: 1000,
   name: 'AN-225 MRIYA',
   hudLang: 'ru',
   // a mid weight: 285 t empty, 640 t at most
@@ -543,6 +548,7 @@ export const AN225: AircraftConfig = fromModel({
 
 export const F16: AircraftConfig = fromModel({
   id: 'f16',
+  airStartAgl: 1000,
   name: 'F-16AM FALCON',
   hudLang: 'en',
   // F-16AM Block 15 MLU, as the Ukrainian Air Force flies it: clean, half fuel
@@ -617,6 +623,7 @@ export const F16: AircraftConfig = fromModel({
 
 export const C150: AircraftConfig = fromModel({
   id: 'c150',
+  airStartAgl: 200,
   name: 'CESSNA 150',
   hudLang: 'en',
   // C150M: 504 kg empty, 726 kg at most; here one pilot and full tanks
@@ -692,6 +699,7 @@ export const C150: AircraftConfig = fromModel({
 
 export const P51: AircraftConfig = fromModel({
   id: 'p51',
+  airStartAgl: 200,
   name: 'P-51D MUSTANG',
   hudLang: 'en',
   // Clean airframe at a representative loaded weight. The origin of the mesh is its CG.
@@ -744,6 +752,7 @@ export const P51: AircraftConfig = fromModel({
 
 export const LJ60: AircraftConfig = fromModel({
   id: 'lj60',
+  airStartAgl: 1000,
   name: 'LEARJET 60',
   hudLang: 'en',
   // Mid-weight Model 60. Inertias, panel masses and aerodynamic coefficients are estimates.
@@ -799,6 +808,7 @@ export const LJ60: AircraftConfig = fromModel({
 
 export const ATR42: AircraftConfig = fromModel({
   id: 'atr42',
+  airStartAgl: 1000,
   name: 'ATR 42-600',
   hudLang: 'en',
   // Regional service load. Inertias, structural limits and aerodynamic coefficients are estimates.
