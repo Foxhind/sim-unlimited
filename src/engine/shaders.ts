@@ -18,6 +18,7 @@ import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
+import { WATER_PATTERN } from './water-pattern';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
 import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, POOL_DEPTH_M, POOL_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
 import { HARD_SURFACE_MATERIAL_IDS } from '../world/surface-materials';
@@ -679,7 +680,7 @@ ${SURFACE_NOISE_GLSL}
 uniform vec3 uWaterWind;
 float waterChop() { return smoothstep(0.0, 10.0, uWaterWind.z); }
 mat2 waveAxes() {
-  vec2 w = uWaterWind.z < 0.05 ? vec2(0.8, 0.6) : uWaterWind.xy;
+  vec2 w = uWaterWind.xy;
   return mat2(w, -w.y, w.x);
 }
 // Crossing wave trains with spatially varying phase. A long straight sine
@@ -710,6 +711,8 @@ vec2 mirrorSlope(vec2 p, float fp) {
 `;
 const WATER_GLSL = `
 ${WATER_HASH_GLSL}${WATER_SLOPE_GLSL}
+uniform vec2 uWaterPatternAxes;
+uniform vec2 uWaterPatternPhase[4];
 // Sample a succession of world-space scales. Blend between adjacent
 // octaves as the projected pixel grows, keeping glints attached to the water.
 float glintFacets(vec2 q, float fp) {
@@ -742,14 +745,23 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, bool poo
     c = poolInterior(c, d, n, fp, day * visibility * uDirect.x);
 #endif
   } else {
-    // Broad patches of suspended sediment and narrower wind streaks.
-    float drift = surfaceNoise(p / 32768.0, 32768.0, fp).r;
-    band = surfaceNoise((q * vec2(0.32, 1.0) + 240.0 * drift) / 8192.0, 8192.0, fp).r;
-    streak = surfaceNoise(q * vec2(0.24, 1.0) / 1536.0, 1536.0, fp).r;
+    // Keep sediment and shoals in the same frame in the sea backdrop and in mesh tiles.
+    vec2 axis = uWaterPatternAxes;
+    vec2 fixedPos = mat2(axis, -axis.y, axis.x) * p;
+    vec2 fixedWindPos = fixedPos * waveAxes();
+    const float driftM = ${WATER_PATTERN.driftM}.0;
+    const float bandM = ${WATER_PATTERN.bandM}.0;
+    const float streakM = ${WATER_PATTERN.streakM}.0;
+    float drift = surfaceNoise(fixedPos / driftM + uWaterPatternPhase[0], driftM, fp).r;
+    band = surfaceNoise((fixedWindPos * vec2(${WATER_PATTERN.bandStretch}, 1.0) + 240.0 * drift) / bandM
+                        + uWaterPatternPhase[1], bandM, fp).r;
+    streak = surfaceNoise(fixedWindPos * vec2(${WATER_PATTERN.streakStretch}, 1.0) / streakM
+                          + uWaterPatternPhase[2], streakM, fp).r;
     float current = clamp(0.68 * drift + 0.24 * band + 0.08 * streak, -0.5, 0.5);
     float shelf = 0.0;
     if (shore < 1.0) {
-      float shoal = surfaceNoise(p / 384.0, 384.0, fp).r;
+      const float shoalM = ${WATER_PATTERN.shoalM}.0;
+      float shoal = surfaceNoise(fixedPos / shoalM + uWaterPatternPhase[3], shoalM, fp).r;
       float width = 0.40 + 0.70 * band + 0.28 * streak + 0.32 * shoal;
       shelf = 1.0 - smoothstep(0.0, clamp(width, 0.12, 0.98), shore);
     }

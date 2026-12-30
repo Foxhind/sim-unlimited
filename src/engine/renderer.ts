@@ -31,6 +31,7 @@ import { frustumPlanes, WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
 import { FOLIAGE_TEXTURE_LAYERS, FOLIAGE_TEXTURE_SIZE, foliageTexturePixels } from './foliage-texture';
 import { EDGE_NOISE_SIZE, edgeNoisePixels } from './ground-edge-texture';
+import { waterPatternPhases } from './water-pattern';
 import { CHRISTMAS_TREE, INSTANCE, TREE } from '../world/props-mesher';
 
 // Beyond this range the terrain itself carries the ground covers.
@@ -237,11 +238,14 @@ export class Renderer {
   /** Strength of the rain film on paved roads, car parks and roofs, 0..1. */
   wetness = 0;
   readonly puddles = new PuddleFrame();
-  private readonly waterWind = vec3.fromValues(0, 1, 0);
+  private readonly waterWind = vec3.fromValues(0.8, 0.6, 0);
+  private readonly waterPatternPhase = new Float32Array(8);
 
   setWaterWind(fromDeg = 0, speedMs = 0): void {
     const angle = fromDeg * Math.PI / 180;
-    vec3.set(this.waterWind, -Math.sin(angle), Math.cos(angle), speedMs);
+    if (speedMs < 0.05) vec3.set(this.waterWind, 0.8, 0.6, speedMs);
+    else vec3.set(this.waterWind, -Math.sin(angle), Math.cos(angle), speedMs);
+    waterPatternPhases(this.waterPatternPhase, this.puddles.offset, this.waterWind[0], this.waterWind[1]);
   }
   waterLevel?: number;
   get waterInView(): boolean {
@@ -2292,6 +2296,10 @@ export class Renderer {
     this.gl.uniform3f(u.uGlitterEdge, g[4], g[5], g[6]);
     this.gl.uniform1f(u.uTime, this.time);
     this.gl.uniform3fv(u.uWaterWind, this.waterWind);
+    if (u.uWaterPatternAxes) {
+      this.gl.uniform2f(u.uWaterPatternAxes, this.puddles.transform[2], this.puddles.transform[3]);
+      this.gl.uniform2fv(u['uWaterPatternPhase[0]'], this.waterPatternPhase);
+    }
   }
 }
 
@@ -2363,7 +2371,8 @@ interface ClipControl {
 const WIRE_UNIFORMS = ['uWire', 'uWireColor', 'uWireFill', 'uWireWidth'];
 const STREET_UNIFORMS = ['uStreetMap', 'uStreet', 'uStreetGain', 'uStreetWhiteGain'];
 const NO_STREET_GAIN: [number, number, number] = [0, 0, 0];
-const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uWaterWind'];
+const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uWaterWind',
+  'uWaterPatternAxes', 'uWaterPatternPhase[0]'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
 const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];

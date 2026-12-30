@@ -74,6 +74,8 @@ export class PuddleFrame {
   readonly transform = vec4.fromValues(0, 0, 1, 0);
   /** Whole periods removed from transform.xy, retained for the larger landscape mask. */
   readonly landscapeShift = vec2.create();
+  /** Translation in metres before wrapping, for textures with different periods. */
+  readonly offset: [number, number] = [0, 0];
   private origin?: LatLon;
 
   update(origin: LatLon): void {
@@ -82,7 +84,10 @@ export class PuddleFrame {
       const [east, north] = latLonToEnu(this.origin, origin.lat, origin.lon, 0);
       const [x, z, c, s] = this.transform;
       const yaw = Math.atan2(s, c) + frameYaw(this.origin, origin);
-      const nextX = x + c * east + s * north, nextZ = z + s * east - c * north;
+      const dx = c * east + s * north, dz = s * east - c * north;
+      this.offset[0] += dx;
+      this.offset[1] += dz;
+      const nextX = x + dx, nextZ = z + dz;
       const wrappedX = nextX % PUDDLE_PERIOD_M, wrappedZ = nextZ % PUDDLE_PERIOD_M;
       const [wrapsX, wrapsZ] = this.landscapeShift;
       vec2.set(this.landscapeShift,
