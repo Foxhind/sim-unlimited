@@ -1568,7 +1568,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0 + EDGE_NOISE_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     const size = EDGE_NOISE_SIZE;
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, size, size, 0, gl.RG, gl.UNSIGNED_BYTE, edgeNoisePixels());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, edgeNoisePixels());
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);

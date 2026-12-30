@@ -17,7 +17,7 @@ import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { SHORE_GRID } from '../world/shore-distance';
-import { EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
+import { EDGE_NOISE_CELLS, EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
 import { WATER_PATTERN } from './water-pattern';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
 import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, POOL_DEPTH_M, POOL_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
@@ -662,9 +662,12 @@ float waterRand(vec2 cell, float salt) {
 const SURFACE_NOISE_GLSL = `
 uniform highp sampler2D uEdgeNoise;
 // Explicit LOD keeps sampling valid inside material-dependent branches.
-vec2 surfaceNoise(vec2 uv, float span, float footprint) {
+vec4 surfaceLayers(vec2 uv, float span, float footprint) {
   float mip = log2(max(1.0, footprint * (${EDGE_NOISE_SIZE}.0 / span)));
-  return textureLod(uEdgeNoise, uv, mip).rg - 0.5;
+  return textureLod(uEdgeNoise, uv, mip) - 0.5;
+}
+vec2 surfaceNoise(vec2 uv, float span, float footprint) {
+  return surfaceLayers(uv, span, footprint).rg;
 }
 `;
 
@@ -2374,31 +2377,52 @@ vec2 landscapeUV(vec2 uv) {
   // world-frame period. With 64 cells, the broad spots are about 100 m wide.
   return mat2(4, -3, 3, 4) * uv * ${(EDGE_NOISE_UV_SPAN / (25 * PUDDLE_PERIOD_M)).toFixed(6)};
 }
-vec3 landscapeColour(vec3 c, vec2 uv, float footprint, float clear) {
+struct LandscapePattern {
+  float tone;
+  float dryness;
+  float contrast;
+};
+const LandscapePattern uniformLandscape = LandscapePattern(0.0, 0.0, 0.0);
+LandscapePattern landscapePattern(vec2 uv, float footprint) {
   vec2 regionUV = landscapeUV(uv);
-  float spots = surfaceNoise(regionUV + vec2(0.17, 0.62), ${PUDDLE_PERIOD_M}.0, footprint).r;
-  // A kilometre-scale mask groups the spots into irregular patches of coverage.
+  const float spotSpan = ${PUDDLE_PERIOD_M}.0;
+  const float maskSpan = ${PUDDLE_PERIOD_M * LANDSCAPE_MASK_SCALE}.0;
+  // A rotated intermediate scale breaks up the repeated spot pattern across the landscape.
+  // Integer coefficients preserve the phase when the weather frame wraps.
   vec2 maskUV = (regionUV + uLandscapeShift) / ${LANDSCAPE_MASK_SCALE}.0 + vec2(0.42, 0.27);
-  float mask = surfaceNoise(maskUV, ${PUDDLE_PERIOD_M * LANDSCAPE_MASK_SCALE}.0, footprint).r;
-  float coverage = mix(0.16, 1.0, smoothstep(-0.19, 0.22, mask));
-  // Reduce the contrast of individual spots as each pixel covers more ground.
-  float spotStrength = mix(1.0, 0.32, smoothstep(3.0, 14.0, footprint));
-  float region = spots * coverage * spotStrength + 0.22 * mask;
-  float green = smoothstep(0.0, 0.10, c.g - c.b) * smoothstep(-0.05, 0.04, c.g - c.r);
-  return c * (1.0 + clear * region * (vec3(0.66) + green * vec3(0.22, 0.0, -0.20)));
+  float mask = surfaceNoise(maskUV, maskSpan, footprint).r;
+  vec2 swath = surfaceLayers(mat2(4, 3, -3, 4) * maskUV, maskSpan / 5.0, footprint).ba;
+  vec2 spots = surfaceLayers(regionUV + vec2(0.17, 0.62) + 0.014 * swath, spotSpan, footprint).ba;
+  float coverage = smoothstep(-0.14, 0.20, mask + 0.55 * swath.x);
+
+  // Dry grass collects in patches with broken edges. Fade small contours before they shimmer.
+  float feather = max(0.025, 0.85 * footprint * ${EDGE_NOISE_CELLS}.0 / spotSpan);
+  float moisture = 0.44 * swath.x - 0.85 * spots.x + 0.22 * spots.y;
+  float dry = smoothstep(-feather, feather, -moisture - 0.08) - 0.27;
+  float strength = mix(0.37, 1.0, coverage) * (1.0 - smoothstep(12.0, 65.0, footprint));
+  float tone = 0.38 * mask + 0.24 * swath.x + strength * (0.25 * spots.x + 0.15 * dry);
+  float dryness = 0.34 * mask - 0.60 * swath.x + strength * (0.44 * spots.y + 0.67 * dry);
+  return LandscapePattern(tone, dryness, mix(0.90, 2.25, coverage));
 }
-vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved) {
-  float broad = edgeNoiseAt(uv * 0.125, footprint * 0.125).r;
-  float patches = edgeNoiseAt(mat2(0.5, -0.5, 0.5, 0.5) * uv, footprint * 0.707).r;
+vec3 landscapeColour(vec3 c, LandscapePattern pattern, float clear) {
+  float green = smoothstep(0.0, 0.10, c.g - c.b) * smoothstep(-0.05, 0.04, c.g - c.r);
+  vec3 dry = green * pattern.dryness * vec3(0.36, 0.09, 0.02);
+  return c * (1.0 + clear * (pattern.tone + dry));
+}
+vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved, float contrast) {
+  const float span = ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
+  vec4 broad = surfaceLayers(uv * 0.125, span * 8.0, footprint);
+  vec4 patches = surfaceLayers(mat2(0.5, -0.5, 0.5, 0.5) * uv, span, footprint * 0.707);
   float grit = edgeNoiseAt(uv * 4.0, footprint * 4.0).r;
   float grain = footprint < 0.5 ? edgeNoiseAt(uv * 32.0, footprint * 32.0).r : 0.0;
   if (paved) {
-    return c * (1.0 + clear * (0.055 * broad + 0.11 * patches + 0.18 * grit + 0.25 * grain));
+    return c * (1.0 + clear * (0.055 * broad.r + 0.11 * patches.r + 0.18 * grit + 0.25 * grain));
   }
   // Dry patches are warmer and paler. Keep the hue of bare rock and snow.
   float green = smoothstep(0.0, 0.12, c.g - c.b) * smoothstep(-0.05, 0.04, c.g - c.r);
-  vec3 dry = green * (broad + 0.6 * patches) * vec3(0.16, 0.02, -0.08);
-  return c * (1.0 + clear * (dry + 0.20 * broad + 0.18 * patches + 0.23 * grit + 0.21 * grain));
+  vec2 relief = contrast > 0.0 ? contrast * vec2(broad.a, patches.a) : vec2(broad.r, patches.r);
+  vec3 dry = green * (relief.x + 0.6 * relief.y) * vec3(0.16, 0.02, -0.08);
+  return c * (1.0 + clear * (dry + 0.20 * relief.x + 0.18 * relief.y + 0.23 * grit + 0.21 * grain));
 }
 `;
 
@@ -2970,8 +2994,11 @@ void main() {
   } else if (vWater < 0.5) {
     float footprint = max(fw.x, fw.y);
     float clear = (1.0 - vCityFog) * vCitySurface.y;
-    colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5);
-    if (vCitySurface.z > 0.5) colour = landscapeColour(colour, vEdgeNoiseUV, footprint, clear);
+    bool natural = vCitySurface.z > 0.5;
+    LandscapePattern landscape = uniformLandscape;
+    if (natural) landscape = landscapePattern(vEdgeNoiseUV, footprint);
+    colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5, landscape.contrast);
+    if (natural) colour = landscapeColour(colour, landscape, clear);
   }
   oColor = vec4(colour, directVisibility(visibility) * vDirectSun * uOutlined);
 }
@@ -3477,7 +3504,7 @@ vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility) {
   float aa = min(2.0, 0.35 * fp / scale);
   vec3 bed = groundShade(coast.land, vGroundTemperature, visibility, 0.0);
   vec3 foamLight = groundShade(${MATERIAL_FLAG | MAT.SNOW}u, 99.0, visibility, 0.0);
-  vec3 damp = groundDetail(bed, uv, fp, 0.64, false) * vec3(0.72, 0.74, 0.79);
+  vec3 damp = groundDetail(bed, uv, fp, 0.64, false, 0.0) * vec3(0.72, 0.74, 0.79);
   float sheen = pow(max(0.0, 1.0 + gWinD.y), 3.0) * smoothstep(-5.0, 0.0, d);
   damp = mix(damp, vHaze, 0.32 * sheen);
   vec3 film = mix(damp, foamLight * vec3(0.42, 0.69, 0.72), 0.56 + ripple * 0.35);
@@ -3676,11 +3703,15 @@ void main() {
   Coast coast;
   Coping coping;
   c = coverTransition(c, wxz, max(fw.x, fw.y), widePixel, visibility, groundOriginal, snowFree, coast, coping);
+  bool natural = uWire == 0 && uSpeckle == 1 && vWater < 0.5 && vSelfLit < 0.5 && vElevated < 0.5
+    && vStreetNormal.y > 0.0 && groundIsNatural(vGroundRamp);
+  LandscapePattern landscape = uniformLandscape;
+  if (natural) landscape = landscapePattern(vEdgeNoiseUV, max(fw.x, fw.y));
   bool paved = groundIsPaved(vGroundRamp);
   if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
-    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), clear, paved);
+    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), clear, paved, landscape.contrast);
   }
 #endif
   float wet = 0.0;
@@ -3831,11 +3862,10 @@ void main() {
   }
 #endif
 #ifdef GROUND_TRANSITIONS
-  if (uWire == 0 && uSpeckle == 1 && vWater < 0.5 && vSelfLit < 0.5 && vElevated < 0.5 && vStreetNormal.y > 0.0
-    && groundIsNatural(vGroundRamp)) {
+  if (natural) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
-    c = landscapeColour(c, vEdgeNoiseUV, max(fw.x, fw.y), clear);
+    c = landscapeColour(c, landscape, clear);
   }
   if (coping.metres < copingWidth + 0.5 * copingMaxPixel) c = poolCoping(c, coping, max(fw.x, fw.y), visibility, illumination);
 #endif
