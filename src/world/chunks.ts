@@ -72,7 +72,9 @@ export function tilePriority(center: vec3, camera: vec3): number {
  * LOD_FACTOR × tile size; detailed z14 tiles (with OSM) are used exactly where a tile comes
  * within DETAIL_RADIUS_M slant distance (nearest point of the tile, altitude included).
  */
-export function selectLeaves(cam: LatLon, alt: number, lookahead?: LatLon): Tile[] {
+export function selectLeaves(
+  cam: LatLon, alt: number, lookahead?: LatLon, split?: ReadonlySet<string>, standby?: Tile[],
+): Tile[] {
   const leaves: Tile[] = [];
   const degLat = VIEW_RADIUS_M / 111320;
   const degLon = degLat / Math.max(0.2, Math.cos((cam.lat * Math.PI) / 180));
@@ -82,7 +84,7 @@ export function selectLeaves(cam: LatLon, alt: number, lookahead?: LatLon): Tile
   const y0 = Math.max(0, tileForLatLon(cam.lat + degLat, cam.lon, MIN_Z).y - 1);
   const y1 = Math.min(n - 1, tileForLatLon(cam.lat - degLat, cam.lon, MIN_Z).y + 1);
 
-  const visit = (t: Tile): void => {
+  const visit = (t: Tile, normal = true): void => {
     const center = tileCenter(t);
     const size = tileSizeMeters(t);
     let d = horizontalDistance(cam, center);
@@ -96,9 +98,12 @@ export function selectLeaves(cam: LatLon, alt: number, lookahead?: LatLon): Tile
     });
     const dn = lookahead ? Math.min(near(cam), near(lookahead)) : near(cam);
     const detail = Math.hypot(dn, alt) < detailProfile.detailRadiusM;
-    if (detail ? t.z < DETAIL_Z : t.z < DETAIL_Z - 1 && metric < size * LOD_FACTOR) {
+    const refine = detail ? t.z < DETAIL_Z : t.z < DETAIL_Z - 1 && metric < size * LOD_FACTOR;
+    if (refine || split?.has(`${t.z}/${t.x}/${t.y}`)) {
+      // Keep the ordinary LOD ready for the first frame after the departure override ends.
+      if (!refine && normal) standby?.push(t);
       for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-        visit({ z: t.z + 1, x: (t.x * 2 + dx) % (2 ** (t.z + 1)), y: t.y * 2 + dy });
+        visit({ z: t.z + 1, x: (t.x * 2 + dx) % (2 ** (t.z + 1)), y: t.y * 2 + dy }, normal && refine);
       }
     } else {
       leaves.push(t);
@@ -348,9 +353,12 @@ export class ChunkManager {
   /**
    * `detailReady(key)` says whether the OSM of a z14 tile is loaded: a detailed tile is shown only
    * with all its data; until then its coarse ancestor stands in, and a tile shown whole is never
-   * drawn together with parts of itself.
+   * drawn together with parts of itself. Returns whether the normal LOD can resume after departure.
    */
-  update(cam: CameraWorld, view: mat4, proj: mat4, now: number, detailReady: (key: string) => boolean = () => true, eye = cam.pos): void {
+  update(
+    cam: CameraWorld, view: mat4, proj: mat4, now: number, detailReady: (key: string) => boolean = () => true,
+    eye = cam.pos, split?: ReadonlySet<string>,
+  ): boolean {
     mat4.multiply(this.vp, proj, view);
     this.planes = frustumPlanes(this.vp);
 
@@ -364,7 +372,8 @@ export class ChunkManager {
           })()
         : undefined;
 
-    const leaves = selectLeaves(cam.latLon, cam.alt, lookahead);
+    const standby: Tile[] = [];
+    const leaves = selectLeaves(cam.latLon, cam.alt, lookahead, split, standby);
     this.detailTiles = leaves.filter((t) => t.z === DETAIL_Z);
     // every detailed tile also loads its coarse parent: it stands in until the detail is complete
     const wanted = [...leaves];
@@ -374,6 +383,8 @@ export class ChunkManager {
       const k = `${p.z}/${p.x}/${p.y}`;
       if (!parents.has(k)) { parents.add(k); wanted.push(p); }
     }
+    // The immediate parents were already requested above.
+    for (const t of standby) if (t.z < DETAIL_Z - 1) wanted.push(t);
     vec3.copy(this.requestFrom, cam.pos);
     this.queue.updateTileBudget(wanted.length, (key) => {
       const tileKey = key.endsWith(REBUILD_SUFFIX) ? key.slice(0, -REBUILD_SUFFIX.length) : key;
@@ -461,6 +472,7 @@ export class ChunkManager {
         this.chunks.delete(key);
       }
     }
+    return standby.every(isReady);
   }
 
   private enuToLatLon(p: vec3): LatLon {
@@ -631,18 +643,6 @@ export class ChunkManager {
         renderer.shadowMesh(mesh, c.offset, this.stitch ? c.coarse : 0);
       }
     }
-  }
-
-  nearReady(cam: LatLon, radiusM: number): boolean {
-    let near = 0;
-    for (const c of this.chunks.values()) {
-      // a z14 tile waiting for its OSM is not built yet: its parent, loaded, stands in for it
-      if (!c.awaitingDetail && horizontalDistance(cam, tileCenter(c.tile)) < radiusM) {
-        near++;
-        if (c.status !== 'ready') return false;
-      }
-    }
-    return near > 0;
   }
 
   /** Q40: rebuild near chunks with runway flattening once OSM arrives (rebuild). */

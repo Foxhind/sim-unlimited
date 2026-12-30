@@ -1,0 +1,79 @@
+.departure {
+  --ink: #fff5e4;
+  --accent: #ffb378;
+  --dim: #c4b1cf;
+  --rail: #49365c;
+  --grid-size: 72px;
+  --margin: max(7vw, 20px, env(safe-area-inset-left), env(safe-area-inset-right));
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: #130f29;
+  color: var(--ink);
+  font: 16px/1 "Unscii 16", monospace;
+  text-transform: uppercase;
+  user-select: none;
+}
+.departure header { position: absolute; left: var(--margin); top: 11%; text-shadow: 0 3px #62245f; }
+.departure header div { font-size: clamp(32px, 6.5vw, 112px); letter-spacing: -.03em; }
+.departure header span, .departure small { display: block; white-space: pre; font-size: clamp(16px, 1.6vw, 32px); margin-top: .7em; }
+.departure small { font-size: 16px; margin-top: .5em; color: #ffdac7; }
+.departure canvas { position: absolute; height: auto; width: 100%; }
+.departure .sector {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  left: var(--margin);
+  bottom: 9%;
+  width: var(--grid-size);
+  height: var(--grid-size);
+}
+.departure .sector i { background: var(--rail); }
+.departure .sector .osm { background: linear-gradient(0deg, var(--accent) 50%, var(--rail) 50%); }
+.departure .sector .built { background: var(--accent); }
+.departure .readout {
+  position: absolute;
+  left: calc(var(--margin) + var(--grid-size) + 28px);
+  right: var(--margin);
+  bottom: 9%;
+}
+.departure .phase { font-size: clamp(16px, 2.4vw, 32px); }
+.departure .track { background: var(--rail); margin-block: 12px; height: 8px; }
+.departure .track div { width: var(--progress); background: var(--accent); height: 100%; }
+.departure .counts { display: flex; justify-content: space-between; white-space: pre; color: var(--dim); }
+.departure .recovery { position: absolute; bottom: max(2%, env(safe-area-inset-bottom)); right: var(--margin); }
+.departure button { background: var(--ink); border: none; padding: 10px; color: #151322; font: inherit; cursor: pointer; margin-left: 8px; text-transform: uppercase; }
+.departure .scene { position: absolute; width: max(100%, 177.78dvh); height: 100%; left: 69%; transform: translateX(-69%); }
+.departure .sky { height: 100%; image-rendering: pixelated; }
+.departure .plane {
+  z-index: 2; width: 24%; left: 68%; top: 40%;
+  transform: translate(-50%, -50%) rotate(-18deg);
+  filter: drop-shadow(0 -2px 0 #ffbc94);
+}
+.departure .scene::before {
+  content: ''; position: absolute; width: 50%; right: 34%; top: 41%; height: 1.2%;
+  z-index: 1; transform-origin: right; transform: rotate(-18deg);
+  background: linear-gradient(90deg, transparent, #ffeec6);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+@media (max-aspect-ratio: 1/1) {
+  .departure { --margin: 6vw; background: linear-gradient(#191435 50%, #130f29 50%); }
+  .departure header { top: 7%; }
+  .departure header div { font-size: 10vw; }
+  .departure .scene { max-width: 260vw; height: min(100%, 146vw); top: max(0px, 50% - 73vw); }
+  .departure .sector { top: 14%; left: auto; right: var(--margin); width: 42px; height: 42px; }
+  .departure .readout { left: var(--margin); bottom: 10%; }
+}
+@media (max-height: 540px) {
+  .departure { --grid-size: 44px; }
+  .departure header { top: 5%; }
+  .departure header div { font-size: min(7vw, 12vh); }
+  .departure header span { font-size: 16px; margin-top: 4px; }
+  .departure .readout, .departure .sector { bottom: 6%; }
+  .departure .phase { font-size: 16px; }
+  .departure .track { margin-block: 5px; height: 4px; }
+  .departure .recovery { bottom: auto; top: 3%; }
+}

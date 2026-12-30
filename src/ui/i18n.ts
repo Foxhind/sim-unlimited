@@ -71,7 +71,14 @@ const en = {
   restart: 'RESTART',
   newPoint: 'NEW POINT',
   crash: 'CRASH',
-  loading: 'LOADING TERRAIN + OSM...',
+  loading: 'Loading scenery',
+  relief: 'Terrain',
+  runwaySearch: 'Finding runway',
+  assembling: 'Preparing ground',
+  firstFrame: 'Rendering first frame',
+  noCoverage: 'No OSM coverage here',
+  tileRetry: 'Tile unavailable. Retrying…',
+  retry: 'Retry',
   consentTitle: 'ANALYTICS CONSENT',
   consentBody:
     'WE CAN SEND ANONYMOUS FPS AND ERROR REPORTS\n' +
@@ -196,7 +203,14 @@ const ru: Record<StringKey, string> = {
   restart: 'РЕСТАРТ',
   newPoint: 'НОВАЯ ТОЧКА',
   crash: 'КРУШЕНИЕ',
-  loading: 'ЗАГРУЗКА РЕЛЬЕФА + OSM...',
+  loading: 'Загрузка местности',
+  relief: 'Рельеф',
+  runwaySearch: 'Ищем ВПП',
+  assembling: 'Готовим поверхность',
+  firstFrame: 'Рендерим первый кадр',
+  noCoverage: 'Здесь нет покрытия OSM',
+  tileRetry: 'Тайл недоступен. Повторяем…',
+  retry: 'Повторить',
   consentTitle: 'СОГЛАСИЕ НА АНАЛИТИКУ',
   consentBody:
     'МЫ МОЖЕМ ОТПРАВЛЯТЬ АНОНИМНЫЕ ОТЧЁТЫ FPS И ОШИБОК\n' +
@@ -317,7 +331,14 @@ const ua: Record<StringKey, string> = {
   restart: 'РЕСТАРТ',
   newPoint: 'НОВА ТОЧКА',
   crash: 'АВАРІЯ',
-  loading: 'ЗАВАНТАЖЕННЯ РЕЛЬЄФУ + OSM...',
+  loading: 'Завантаження місцевості',
+  relief: 'Рельєф',
+  runwaySearch: 'Шукаємо ЗПС',
+  assembling: 'Готуємо поверхню',
+  firstFrame: 'Малюємо перший кадр',
+  noCoverage: 'Тут немає покриття OSM',
+  tileRetry: 'Тайл недоступний. Повторюємо…',
+  retry: 'Повторити',
   consentTitle: 'ЗГОДА НА АНАЛІТИКУ',
   consentBody:
     'МИ МОЖЕМО НАДСИЛАТИ АНОНІМНІ ЗВІТИ FPS І ПОМИЛОК\n' +

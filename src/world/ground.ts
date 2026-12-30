@@ -166,6 +166,10 @@ export class GroundProbe {
   get ready(): boolean {
     const tile = tileForLatLon(this.tileLatLon.lat, this.tileLatLon.lon, 14);
     const key = `${tile.z}/${tile.x}/${tile.y}`;
+    return this.readyAt(key);
+  }
+
+  readyAt(key: string): boolean {
     return this.samplers.has(key) && !this.outdated.has(key);
   }
 }

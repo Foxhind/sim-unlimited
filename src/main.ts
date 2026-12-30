@@ -6,7 +6,7 @@ import unsciiHex from '../assets/fonts/unscii-16.hex?raw';
 import uaPatchHex from '../assets/fonts/unscii-16-ua-patch.hex?raw';
 import { Renderer, type BaseGround } from './engine/renderer';
 import { DEPTH_FAR } from './engine/shaders';
-import { FontRenderer, HUD_AMBER, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
+import { FontRenderer, HUD_GREEN, HUD_WHITE, parseHex } from './engine/font';
 import { VectorRenderer } from './engine/vector';
 import { MENU, autumnOf, winterOf, WINTER_ROAD, cloudSun, seasonShift, BASE_LAND, brighter, overcastSky, FLASH_LIGHT, LUT_ENTRIES, RAMP, rampIndex, applyFlameColors, frameLighting, moonLightOn, seasonCoolingOf, seasonOf, litShare, solarHour, windowsOn, WINDOWS, paletteAt, type PaletteParams, shadeColour, snowy, sunColour, sunniness, tulipBloomOf } from './engine/palette';
 import { NO_RIM, rim, rimFrame, rimLab } from './engine/rim';
@@ -17,7 +17,7 @@ import { OsmManager } from './world/osm-manager';
 import { CityDetail, detail } from './world/detail';
 import { FarOsmManager } from './world/far-osm-manager';
 import { farOsmTiles, OPENFREEMAP_ATTRIBUTION } from './world/far-osm';
-import { enuToLatLon, latLonToEnu, tileCenter, tileForLatLon, type LatLon, type Tile } from './world/geodesy';
+import { enuToLatLon, latLonToEnu, tileCenter, type LatLon, type Tile } from './world/geodesy';
 import { runwayStart } from './world/runway';
 import { getOsmRaw } from './world/tile-cache';
 import { osmRawKey } from './world/osm-source';
@@ -59,7 +59,8 @@ import { Menu } from './ui/menu';
 import { MenuPanorama } from './ui/menu-panorama';
 import { AIRFIELDS, Minimap } from './ui/minimap';
 import { REPORT_URL, Telemetry, loadConsent, saveConsent } from './ui/telemetry';
-import { t } from './ui/i18n';
+import { DepartureSplash } from './ui/departure-splash';
+import { departureArea, departureProgress } from './world/departure';
 import { NO_INSETS, TouchControls, type Insets } from './ui/touch';
 
 interface Start {
@@ -454,82 +455,39 @@ window.addEventListener('touchend', unlock);
 
 /** where the aircraft is put: the start point, or for a ground start the nearest OSM runway's takeoff end */
 const spawnAt = { lat: start.latLon.lat, lon: start.latLon.lon, hdg: start.hdg };
-/** a ground start waits (at most RUNWAY_WAIT_MS) for the OSM around the start point to find a runway on it */
-let runwaySnap: 'waiting' | 'busy' | 'done' = start.alt === 0 ? 'waiting' : 'done';
-let runwaySnapSince = 0;
-const RUNWAY_WAIT_MS = 20000;
+let departure = departureArea(spawnAt);
+let findRunway = start.alt === 0;
+let frameResolved = false;
+let noCoverage = false;
+const splash = new DepartureSplash();
 
-/**
- * A ground start stands on the detailed (z14) surface, so it waits until the tiles there are drawn
- * in detail — which needs their OSM. When the OSM is late (Overpass down, the OSM API throttling)
- * the coarse parent drawn instead may lie metres above that surface and the aircraft would stand
- * inside it: after DETAIL_WAIT_MS from the runway snap the detailed tiles around the start are
- * drawn without their OSM (the terrain then has no aerodrome pad yet, and neither has the ground
- * probe; both are rebuilt with it when it arrives).
- */
-const DETAIL_WAIT_MS = 15000;
-let detailWaitSince = 0;
-const forcedDetail = new Set<string>();
+function moveToDeparture(): void {
+  const [e, n] = latLonToEnu(chunks.origin, spawnAt.lat, spawnAt.lon, 0);
+  vec3.set(model.pos, e, start.alt ?? 1500, -n);
+  vec3.zero(model.vel);
+  splash.show(settings.lang, cfg, spawnAt);
+}
 
-function startDrawnInDetail(now: number): boolean {
-  if (start.alt !== 0) return true;
-  const c = tileForLatLon(spawnAt.lat, spawnAt.lon, 14);
-  if (chunks.shownDetail.has(`${c.z}/${c.x}/${c.y}`)) return true;
-  detailWaitSince ||= now;
-  if (now - detailWaitSince > DETAIL_WAIT_MS && !forcedDetail.size) {
-    // a z14 tile is drawn only with all its siblings (else their parent covers it): force whole families
-    for (const t of tilesAround(spawnAt)) {
-      for (let k = 0; k < 4; k++) forcedDetail.add(`14/${(t.x & ~1) + (k & 1)}/${(t.y & ~1) + (k >> 1)}`);
+// Use the exact OSM that was uploaded, even if writing the browser cache failed.
+function snapToRunway(): void {
+  const lines: OsmLine[] = [];
+  for (const key of departure.keys) {
+    const raw = osm.terrainSource(key);
+    if (!raw) return;
+    if (!raw.json.includes('"runway"')) continue;
+    for (const line of parseOverpass(JSON.parse(raw.json) as OverpassJson).lines) {
+      if (line.tags.aeroway === 'runway') lines.push(line);
     }
   }
-  return false;
+  findRunway = false;
+  const rw = runwayStart(lines, start.latLon);
+  if (!rw) return;
+  Object.assign(spawnAt, rw);
+  departure = departureArea(spawnAt);
+  moveToDeparture();
 }
 
-function tilesAround(ll: LatLon): Tile[] {
-  const c = tileForLatLon(ll.lat, ll.lon, 14);
-  const out: Tile[] = [];
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) out.push({ z: 14, x: c.x + dx, y: c.y + dy });
-  return out;
-}
-
-async function cachedRunwayLines(tiles: Tile[]): Promise<OsmLine[]> {
-  const lines: OsmLine[] = [];
-  await Promise.all(tiles.map(async (tile) => {
-    const raw = await getOsmRaw(osmRawKey(tile)).catch(() => undefined);
-    if (!raw) return;
-    try {
-      for (const l of parseOverpass(JSON.parse(raw.json) as OverpassJson).lines) if (l.tags.aeroway === 'runway') lines.push(l);
-    } catch {
-      // a broken cache entry: no runway from this tile
-    }
-  }));
-  return lines;
-}
-
-/** once the OSM tiles around the start have arrived (or failed, or the wait ran out), move the start onto the runway */
-function snapToRunway(now: number): void {
-  if (runwaySnap !== 'waiting') return;
-  runwaySnapSince ||= now;
-  const tiles = tilesAround(start.latLon);
-  const settled = tiles.every((t) => {
-    const st = osm.chunks.get(`${t.z}/${t.x}/${t.y}`)?.status;
-    return st === 'ready' || st === 'error';
-  });
-  if (!settled && now - runwaySnapSince < RUNWAY_WAIT_MS) return;
-  runwaySnap = 'busy';
-  void cachedRunwayLines(tiles)
-    .then((lines) => {
-      const rw = runwayStart(lines, start.latLon);
-      if (!rw) return;
-      Object.assign(spawnAt, rw);
-      // the terrain and ground probe load around the aircraft: bring them to the runway before the spawn
-      const [e, n] = latLonToEnu(chunks.origin, rw.lat, rw.lon, 0);
-      model.pos[0] = e;
-      model.pos[2] = -n;
-    })
-    .catch(() => undefined)
-    .finally(() => { runwaySnap = 'done'; });
-}
+if (state === 'loading') moveToDeparture();
 
 function spawn(): void {
   const groundH = Math.max(0, ground.heightAt(spawnAt.lon, spawnAt.lat) ?? 0);
@@ -550,13 +508,15 @@ function spawn(): void {
   rig.setMode('cockpit', model);
   aircraftRenderer.startPropeller(model, start.alt !== 0);
   airTraffic.reset();
-  for (const tile of tilesAround(spawnAt)) void ingestAerowayTile(tile);
+  for (const tile of departure.tiles) void ingestAerowayTile(tile);
   spawned = true;
 }
 
 function respawn(): void {
   spawned = false;
+  frameResolved = false;
   state = 'loading';
+  moveToDeparture();
   menu.screen = 'none';
   controls.throttle = 0;
   model.crashed = false;
@@ -590,6 +550,7 @@ const menu = new Menu(font, vectors, settings, {
     consent = allow ? 'yes' : 'no';
     if (hasHash) {
       state = 'loading';
+      moveToDeparture();
       menu.screen = 'none';
     } else {
       menu.screen = 'start';
@@ -881,7 +842,15 @@ function stillPicture(now: number): boolean {
 
 function frame(now: number): void {
   requestAnimationFrame(frame); // scheduled first: a bad frame must not kill the loop
-  if (pacer.capped(now)) return;
+  if (pacer.capped(now) || noCoverage) return;
+  // The cockpit frame has already been presented behind the opaque overlay.
+  const revealing = frameResolved;
+  if (revealing) {
+    frameResolved = false;
+    splash.hide();
+    state = 'flying';
+    last = now;
+  }
   if (stillPicture(now)) {
     last = now; // the sim stands still meanwhile: no long step after it
     uploads.drain(2);
@@ -906,7 +875,7 @@ function frame(now: number): void {
   const u = Math.max(1, Math.round(window.devicePixelRatio || 1));
   const sizeKey = `${renderer.width}x${renderer.height}`;
   if (sizeKey !== insetsKey) { insetsKey = sizeKey; insets = safeInsets(); }
-  const touchOn = touchShown() && state === 'flying' && menu.screen === 'none';
+  const touchOn = touchShown() && (state === 'flying' || (state === 'loading' && spawned)) && menu.screen === 'none';
   const attrLines = attribution(u);
   touch.setLayout(renderer.width, renderer.height, u, canvas.clientWidth, insets, attrLines.length);
   // a band of touch controls across the bottom (a phone held upright): the view's centre is raised to
@@ -1120,15 +1089,8 @@ function frame(now: number): void {
   if (chunks.rebaseIfNeeded(camWorld)) {
     camWorld.latLon = enuToLatLon(chunks.origin, model.pos[0], -model.pos[2], model.pos[1]);
   }
+  if (state === 'loading') camWorld.latLon = spawnAt;
   ground.update(camWorld.latLon, now);
-
-  // OSM is not a spawn gate: an Overpass outage must not ground the sim (a runway start waits for it a little)
-  if (state === 'loading' && !spawned) snapToRunway(now);
-  if (state === 'loading' && !spawned && runwaySnap === 'done' && chunks.nearReady(camWorld.latLon, 3000) && ground.ready &&
-    startDrawnInDetail(now)) {
-    spawn();
-    state = 'flying';
-  }
 
   const anchor = towerAnchor(camWorld.latLon);
   const [te, tn] = latLonToEnu(chunks.origin, anchor.lat, anchor.lon, 0);
@@ -1173,11 +1135,32 @@ function frame(now: number): void {
   // a detailed (z14) tile is shown only once its OSM is ready; until then its coarse parent stands in
   // the menu's backdrop has no land: no tiles are asked for it
   const land = state !== 'menu';
+  let lodReady = false;
   if (land) {
-    chunks.update(camWorld, view, proj, now, (key) => osm.ready(key) || forcedDetail.has(key), camPos);
+    lodReady = chunks.update(camWorld, view, proj, now, (key) => osm.ready(key), camPos,
+      state === 'loading' || revealing ? departure.split : undefined);
     osm.update(camWorld, view, proj, now, chunks.origin, chunks.detailTiles, chunks.shownDetail, 3 * u, camPos);
     const detailKeys = new Set(chunks.detailTiles.map((t) => `${t.z}/${t.x}/${t.y}`));
     farOsm.update(camWorld, view, proj, now, chunks.origin, farOsmTiles(camWorld.latLon, camWorld.alt, detailKeys), chunks.shownDetail, camPos, 3 * u);
+  }
+
+  if (state === 'loading') {
+    const progress = departureProgress(departure, osm.chunks, chunks.chunks, chunks.shownDetail, key => lodReady && ground.readyAt(key));
+    splash.update(progress, findRunway);
+    if (progress.missing) {
+      // No archive covers this departure. The splash offers reload or another location.
+      noCoverage = true;
+      profiler.frameEnd();
+      return;
+    }
+    if (findRunway || !progress.ready || !spawned) {
+      if (findRunway && progress.osmCount === departure.keys.length) snapToRunway();
+      else if (!findRunway && progress.ready && !spawned) spawn();
+      // Keep the streaming queues moving without drawing an incomplete world.
+      uploads.drain(3);
+      profiler.frameEnd();
+      return;
+    }
   }
 
   profiler.stage('облака: тайлы');
@@ -1424,7 +1407,7 @@ function frame(now: number): void {
   profiler.stage('HUD, меню, карта');
   const pad = 8 * u;
   const reserve = touchOn ? touch.layout.reserve : { right: 0, bottom: 0, left: 0 };
-  if (spawned && state === 'flying' && rimLab.hud) {
+  if (spawned && (state === 'flying' || state === 'loading') && rimLab.hud) {
     // the opaque full-screen map covers the HUD: it is not drawn under it
     if (mapMode !== 'full') drawHud(font, vectors, renderer.width, renderer.height, u, {
       model, controls: flight, camera: rig.mode, units: settings.units, now: now / 1000, soundOn: settings.sound,
@@ -1494,12 +1477,6 @@ function frame(now: number): void {
     if (hudMode === 'APP') lit.add('hudMode');
     touch.draw(vectors, font, u, settings.lang, flight.throttle, lit, input.touches, cfg.thrustAfterburner > cfg.thrustDry ? 0.85 : undefined);
   }
-  if (!spawned && state === 'loading') {
-    const msg = t(settings.lang, 'loading');
-    // double size, unless that is wider than a phone held upright
-    const ms = font.measure(msg, u * 2) <= renderer.width - 2 * pad ? u * 2 : u;
-    font.text(msg, (renderer.width - font.measure(msg, ms)) / 2, renderer.height / 2, ms, HUD_AMBER);
-  }
   if (menu.screen !== 'none') {
     menu.footRows = attrLines.length + (import.meta.env.DEV ? 1 : 0);
     menu.draw(renderer.width, renderer.height, u, canvas.clientWidth, canvas.clientHeight, input, spawned ? camWorld.latLon : undefined, insets, controls);
@@ -1522,6 +1499,11 @@ function frame(now: number): void {
   vectors.flush();
   profiler.stage('вывод на экран');
   renderer.resolve();
+  // Callbacks from the consent or restart menu may have started loading during this draw.
+  if (state === 'loading' && spawned && !gl.isContextLost()) {
+    splash.finish();
+    frameResolved = true;
+  }
   profiler.end();
   telemetry.tick(now, fpsAvg, chunks.stats.drawCalls + osm.stats.drawCalls + farOsm.drawCalls);
 
@@ -1536,7 +1518,7 @@ function frame(now: number): void {
   }
   // Submit the picture before spending any of this frame's spare time on streaming.
   profiler.stage('загрузка буферов');
-  uploads.drain(state === 'flying' ? 0.8 : 3);
+  if (!frameResolved) uploads.drain(state === 'flying' ? 0.8 : 3);
   profiler.frameEnd();
 }
 

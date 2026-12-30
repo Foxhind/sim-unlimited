@@ -6,8 +6,8 @@
 </picture>
 
 A browser flight simulator whose world is the real Earth, built on the fly from OpenStreetMap data and
-an elevation model. Take off anywhere and fly anywhere: tiles stream in and out as you fly, with no
-loading screens.
+an elevation model. At departure, the simulator loads the nine detailed tiles around the aircraft.
+During flight, tiles stream in and out without interrupting the simulation.
 
 The early-90s flight sim look comes from flat-shaded polygons, atmospheric haze and a vector HUD. It renders at the screen's native resolution on a custom WebGL2 engine (no Three.js).
 
@@ -36,6 +36,13 @@ VITE_OSM_SOURCE=overpass npm run dev
 ```
 
 Then open http://localhost:5173.
+
+### Departure screen
+
+The 3×3 grid tracks the departure tile and its eight neighbours, north up. The two counters
+show uploaded OSM and terrain meshes. The simulator waits for matching terrain, collision
+surfaces and a rendered cockpit frame before revealing the world. If the selected archives
+lack OSM coverage, retry after updating them or choose a new departure.
 
 ### Where the map data comes from
 
