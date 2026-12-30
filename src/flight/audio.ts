@@ -32,6 +32,8 @@ export interface EngineVoiceDef {
   roar: number;
   /** loudness of the whole engine set */
   level: number;
+  /** fraction of the combined cylinder firing rate heard in the exhaust tone */
+  firingScale?: number;
 }
 
 /** the engine voice an airframe gets from its config: the kind from its powerplant, one voice per engine */
@@ -46,7 +48,9 @@ export function engineVoice(cfg: AircraftConfig): EngineVoiceDef {
     return { kind: 'turboprop', pans, spoolUp: 1.1, spoolDown: 1.4, whine: 2300, fan, roar: 530, level: 0.95 };
   }
   if (cfg.prop) {
-    return { kind: 'piston', pans, spoolUp: 0.25, spoolDown: 0.35, whine: 0, fan: 0, roar: 1400, level: 0.9 };
+    const piston: EngineVoiceDef = { kind: 'piston', pans, spoolUp: 0.25, spoolDown: 0.35, whine: 0, fan: 0, roar: 1360, level: 0.9 };
+    // Voice the Merlin at the deeper firing cadence of one exhaust bank.
+    return cfg.id === 'p51' ? { ...piston, roar: 620, firingScale: 0.5 } : piston;
   }
   const perEngine = cfg.thrustDry / count;
   if (cfg.thrustAfterburner > cfg.thrustDry) {
@@ -75,7 +79,7 @@ class PistonVoice implements Voice {
   private jitter: GainNode;
   private srcs: AudioScheduledSourceNode[];
 
-  constructor(ctx: BaseAudioContext, bank: SoundBank, private detune: number, private prop: PropDef) {
+  constructor(ctx: BaseAudioContext, bank: SoundBank, private def: EngineVoiceDef, private detune: number, private prop: PropDef) {
     this.out = gain(ctx, 0);
     this.tone = filter(ctx, 'lowpass', 400, 0.8);
     this.tone.connect(this.out);
@@ -83,7 +87,7 @@ class PistonVoice implements Voice {
     this.fire.setPeriodicWave(bank.firing);
     this.fire.start();
     this.fire.connect(gain(ctx, 0.55)).connect(this.tone);
-    // half order: the uneven crank, the lope that makes it sound like an engine and not a tone
+    // The crank adds a low pulse at shaft speed.
     this.crank = osc(ctx, 'sine', 20);
     this.crank.connect(gain(ctx, 0.3)).connect(this.tone);
     // the exhaust: brown noise chopped by each firing
@@ -104,12 +108,12 @@ class PistonVoice implements Voice {
 
   set(n: number, speed: number, _ab: boolean, t: number): void {
     const shaftHz = pistonRpm(n, speed, this.prop.governedRpm) * this.detune / 60;
-    const f = shaftHz * (this.prop.cylinders ?? 4) / 2;
+    const f = shaftHz * (this.prop.cylinders ?? 4) / 2 * (this.def.firingScale ?? 1);
     this.fire.frequency.setTargetAtTime(f, t, 0.06);
     this.pulse.frequency.setTargetAtTime(f, t, 0.06);
     this.crank.frequency.setTargetAtTime(shaftHz, t, 0.06);
     this.jitter.gain.setTargetAtTime(f * (0.02 - 0.012 * n), t, 0.2);
-    this.tone.frequency.setTargetAtTime(260 + 1100 * n, t, 0.1);
+    this.tone.frequency.setTargetAtTime(260 + (this.def.roar - 260) * n, t, 0.1);
     this.out.gain.setTargetAtTime(0.4 + 0.6 * n, t, 0.1);
   }
 
@@ -131,6 +135,7 @@ class JetVoice implements Voice {
   private fan?: OscillatorNode;
   private fanF?: BiquadFilterNode;
   private fanG?: GainNode;
+  private bladeG?: GainNode;
   private abG: GainNode;
   private srcs: AudioScheduledSourceNode[];
 
@@ -152,12 +157,25 @@ class JetVoice implements Voice {
     this.whineG.connect(this.out);
     this.srcs = [roar, sub, this.whine, this.whine2];
     if (def.fan > 0) {
-      // buzz-saw: the fan's shaft-order harmonics, heard as a coarse low drone around the blade passing
+      const turboprop = def.kind === 'turboprop';
+      // Keep the propeller's blade-passing fundamental and its low harmonics prominent.
       this.fan = osc(ctx, 'sawtooth', def.fan);
-      this.fanF = filter(ctx, 'bandpass', def.fan * 8, 1.4);
+      this.fanF = turboprop
+        ? filter(ctx, 'lowpass', def.fan * 3.5)
+        : filter(ctx, 'bandpass', def.fan * 8, 1.4);
       this.fanG = gain(ctx, 0);
       this.fan.connect(this.fanF).connect(this.fanG).connect(this.out);
       this.srcs.push(this.fan);
+      if (turboprop) {
+        // Each blade passage also pulses the broadband airflow in phase with the propeller tone.
+        const airflow = loop(ctx, bank.white);
+        const chop = gain(ctx, 0.55);
+        airflow.connect(filter(ctx, 'bandpass', 560, 0.8)).connect(chop);
+        this.fan.connect(gain(ctx, 0.42)).connect(chop.gain);
+        this.bladeG = gain(ctx, 0);
+        chop.connect(this.bladeG).connect(this.out);
+        this.srcs.push(airflow);
+      }
     }
     // the burner: a deep, fluttering rumble
     const burner = loop(ctx, bank.brown);
@@ -173,14 +191,15 @@ class JetVoice implements Voice {
 
   set(n: number, _speed: number, ab: boolean, t: number): void {
     const d = this.def;
-    const muffled = d.kind === 'turbojet' ? 0.75 : 1;
+    const turboprop = d.kind === 'turboprop';
+    const muffled = turboprop ? 0.45 : d.kind === 'turbojet' ? 0.75 : 1;
     this.roarF.frequency.setTargetAtTime(140 + d.roar * n ** 1.3, t, 0.15);
     this.roarG.gain.setTargetAtTime((0.35 + 1.1 * n * n) * muffled, t, 0.15);
-    this.subG.gain.setTargetAtTime(0.6 + 1.4 * n, t, 0.2);
+    this.subG.gain.setTargetAtTime((0.6 + 1.4 * n) * (turboprop ? 0.6 : 1), t, 0.2);
     const w = d.whine * (0.42 + 0.58 * n) * this.detune;
     this.whine.frequency.setTargetAtTime(w, t, 0.15);
     this.whine2.frequency.setTargetAtTime(w * 0.5 * 1.003, t, 0.15);
-    const whineLevel = d.kind === 'turbofan' ? 0.006 : d.kind === 'turbojet' ? 0.009 : 0.012;
+    const whineLevel = turboprop ? 0.005 : d.kind === 'turbofan' ? 0.006 : d.kind === 'turbojet' ? 0.009 : 0.012;
     this.whineG.gain.setTargetAtTime(whineLevel * (0.6 + 0.4 * n), t, 0.2);
     if (this.fan && this.fanF && this.fanG) {
       const prop = this.prop;
@@ -188,9 +207,10 @@ class JetVoice implements Voice {
         ? prop.turboprop.blades * propellerRpm(n, 0, prop) / 60
         : d.fan * (0.22 + 0.78 * n));
       this.fan.frequency.setTargetAtTime(hz, t, 0.15);
-      this.fanF.frequency.setTargetAtTime(hz * (prop ? 1.4 : 8), t, 0.15);
-      this.fanG.gain.setTargetAtTime(prop ? 0.09 + 0.19 * n : 0.012 + 0.06 * n ** 2.5, t, 0.2);
+      this.fanF.frequency.setTargetAtTime(hz * (turboprop ? 3.5 : 8), t, 0.15);
+      this.fanG.gain.setTargetAtTime(turboprop ? 0.21 + 0.2 * n : 0.012 + 0.06 * n ** 2.5, t, 0.2);
     }
+    this.bladeG?.gain.setTargetAtTime(0.55 + 0.85 * n, t, 0.2);
     this.abG.gain.setTargetAtTime(ab ? 1.8 : 0, t, ab ? 0.12 : 0.3);
     this.out.gain.setTargetAtTime(1, t, 0.1);
   }
@@ -219,7 +239,7 @@ export class EngineSound {
     this.voices = this.def.pans.map((pan, k) => {
       const detune = 1 + (k - (count - 1) / 2) * 0.0045 + (Math.random() - 0.5) * 0.002;
       const v = cfg.prop && this.def.kind === 'piston'
-        ? new PistonVoice(ctx, bank, detune, cfg.prop)
+        ? new PistonVoice(ctx, bank, this.def, detune, cfg.prop)
         : new JetVoice(ctx, bank, this.def, detune, cfg.prop);
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
