@@ -1,7 +1,7 @@
 # Static build to GitHub Pages at https://<owner>.github.io/<repo>/
 # Repository variables (Settings → Secrets and variables → Actions → Variables):
 #   VITE_PMTILES_URL  the manifest tiles/publish.sh prints (required for map data)
-#   VITE_REPORT_URL   a telemetry endpoint (optional; without it telemetry is off)
+#   VITE_REPORT_URL   optional override for the default telemetry endpoint
 name: Pages
 
 on:
@@ -31,7 +31,7 @@ jobs:
       - run: npm run build -- --base=/${{ github.event.repository.name }}/
         env:
           VITE_PMTILES_URL: ${{ vars.VITE_PMTILES_URL }}
-          VITE_REPORT_URL: ${{ vars.VITE_REPORT_URL }}
+          VITE_REPORT_URL: ${{ vars.VITE_REPORT_URL || 'https://nanodesu.ru/sim-report' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
