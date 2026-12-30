@@ -183,6 +183,28 @@ VITE_PMTILES_URL=https://my-sim-tiles.s3.eu-central-1.amazonaws.com/tiles/1/inde
 The bucket must allow public reads of `tiles/*`, answer single `Range` requests with 206, and have a CORS
 rule that allows `GET` with the `Range` header from the site's origin.
 
+### Collecting telemetry
+
+On Nginx 1.11.8 or newer, include
+[`report-http.conf`](docs/nginx/report-http.conf) in `http {}` before the receiving virtual host.
+Include [`report-location.conf`](docs/nginx/report-location.conf) inside that HTTPS `server {}`.
+The same Nginx instance answers the proxied request on `127.0.0.1:18083`. If the port is in use,
+choose a free port in both files. Create the log directory if needed, run `nginx -t`, and reload Nginx.
+
+Set `VITE_REPORT_URL=/sim-report` when building the simulator on `nanodesu.ru`. The GitHub Pages
+workflow defaults to `https://nanodesu.ru/sim-report`, with `VITE_REPORT_URL` as a repository variable
+override. The location allows the cross-origin response to be read from `https://foxhind.github.io`.
+The current client sends a JSON array as `text/plain`.
+
+For nonempty UTF-8 POSTs of up to 64 KiB, Nginx responds with `204` and appends one line to
+`/var/log/nginx/sim-report.log`. Each line contains `received_at` and `body`, with the original payload
+stored as a JSON string. Nginx checks the UTF-8 encoding. The following command parses the arrays
+and extracts their event objects:
+
+```bash
+jq -c '.body | fromjson? | arrays | .[] | objects' /var/log/nginx/sim-report.log
+```
+
 ## Scripts
 
 | Command | What it does |
