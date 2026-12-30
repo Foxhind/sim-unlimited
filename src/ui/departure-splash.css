@@ -42,7 +42,16 @@
 }
 .departure .phase { font-size: clamp(16px, 2.4vw, 32px); }
 .departure .track { background: var(--rail); margin-block: 12px; height: 8px; }
-.departure .track div { width: var(--progress); background: var(--accent); height: 100%; }
+.departure .track div {
+  height: 100%;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .departure .track:not([aria-valuenow="0"]) div { transition: transform 320ms ease-out; }
+  .departure .track.complete div { transition-duration: 140ms; }
+}
 .departure .counts { display: flex; justify-content: space-between; white-space: pre; color: var(--dim); }
 .departure .recovery { position: absolute; bottom: max(2%, env(safe-area-inset-bottom)); right: var(--margin); }
 .departure button { background: var(--ink); border: none; padding: 10px; color: #151322; font: inherit; cursor: pointer; margin-left: 8px; text-transform: uppercase; }

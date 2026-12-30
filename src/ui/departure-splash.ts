@@ -9,6 +9,8 @@ import './departure-splash.css';
 
 export class DepartureSplash {
   private root = document.createElement('section');
+  private readonly track: HTMLDivElement;
+  private readonly fill: HTMLDivElement;
   private lang: Lang = 'en';
   private last = '';
   private started = 0;
@@ -26,6 +28,8 @@ export class DepartureSplash {
         <div class="counts"><span></span><span></span></div>
       </div>
       <div class="recovery" hidden><button></button><button></button></div>`;
+    this.track = this.root.querySelector<HTMLDivElement>('.track')!;
+    this.fill = this.track.querySelector('div')!;
     const [retry, back] = this.root.querySelectorAll('button');
     retry.onclick = () => location.reload();
     back.onclick = () => { location.hash = ''; location.reload(); };
@@ -47,13 +51,13 @@ export class DepartureSplash {
     const lat = Math.abs(at.lat).toFixed(4) + '°' + (at.lat < 0 ? 'S' : 'N');
     const lon = Math.abs(at.lon).toFixed(4) + '°' + (at.lon < 0 ? 'W' : 'E');
     root.querySelector('small')!.textContent = lat + '  ' + lon;
-    root.querySelector('.track')!.setAttribute('aria-label', t(lang, 'loading'));
+    this.track.setAttribute('aria-label', t(lang, 'loading'));
     const [retry, back] = root.querySelectorAll('button');
     retry.textContent = t(lang, 'retry');
     back.textContent = t(lang, 'newPoint');
     if (!opening) return;
     this.meter = new DepartureMeter(runway);
-    root.querySelector('.track')!.setAttribute('aria-valuemax', String(this.meter.total));
+    this.track.setAttribute('aria-valuemax', String(this.meter.total));
     this.last = '';
     this.update({ cells: Array(9).fill(0), osmCount: 0, terrainCount: 0, ready: false, missing: false, retrying: false }, runway);
   }
@@ -76,12 +80,17 @@ export class DepartureSplash {
   }
 
   private setProgress(done: number): void {
-    this.root.querySelector('.track')!.setAttribute('aria-valuenow', String(done));
-    this.root.style.setProperty('--progress', (100 * done / this.meter.total) + '%');
+    this.track.setAttribute('aria-valuenow', String(done));
+    this.track.classList.toggle('complete', done === this.meter.total);
+    this.fill.style.transform = `scaleX(${done / this.meter.total})`;
   }
 
   finish(): void {
     this.setProgress(this.meter.total);
+  }
+
+  get finishing(): boolean {
+    return this.fill.getAnimations?.().some(animation => animation.playState === 'running') ?? false;
   }
 
   hide(): void {

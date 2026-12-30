@@ -846,6 +846,7 @@ function frame(now: number): void {
   // The cockpit frame has already been presented behind the opaque overlay.
   const revealing = frameResolved;
   if (revealing) {
+    if (splash.finishing) return;
     frameResolved = false;
     splash.hide();
     state = 'flying';
