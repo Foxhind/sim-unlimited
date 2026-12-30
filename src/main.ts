@@ -465,7 +465,7 @@ function moveToDeparture(): void {
   const [e, n] = latLonToEnu(chunks.origin, spawnAt.lat, spawnAt.lon, 0);
   vec3.set(model.pos, e, start.alt ?? 1500, -n);
   vec3.zero(model.vel);
-  splash.show(settings.lang, cfg, spawnAt);
+  splash.show(settings.lang, cfg, spawnAt, findRunway);
 }
 
 // Use the exact OSM that was uploaded, even if writing the browser cache failed.

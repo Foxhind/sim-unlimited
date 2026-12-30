@@ -2,6 +2,7 @@ import type { AircraftConfig } from '../flight/aircraft';
 import type { DepartureProgress } from '../world/departure';
 import type { LatLon } from '../world/geodesy';
 import { airframe, evening } from './departure-art';
+import { DepartureMeter } from './departure-meter';
 import { t } from './i18n';
 import type { Lang } from './settings';
 import './departure-splash.css';
@@ -11,6 +12,7 @@ export class DepartureSplash {
   private lang: Lang = 'en';
   private last = '';
   private started = 0;
+  private meter = new DepartureMeter(false);
 
   constructor() {
     this.root.className = 'departure';
@@ -20,7 +22,7 @@ export class DepartureSplash {
       <div class="sector" aria-hidden="true">${'<i></i>'.repeat(9)}</div>
       <div class="readout">
         <div class="phase" role="status"></div>
-        <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="19"><div></div></div>
+        <div class="track" role="progressbar" aria-valuemin="0"><div></div></div>
         <div class="counts"><span></span><span></span></div>
       </div>
       <div class="recovery" hidden><button></button><button></button></div>`;
@@ -30,7 +32,7 @@ export class DepartureSplash {
     this.root.onkeydown = e => e.stopPropagation();
   }
 
-  show(lang: Lang, cfg: AircraftConfig, at: LatLon): void {
+  show(lang: Lang, cfg: AircraftConfig, at: LatLon, runway: boolean): void {
     const root = this.root;
     this.lang = lang;
     const opening = !root.isConnected;
@@ -50,33 +52,36 @@ export class DepartureSplash {
     retry.textContent = t(lang, 'retry');
     back.textContent = t(lang, 'newPoint');
     if (!opening) return;
+    this.meter = new DepartureMeter(runway);
+    root.querySelector('.track')!.setAttribute('aria-valuemax', String(this.meter.total));
     this.last = '';
-    this.update({ cells: Array(9).fill(0), osmCount: 0, terrainCount: 0, ready: false, missing: false, retrying: false }, false);
+    this.update({ cells: Array(9).fill(0), osmCount: 0, terrainCount: 0, ready: false, missing: false, retrying: false }, runway);
   }
 
   update(p: DepartureProgress, runway: boolean): void {
-    const phase = p.missing ? 'noCoverage' : p.retrying ? 'tileRetry' : runway ? 'runwaySearch'
-      : p.ready ? 'firstFrame' : p.terrainCount === 9 ? 'assembling' : 'loading';
+    const { phase, osm, terrain, done } = this.meter.update(p, runway);
     const recover = p.missing || p.retrying || performance.now() - this.started > 20000;
-    const key = p.cells.join('') + phase + recover;
+    const key = `${done}/${phase}/${runway}/${recover}`;
     if (this.last === key) return;
     this.last = key;
     const root = this.root;
-    root.querySelector('.phase')!.textContent = t(this.lang, phase);
-    const done = p.osmCount + p.terrainCount;
-    root.querySelector('.track')!.setAttribute('aria-valuenow', String(done));
-    // Two uploads per tile. Reserve the last step for presentation of the flight frame.
-    root.style.setProperty('--progress', (100 * done / 19) + '%');
-    root.querySelectorAll('.sector i').forEach((cell, i) => cell.className = ['empty', 'osm', 'built'][p.cells[i]]);
-    const [osm, terrain] = root.querySelectorAll('.counts span');
-    osm.textContent = `OSM  ${p.osmCount}/9`;
-    terrain.textContent = `${t(this.lang, 'relief')}  ${p.terrainCount}/9`;
+    const searchCount = phase === 'runwaySearch' ? `  ${done}/9` : '';
+    root.querySelector('.phase')!.textContent = t(this.lang, phase) + searchCount;
+    this.setProgress(done);
+    root.querySelectorAll('.sector i').forEach((cell, i) => cell.className = ['empty', 'osm', 'built'][this.meter.cells[i]]);
+    const [osmLabel, terrainLabel] = root.querySelectorAll('.counts span');
+    osmLabel.textContent = `OSM  ${runway ? '–' : osm}/9`;
+    terrainLabel.textContent = `${t(this.lang, 'relief')}  ${runway ? '–' : terrain}/9`;
     root.querySelector<HTMLElement>('.recovery')!.hidden = !recover;
   }
 
+  private setProgress(done: number): void {
+    this.root.querySelector('.track')!.setAttribute('aria-valuenow', String(done));
+    this.root.style.setProperty('--progress', (100 * done / this.meter.total) + '%');
+  }
+
   finish(): void {
-    this.root.querySelector('.track')!.setAttribute('aria-valuenow', '19');
-    this.root.style.setProperty('--progress', '100%');
+    this.setProgress(this.meter.total);
   }
 
   hide(): void {

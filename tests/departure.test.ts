@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DepartureMeter } from '../src/ui/departure-meter';
 import { departureArea, departureProgress } from '../src/world/departure';
 import { selectLeaves, shownTiles, type Chunk } from '../src/world/chunks';
 import { FULL_DETAIL, REDUCED_DETAIL, setDetail } from '../src/world/detail';
@@ -76,5 +77,47 @@ describe('departure readiness', () => {
     expect(progress()).toMatchObject({ ready: false, missing: false, retrying: true });
     osm.set(key, { status: 'ready', terrainSource: null });
     expect(progress()).toMatchObject({ ready: false, missing: true, retrying: false });
+  });
+});
+
+describe('departure display milestones', () => {
+  it('counts the runway search separately when snapping moves the grid', () => {
+    const meter = new DepartureMeter(true);
+    const { progress, osm, terrain, key } = setup();
+    expect(meter.update(progress(), true)).toEqual({ done: 9, phase: 'runwaySearch', osm: 0, terrain: 0 });
+    osm.delete(key);
+    terrain.clear();
+    expect(meter.update(progress(), false)).toEqual({ done: 17, phase: 'loading', osm: 8, terrain: 0 });
+    expect(meter.cells).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 0]);
+    expect(meter.update(setup().progress(), false).done).toBe(meter.total - 1);
+  });
+
+  it('keeps each tile filled through rebuilds and retries while live readiness still blocks flight', () => {
+    const meter = new DepartureMeter(false);
+    const { progress, terrain, ready, key, ground } = setup();
+    ground.delete(key);
+    const before = meter.update(progress(), false);
+    expect(before).toMatchObject({ done: meter.total - 1, phase: 'assembling' });
+    terrain.set(key, { ...ready, stale: 1 });
+    ground.add(key);
+    expect(progress().ready).toBe(false);
+    expect(meter.update(progress(), false)).toEqual(before);
+    terrain.set(key, { status: 'error' });
+    expect(meter.update(progress(), false)).toEqual({ ...before, phase: 'tileRetry' });
+    expect(meter.cells[8]).toBe(2);
+    terrain.set(key, ready);
+    expect(meter.update(progress(), false)).toEqual({ ...before, phase: 'firstFrame' });
+  });
+
+  it('adds newly uploaded tiles during a rebuild and resets for a new flight', () => {
+    const { progress, terrain, ready, key } = setup();
+    const meter = new DepartureMeter(false);
+    terrain.delete(key);
+    expect(meter.update(progress(), false).terrain).toBe(8);
+    terrain.set(area.keys[0], { ...ready, stale: 1 });
+    terrain.set(key, ready);
+    expect(meter.update(progress(), false).terrain).toBe(9);
+    terrain.clear();
+    expect(new DepartureMeter(false).update(progress(), false)).toMatchObject({ done: 9, terrain: 0 });
   });
 });

@@ -39,8 +39,10 @@ Then open http://localhost:5173.
 
 ### Departure screen
 
-The 3×3 grid tracks the departure tile and its eight neighbours, north up. The two counters
-show uploaded OSM and terrain meshes. The simulator waits for matching terrain, collision
+The runway search has its own progress step. Once the start point is fixed, the 3×3 grid
+tracks the departure tile and its eight neighbours, north up. The counters record the first
+OSM and terrain upload for each tile and keep that progress during rebuilds.
+The simulator waits for matching terrain, collision
 surfaces and a rendered cockpit frame before revealing the world. If the selected archives
 lack OSM coverage, retry after updating them or choose a new departure.
 
