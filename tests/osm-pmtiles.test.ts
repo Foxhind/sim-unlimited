@@ -4,7 +4,7 @@ import { PmtilesOsm, pmtilesToOverpass, restoreArenaOutlines, type AerodromeInde
 import { parseOverpass } from '../src/world/overpass';
 import { parseDirectory, Pmtiles, zxyToTileId } from '../src/world/pmtiles';
 import { Z14_FIRST_TILE_ID, type PmtilesManifest } from '../src/world/pmtiles-manifest';
-import { tileBounds, type Tile } from '../src/world/geodesy';
+import { tileBounds, tileForLatLon, type Tile } from '../src/world/geodesy';
 import { decodeMvt } from '../src/world/mvt';
 import { FOOTING_TAG } from '../src/world/temples';
 import { FOUNDATION_TAG, outlineKey, STANDING_WATER_TAG, type LonLat } from '../src/world/osm-types';
@@ -97,6 +97,45 @@ describe('our archives’ build', () => {
     const osm = new PmtilesOsm('https://x/t/a.pmtiles', served(archive(0)));
     expect(await osm.placesUrls({ west: -1, south: -1, east: 1, north: 1 })).toEqual(['https://x/t/a.places.json']);
     expect(await osm.placesUrls({ west: 10, south: 40, east: 11, north: 41 })).toEqual([]);
+  });
+  it('finds the nearest indexed aerodrome from a city away from its runway before loading any tiles', async () => {
+    const city = { lat: 46.0500, lon: 14.5069 };
+    const tile = tileForLatLon(city.lat, city.lon, 14);
+    const z14 = [zxyToTileId(tile.z, tile.x, tile.y) - Z14_FIRST_TILE_ID, 1];
+    const bounds = { west: 13, east: 17, south: 45, north: 47 };
+    const manifest = { version: 1, build: 'cities', archives: [
+      { url: 'no-coverage.pmtiles', bounds, z14: [] },
+      { url: 'missing.pmtiles', bounds, z14 },
+      { url: 'slovenia.pmtiles', bounds, z14 },
+    ] } satisfies PmtilesManifest;
+    const box = (w: number, s: number, e: number, n: number): LonLat[] => [[w, s], [e, s], [e, n], [w, n], [w, s]];
+    const index = {
+      aerodromes: [
+        { tags: { aeroway: 'aerodrome' }, rings: [box(14.49, 46.09, 14.51, 46.1)] },
+        { tags: { aeroway: 'aerodrome', icao: 'LJLJ' }, rings: [box(14.43, 46.21, 14.48, 46.24)] },
+        { tags: { aeroway: 'aerodrome' }, rings: [box(14.15, 46.35, 14.19, 46.37)] },
+      ],
+      runways: [
+        { tags: { aeroway: 'runway', surface: 'grass' }, points: [[14.614, 46.044], [14.616, 46.042]] },
+        { tags: { aeroway: 'runway', surface: 'asphalt' }, points: [[14.440379, 46.2325], [14.474833, 46.214873]] },
+        { tags: { aeroway: 'runway', surface: 'asphalt' }, points: [[14.16, 46.355], [14.18, 46.365]] },
+      ],
+    } satisfies AerodromeIndex;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith('/index.json')) return Response.json(manifest);
+      if (String(url).endsWith('/slovenia.aerodromes.json')) return Response.json(index);
+      return new Response(null, { status: 404 });
+    });
+    const osm = new PmtilesOsm('https://x/tiles/index.json', fetchImpl);
+    const runway = await osm.departureRunway(city);
+    expect(runway?.lat).toBeCloseTo(46.215, 2);
+    expect(runway?.lon).toBeCloseTo(14.474, 2);
+    expect(runway?.hdg).toBeCloseTo(306.5, 1);
+    expect(fetchImpl.mock.calls).toEqual([
+      ['https://x/tiles/index.json', { cache: 'no-cache' }],
+      ['https://x/tiles/missing.aerodromes.json'],
+      ['https://x/tiles/slovenia.aerodromes.json'],
+    ]);
   });
   it('uses the indexed build and bounds without opening archives, then reads the first archive covering the tile', async () => {
     const id = zxyToTileId(TILE.z, TILE.x, TILE.y);

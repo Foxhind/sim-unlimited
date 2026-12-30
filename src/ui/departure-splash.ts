@@ -62,14 +62,14 @@ export class DepartureSplash {
     this.update({ cells: Array(9).fill(0), osmCount: 0, terrainCount: 0, ready: false, missing: false, retrying: false }, runway);
   }
 
-  update(p: DepartureProgress, runway: boolean): void {
+  update(p: DepartureProgress, runway: boolean, searchingIndex = false): void {
     const { phase, osm, terrain, done } = this.meter.update(p, runway);
     const recover = p.missing || p.retrying || performance.now() - this.started > 20000;
-    const key = `${done}/${phase}/${runway}/${recover}`;
+    const key = `${done}/${phase}/${runway}/${recover}/${searchingIndex}`;
     if (this.last === key) return;
     this.last = key;
     const root = this.root;
-    const searchCount = phase === 'runwaySearch' ? `  ${done}/9` : '';
+    const searchCount = phase === 'runwaySearch' && !searchingIndex ? `  ${done}/9` : '';
     root.querySelector('.phase')!.textContent = t(this.lang, phase) + searchCount;
     this.setProgress(done);
     root.querySelectorAll('.sector i').forEach((cell, i) => cell.className = ['empty', 'osm', 'built'][this.meter.cells[i]]);

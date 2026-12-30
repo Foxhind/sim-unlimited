@@ -1,5 +1,6 @@
 import { enuToLatLon, latLonToEnu, type LatLon } from './geodesy';
-import type { OsmLine } from './osm-types';
+import { projectOutline, signedOutlineDistance } from './level-outline';
+import type { OsmArea, OsmLine } from './osm-types';
 
 function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax;
@@ -50,4 +51,29 @@ export function runwayStart(lines: OsmLine[], at: LatLon, maxDist = 4000, inset 
   const k = Math.min(inset, len / 4) / len;
   const ll = enuToLatLon(at, from[0] + dx * k, from[1] + dy * k, 0);
   return { lat: ll.lat, lon: ll.lon, hdg: ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 };
+}
+
+/** Keep departures already near a runway, otherwise look for the nearest indexed aerodrome with one. */
+export function indexedRunwayStart(aerodromes: OsmArea[], runways: OsmLine[], at: LatLon): RunwayStart | null {
+  const nearby = runwayStart(runways, at);
+  if (nearby) return nearby;
+
+  let start: RunwayStart | null = null;
+  let nearest = Infinity;
+  for (const { rings } of aerodromes) {
+    if ((rings[0]?.length ?? 0) < 4) continue;
+    const { polygon: { local } } = projectOutline(rings, at);
+    const distance = Math.max(0, signedOutlineDistance(local, 0, 0));
+    if (distance >= nearest) continue;
+    const within = runways.filter(({ points }) => {
+      if (points.length < 2) return false;
+      const [a, b] = [points[0], points[points.length - 1]];
+      return signedOutlineDistance(rings, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2) <= 0;
+    });
+    const candidate = runwayStart(within, at, Infinity);
+    if (!candidate) continue;
+    start = candidate;
+    nearest = distance;
+  }
+  return start ?? runwayStart(runways, at, Infinity);
 }

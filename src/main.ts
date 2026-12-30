@@ -18,9 +18,9 @@ import { CityDetail, detail } from './world/detail';
 import { FarOsmManager } from './world/far-osm-manager';
 import { farOsmTiles, OPENFREEMAP_ATTRIBUTION } from './world/far-osm';
 import { enuToLatLon, latLonToEnu, tileCenter, type LatLon, type Tile } from './world/geodesy';
-import { runwayStart } from './world/runway';
+import { runwayStart, type RunwayStart } from './world/runway';
 import { getOsmRaw } from './world/tile-cache';
-import { osmRawKey } from './world/osm-source';
+import { departureRunway, osmRawKey } from './world/osm-source';
 import { parseOverpass, type OverpassJson } from './world/overpass';
 import type { OsmLine } from './world/osm-types';
 import { GroundProbe, towerAnchor } from './world/ground';
@@ -457,6 +457,7 @@ window.addEventListener('touchend', unlock);
 const spawnAt = { lat: start.latLon.lat, lon: start.latLon.lon, hdg: start.hdg };
 let departure = departureArea(spawnAt);
 let findRunway = start.alt === 0;
+let searchingIndex = false;
 let frameResolved = false;
 let noCoverage = false;
 const splash = new DepartureSplash();
@@ -466,6 +467,29 @@ function moveToDeparture(): void {
   vec3.set(model.pos, e, start.alt ?? 1500, -n);
   vec3.zero(model.vel);
   splash.show(settings.lang, cfg, spawnAt, findRunway);
+}
+
+async function beginDeparture(): Promise<void> {
+  moveToDeparture();
+  const search = findRunway ? departureRunway(start.latLon) : undefined;
+  if (!search) return;
+  searchingIndex = true;
+  try {
+    const runway = await search;
+    if (runway) setDepartureRunway(runway);
+  } catch {
+    // The departure tiles still support snapping if the index is unavailable.
+  } finally {
+    searchingIndex = false;
+  }
+}
+
+function setDepartureRunway(runway: RunwayStart | null): void {
+  findRunway = false;
+  if (!runway) return;
+  Object.assign(spawnAt, runway);
+  departure = departureArea(spawnAt);
+  moveToDeparture();
 }
 
 // Use the exact OSM that was uploaded, even if writing the browser cache failed.
@@ -479,15 +503,10 @@ function snapToRunway(): void {
       if (line.tags.aeroway === 'runway') lines.push(line);
     }
   }
-  findRunway = false;
-  const rw = runwayStart(lines, start.latLon);
-  if (!rw) return;
-  Object.assign(spawnAt, rw);
-  departure = departureArea(spawnAt);
-  moveToDeparture();
+  setDepartureRunway(runwayStart(lines, start.latLon));
 }
 
-if (state === 'loading') moveToDeparture();
+if (state === 'loading') void beginDeparture();
 
 function spawn(): void {
   const groundH = Math.max(0, ground.heightAt(spawnAt.lon, spawnAt.lat) ?? 0);
@@ -550,7 +569,7 @@ const menu = new Menu(font, vectors, settings, {
     consent = allow ? 'yes' : 'no';
     if (hasHash) {
       state = 'loading';
-      moveToDeparture();
+      void beginDeparture();
       menu.screen = 'none';
     } else {
       menu.screen = 'start';
@@ -1091,7 +1110,7 @@ function frame(now: number): void {
     camWorld.latLon = enuToLatLon(chunks.origin, model.pos[0], -model.pos[2], model.pos[1]);
   }
   if (state === 'loading') camWorld.latLon = spawnAt;
-  ground.update(camWorld.latLon, now);
+  if (!searchingIndex) ground.update(camWorld.latLon, now);
 
   const anchor = towerAnchor(camWorld.latLon);
   const [te, tn] = latLonToEnu(chunks.origin, anchor.lat, anchor.lon, 0);
@@ -1135,7 +1154,7 @@ function frame(now: number): void {
   const denseCity = cityDetail.apply(mode, graphics.constrainedDevice, density, camWorld.latLon, camWorld.alt);
   // a detailed (z14) tile is shown only once its OSM is ready; until then its coarse parent stands in
   // the menu's backdrop has no land: no tiles are asked for it
-  const land = state !== 'menu';
+  const land = state !== 'menu' && !searchingIndex;
   let lodReady = false;
   if (land) {
     lodReady = chunks.update(camWorld, view, proj, now, (key) => osm.ready(key), camPos,
@@ -1147,7 +1166,11 @@ function frame(now: number): void {
 
   if (state === 'loading') {
     const progress = departureProgress(departure, osm.chunks, chunks.chunks, chunks.shownDetail, key => lodReady && ground.readyAt(key));
-    splash.update(progress, findRunway);
+    splash.update(progress, findRunway, searchingIndex);
+    if (searchingIndex) {
+      profiler.frameEnd();
+      return;
+    }
     if (progress.missing) {
       // No archive covers this departure. The splash offers reload or another location.
       noCoverage = true;

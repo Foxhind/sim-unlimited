@@ -10,7 +10,7 @@
 import { archiveWaterReference, archiveWaterTile, mvtLonLat, type WaterTile } from './archive-water';
 import { restoreAerialways, type RestoredAerialways } from './archive-aerialways';
 import { nearbyWaterReference, substantialWater, type WaterReference } from './water-reference';
-import { tileBounds, tileForLatLon, type Tile, type TileBounds } from './geodesy';
+import { tileBounds, tileForLatLon, type LatLon, type Tile, type TileBounds } from './geodesy';
 import { buildingAnchor, clipPolyline } from './clip';
 import { PadOutlines as OutlinePack } from './pad-outlines';
 import { decodeMvt, ringArea, type MvtFeature, type MvtLayer } from './mvt';
@@ -18,6 +18,7 @@ import { AERODROME_REACH_DEG, roadReachBounds, type OverpassJson, type RawNode, 
 import { COVERAGE_ZOOM, coversZ14, decodeZ14Coverage, validateRoadRules, type PmtilesManifest, type RoadRules } from './pmtiles-manifest';
 import { httpRange, Pmtiles, zxyToTileId } from './pmtiles';
 import { CLIPPED_ARENA_TAG, FOUNDATION_TAG, STANDING_WATER_TAG, WATER_ID_TAG, outlineKey, type BuildingFoundation, type BuildingFootprint, type LonLat, type OsmArea, type OsmBuilding, type OsmLine } from './osm-types';
+import { indexedRunwayStart, type RunwayStart } from './runway';
 import { isIceRoad } from './way-styles';
 
 export interface AerodromeIndex {
@@ -351,7 +352,7 @@ export class PmtilesOsm {
     if (!/\.json($|\?)/.test(this.setting)) {
       return this.openLegacy(this.setting.split(',').map((u) => u.trim()).filter(Boolean));
     }
-    const res = await this.fetchImpl(this.setting);
+    const res = await this.fetchImpl(this.setting, { cache: 'no-cache' });
     if (!res.ok) throw new Error(`pmtiles manifest ${this.setting}: ${res.status}`);
     const base = new URL(this.setting, globalThis.location?.href ?? 'http://localhost/');
     const manifest = await res.json() as PmtilesManifest | string[] | null;
@@ -425,6 +426,24 @@ export class PmtilesOsm {
         throw err;
       });
     return a.index;
+  }
+
+  async departureRunway(at: LatLon): Promise<RunwayStart | null> {
+    const { archives } = await this.open();
+    const tile = tileForLatLon(at.lat, at.lon, COVERAGE_ZOOM);
+    const bounds = aerodromeWindow(tileBounds(tile));
+    const nw = tileForLatLon(bounds.north, bounds.west, tile.z);
+    const se = tileForLatLon(bounds.south, bounds.east, tile.z);
+    const nearbyTiles: number[] = [];
+    for (let y = nw.y; y <= se.y; y++) {
+      for (let x = nw.x; x <= se.x; x++) nearbyTiles.push(zxyToTileId(tile.z, x, y));
+    }
+    // The bounding box alone can cover places far outside a country's actual extract.
+    const nearby = archives.filter(({ bounds: extent, coverage }) => meets(bounds, extent) &&
+      (!coverage || nearbyTiles.some(id => coversZ14(coverage, id))));
+    const results = await Promise.allSettled(nearby.map(a => this.aerodromes(a)));
+    const indexes = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    return indexedRunwayStart(indexes.flatMap(i => i.aerodromes), indexes.flatMap(i => i.runways), at);
   }
 
   private outlineIndex<K extends OutlineFile>(a: Archive, file: K): OutlinePack<OutlineRecords[K]> {

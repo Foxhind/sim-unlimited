@@ -1,5 +1,5 @@
 import { RetryableError } from '../engine/queue';
-import { tileBounds, tileKey, type Tile } from './geodesy';
+import { tileBounds, tileKey, type LatLon, type Tile } from './geodesy';
 import { fetchOsmApiTile } from './osm-api';
 import { getOsmRaw, putOsmRaw, SCHEMA_VERSION, setOsmRawStamp, type CachedOsmRaw } from './tile-cache';
 import { overpassQuery, parseOverpass, type OverpassJson } from './overpass';
@@ -117,6 +117,10 @@ export function terrainMeshKey(tile: Tile, raw?: { ts: number }, mode: OsmSource
 let archivesStamp: Promise<string | undefined> | undefined;
 let pmtiles: PmtilesOsm | undefined;
 const pmtilesSource = () => (pmtiles ??= new PmtilesOsm());
+export function departureRunway(at: LatLon) {
+  return osmSourceMode() === 'pmtiles' ? pmtilesSource().departureRunway(at) : undefined;
+}
+
 if (osmSourceMode() === 'pmtiles') {
   setOsmRawStamp('osm-pm/', () => (archivesStamp ??= pmtilesSource().stamp().catch((err) => {
     archivesStamp = undefined;
