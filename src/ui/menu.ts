@@ -17,7 +17,7 @@ import type { LatLon } from '../world/geodesy';
 import { DETAIL_MODES, detailFor } from '../world/detail';
 import type { TimeOfDay } from '../world/time-of-day';
 import type { WeatherPreset } from '../world/weather-preset';
-import type { AircraftId } from '../flight/aircraft';
+import { DEFAULT_AIRCRAFT, type AircraftId } from '../flight/aircraft';
 import { DEFAULT_BINDINGS, type Action, type Controls } from '../flight/controls';
 
 export type MenuScreen = 'consent' | 'start' | 'settings' | 'pause' | 'crashed' | 'none';
@@ -71,7 +71,7 @@ const TWO_COLUMNS = 820;
 const TIME_STEPS = [1, 10, 60, 600];
 export class Menu {
   screen: MenuScreen = 'none';
-  config: FlightConfig = { aircraft: 'su27', insignia: '', loadout: '', location: 'LOWI', customPoint: null, startMode: 'air', timeAccel: 1, timeOfDay: 'real', weather: 'real' };
+  config: FlightConfig = { aircraft: DEFAULT_AIRCRAFT, insignia: '', loadout: '', location: 'LOWI', customPoint: null, startMode: 'air', timeAccel: 1, timeOfDay: 'real', weather: 'real' };
   readonly minimap = new Minimap(undefined, true);
   readonly departures = new Departures(this.config);
   crashReason = '';

@@ -854,8 +854,9 @@ export const ATR42: AircraftConfig = fromModel({
 });
 
 export const AIRCRAFT: Record<AircraftId, AircraftConfig> = { su27: SU27, f117: F117, an225: AN225, f16: F16, c150: C150, p51: P51, lj60: LJ60, atr42: ATR42 };
+export const DEFAULT_AIRCRAFT: AircraftId = 'c150';
 /** the order the start screen steps through them */
-export const AIRCRAFT_ORDER: AircraftId[] = ['su27', 'f16', 'f117', 'an225', 'c150', 'p51', 'lj60', 'atr42'];
+export const AIRCRAFT_ORDER: AircraftId[] = ['c150', 'atr42', 'lj60', 'an225', 'su27', 'f16', 'f117', 'p51'];
 
 export function tableLookup(table: AeroTable, x: number): number {
   if (x <= table[0][0]) return table[0][1];

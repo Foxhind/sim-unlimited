@@ -38,7 +38,7 @@ import { applyPreset, dryUnderThinCloud, parsePreset, type WeatherPreset } from 
 import { hazeDensity } from './world/haze';
 import { CameraMotion, FOG_CLEAR, GLOOM_LIGHT, fogRange, gloom, precipAltitudeFactor, precipDrift, precipParticles, precipVisibilityM, rainWetness } from './world/precipitation';
 import { boltPath, Lightning } from './world/lightning';
-import { AIRCRAFT, aircraftMesh, fitAircraft, type AircraftId } from './flight/aircraft';
+import { AIRCRAFT, DEFAULT_AIRCRAFT, aircraftMesh, fitAircraft, type AircraftId } from './flight/aircraft';
 import { FlightModel, type FlightControls } from './flight/model';
 import { approachSpeed, Autopilot } from './flight/autopilot';
 import { cdi, GS_ANTENNA_M, NavDb, offsetLatLon, receive, type Navaid, type NavKind } from './flight/navaids';
@@ -79,7 +79,7 @@ interface Start {
 
 /** Q18: #lat,lon,alt,hdg,aircraft,time,insignia,loadout,weather — alt may be omitted for air start, the last four left empty. */
 function parseStart(): Start {
-  const fallback: Start = { latLon: { lat: 47.2603, lon: 11.3439 }, hdg: 0, aircraft: 'su27', weather: 'real' };
+  const fallback: Start = { latLon: { lat: 47.2603, lon: 11.3439 }, hdg: 0, aircraft: DEFAULT_AIRCRAFT, weather: 'real' };
   const hash = window.location.hash.slice(1);
   if (!hash) return fallback;
   const parts = hash.split(',');
@@ -99,7 +99,7 @@ function parseStart(): Start {
     latLon: { lat, lon },
     alt: alt !== undefined && Number.isFinite(alt) ? Math.max(0, alt) : undefined,
     hdg: Number.isFinite(hdg) ? hdg : 0,
-    aircraft: parts[4] in AIRCRAFT ? (parts[4] as AircraftId) : 'su27',
+    aircraft: Object.hasOwn(AIRCRAFT, parts[4]) ? (parts[4] as AircraftId) : DEFAULT_AIRCRAFT,
     time,
     insignia: parts[6] || undefined,
     loadout: parts[7] || undefined,
