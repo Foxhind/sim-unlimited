@@ -14,7 +14,7 @@ function reportStub(): Plugin {
         let body = '';
         req.on('data', (c) => { body += c; if (body.length > 65536) req.destroy(); });
         req.on('end', () => {
-          server.config.logger.info(`[report] ${body.slice(0, 500)}`);
+          server.config.logger.info(`[report] ${body}`);
           res.setHeader('Content-Type', 'application/json');
           res.end('{}');
         });

@@ -5,7 +5,7 @@
  * Levels of detail are chosen from the view's centre and a reference altitude, or from the flying camera.
  */
 import { FramePacer } from '../engine/frame-pace';
-import { mat4, vec3, vec4 } from 'gl-matrix';
+import { mat4, quat, vec3, vec4 } from 'gl-matrix';
 import type { HdrBlocker } from '../engine/output-mode';
 import { autumnOf, brighter, cloudSun, frameLighting, litShare, moonLightOn, overcastSky, paletteAt, RAMP, seasonCoolingOf, seasonOf, seasonShift, shadeColour, solarHour, sunColour, sunniness, tulipBloomOf, windowsOn, winterOf, WINDOWS, WINTER_ROAD } from '../engine/palette';
 import { StreetLightFeed } from '../world/street-light';
@@ -34,9 +34,12 @@ import { cachedMeshTileKey, deleteCachedMeshes } from '../world/tile-cache';
 import { solarClock, solarInstant } from '../world/time-of-day';
 import { WeatherService, type Weather } from '../world/weather';
 import { applyPreset, parsePreset, type WeatherPreset } from '../world/weather-preset';
-import { cruiseSpeed, FLY_KEY_CODES, flyStep, look, noKeys, type FlyKeys } from './fly-camera';
+import { cruiseSpeed, FLY_KEY_CODES, flyStep, forwardOf, look, noKeys, upOf, type FlyKeys } from './fly-camera';
 import { SOURCE } from './presets';
 import { WorldAudio } from '../flight/audio';
+import { AIRCRAFT, fitAircraft, type AircraftId } from '../flight/aircraft';
+import { AircraftRenderer } from '../flight/aircraft-renderer';
+import { FlightModel } from '../flight/model';
 import { AirTrafficManager } from '../flight/air-traffic';
 import { AirportGroundCollector } from '../flight/air-traffic-ground';
 import { AirTrafficRenderer, castsTrafficShadow } from '../flight/air-traffic-renderer';
@@ -101,7 +104,7 @@ interface State {
 
 /**
  * The address keeps the view: #lat,lon,span km,camera alt,yaw,tilt (degrees), and in free flight
- * also ,fly,alt,heading,pitch: the flying camera's height above sea level (m) and where it looks
+ * also ,fly,alt,heading,pitch[,roll]: the flying camera's height above sea level (m) and orientation
  * (degrees); lat,lon are then the flying camera's own place. #z/x/y opens a tile.
  */
 function parseHash(): Partial<State> {
@@ -123,32 +126,38 @@ function parseHash(): Partial<State> {
 }
 
 /** the free flight in the address: null for the view from above or an address without the view's fields */
-function hashFly(): { alt: number; heading: number; pitch: number } | null | undefined {
+function hashFly(): { alt: number; heading: number; pitch: number; roll: number } | null | undefined {
   const p = location.hash.slice(1).split(',');
   if (p.length < 6) return undefined;
   if (p[6] !== 'fly') return null;
-  const [alt, heading, pitch] = p.slice(7, 10).map(Number);
-  return [alt, heading, pitch].every(Number.isFinite) ? { alt, heading, pitch } : null;
+  const [alt, heading, pitch, roll = 0] = p.slice(7, 11).map(Number);
+  return [alt, heading, pitch, roll].every(Number.isFinite) ? { alt, heading, pitch, roll } : null;
 }
 
 /** put the flying camera where the address or the query says, starting free flight if it is off */
-function flyTo(ll: LatLon, alt: number, heading: number, pitch: number): void {
-  setFly(true);
+function flyTo(ll: LatLon, alt: number, heading: number, pitch: number, roll: number): void {
+  setFly(true, false);
   state.centre = fly.latLon = ll;
   cloudOriginNeedsReset = true;
   airTrafficLast = 0;
-  fly.alt = Math.max(1, Math.min(FLY_ALT_MAX_M, alt));
+  fly.alt = replayPlane ? alt : Math.max(1, Math.min(FLY_ALT_MAX_M, alt));
   fly.yaw = heading * D2R;
-  fly.pitch = Math.max(-89, Math.min(89, pitch)) * D2R;
+  const pitchLimit = replayPlane ? 90 : 89;
+  fly.pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch)) * D2R;
+  fly.roll = roll * D2R;
 }
 
 /** the view as the address keeps it (parseHash, hashFly) */
 function viewHash(): string {
   const r1 = (v: number) => +v.toFixed(1);
-  let h = `#${state.centre.lat.toFixed(5)},${state.centre.lon.toFixed(5)},${(state.span / 1000).toFixed(2)},${Math.round(state.camAlt)},${r1(state.yaw)},${r1(state.tilt)}`;
+  const digits = replayPlane && fly.on ? 7 : 5;
+  let h = `#${state.centre.lat.toFixed(digits)},${state.centre.lon.toFixed(digits)},${(state.span / 1000).toFixed(2)},${Math.round(state.camAlt)},${r1(state.yaw)},${r1(state.tilt)}`;
   if (fly.on) {
     const heading = (((fly.yaw / D2R) % 360) + 360) % 360;
-    h += `,fly,${Math.round(fly.alt)},${r1(heading)},${r1(fly.pitch / D2R)}`;
+    h += replayPlane
+      ? `,fly,${fly.alt.toFixed(2)},${heading.toFixed(4)},${(fly.pitch / D2R).toFixed(4)}`
+      : `,fly,${Math.round(fly.alt)},${r1(heading)},${r1(fly.pitch / D2R)}`;
+    if (fly.roll) h += `,${(fly.roll / D2R).toFixed(4)}`;
   }
   return h;
 }
@@ -188,6 +197,7 @@ const graphics = new GraphicsPreferences();
 const cityDetail = new CityDetail();
 const chunks = new ChunkManager(renderer.gl, state.centre);
 const renderQuery = new URLSearchParams(location.search);
+const replayPlane = loadReplayPlane(renderQuery.get('plane'));
 renderer.texturedEdgeNoise = renderQuery.get('edgeNoise') === 'texture';
 const grassMode = renderQuery.get('grass');
 chunks.grassEnabled = grassMode === '1' || grassMode === 'flat';
@@ -302,6 +312,7 @@ const fly = {
   alt: 1500,
   yaw: 0,
   pitch: 0,
+  roll: 0,
   /** the wheel's factor on the cruising speed */
   speedFactor: 1,
   keys: noKeys() as FlyKeys,
@@ -331,14 +342,30 @@ function world(ll: LatLon): vec3 {
   return vec3.fromValues(e, 0, -n);
 }
 
+/** The motionless aircraft carried by a telemetry replay link. */
+function loadReplayPlane(raw: string | null) {
+  if (!raw) return undefined;
+  const p = raw.split(',');
+  if (p.length !== 14 || !Object.hasOwn(AIRCRAFT, p[0])) return undefined;
+  const [lat, lon, alt, qx, qy, qz, qw, gear, speed, heading] = p.slice(3, 13).map(Number);
+  if (![lat, lon, alt, qx, qy, qz, qw, gear, speed, heading].every(Number.isFinite) ||
+      Math.abs(lat) > 85 || Math.abs(lon) > 180 || Math.abs(Math.hypot(qx, qy, qz, qw) - 1) > 0.01) return undefined;
+  const model = new FlightModel(fitAircraft(AIRCRAFT[p[0] as AircraftId], p[1], p[2]));
+  quat.normalize(model.quat, quat.fromValues(qx, qy, qz, qw));
+  model.actuators.gear = Math.max(0, Math.min(1, gear));
+  return {
+    lat, lon, alt, speed, heading, model,
+    draw: p[13] === 'cockpit' || p[13] === 'crash' ? undefined : new AircraftRenderer(renderer.gl),
+  };
+}
+
 /** view and projection for the current state (and the canvas size in CSS pixels) */
 function updateMatrices(): void {
   if (fly.on) {
     const eye = world(fly.latLon);
     eye[1] = fly.alt;
-    const cp = Math.cos(fly.pitch);
-    const ahead = vec3.fromValues(Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp);
-    mat4.lookAt(view, eye, vec3.add(vec3.create(), eye, ahead), [0, 1, 0]);
+    const ahead = forwardOf(fly.yaw, fly.pitch);
+    mat4.lookAt(view, eye, vec3.add(vec3.create(), eye, ahead), upOf(fly.yaw, fly.pitch, fly.roll));
     const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
     mat4.perspective(proj, FLY_FOV_RAD, aspect, REVERSED_NEAR, DEPTH_FAR);
     mat4.multiply(viewProj, proj, view);
@@ -386,7 +413,11 @@ function tileAt(ll: LatLon): Chunk | undefined {
 // ---------- frame ----------
 
 /** the instant of the chosen solar date and time at the view's centre */
-const sunInstant = (): Date => solarInstant(state, state.centre.lon) ?? new Date();
+let replayClock: (ReturnType<typeof solarClock> & { at: Date }) | undefined;
+const sunInstant = (): Date => {
+  if (replayClock?.date === state.date && replayClock.minutes === state.minutes) return replayClock.at;
+  return solarInstant(state, state.centre.lon) ?? new Date();
+};
 
 const liveWeather = new WeatherService();
 const lightning = new Lightning();
@@ -594,6 +625,11 @@ function frame(now: number): void {
   };
   place();
   if (chunks.rebaseIfNeeded(cam)) place();
+  const stillAircraft = fly.on && replayPlane?.draw ? replayPlane : undefined;
+  if (stillAircraft) {
+    vec3.copy(stillAircraft.model.pos, world(stillAircraft));
+    stillAircraft.model.pos[1] = stillAircraft.alt;
+  }
   updateMatrices();
   updateWeather(now, shadowGroundY);
   updateLight();
@@ -696,6 +732,7 @@ function frame(now: number): void {
       farOsm.drawShadows(renderer, cam.pos);
     }
     if (fly.on) clouds.drawShadows(renderer);
+    stillAircraft?.draw?.drawShadow(renderer, stillAircraft.model);
     if (movingShadows) airTrafficRenderer.drawShadows(renderer, airTraffic.aircraft);
     renderer.endShadows();
   }
@@ -744,6 +781,12 @@ function frame(now: number): void {
     });
   }
   if (fly.on && clouds.current.length > 0) clouds.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd);
+  if (stillAircraft) {
+    renderer.rimWeight = rim.aircraft;
+    renderer.outlined = true;
+    stillAircraft.draw?.draw(renderer, stillAircraft.model, view, proj, cam.pos, lightDir);
+    renderer.outlined = false;
+  }
   if (airTrafficOn) {
     renderer.rimWeight = rim.aircraft;
     airTrafficRenderer.draw(renderer, airTraffic.aircraft, chunks.origin, view, proj, cam.pos, lightDir, fogStart, fogEnd, now / 1000);
@@ -797,7 +840,7 @@ function flyFrame(now: number): void {
   ].join('\n');
 }
 
-function setFly(on: boolean): void {
+function setFly(on: boolean, grabMouse = true): void {
   if (on === fly.on) return;
   fly.on = on;
   fly.keys = noKeys();
@@ -808,13 +851,14 @@ function setFly(on: boolean): void {
     fly.alt = Math.max(300, Math.min(FLY_ALT_MAX_M, state.span * 0.1));
     fly.yaw = state.yaw * D2R;
     fly.pitch = pitch;
+    fly.roll = 0;
     const back = fly.alt / Math.tan(-pitch);
     const c = world(state.centre);
     const ll = enuToLatLon(chunks.origin, c[0] - Math.sin(fly.yaw) * back, -(c[2] + Math.cos(fly.yaw) * back), 0);
     fly.latLon = { lat: Math.max(-85, Math.min(85, ll.lat)), lon: ll.lon };
     state.centre = fly.latLon;
     cloudOriginNeedsReset = true;
-    capture();
+    if (grabMouse) capture();
   } else {
     if (locked()) document.exitPointerLock();
     state.yaw = Math.round(((fly.yaw / D2R + 540) % 360) - 180);
@@ -1440,15 +1484,19 @@ function init(): void {
   document.addEventListener('paste', onPaste);
   initFly();
   const f = hashFly();
-  if (f) flyTo(state.centre, f.alt, f.heading, f.pitch);
+  if (f) flyTo(state.centre, f.alt, f.heading, f.pitch, f.roll);
   startFromQuery();
+  if (replayPlane) {
+    const p = replayPlane;
+    pasteMsg(`${p.model.cfg.id} · ${count.format(p.alt)} м · ${measure.format(p.speed)} м/с · курс ${measure.format(p.heading)}°`);
+  }
   weatherSelect.value = state.weather;
   window.addEventListener('hashchange', () => {
     const f = hashFly();
     // leaving flight first: it hands its heading to the view's yaw, which the address then sets
     if (f === null) setFly(false);
     Object.assign(state, parseHash());
-    if (f) flyTo(state.centre, f.alt, f.heading, f.pitch);
+    if (f) flyTo(state.centre, f.alt, f.heading, f.pitch, f.roll);
     else if (fly.on) {
       fly.latLon = state.centre;
       cloudOriginNeedsReset = true;
@@ -1463,7 +1511,7 @@ function init(): void {
 
 /**
  * A view given in the page's query, to set beside a photograph taken from the same place:
- * ?fly=lat,lon,alt,heading,pitch starts free flight there (degrees; metres above sea level),
+ * ?fly=lat,lon,alt,heading,pitch[,roll] starts free flight there (degrees; metres above sea level),
  * ?at=<ISO instant> puts the sun and the moon where they stood at that moment, and ?aod=<optical
  * depth> sets the haze to that day's aerosol. ?weather= names the simulator weather preset.
  */
@@ -1471,10 +1519,14 @@ function startFromQuery(): void {
   const q = new URLSearchParams(location.search);
   const f = (q.get('fly') ?? '').split(',').map(Number);
   if (f.length >= 3 && f.every(Number.isFinite) && Math.abs(f[0]) <= 85 && Math.abs(f[1]) <= 180) {
-    flyTo({ lat: f[0], lon: f[1] }, f[2], f[3] ?? 0, f[4] ?? 0);
+    flyTo({ lat: f[0], lon: f[1] }, f[2], f[3] ?? 0, f[4] ?? 0, f[5] ?? 0);
   }
   const at = new Date(q.get('at') ?? '');
-  if (!Number.isNaN(at.getTime())) Object.assign(state, solarClock(at, state.centre.lon), { byTime: true });
+  if (!Number.isNaN(at.getTime())) {
+    const clock = solarClock(at, state.centre.lon);
+    Object.assign(state, clock, { byTime: true });
+    if (replayPlane) replayClock = { ...clock, at };
+  }
   airTrafficClockOffsetS = 0;
   const aod = parseFloat(q.get('aod') ?? '');
   if (Number.isFinite(aod)) aodOverride = aod;

@@ -205,6 +205,19 @@ and extracts their event objects:
 jq -c '.body | fromjson? | arrays | .[] | objects' /var/log/nginx/sim-report.log
 ```
 
+With consent, performance, crash and error events during flight include a `flight` snapshot.
+It records the aircraft's coordinates, MSL altitude, speed over ground, true airspeed, heading,
+track, configuration, simulation time, weather preset and the rendered camera's pose. Positions
+use degrees and metres, speeds use m/s, and camera angles use degrees.
+
+Open an event's `replay` path on the local dev server to inspect the view in Relief. The inspector
+restores the camera, time and weather preset and shows the stationary aircraft for exterior flight
+views. Live weather, traffic and other animated scenery can differ from the captured frame.
+
+```bash
+jq -r '.body | fromjson? | arrays | .[] | .replay // empty | "http://localhost:5173/\(.)"' /var/log/nginx/sim-report.log
+```
+
 ## Scripts
 
 | Command | What it does |

@@ -81,8 +81,8 @@ const en = {
   retry: 'Retry',
   consentTitle: 'ANALYTICS CONSENT',
   consentBody:
-    'WE CAN SEND ANONYMOUS FPS AND ERROR REPORTS\n' +
-    'TO OUR OWN SERVER (/api/report) TO IMPROVE THE SIM.\n' +
+    'WE CAN SEND FPS, ERRORS AND FLIGHT SNAPSHOTS\n' +
+    'WITH AIRCRAFT AND CAMERA POSITIONS TO OUR SERVER.\n' +
     'NO THIRD PARTIES, NO PERSONAL DATA, NO COOKIES.',
   consentYes: 'ALLOW',
   consentNo: 'DECLINE',
@@ -213,8 +213,8 @@ const ru: Record<StringKey, string> = {
   retry: 'Повторить',
   consentTitle: 'СОГЛАСИЕ НА АНАЛИТИКУ',
   consentBody:
-    'МЫ МОЖЕМ ОТПРАВЛЯТЬ АНОНИМНЫЕ ОТЧЁТЫ FPS И ОШИБОК\n' +
-    'НА НАШ СОБСТВЕННЫЙ СЕРВЕР (/api/report) ДЛЯ УЛУЧШЕНИЯ СИМА.\n' +
+    'МЫ МОЖЕМ ОТПРАВЛЯТЬ FPS, ОШИБКИ И СНИМКИ ПОЛЁТА\n' +
+    'С КООРДИНАТАМИ САМОЛЁТА И КАМЕРЫ НА НАШ СЕРВЕР.\n' +
     'БЕЗ ТРЕТЬИХ СТОРОН, БЕЗ ЛИЧНЫХ ДАННЫХ, БЕЗ COOKIES.',
   consentYes: 'РАЗРЕШИТЬ',
   consentNo: 'ОТКАЗАТЬСЯ',
@@ -341,8 +341,8 @@ const ua: Record<StringKey, string> = {
   retry: 'Повторити',
   consentTitle: 'ЗГОДА НА АНАЛІТИКУ',
   consentBody:
-    'МИ МОЖЕМО НАДСИЛАТИ АНОНІМНІ ЗВІТИ FPS І ПОМИЛОК\n' +
-    'НА НАШ ВЛАСНИЙ СЕРВЕР (/api/report) ДЛЯ ПОКРАЩЕННЯ СИМУ.\n' +
+    'МИ МОЖЕМО НАДСИЛАТИ FPS, ПОМИЛКИ ТА ЗНІМКИ ПОЛЬОТУ\n' +
+    'З КООРДИНАТАМИ ЛІТАКА Й КАМЕРИ НА НАШ СЕРВЕР.\n' +
     'БЕЗ ТРЕТІХ СТОРОН, БЕЗ ОСОБИСТИХ ДАНИХ, БЕЗ COOKIES.',
   consentYes: 'ДОЗВОЛИТИ',
   consentNo: 'ВІДХИЛИТИ',

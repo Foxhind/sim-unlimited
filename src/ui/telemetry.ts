@@ -1,6 +1,8 @@
 import type { Renderer } from '../engine/renderer';
+import { replayLink, type FlightFrame } from './flight-frame';
 
-const KEY = 'sim-unlimited-consent';
+const LEGACY_KEY = 'sim-unlimited-consent';
+const KEY = 'sim-unlimited-consent-v2';
 
 /**
  * where reports go: VITE_REPORT_URL, or our own /api/report in dev. Empty in a static build without
@@ -14,7 +16,8 @@ export type Consent = 'yes' | 'no' | null;
 export function loadConsent(): Consent {
   try {
     const v = localStorage.getItem(KEY);
-    return v === 'yes' || v === 'no' ? v : null;
+    if (v === 'yes' || v === 'no') return v;
+    return localStorage.getItem(LEGACY_KEY) === 'no' ? 'no' : null;
   } catch {
     return null;
   }
@@ -29,7 +32,7 @@ export function saveConsent(allow: boolean): void {
 }
 
 /**
- * Q34: anonymous FPS/GPU/error reports to our own REPORT_URL only.
+ * FPS/GPU/error reports and their flight frames go to our own REPORT_URL only.
  * Nothing is sent unless the canvas consent screen was accepted.
  */
 export class Telemetry {
@@ -37,7 +40,7 @@ export class Telemetry {
   private lastFlush = 0;
   private gpu = 'unknown';
 
-  constructor(private enabled: () => boolean, renderer: Renderer) {
+  constructor(private enabled: () => boolean, renderer: Renderer, private capture: () => FlightFrame | undefined) {
     try {
       const gl = renderer.gl;
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -51,7 +54,8 @@ export class Telemetry {
 
   report(event: Record<string, unknown>): void {
     if (!this.enabled()) return;
-    this.queue.push({ ...event, ts: Date.now(), gpu: this.gpu });
+    const flight = this.capture();
+    this.queue.push({ ...event, ts: Date.now(), gpu: this.gpu, ...(flight && { flight, replay: replayLink(flight) }) });
     if (this.queue.length > 50) this.queue.shift();
   }
 

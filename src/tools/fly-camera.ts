@@ -45,6 +45,14 @@ export function forwardOf(yaw: number, pitch: number): [number, number, number] 
   return [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
 }
 
+/** Camera up for a banked view; a positive roll tips up toward camera right. */
+export function upOf(yaw: number, pitch: number, roll: number): [number, number, number] {
+  const sy = Math.sin(yaw), cy = Math.cos(yaw);
+  const sp = Math.sin(pitch), cp = Math.cos(pitch);
+  const sr = Math.sin(roll), cr = Math.cos(roll);
+  return [cy * sr - sy * sp * cr, cp * cr, sy * sr + cy * sp * cr];
+}
+
 /** the angles after `dx`, `dy` pixels of mouse movement (screen y grows downwards) */
 export function look(yaw: number, pitch: number, dx: number, dy: number): { yaw: number; pitch: number } {
   let y = yaw + dx * LOOK_RAD_PER_PX;

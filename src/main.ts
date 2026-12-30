@@ -1,7 +1,7 @@
 import { UploadQueue } from './engine/queue';
 import { FramePacer } from './engine/frame-pace';
 import { vegetationBlend } from './engine/grass';
-import { mat4, vec3, type quat } from 'gl-matrix';
+import { mat4, quat, vec3 } from 'gl-matrix';
 import unsciiHex from '../assets/fonts/unscii-16.hex?raw';
 import uaPatchHex from '../assets/fonts/unscii-16-ua-patch.hex?raw';
 import { Renderer, type BaseGround } from './engine/renderer';
@@ -58,6 +58,7 @@ import { GraphicsPreferences } from './ui/graphics-settings';
 import { Menu } from './ui/menu';
 import { MenuPanorama } from './ui/menu-panorama';
 import { AIRFIELDS, Minimap } from './ui/minimap';
+import { cameraAngles, type FlightFrame } from './ui/flight-frame';
 import { REPORT_URL, Telemetry, loadConsent, saveConsent } from './ui/telemetry';
 import { DepartureSplash } from './ui/departure-splash';
 import { departureArea, departureProgress } from './world/departure';
@@ -123,7 +124,8 @@ renderer.setMsaa(settings.msaa);
 renderer.setHdr(settings.hdr);
 // no report endpoint (a static build): nothing to consent to, never ask
 let consent = REPORT_URL ? loadConsent() : 'no';
-const telemetry = new Telemetry(() => consent === 'yes', renderer);
+let captureFlight: (() => FlightFrame | undefined) | undefined;
+const telemetry = new Telemetry(() => consent === 'yes', renderer, () => captureFlight?.());
 
 const start = parseStart();
 const cfg = fitAircraft(AIRCRAFT[start.aircraft], start.insignia, start.loadout);
@@ -453,6 +455,31 @@ const CRASH_RESTART_CLIMB_M = 200;
 let crashRestartClimb = 0;
 const crashPos = vec3.create();
 const towerPos = vec3.create();
+
+// Keep the last submitted frame intact if an error interrupts the next one.
+const renderedFlight = {
+  view: mat4.create(), eye: vec3.create(), attitude: quat.create(), velocity: vec3.create(),
+  origin: chunks.origin, location: camWorld.latLon, altM: 0, onGround: false, airspeedMs: 0, gear: 0,
+  time: undefined as Date | undefined,
+  weather: presetNow, mode: rig.mode as FlightFrame['camera']['mode'],
+};
+captureFlight = () => {
+  const f = renderedFlight;
+  if (!f.time || state === 'menu' || state === 'loading') return undefined;
+  const camera = enuToLatLon(f.origin, f.eye[0], -f.eye[2], f.eye[1]);
+  const forward = vec3.transformQuat(vec3.create(), [0, 0, -1], f.attitude);
+  const heading = (x: number, z: number) => (Math.atan2(x, -z) * 180 / Math.PI + 360) % 360;
+  const headingDeg = heading(forward[0], forward[2]);
+  return {
+    lat: f.location.lat, lon: f.location.lon, altM: f.altM, onGround: f.onGround, headingDeg,
+    trackDeg: Math.hypot(f.velocity[0], f.velocity[2]) < 3 ? headingDeg : heading(f.velocity[0], f.velocity[2]),
+    speedMs: vec3.length(f.velocity), airspeedMs: f.airspeedMs,
+    aircraft: cfg.id, insignia: cfg.insigniaId ?? '', loadout: cfg.loadoutId ?? '',
+    simTime: f.time.toISOString(), weather: f.weather,
+    attitude: [f.attitude[0], f.attitude[1], f.attitude[2], f.attitude[3]], gear: f.gear,
+    camera: { lat: camera.lat, lon: camera.lon, altM: f.eye[1], ...cameraAngles(f.view), mode: f.mode },
+  };
+};
 
 const unlock = (): void => audio.unlock();
 window.addEventListener('keydown', unlock);
@@ -1036,6 +1063,7 @@ function frame(now: number): void {
     rimLab.time = undefined;
     lastSunUpdate = 0;
   }
+  let reportCrash = false;
   if (state === 'flying' && spawned && !rimLab.frozen) {
     // feed the air model whenever new weather arrives; until then it is the calm standard atmosphere
     const wNow = weatherInForce();
@@ -1111,7 +1139,7 @@ function frame(now: number): void {
       crashTime = now;
       vec3.copy(crashPos, model.pos);
       audio.crash();
-      telemetry.report({ kind: 'crash', reason: model.crashReason, aircraft: cfg.id });
+      reportCrash = true;
     }
     // keep inside the Mercator-valid band
     if (Math.abs(camWorld.latLon.lat) > 85) {
@@ -1556,6 +1584,22 @@ function frame(now: number): void {
     frameResolved = true;
   }
   profiler.end();
+  if (consent === 'yes' && spawned && state !== 'menu') {
+    mat4.copy(renderedFlight.view, view);
+    vec3.copy(renderedFlight.eye, camPos);
+    quat.copy(renderedFlight.attitude, model.quat);
+    vec3.copy(renderedFlight.velocity, model.vel);
+    renderedFlight.origin = chunks.origin;
+    renderedFlight.location = camWorld.latLon;
+    renderedFlight.altM = model.pos[1];
+    renderedFlight.onGround = model.onGround;
+    renderedFlight.airspeedMs = model.airspeed;
+    renderedFlight.gear = model.actuators.gear;
+    renderedFlight.time = simTime;
+    renderedFlight.weather = presetNow;
+    renderedFlight.mode = state === 'crashed' ? 'crash' : rig.mode;
+  }
+  if (reportCrash) telemetry.report({ kind: 'crash', reason: model.crashReason, aircraft: cfg.id });
   telemetry.tick(now, fpsAvg, chunks.stats.drawCalls + osm.stats.drawCalls + farOsm.drawCalls);
 
   if (spawned && state === 'flying' && !rimLab.active && now - lastUrlUpdate > 1000) {
