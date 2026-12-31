@@ -151,7 +151,7 @@ const AUREOLE = {
   GAIN: 1.3,
   /** the glow's factor straight up and at the horizon */
   HIGH: 0.45,
-  LOW: 1.4,
+  LOW: 1.12,
   /** how much of the aureole the haze in front of the ground takes (hazeAt) */
   HAZE: 0.5,
 } as const;
@@ -194,6 +194,7 @@ vec3 emitLight(vec3 c, float g) {
 `;
 const RAMP_GLSL = `
 uniform sampler2D uLut;
+uniform float uClearDusk;
 // The 16 entries of each material ramp lie in one texture row. The lit range ends at entry 11.
 vec3 litRamp(uint base, float light) {
   vec2 texel = vec2(float(base & 255u) + light, float(base >> 8u)) + 0.5;
@@ -230,9 +231,12 @@ vec3 imageryShade(vec3 c, float s, uint lvl) {
   vec3 excess = max(lit - ${DIFFUSE_KNEE}, 0.0);
   return vivid(lit - excess + excess / (1.0 + ${DIFFUSE_ROLLOFF} * excess)) * uLight[lvl];
 }
+uniform float uVegetationDryness;
 vec3 dryGrassTint(vec3 c, float amount) {
   vec3 straw = vec3(max(c.r, c.g * 1.15), c.g * 0.98, c.b * 0.58);
-  return mix(c, straw, amount * 0.74);
+  // Cured grass loses chlorophyll and darkens towards the soil between blades.
+  vec3 dry = vec3(max(c.r, c.g * 1.12), c.g * 0.83, c.b * 0.71);
+  return mix(c, mix(straw, dry, uVegetationDryness), amount * mix(0.74, 0.95, uVegetationDryness));
 }
 `;
 /**
@@ -315,14 +319,35 @@ vec4 sceneLight(vec3 n, float height) {
   float incidence = max(dot(n, uSun), 0.0);
   incidence = mix(incidence, sqrt(incidence), uWinterSun);
   float ds = (1.0 - a) * incidence * sun.a * clearSky * uDirect.w;
+  // The near-horizontal beam is heavily attenuated low in the air.
+  // High ridges can still catch it over the sea-level horizon.
+  float lowSun = uClearDusk * (1.0 - smoothstep(0.0, 0.05, uSun.y));
+  ds *= mix(1.0, smoothstep(0.0, 800.0, height), lowSun);
   float dm = (1.0 - a) * max(dot(n, uMoon), 0.0) * uDirect.y;
   // the hue goes from the sky's (shade) to the direct light's as a face turns to it
   vec3 dir = (ds * sun.rgb + vec3(dm)) / max(ds + dm, 1e-4);
   dir /= max(dot(dir, LUMA), 1e-3);
-  dir = mix(dir, vec3(1.0), 0.60 * uWinterSun);
+  dir = mix(dir, vec3(1.0), 0.60 * uWinterSun + 0.34 * lowSun);
   vec3 c = mix(uSky.rgb, dir, sqrt(clamp((ds + dm) / (1.0 - a), 0.0, 1.0)));
   float brightness = min(a + skyFill(n, clearSky) + ds + dm, 1.0);
   return vec4(mix(vec3(1.0), c, uDirect.z), brightness);
+}
+// Warm scattered sunlight offsets the blue cast of the haze over land.
+// The effect is stronger between buildings reflecting the low sun.
+vec3 landHaze(vec3 haze, float direct, float walls) {
+  float warm = smoothstep(0.060, 0.19, uSun.y) * (1.0 - smoothstep(0.38, 0.75, uSun.y));
+  return mix(haze, vec3(0.92, 0.84, 0.71), mix(0.10, 0.68, walls) * warm * direct * (1.0 - uWinterSun));
+}
+// Keep the full directional contrast of the low sun on walls and slopes.
+// Boost the direct component before fog, never the shadow or the sky fill.
+vec4 sunlitSurface(vec4 light, vec4 shade, float wall) {
+  float beam = max(light.a - shade.a, 0.0);
+  float low = smoothstep(0.018, 0.19, uSun.y) * (1.0 - smoothstep(0.38, 0.82, uSun.y));
+  float gain = mix(0.46, 1.18, wall) * low * (1.0 - uWinterSun);
+  light.rgb *= 1.0 + beam * gain;
+  // The blue part of a half-lit wall comes from the sky, not the direct beam.
+  light.rgb.b *= 1.0 - 0.11 * wall * low * smoothstep(0.0, 0.20, beam) * (1.0 - smoothstep(0.20, 0.52, beam));
+  return light;
 }
 ${CLOUD_SUN_GLSL}// the same face in a cast shadow (SHADOW_RECEIVE_VS): the sun blocked, the skylight (and the moon) left
 vec4 sceneShade(vec3 n, float clearSky) {
@@ -376,7 +401,8 @@ float aureoleAt(vec3 dir, vec3 sun) {
   float ring = min(${AUREOLE.GAIN.toFixed(2)} * phase, 1.0);
   float low = 1.0 - clamp(dir.y, 0.0, 1.0);
   float up = clamp((sun.y - 0.02) / 0.15, 0.0, 1.0);
-  return min(uAureole * up * ring * (${AUREOLE.HIGH.toFixed(2)} + ${(AUREOLE.LOW - AUREOLE.HIGH).toFixed(2)} * low * low), 1.0);
+  float strength = ${AUREOLE.HIGH.toFixed(2)} + ${(AUREOLE.LOW - AUREOLE.HIGH).toFixed(2)} * low * low;
+  return min(uAureole * up * ring * strength, 1.0);
 }
 // Share the same colour and falloff with the horizon haze. Ring colour depends
 // on angular distance alone, even when the winter palette dims the glow.
@@ -387,16 +413,32 @@ vec3 sunHalo(vec3 sky, float cosine) {
   vec3 glow = litRamp(${MAT.SKY_GLOW * 16}u, mix(4.0, ${SKY_BANDS - 1}.0, f));
   return mix(sky, glow, min(1.0, f * f * uSunGlow * 1.16));
 }
+// The solar band is wide in azimuth and narrow in elevation. Use the
+// horizontal projection so its weight is independent of azimuth overhead.
+float solarBand(float toward, float up) {
+  return uClearDusk * exp(-5.0 * (1.0 - toward) - 9.0 * up);
+}
 vec3 skyAt(vec3 dir, vec3 sun) {
   if (uWinterSun >= 1.0) return winterSkyAt(dir, sun);
   float t = clamp(dir.y, 0.0, 1.0);
   vec3 col = sunHalo(skyGradient(t), dot(dir, sun));
+  // At sunrise the saturated horizon glow falls off quickly above the disc.
+  float lowSun = (1.0 - uClearDusk) * uSunGlow * smoothstep(-0.075, 0.0, sun.y);
+  float above = smoothstep(0.0, 0.12, t - sun.y);
+  col *= 1.0 - 0.38 * lowSun * above * exp(-24.0 * max(0.0, 1.0 - dot(dir, sun)));
   // The far side darkens most at the horizon around dusk.
   vec2 dh = dir.xz, sh = sun.xz;
   if (dot(dh, dh) > 1e-8 && dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
     float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
-    float d = away * pow(1.0 - t, 0.8) * most;
+    // At clear sunset the anti-solar sky is still bright. Toward the sun,
+    // keep the gold low and let the upper dome darken gently.
+    float d = away * pow(1.0 - t, 0.8) * most * (1.0 - uClearDusk);
+    if (uClearDusk > 0.0) {
+      float toward = max(dot(dh, sh), 0.0);
+      col = mix(col, lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u), solarBand(toward, t));
+      col *= 1.0 - 0.38 * uClearDusk * toward * toward * smoothstep(0.0, 0.42, t);
+    }
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
   col = mix(col, ${AUREOLE.RGB}, aureoleAt(dir, sun));
@@ -441,7 +483,8 @@ float autumnWeight(float tempC, float z, float onset) {
   return smoothstep(0.0, ${FOLIAGE_AUTUMN.TRANSITION_C}, below) * smoothstep(0.0, ${FOLIAGE_AUTUMN.COOLING_C}, cooling);
 }
 float grassAutumnWeight(uint ramp, float up, float tempC, float z) {
-  float autumn = autumnWeight(tempC, z, 0.5);
+  float summer = uVegetationDryness * smoothstep(4.0, 18.0, tempC);
+  float autumn = max(autumnWeight(tempC, z, 0.5), summer);
   if (autumn <= 0.0) return 0.0;
   // Fade the colour near the same rock and vegetation thresholds used in the mesh.
   float grass = smoothstep(${GRASS_GROUND.MIN_UP}, 0.91, up);
@@ -450,7 +493,8 @@ float grassAutumnWeight(uint ramp, float up, float tempC, float z) {
     grass *= smoothstep(${GRASS_GROUND.GREEN_OVER_RED}.0, 9.0, rgb.g - rgb.r)
            * smoothstep(${GRASS_GROUND.GREEN_OVER_BLUE}.0, 18.0, rgb.g - rgb.b);
   }
-  return autumn * grass;
+  // The vegetation mask also identifies dry meadows that have already lost their green tint.
+  return max(autumn * grass, summer * smoothstep(0.65, 0.93, up));
 }
 `;
 const HAZE_VS = `
@@ -463,7 +507,7 @@ vec3 skyLevel(vec2 dh, vec3 sun, float aureole) {
   if (dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(dh, normalize(sh)));
     float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
-    float d = away * most;
+    float d = away * most * (1.0 - uClearDusk);
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
   return mix(col, ${AUREOLE.RGB}, aureole);
@@ -484,7 +528,13 @@ vec3 hazeAt(vec3 dir) {
     vec3 sky = skyLevel(dh, uSun, aureole);
     // lighter than the sky behind it: the air in front glows
     sky += (1.0 - sky) * ${HAZE_LIFT.toFixed(2)};
-    haze = mix(uHaze, sky, uSunGlow);
+    // Preserve the solar colour at the horizon, where the sky also fades into haze.
+    float band = 0.0;
+    if (uClearDusk > 0.0) {
+      band = solarBand(max(0.0, dot(dh, uSun.xz)), 0.0);
+      sky = mix(sky, lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u), band);
+    }
+    haze = mix(uHaze, sky, uSunGlow * (1.0 - 0.44 * (uClearDusk - band)));
   }
   // by day the haze toward the sun pales with the aureole there, HAZE share of it: hills against the
   // sun stay dark through a few kilometres of air, only the far ones melt into the glare
@@ -790,7 +840,14 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, bool poo
   vec3 dome = skyGradient(r.y);
   vec3 reflected = mix(sky, dome, smoothstep(0.0, 0.55, r.y));
   c = mix(c, reflected, 0.034 + ${WATER_SKY_MIRROR.toFixed(2)} * fres * (0.86 + 0.26 * band));
-  if (dusk > 0.0) c = mix(c, dome * 0.8, 0.65 * dusk);
+  if (dusk > 0.0) {
+    // At grazing angles reflect the directional horizon, including the gold
+    // band around the sun, instead of painting the whole sea the same hue.
+    float toward = max(0.0, dot(r.xz, sun.xz));
+    float gold = exp(-6.0 * (1.0 - toward) - 4.0 * r.y);
+    vec3 horizon = mix(sky, uGlitterCore * vec3(1.0, 0.82, 0.54), gold);
+    c = mix(c, mix(dome * 0.8, horizon, uClearDusk * fres), 0.65 * dusk);
+  }
 
   // The half-vector gives the slope a facet needs to reflect the light.
   // Its probability replaces isolated white dots and a circular sun spot.
@@ -1994,11 +2051,12 @@ bool groundIsNatural(uint ramp) {
 bool groundIsPaved(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
+    || id == ${MAT.AIRFIELD_ASPHALT}u || id == ${MAT.AIRFIELD_CONCRETE}u
     || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
 }
 bool groundIsAsphalt(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u & ~${PAVED_PARKING_FLAG}u;
-  return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
+  return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.AIRFIELD_ASPHALT}u || id == ${TAGGED_ASPHALT_ID}u);
 }
 bool groundHasHardSurfaceFlags(uint ramp) {
   return (ramp & ${HARD_SURFACE_FLAGS}u) == ${HARD_SURFACE_FLAGS}u;
@@ -2195,6 +2253,9 @@ void main() {
   // Strip the parking marker before any palette lookup. RGB ramps use all 24 bits.
   bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
   if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
+  // In mapped woodland the canopy hides the continuous white ground layer.
+  // Individual tree crowns still receive snow in the tree pass.
+  if (uSpeckle == 1 && aVegetation == ${VEGETATION.woodland}.0) ramp &= ~${SNOW_FLAG}u;
 #ifdef GROUND_TRANSITIONS
   vGroundXZ = aPos.xz;
   vGroundRamp = ramp;
@@ -2270,6 +2331,8 @@ void main() {
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
   // Pool floors share the heading bits but skip the dry surface pattern.
   if (water && id == ${MAT.POOL}u) vGroundMaterial = pavingDirection;
+  bool airfield = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.AIRFIELD_CONCRETE}u || id == ${MAT.AIRFIELD_ASPHALT}u);
+  if (airfield) vGroundMaterial = id | pavingDirection;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = groundIsPaved(ramp);
 #ifdef CITY_SURFACE
@@ -2282,7 +2345,7 @@ void main() {
   vWet = 0.0;
   if (!snowCover || surfaceSnow) {
     if (uWindows > 0) vWet = roof ? uWetness.x : 0.0;
-    else if (uSpeckle == 1 ? parking : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
+    else if (uSpeckle == 1 ? parking || airfield : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
   }
   bool open = water && !frozenWater(ramp, tempC);
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
@@ -2292,6 +2355,15 @@ void main() {
     faceFog = max(faceFog, surfaceHorizonFog(ray.y / max(length(ray), 1e-4), uCamPos.y));
   }
   vHaze = hazeAt(rel);
+  if (!water) vHaze = landHaze(vHaze, vDirectSun, uWindows > 0 ? 1.0 : 0.0);
+  // Warm the sunlit air above the shadowed valley. The effect follows
+  // the sun-facing slope and fades as the beam sets below the ridge.
+  if (uClearDusk > 0.0 && height > 0.0 && !water) {
+    float ridge = smoothstep(0.0, 1600.0, height) * smoothstep(-0.026, 0.0, uSun.y)
+                * (1.0 - smoothstep(0.02, 0.10, uSun.y));
+    float exposure = smoothstep(0.0, 0.40, dot(n, uSun)) * vDirectSun;
+    vHaze = mix(vHaze, vec3(1.0, 0.73, 0.57), uClearDusk * ridge * exposure);
+  }
 #ifdef VEGETATION_TEXTURE
   if (uVegetationEnabled && vVegetation > 0.0) {
     // Taller, lighter blades cover more of a pixel than short ones.
@@ -2301,6 +2373,9 @@ void main() {
 #endif
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
   vec4 shade = sceneShade(n, vDirectSun);
+  if (!snowCover && !water && (uWindows > 0 || uSpeckle == 1)) {
+    light = sunlitSurface(light, shade, uWindows > 0 ? 1.0 : 0.0);
+  }
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
 #ifdef GROUND_TRANSITIONS
   vGroundLight = light;
@@ -2915,7 +2990,7 @@ void main() {
   if (vertex < 2 || (vertex & 1) != 0) return;
   vec3 rel = root - uCamPos;
   vec3 ground = vec3(xz.x, uCamPos.y + y, xz.y);
-  float grassAutumn = plants == ${VEGETATION.grass}u && uSeasonCooling != 0.0 ? grassAutumnWeight(surface.g, 1.0, climateTemp(ground), ground.z) : 0.0;
+  float grassAutumn = plants == ${VEGETATION.grass}u && (uSeasonCooling != 0.0 || uVegetationDryness > 0.0) ? grassAutumnWeight(surface.g, 1.0, climateTemp(ground), ground.z) : 0.0;
   grassColours(surface.g, crop, wood, variation, root.y, grassAutumn, fogAt(rel, uCamPos.y), hazeAt(rel), vColor, vShade);
 }
 `;
@@ -3711,6 +3786,12 @@ void main() {
   if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
+    if (vGroundMaterial == ${MAT.AIRFIELD_CONCRETE}u) clear *= 0.35;
+    // Break up the smooth bands of the elevation mesh on exposed slopes.
+    if (natural && !paved) {
+      float slope = 1.0 - smoothstep(0.68, 0.95, vStreetNormal.y);
+      clear *= 1.0 + 1.3 * slope * exposed;
+    }
     c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), clear, paved, landscape.contrast);
   }
 #endif
@@ -3736,6 +3817,9 @@ void main() {
   if (uStreetGain.r > 0.0 && vSelfLit < 0.5 && vWater < 0.5) {
     float whiteLight;
     illumination = streetLight(wxz - uStreet.xy, wet, filmNormal, reflection, whiteLight) * uStreetGain;
+    // The diffuse pool of light becomes visible as skylight fades.
+    illumination *= 1.0 - 0.85 * uClearDusk;
+    whiteLight *= 1.0 - 0.85 * uClearDusk;
     // A small diffuse floor keeps dark materials such as asphalt readable under a lamp.
     c += max(c, vec3(0.035, 0.042, 0.084)) * illumination;
     if (whiteLight > 0.0) {
@@ -3790,6 +3874,14 @@ void main() {
   }
 #endif
   uint groundMaterial = vGroundMaterial & ~${PAVING_DIRECTION_MASK}u;
+  if (groundMaterial == ${MAT.AIRFIELD_ASPHALT}u || groundMaterial == ${MAT.AIRFIELD_CONCRETE}u) {
+    // Broad forward reflection from dry, rough aggregate. Paint is drawn separately.
+    vec3 reflected = reflect(normalize(vRay), normalize(vStreetNormal));
+    float lobe = pow(max(0.0, dot(reflected, uSun)), 12.0);
+    float grazing = 1.0 - smoothstep(0.08, 0.60, uSun.y);
+    c += vec3(0.12, 0.09, 0.045) * lobe * grazing * visibility * vDirectSun
+      * smoothstep(0.0, 0.045, uSun.y) * (1.0 - fogAt(vRay, uCamPos.y));
+  }
   if (groundMaterial != 0u && groundMaterial != ${TAGGED_ASPHALT_ID}u) {
     vec2 size = vec2(0.24);
     bool laid = false;
@@ -3797,6 +3889,7 @@ void main() {
     switch (groundMaterial - ${GROUND_SURFACE_START}u) {
       ${LAID_SURFACES.map(([name, across, along]) =>
         `case ${GROUND_SURFACE_NAMES.indexOf(name)}u: size = vec2(${across.toFixed(2)}, ${along.toFixed(2)}); laid = true; break;`).join('\n      ')}
+      case ${MAT.AIRFIELD_CONCRETE - GROUND_SURFACE_START}u: size = vec2(5.0); laid = true; break;
       case ${GROUND_SURFACE_NAMES.indexOf('grass')}u: size = vec2(1.0); break;
       case ${GROUND_SURFACE_NAMES.indexOf('fine_gravel')}u: size = vec2(0.10); break;
       case ${GROUND_SURFACE_NAMES.indexOf('sand')}u: size = vec2(0.6, 0.28); break;
@@ -3828,6 +3921,11 @@ void main() {
       if (detail > 0.0 && vElevated < 0.5) grout = max(grout, pavingEdgeGrout(vGroundXZ, groundJac));
 #endif
       shade = mix(shade, -${PAVING_JOINT.shade}, grout);
+    } else if (groundMaterial == ${MAT.AIRFIELD_CONCRETE}u) {
+      // A narrow expansion joint, filtered over the projected pixel footprint.
+      float jointM = min(joint.x, joint.y) * size.x;
+      float filterM = max(0.012, max(pixelWidth.x, pixelWidth.y));
+      shade = shade * 0.55 - 0.26 * (1.0 - smoothstep(0.0, filterM + 0.014, jointM)) * min(1.0, 0.025 / filterM);
     } else if (laid) shade -= 0.15 * (1.0 - smoothstep(0.018, 0.07, min(joint.x, joint.y)));
     c *= 1.0 + snowFree * groundOriginal * detail * shade * (1.0 - fogAt(vRay, uCamPos.y));
   }
@@ -4179,11 +4277,27 @@ void main() {
   // the climate at the tree's foot: the whole tree takes snow as the ground under it does, not its
   // crown alone where the snow line runs between the two
   float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);
-  if (aPart == 0.0 && uAutumnCrown > 0.0) packed = autumnColour(packed, tempC, toWorld(aInstPos).z);
+  bool snowyCrown = aPart == 0.0 && (packed & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
+  if (aPart == 0.0 && !snowyCrown && uAutumnCrown > 0.0) packed = autumnColour(packed, tempC, toWorld(aInstPos).z);
   vec4 shade = sceneShade(n, vDirectSun);
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
   vec3 lit, dim;
-  shadeColours(packed, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, hazeAt(rel), tempC, lit, dim);
+  vec3 haze = hazeAt(rel);
+  shadeColours(packed, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, haze, tempC, lit, dim);
+  // Snow catches the upper branches while foliage remains visible on the sides.
+  if (aPart == 0.0 && !snowyCrown && uVegetationDryness > 0.0) {
+    float stress = uVegetationDryness * smoothstep(8.0, 22.0, tempC) * (1.0 - fog);
+    vec3 shift = mix(vec3(1.0), vec3(1.27, 0.96, 0.80), stress);
+    lit *= shift;
+    dim *= shift;
+  }
+  if (snowyCrown) {
+    vec3 foliage, shadow;
+    shadeColours(packed & ~${SNOW_FLAG}u, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, haze, tempC, foliage, shadow);
+    float cover = mix(0.14, 0.76, smoothstep(0.18, 0.9, n.y));
+    lit = mix(foliage, lit, cover);
+    dim = mix(shadow, dim, cover);
+  }
   vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
   shadowCoord(wp, n);
@@ -4763,15 +4877,16 @@ void main() {
   float fog = fogAt(rel, uCamPos.y);
   vec3 haze = hazeAt(rel);
   float faceHeight = (roof ? aSpan.w : 0.5 * (aSpan.y + aSpan.w)) + uOffset.y;
-  vec4 light = sceneLight(normal, faceHeight);
+  vOutline = directSunAt(faceHeight);
+  haze = landHaze(haze, vOutline, 1.0);
+  vec4 shade = sceneShade(normal, vOutline);
+  vec4 light = sunlitSurface(sceneLight(normal, faceHeight), shade, 1.0);
   float s = light.a * 11.0;
   float value = roof ? aRoofAndColours.z : aRoofAndColours.y;
   if (roof && rise == 0.0 && climateTemp(vec3(centre.x, aSpan.y + uOffset.y, centre.z)) <= ${CLIMATE.SNOW_C.toFixed(1)}) value = ${MAT.SNOW * 16}.0;
   vec3 tint = mix(light.rgb, vec3(1.0), fog);
   vColor = buildingColour(value, light, haze, fog);
   vWhiteFog = vec4(min(hazeMix(imageryShade(vec3(0.94), s, 0u), haze, fog) * tint, 1.0), fog);
-  vOutline = directSunAt(faceHeight);
-  vec4 shade = sceneShade(normal, vOutline);
   vShade = uShadowOn > 0.5 && light.a > shade.a ? buildingColour(value, shade, haze, fog) : vColor;
   vEdge = vec3(width, aWindowRange.y, aRoofAndColours.w);
   vFacade = vec2(along, height - aWindowRange.x);
@@ -5178,9 +5293,22 @@ void main() {
     }
   }
   if (idx > 0u) col = emitLight(lutColor(idx), uMoonEmit);
-  // The sun keeps its angular size. In clear winter light its edge dissolves into the halo.
-  float disc = 1.0 - step(0.03, ang);
-  if (uWinterSun > 0.0) disc = mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun);
+  // Separate the bright solar core from forward scattering, especially on long lenses.
+  float edge = max(0.0005 + 0.0015 * uWinterSun, 0.5 * fwidth(ang));
+  float disc = 1.0 - smoothstep(0.00465 - edge, 0.00465 + edge, ang);
+  // A bright lens halo adds apparent width on wide-angle views. The physical
+  // disc and occultation stay fixed, so a telephoto view keeps a sharp edge.
+  float lens = max(length(uInvViewProj[0].xyz), length(uInvViewProj[1].xyz));
+  float glare = smoothstep(0.10, 0.70, lens) * smoothstep(0.0, 0.021, uSunDir.y);
+  // As the short path through the atmosphere becomes clearer, the aureole narrows.
+  glare *= mix(1.0, 0.36, smoothstep(0.024, 0.070, uSunDir.y));
+  if (ang < 0.12 && glare > 0.0) {
+    float radius = 0.00465 + 0.0106 * glare;
+    float core = 1.0 - smoothstep(radius * 0.74, radius * 1.34, ang);
+    float fringe = exp(-ang * ang / (9.0 * radius * radius));
+    col += vec3(0.28, 0.25, 0.045) * fringe * glare;
+    disc = max(disc, core);
+  }
   if (disc > 0.0) {
     vec3 sun = sunDiscColour(uSunDir.y, uWinterSun);
     col = mix(col, emitLight(sun, uSunEmit), disc);
@@ -5224,7 +5352,7 @@ void main() {
   float airmass = 1.0 / (h + 0.025 * exp(-11.0 * h));
   float m = aMag + 0.2 * (airmass - 1.0);
   bool hidden = m > uLimit || hits(d, uGroundH) || (uDeckDown > 0.0 && hits(d, uDeckDown))
-    || (uDeckUp > 0.0 && d.y > 0.0) || dot(d, uSunDir) > 0.99955 || dot(d, uMoonDir) > 0.99952;
+    || (uDeckUp > 0.0 && d.y > 0.0) || dot(d, uSunDir) > 0.9999892 || dot(d, uMoonDir) > 0.99952;
   if (hidden) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
@@ -5339,6 +5467,7 @@ vec3 outline(ivec2 p) {
 uniform vec3 uWetReflection;
 uniform vec3 uPrecipColor;
 uniform vec3 uHaze;
+uniform float uClearDusk;
 uniform float uTime;
 ${WATER_HASH_GLSL}
 ${WATER_SLOPE_GLSL}
@@ -5545,7 +5674,12 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
       fade *= 1.0 - smoothstep(water ? 0.65 * limit : 160.0, limit, hi);
       // Keep the source silhouette sharp, even for a single-pixel light.
       vec3 source = min(sampleHit.rgb, vec3(1.6));
-      if (water) return (source - base) * (fade * waterWeight);
+      if (water) {
+        // Unresolved ripples scatter the solar band across dark reflections.
+        float toward = max(0.0, dot(ray * xz, uSunDir.xz));
+        float scatter = uClearDusk * smoothstep(0.72, 1.0, toward);
+        return (source - base) * (fade * waterWeight * (1.0 - 0.78 * scatter));
+      }
       return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
     }
     if (hi >= traceLimit) break;

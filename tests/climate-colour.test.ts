@@ -1,7 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import { CLIMATE, climateTemperature, seasonOf, slopeTemperatureOffset } from '../src/engine/palette';
 import normals from './fixtures/climate-normals.json';
-import { climateFaceRgb, climateRgb, seaLevelTemperature, temperatureAt } from '../src/world/climate-colour';
+import { climateFaceRgb, climateRgb, dryFraction, seaLevelTemperature, temperatureAt, vegetationDryness } from '../src/world/climate-colour';
+
+describe('dry land colours', () => {
+  it('distinguishes arid and wet land at the same latitude without changing ice', () => {
+    const desert = dryFraction(25, 20), wet = dryFraction(25, 110);
+    expect(desert).toBe(1);
+    expect(wet).toBe(0);
+    const sand = climateFaceRgb(200, 25, 1, desert);
+    const grass = climateFaceRgb(200, 25, 1, wet);
+    expect(sand[0]).toBeGreaterThan(sand[1]);
+    expect(grass[0]).toBeLessThan(grass[1]);
+    expect(climateFaceRgb(200, 25, 0.8, desert)[0]).toBeLessThan(sand[0]);
+    expect(climateFaceRgb(6000, 55, 1, desert)).toEqual(climateFaceRgb(6000, 55, 1));
+  });
+
+  it('dries summer vegetation in opposite seasons without turning Mediterranean soil into desert', () => {
+    for (const [lat, lon] of [[37.5, -5.5], [-32, 116]]) {
+      expect(dryFraction(lat, lon)).toBeLessThan(0.1);
+      expect(vegetationDryness(lat, lon, -Math.sign(lat))).toBeGreaterThan(0.5);
+      expect(vegetationDryness(lat, lon, Math.sign(lat))).toBeLessThan(0.2);
+    }
+    expect(vegetationDryness(25, 20, 1)).toBe(1);
+    expect(vegetationDryness(25, 110, -1)).toBe(0);
+  });
+
+  it('only exposes extra rock on steep dry-summer slopes below the ice zone', () => {
+    expect(climateFaceRgb(250, 36, 0.75, 0, 1)[0]).toBeGreaterThan(climateFaceRgb(250, 36, 0.75)[0]);
+    expect(climateFaceRgb(250, 36, 1, 0, 1)).toEqual(climateFaceRgb(250, 36, 1));
+    expect(climateFaceRgb(6000, 36, 0.6, 0, 1)).toEqual(climateFaceRgb(6000, 36, 0.6));
+  });
+
+  it('wraps at the date line and blends the grid continuously', () => {
+    for (let lat = -75; lat <= 75; lat += 5) {
+      expect(dryFraction(lat, 180)).toBe(dryFraction(lat, -180));
+      for (let lon = -179.75; lon <= 179.75; lon += 2) {
+        const d = dryFraction(lat, lon);
+        if (d < 0 || d > 1 || Math.abs(d - dryFraction(lat, lon + 0.001)) > 0.00201) {
+          throw Error(`Dry climate discontinuity at ${lat}, ${lon}`);
+        }
+      }
+    }
+  });
+});
 
 describe('height × temperature colouring', () => {
   it('cools with latitude and height', () => {

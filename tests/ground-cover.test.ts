@@ -315,6 +315,16 @@ describe('ground cover', () => {
     }
   });
 
+  it('uses distinct runway and taxiway defaults and respects explicit pavement on lines and areas', () => {
+    for (const aeroway of ['runway', 'taxiway']) {
+      const fallback = aeroway === 'runway' ? RAMP.AIRFIELD_ASPHALT : RAMP.AIRFIELD_CONCRETE;
+      expect(classifyLine({ aeroway })?.ramp).toBe(fallback);
+      expect(classifyArea({ aeroway }, DEFAULT_AREA_STYLES)?.ramp).toBe(fallback);
+      expect(classifyLine({ aeroway, surface: 'concrete' })?.ramp).toBe(RAMP.AIRFIELD_CONCRETE);
+      expect(classifyLine({ aeroway, surface: 'asphalt' })?.ramp).toBe(RAMP.AIRFIELD_ASPHALT);
+    }
+  });
+
   it.each([['asphalt', false], ['concrete', false], ['gravel', true]] as const)('sets the snow flag consistently for %s aircraft surfaces', (surface, snow) => {
     const runway = road({ aeroway: 'runway', surface }, [[10, 20], [54, 20]]);
     const apron: OsmArea = { rings: [square(20, 40, 10)], tags: { aeroway: 'apron', surface } };

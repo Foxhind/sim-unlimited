@@ -1,7 +1,5 @@
 /**
- * Experimental terrain colouring by a two-dimensional scheme: height × the temperature at that
- * height (replaces Landsat imagery). No data is fetched: the colour of a land face is a function of
- * its mean height, its slope and the latitude of the tile.
+ * Terrain colour follows height, temperature, slope and the local dry climate zone.
  *
  *   temperature: the annual mean of the climate formula (palette.ts CLIMATE): by latitude and
  *                height, ≈ 29 °C at the equator, 13 at 45°, 2.5 at 60°, −24 at the poles, −6 °C per km;
@@ -12,6 +10,45 @@
 import { climateTemperature, colour, type RGB } from '../engine/palette';
 import type { FaceColor } from './landsat';
 import { gridLatLon, tileSizeMeters, type Tile } from './geodesy';
+import dryZones from './aridity.json';
+
+// Beck et al. 1991–2020, 0.5° cells (tools/build-aridity.py). Each triple
+// stores the first column, exclusive end and Köppen class. Expand once per worker.
+const dryGrid = new Uint8Array(720 * 360);
+for (const [row, spans] of dryZones.entries()) {
+  for (let i = 0; i < spans.length; i += 3) {
+    dryGrid.fill(spans[i + 2], row * 720 + spans[i], row * 720 + spans[i + 1]);
+  }
+}
+
+// Artistic weights, not measurements of soil moisture or rainfall.
+const ARID = [0, 0, 0, 0, 1, 0.8, 0.48, 0.32, 0, 0, 0];
+const DRY_SUMMER = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0.7, 0.35];
+
+function climateWeight(lat: number, lon: number, weights: readonly number[]): number {
+  const x = (180 + lon) * 2 - 0.5, y = Math.max(0, Math.min(359, (90 - lat) * 2 - 0.5));
+  const i = Math.floor(x), j = Math.floor(y);
+  const row = (r: number) => {
+    const left = weights[dryGrid[r * 720 + (i + 720) % 720]];
+    const right = weights[dryGrid[r * 720 + (i + 721) % 720]];
+    return left + (right - left) * (x - i);
+  };
+  const north = row(j);
+  return north + (row(Math.min(j + 1, 359)) - north) * (y - j);
+}
+
+/** Bare soil fraction for BWh, BWk, BSh and BSk, interpolated between cell centres. */
+export function dryFraction(lat: number, lon: number): number {
+  return climateWeight(lat, lon, ARID);
+}
+
+/** Csa, Csb and Csc dry out in local summer. They are not deserts in winter. */
+export function vegetationDryness(lat: number, lon: number, season: number): number {
+  const summer = Math.max(0, Math.min(1, (0.12 - Math.sign(lat) * season) / 0.8));
+  const dry = dryFraction(lat, lon);
+  const seasonal = climateWeight(lat, lon, DRY_SUMMER);
+  return Math.min(1, 1.5 * dry + seasonal * summer * summer * (3 - 2 * summer));
+}
 
 /** mean annual temperature at sea level, °C (palette.ts CLIMATE) */
 export function seaLevelTemperature(latDeg: number): number {
@@ -77,10 +114,23 @@ export function climateRgb(heightM: number, tempC: number): RGB {
 }
 
 /** colour of a land face: the scheme at its height and latitude, steep slopes as rock */
-export function climateFaceRgb(heightM: number, latDeg: number, normalY: number): RGB {
-  const c = climateRgb(heightM, temperatureAt(latDeg, heightM));
+export function climateFaceRgb(heightM: number, latDeg: number, normalY: number, dry = 0, drySummer = 0): RGB {
+  const temp = temperatureAt(latDeg, heightM);
+  const c = climateRgb(heightM, temp);
   const steep = Math.min(1, Math.max(0, (STEEP_START - normalY) / (STEEP_START - STEEP_FULL)));
-  const r = steep > 0 && temperatureAt(latDeg, heightM) > -6 ? mix(c, ROCK, steep) : c;
+  let r = steep > 0 && temp > -6 ? mix(c, ROCK, steep) : c;
+  // A coarse DEM smooths road cuts and cliff faces. Infer exposed warm rock
+  // on dry-summer slopes, fading into the surrounding soil and out at altitude.
+  if (drySummer > 0 && normalY < 0.92 && temp > 0) {
+    const slope = Math.min(1, (0.92 - normalY) / 0.17);
+    const exposed = slope * slope * Math.min(1, temp / 10);
+    r = mix(r, [179, 154, 134], drySummer * exposed);
+  }
+  if (dry > 0 && temp > -6) {
+    const slope = Math.min(1, Math.max(0, (1 - normalY) * 10));
+    const soil = mix([207, 173, 139], [147, 108, 84], slope);
+    r = mix(r, soil, dry * Math.min(1, (temp + 6) / 10));
+  }
   return [Math.round(r[0]), Math.round(r[1]), Math.round(r[2])];
 }
 
@@ -118,8 +168,8 @@ export function climateFaceColor(tile: Tile, grid: number, heights: Float32Array
   return (ax, ay, bx, by, cx, cy) => {
     const gx = (ax + bx + cx) / 3, gy = (ay + by + cy) / 3;
     const h = Math.max(0, sample(heights, gx, gy));
-    const lat = gridLatLon(tile, gx, gy, grid).lat;
-    const [r, g, b] = climateFaceRgb(h, lat, sample(ny, gx, gy));
+    const { lat, lon } = gridLatLon(tile, gx, gy, grid);
+    const [r, g, b] = climateFaceRgb(h, lat, sample(ny, gx, gy), dryFraction(lat, lon), climateWeight(lat, lon, DRY_SUMMER));
     return colour(r, g, b);
   };
 }

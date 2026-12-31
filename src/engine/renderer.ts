@@ -226,6 +226,7 @@ export class Renderer {
   season = 0;
   /** Change in the season factor over the previous month (palette.ts seasonCoolingOf). */
   seasonCooling = 0;
+  vegetationDryness = 0;
   /**
    * the season on the ground's own colours (palette.ts seasonShift; shaders.ts seasonal): the shift
    * of what is green and of the rest, on the terrain, the OSM areas and the trees only
@@ -416,7 +417,7 @@ export class Renderer {
 
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', ...STREET_UNIFORMS,
-      'uLandscapeShift', 'uSeasonCooling',
+      'uLandscapeShift', 'uVegetationDryness', 'uSeasonCooling',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
@@ -455,7 +456,7 @@ export class Renderer {
     this.treeProg = createProgram(gl, depthed(TREE_VS), depthed(WORLD_FS, [...WORLD_VARIANTS.bare, 'CROWN_FOLIAGE']));
     this.treeU = uniformMap(gl, this.treeProg, [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar', ...STREET_UNIFORMS,
-      'uSeasonCooling', 'uAutumnCrown', 'uEmit', 'uOutputHeight',
+      'uVegetationDryness', 'uSeasonCooling', 'uAutumnCrown', 'uEmit', 'uOutputHeight',
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', 'uThinCount', 'uTurbine', 'uTreeLod', 'uTreeRanges', 'uTreeLayer', 'uTreeAtlas', 'uFoliage', 'uFoliageLayer', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(this.treeProg);
@@ -524,7 +525,7 @@ export class Renderer {
     this.dsU = uniformMap(gl, this.dsProg, [
       'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', ...STREET_UNIFORMS,
-      'uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
+      'uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uClearDusk', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     // The same mip chain stays bound for ground cover, weathering and waves.
     this.initSurfaceNoise();
@@ -1382,6 +1383,7 @@ export class Renderer {
     gl.uniform1i(u.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
+    if (u.uVegetationDryness) gl.uniform1f(u.uVegetationDryness, this.vegetationDryness);
     if (u.uSeasonCooling) gl.uniform1f(u.uSeasonCooling, this.seasonCooling);
     this.setStreet(u, this.speckle || this.roads || this.windows !== 'off' || this.gloss > 0);
     // the terrain and the OSM areas (speckle) take the season; a deck overhead, the sun behind it
@@ -1597,7 +1599,7 @@ export class Renderer {
     const blades = createProgram(gl, depth(GRASS_VS), depth(GRASS_FS));
     const surface = createProgram(gl, depth(GRASS_SURFACE_VS), GRASS_SURFACE_FS);
     const u = uniformMap(gl, blades, [
-      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uSeasonCooling', 'uVegetationBlend',
+      'uSurface', 'uView', 'uProj', 'uCamPos', 'uNear', 'uTime', 'uWind', 'uOrthoFar', 'uOriginLat', 'uSeason', 'uVegetationDryness', 'uSeasonCooling', 'uVegetationBlend',
       'uFogStart', 'uFogEnd', 'uHazeK', 'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
     gl.useProgram(blades);
@@ -1724,6 +1726,7 @@ export class Renderer {
     gl.uniform3f(u.uWind, -Math.sin(wind), Math.cos(wind), windMs);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
+    gl.uniform1f(u.uVegetationDryness, this.vegetationDryness);
     gl.uniform1f(u.uSeasonCooling, this.seasonCooling);
     gl.uniform1f(u.uFogStart, fogStart);
     gl.uniform1f(u.uFogEnd, fogEnd);
@@ -1792,6 +1795,7 @@ export class Renderer {
     gl.uniform1i(this.treeU.uGlow, this.nightGlow ? 1 : 0);
     gl.uniform1f(this.treeU.uOriginLat, this.originLat);
     gl.uniform1f(this.treeU.uSeason, this.season);
+    gl.uniform1f(this.treeU.uVegetationDryness, this.vegetationDryness);
     gl.uniform1f(this.treeU.uSeasonCooling, this.seasonCooling);
     gl.uniform1f(this.treeU.uAutumnCrown, type === TREE.BROADLEAF || type === TREE.SHRUB ? 1 : type === TREE.PALM ? 0.5 : 0);
     if (type === INSTANCE.CHRISTMAS_TREE) {
@@ -2208,6 +2212,7 @@ export class Renderer {
         gl.uniform1f(this.dsU.uTime, this.time);
         gl.uniform3fv(this.dsU.uWaterWind, this.waterWind);
       }
+      gl.uniform1f(this.dsU.uClearDusk, this.light?.clearDusk ?? 0);
       gl.uniform3fv(this.dsU.uHaze, this.light?.haze ?? NO_SHIFT);
       // the band's width: CSS pixels (rim.ts outlineCss) → device pixels of this screen (the shader adds the supersampling)
       this.outlineFrame.set(outline ? this.rim.outline : NO_RIM.outline);
@@ -2284,6 +2289,7 @@ export class Renderer {
       this.gl.uniform2f(u.uSunDeck, this.sunDeck?.base ?? 0, this.sunDeck?.top ?? 0);
       this.gl.uniform4fv(u.uDirect, this.light.direct);
       this.gl.uniform1f(u.uWinterSun, this.light.winterSun);
+      this.gl.uniform1f(u.uClearDusk, this.light.clearDusk);
       // the sunset glow turns the fog's haze toward the sky's colour (shaders.ts hazeAt)
       this.gl.uniform1f(u.uSunGlow, this.light.sunGlow);
       this.gl.uniform1f(u.uAureole, this.light.aureole);
@@ -2374,7 +2380,7 @@ const NO_STREET_GAIN: [number, number, number] = [0, 0, 0];
 const GLITTER_UNIFORMS = ['uGlitter', 'uGlitterSun', 'uGlitterCore', 'uGlitterEdge', 'uTime', 'uWaterWind',
   'uWaterPatternAxes', 'uWaterPatternPhase[0]'];
 /** the light on faces (shaders.ts SUNLIGHT_GLSL) */
-const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
+const SUNLIGHT_UNIFORMS = ['uSun', 'uMoon', 'uSky', 'uDirect', 'uSunDeck', 'uWinterSun', 'uClearDusk', 'uSunGlow', 'uAureole', 'uGreenShift', 'uEarthShift', 'uRampShift', 'uCloudSun'];
 const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowSources[0]'];
 const CLEAR_OVERLAY = new Uint32Array(4);
 const NO_SHIFT = [0, 0, 0];

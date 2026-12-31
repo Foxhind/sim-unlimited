@@ -7,8 +7,8 @@
  * 1 Jul 2023, 14:49 UTC, CAMS aod 0.21): the haze matched by eye there was 1/6 km at sea level,
  * a column of 0.20. Without data the haze is that of DEFAULT_AOD, the same.
  *
- * The reported visibility adds to it only below VISIBILITY_CAP_M (models report their cap, ~24 km,
- * in any clear air) and when nothing falls (under rain or snow the fog draws in by it already,
+ * The reported visibility can also capture scattering missing from a low aerosol column. Ignore
+ * the common model cap around 24 km and precipitation (already handled separately in
  * precipitation.ts fogRange): mist and haze, by Koschmieder's law, extinction = 3.912 / visibility.
  */
 import { AIR_HAZE } from '../engine/shaders';
@@ -20,8 +20,10 @@ export const HAZE = {
   /** the clearest and the dustiest columns taken: polar air, a Saharan dust storm */
   AOD_MIN: 0.02,
   AOD_MAX: 3,
-  /** the visibility informs the haze only below this, m */
+  /** Ignore capped reports, easing back into reliable long-range estimates above 30 km. */
   VISIBILITY_CAP_M: 20000,
+  CLEAR_VISIBILITY_M: 30000,
+  CLEAR_BLEND_M: 10000,
   KOSCHMIEDER: 3.912,
 } as const;
 
@@ -31,6 +33,10 @@ export function hazeDensity(w: Pick<Weather, 'aod' | 'visibilityM' | 'precipKind
   let k = aod / AIR_HAZE.SCALE_H;
   const vis = w?.visibilityM;
   const dry = (w?.precipKind ?? 'none') === 'none';
-  if (dry && vis !== undefined && vis > 0 && vis < HAZE.VISIBILITY_CAP_M) k = Math.max(k, HAZE.KOSCHMIEDER / vis);
+  if (dry && vis !== undefined && vis > 0) {
+    const weight = vis < HAZE.VISIBILITY_CAP_M ? 1
+      : Math.min(1, Math.max(0, (vis - HAZE.CLEAR_VISIBILITY_M) / HAZE.CLEAR_BLEND_M));
+    k += weight * Math.max(0, HAZE.KOSCHMIEDER / vis - k);
+  }
   return k;
 }

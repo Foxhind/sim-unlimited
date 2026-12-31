@@ -25,9 +25,9 @@ describe('skylight in the shade', () => {
     expect(lightUniforms(paletteAt(45, 1), 1).sky[2] - lightUniforms(paletteAt(45, 1), 1).sky[0]).toBeGreaterThan(0.25);
   });
 
-  it('goes violet under the dusk sky', () => {
+  it('keeps a cool blue shadow under the clear evening sky', () => {
     const h = skylightHue(paletteAt(0, 1), 0);
-    expect(h[0]).toBeGreaterThan(h[1]);
+    expect(h[0]).toBeLessThan(h[1]);
     expect(h[2]).toBeGreaterThan(h[1]);
   });
 });

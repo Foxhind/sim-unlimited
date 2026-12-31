@@ -18,7 +18,7 @@ function surfaceKey(ramp: number): number {
   return withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG));
 }
 
-export const HARD_SURFACE_MATERIAL_IDS = [MAT.ASPHALT, MAT.CONCRETE,
+export const HARD_SURFACE_MATERIAL_IDS = [MAT.ASPHALT, MAT.CONCRETE, MAT.AIRFIELD_ASPHALT, MAT.AIRFIELD_CONCRETE,
   ...([...PAVED_GROUND_SURFACES, 'grass_paver', 'wood', 'metal'] as const).map(name => GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)),
 ];
 const hardSurfaces = new Set(HARD_SURFACE_MATERIAL_IDS.map(material));

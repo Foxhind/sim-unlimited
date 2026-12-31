@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLUT, canopyColour, colour, FLASH_LIGHT, glowParams, greenColour, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, imageryShade, isGreen, isMaterial, isWater, lightUniforms, LUT_ENTRIES, LUT_SIZE, LUT_TOTAL, MAT,
-  material, OVERLAY_LUT_BASE, paletteAt, saturate, sunColour, sunlight, sunniness, pointValue, RAMP, RAMP_STEPS, rampGlowLevel, rampIndex, rgbOf, shadeColour, snowy, SNOW_FLAG, withGlow,
+  material, OVERLAY_LUT_BASE, overcastSky, paletteAt, saturate, sunColour, sunlight, sunniness, pointValue, RAMP, RAMP_STEPS, rampGlowLevel, rampIndex, rgbOf, shadeColour, snowy, SNOW_FLAG, withGlow,
 } from '../src/engine/palette';
 import { RESOLVE_FS } from '../src/engine/shaders';
 
@@ -9,7 +9,7 @@ function entry(lut: Uint8Array, index: number): [number, number, number] {
   return [lut[index * 4], lut[index * 4 + 1], lut[index * 4 + 2]];
 }
 
-function luminance(c: [number, number, number]): number {
+function luminance(c: readonly [number, number, number]): number {
   return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
 }
 
@@ -104,7 +104,41 @@ describe('sunset sky', () => {
     return (h * 60 + 360) % 360;
   };
 
-  it('runs violet at the zenith, magenta half-way down, orange above the horizon, orange toward the sun', () => {
+  it('keeps a pale horizon below a blue sky at clear sunset', () => {
+    for (const elevation of [-0.61, 0, 0.09]) {
+      const p = paletteAt(elevation, 1);
+      const lut = buildLUT(p);
+      const mid = entry(lut, rampIndex(RAMP.SKY, 4));
+      const low = entry(lut, rampIndex(RAMP.SKY, 8));
+      expect(mid[2]).toBeGreaterThan(mid[1]);
+      expect(mid[1]).toBeGreaterThan(mid[0]);
+      expect(luminance(low)).toBeGreaterThan(210);
+      expect(luminance(low)).toBeGreaterThan(luminance(mid) + 18);
+      expect(low[0]).toBeGreaterThan(low[2]);
+      expect(p.sunGlow[1] - p.sunGlow[2]).toBeGreaterThan(70);
+      expect(p.tint[2]).toBeGreaterThan(p.tint[0]);
+    }
+  });
+
+  it('fades clear dusk with cloud, winter and solar elevation, leaving dawn alone', () => {
+    const strength = (el: number, clear = 1, morning = false, winter = 0) =>
+      lightUniforms(paletteAt(el, clear, morning, winter)).clearDusk;
+    expect(strength(0)).toBe(1);
+    expect(strength(0, 0.5)).toBe(0.5);
+    expect(strength(0, 1, false, 0.5)).toBe(0.5);
+    expect(strength(0, 1, false, 1)).toBe(0);
+    expect(strength(0, 1, true)).toBe(0);
+    expect(lightUniforms(overcastSky(paletteAt(0, 1), 1)).clearDusk).toBe(0);
+    for (const el of [-8, -4, 12, 20]) expect(strength(el)).toBe(0);
+    for (const el of [-4, -1, 0, 12]) {
+      const a = paletteAt(el - 0.001, 1), b = paletteAt(el + 0.001, 1);
+      for (const field of ['skyMid', 'skyLow', 'horizon', 'tint'] as const) {
+        a[field].forEach((c, i) => expect(Math.abs(c - b[field][i])).toBeLessThan(1));
+      }
+    }
+  });
+
+  it('under cloud cover runs violet at the zenith, magenta half-way down, orange above the horizon, orange toward the sun', () => {
     const lut = buildLUT(paletteAt(0));
     const zenith = hue(entry(lut, rampIndex(RAMP.SKY, 0)));
     const mid = hue(entry(lut, rampIndex(RAMP.SKY, 4)));
@@ -226,9 +260,19 @@ describe('sunny weather', () => {
     expect(lightUniforms(sunny).saturation).toBe(sunny.saturation);
   });
 
-  it('nights stay as they are, sunsets get only their daylight share', () => {
+  it('holds on to clear twilight while the ground darkens, then reaches the same night', () => {
     expect(paletteAt(-30, 1)).toEqual(paletteAt(-30, 0));
-    expect(paletteAt(-4, 1)).toEqual(paletteAt(-4, 0));
+    expect(paletteAt(-12, 1)).toEqual(paletteAt(-30, 0));
+    expect(luminance(paletteAt(-6, 1).skyMid)).toBeGreaterThan(100);
+    expect(luminance(paletteAt(-6, 1).skyMid)).toBeGreaterThan(luminance(paletteAt(-6, 0).skyMid));
+    for (const morning of [false, true]) {
+      for (let step = -120; step < 0; step++) {
+        const a = paletteAt(step / 10, 1, morning);
+        const b = paletteAt((step + 1) / 10, 1, morning);
+        expect(b.lightMul).toBeGreaterThanOrEqual(a.lightMul);
+        expect(Math.abs(luminance(a.skyMid) - luminance(b.skyMid))).toBeLessThan(5);
+      }
+    }
     // the sunset's livelier colours give way to the day's plain ones as the sun climbs
     const s = paletteAt(3, 1).saturation;
     expect(s).toBeGreaterThan(paletteAt(45, 1).saturation);
@@ -455,14 +499,14 @@ describe('sunlight and skylight', () => {
     expect(overcast.direct[0]).toBe(0);
   });
 
-  it('shade is blue under a clear sky and violet at dusk; the skylight hue has luminance 1', () => {
+  it('shade is blue under a clear sky through sunset; the skylight hue has luminance 1', () => {
     const lum = (u: Float32Array) => 0.299 * u[0] + 0.587 * u[1] + 0.114 * u[2];
     const day = lightUniforms(paletteAt(45, 1), 1).sky, dusk = lightUniforms(paletteAt(0, 1), 1).sky;
     expect(lum(day)).toBeCloseTo(1, 5);
     expect(lum(dusk)).toBeCloseTo(1, 5);
     expect(day[2]).toBeGreaterThan(day[0]);
     expect(dusk[2]).toBeGreaterThan(dusk[1]);
-    expect(dusk[0]).toBeGreaterThan(dusk[1] * 0.95); // violet: red holds against green
+    expect(dusk[0]).toBeLessThan(dusk[1]);
   });
 });
 

@@ -172,7 +172,7 @@ export function classifyArea(tags: Record<string, string>, styles: AreaStyles): 
   if (dockKind(tags) === 'dry') return { ramp: material ?? colourOf(DRY_DOCK_RGB), bias: DRY_DOCK_BIAS, water: false };
   if (aeroway === 'runway' || aeroway === 'taxiway' || aeroway === 'apron' || aeroway === 'helipad') {
     // on the aerodrome's flat pad (aerodrome.ts): a hair above it, where the aircraft's wheels are
-    return { ramp: aerowayRamp(tags.surface), bias: AEROWAY_AREA_BIAS, water: false };
+    return { ramp: aerowayRamp(tags.surface, tags.aeroway), bias: AEROWAY_AREA_BIAS, water: false };
   }
   // open car parks: the roads' asphalt, a little lit at night like an unlit road
   if (tags.amenity === 'parking' && isOpenCarPark(tags)) return { ramp: carParkRamp(tags.surface), bias: CAR_PARK_BIAS, water: false };
@@ -362,8 +362,15 @@ const DIRT_SURFACES = new Set(['dirt', 'earth', 'ground', 'grass', 'mud', 'sand'
 const PAVED_SURFACES = new Set(['paved', 'concrete:lanes', ...PAVED_GROUND_SURFACES]);
 
 /** Airport pavement is cleared in winter. Unpaved strips retain their seasonal surfaces. */
-export function aerowayRamp(surface: string | undefined): number {
-  return surfaceMaterial(surface, surface !== undefined && !PAVED_SURFACES.has(surface)) ?? RAMP.ASPHALT;
+export function aerowayRamp(surface: string | undefined, kind: string): number {
+  // Missing surface tags are common on taxiway centrelines. Keep explicit OSM
+  // surfaces (including laid plates and grass strips) ahead of the defaults.
+  if (surface === 'asphalt') return RAMP.AIRFIELD_ASPHALT;
+  if (surface === 'concrete' || surface === 'concrete:lanes') return RAMP.AIRFIELD_CONCRETE;
+  if (!surface || surface === 'paved') {
+    return kind === 'runway' ? RAMP.AIRFIELD_ASPHALT : RAMP.AIRFIELD_CONCRETE;
+  }
+  return surfaceMaterial(surface, !PAVED_SURFACES.has(surface)) ?? RAMP.ASPHALT;
 }
 
 /** railway ballast (the track on it is WORLD_FS trackAt): grey-brown crushed stone, cleared of snow */
@@ -501,7 +508,7 @@ export function classifyLine(tags: Record<string, string>, includeIceRoad = fals
     if (tags.location === 'underground') return undefined;
     return { ramp: RAMP.WATER, width: osmWidthM(tags.width) ?? WATERWAY_WIDTH_M[ww] };
   }
-  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: aerowayRamp(tags.surface), width: aerowayWidth(tags) };
+  if (tags.aeroway === 'runway' || tags.aeroway === 'taxiway') return { ramp: aerowayRamp(tags.surface, tags.aeroway), width: aerowayWidth(tags) };
   return undefined;
 }
 

@@ -46,6 +46,8 @@ export const MAT = {
   TRAIL: 31,
   /** Entries 32..47 are the tagged ground surfaces. */
   POOL: 48,
+  AIRFIELD_ASPHALT: 49,
+  AIRFIELD_CONCRETE: 50,
 } as const;
 
 /** Order used in the Dutch tulip field archive. */
@@ -336,6 +338,8 @@ export const RAMP = {
   FOREST: material(MAT.FOREST),
   WATER: material(MAT.WATER),
   POOL: material(MAT.POOL),
+  AIRFIELD_ASPHALT: material(MAT.AIRFIELD_ASPHALT),
+  AIRFIELD_CONCRETE: material(MAT.AIRFIELD_CONCRETE),
   CONCRETE: material(MAT.CONCRETE),
   BRICK: material(MAT.BRICK),
   ASPHALT: material(MAT.ASPHALT),
@@ -393,7 +397,7 @@ export const LAID_SURFACES = [
 ] as const satisfies ReadonlyArray<readonly [keyof typeof GROUND_SURFACE_RGB, number, number]>;
 export const PAVING_STONES_ID = GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf('paving_stones');
 export const PAVING_JOINT = { halfWidthM: 0.009, shade: 0.15 } as const;
-export const RAMP_COUNT = MAT.POOL + 1;
+export const RAMP_COUNT = MAT.AIRFIELD_CONCRETE + 1;
 export const RAMP_STEPS = 16;
 /** Explicit ice geometry is a crossing. Water uses the ice ramp only as a shader result. */
 export const ICE_ROAD_RAMP = material(MAT.ICE);
@@ -459,7 +463,7 @@ const MATERIALS: MaterialRamp[] = [
   { dark: [72, 28, 16], light: [168, 92, 56] }, // brick
   { dark: [34, 35, 37], light: GROUND_SURFACE_RGB.asphalt },
   { dark: [104, 92, 40], light: [208, 188, 120] }, // sand
-  { dark: [104, 116, 132], light: [244, 248, 252] }, // snow
+  { dark: [69, 86, 119], light: [237, 245, 255] }, // snow
   { dark: [48, 40, 32], light: [148, 132, 112] }, // rock
   { dark: [56, 60, 64], light: [188, 192, 196] }, // hull light
   { dark: [20, 24, 28], light: [88, 96, 104] }, // hull dark
@@ -508,6 +512,8 @@ export interface PaletteParams {
   saturation: number;
   /** strength of the clear winter low sun, 0..1 */
   winterSun?: number;
+  /** Blend of clear evening light outside the high-latitude winter. */
+  clearDusk?: number;
   /** Strength of spring bloom on the registered Dutch tulip fields. */
   tulipBloom?: number;
 }
@@ -532,7 +538,7 @@ const NIGHT: PaletteParams = {
   saturation: 1,
 };
 /**
- * Sunset and sunrise (sun on the horizon): a violet zenith, dusty rose half-way down, coral
+ * Base dusk under cloud cover and in deep twilight: a violet zenith, dusty rose half-way down, coral
  * orange above the horizon, warm pink light on the ground, water mirroring the
  * violet and pink sky. The base haze is a dusky mauve, which the shader warms toward the sun.
  */
@@ -548,6 +554,20 @@ const DUSK: PaletteParams = {
   lightMul: 0.58,
   tint: [1.0, 0.76, 0.78],
   saturation: 1.07,
+};
+/**
+ * Clear sunset, calibrated against coastal views looking across and away from
+ * the sun. Only the narrow horizon band stays warm. The street is in skylight.
+ */
+const CLEAR_DUSK: PaletteParams = {
+  ...DUSK,
+  zenith: [111, 131, 180],
+  skyMid: [184, 206, 230],
+  skyLow: [255, 230, 186],
+  horizon: [192, 156, 156],
+  lightMul: 0.64,
+  tint: [0.90, 0.94, 1.02],
+  saturation: 1.03,
 };
 /**
  * Sunrise (sun on the horizon, rising): the same glow as the sunset in the cool colours of a
@@ -638,6 +658,38 @@ const SUNNY_DAY: PaletteParams = {
   saturation: 1.0,
 };
 
+/** Clear low daylight has a deeper blue than the high-sun aerial palette. */
+const SUNNY_LOW_DAY: PaletteParams = {
+  ...SUNNY_DAY,
+  skyMid: [76, 162, 234],
+  skyLow: [180, 231, 246],
+};
+
+// In clear air the upper sky stays blue through civil twilight. Scattered
+// light survives above the darker ground, with the last warm light down low.
+const BLUE_HOUR: PaletteParams = {
+  zenith: [24, 48, 89],
+  skyMid: [78, 132, 182],
+  skyLow: [241, 204, 157],
+  horizon: [92, 105, 128],
+  sunGlow: [255, 128, 62],
+  glow: 0.76,
+  waterSky: 0.62,
+  aureole: 0,
+  lightMul: 0.39,
+  tint: [0.71, 0.81, 1.04],
+  saturation: 1,
+};
+
+// The shorter optical path under a high sun deepens the blue away from its halo.
+const HIGH_SUN: PaletteParams = {
+  ...SUNNY_DAY,
+  zenith: [22, 60, 138],
+  skyMid: [37, 86, 161],
+  skyLow: [149, 193, 232],
+  aureole: 0.55,
+};
+
 /** total cloud cover up to this is fully sunny weather, from SUNNY_OVERCAST_PCT on none */
 const SUNNY_CLEAR_PCT = 30;
 const SUNNY_OVERCAST_PCT = 90;
@@ -665,6 +717,7 @@ export function overcastSky(p: PaletteParams, under: number): PaletteParams {
   const exposure = 1 - under;
   return {
     ...p, zenith: grey(p.zenith), skyMid: grey(p.skyMid), skyLow: grey(p.skyLow), horizon: haze, sunGlow: grey(p.sunGlow),
+    clearDusk: (p.clearDusk ?? 0) * exposure,
     glow: p.glow * exposure, aureole: p.aureole * exposure, winterSun: (p.winterSun ?? 0) * exposure,
   };
 }
@@ -813,38 +866,56 @@ const HAZE_EXP = 0.5;
 
 /**
  * Palette keyframe for a sun elevation in degrees (Q7: day/dusk/night blend). `sunny` (0..1,
- * sunniness) moves the day keyframe from the plain cloudy daylight to SUNNY_DAY; it fades in with
- * the sun through dusk like the rest of the day, so nights and sunsets keep their look.
+ * sunniness) blends both daylight and the evening sky toward their clear-weather colours.
  * `morning` (the sun rising): the low-sun keyframe is the cool DAWN instead of the violet DUSK.
  * `winter` (0..1, winterOf): the evening's low-sun keyframe moves to the blue hour of a winter in
  * the high latitudes (WINTER_DUSK), which also holds on longer under the horizon. In clear winter
  * weather the low sun warms the horizon and lights the snow at sunrise and sunset.
  */
 export function paletteAt(sunElevationDeg: number, sunny = 0, morning = false, winter = 0): PaletteParams {
+  if (sunElevationDeg <= -12 || (sunElevationDeg <= -8 && sunny <= 0)) return NIGHT;
   const clear = Math.max(0, Math.min(1, sunny));
-  const day = clear > 0 ? lerpParams(DAY, SUNNY_DAY, clear) : DAY;
   const winterAmount = Math.max(0, Math.min(1, winter));
+  const high = smoothstep(45, 68, sunElevationDeg);
+  const cold = winterAmount * (1 - smoothstep(18, 30, sunElevationDeg));
+  const sunnyDay = lerpParams(SUNNY_LOW_DAY, SUNNY_DAY, smoothstep(14, 28, sunElevationDeg));
+  const daylight = lerpParams(sunnyDay, HIGH_SUN, Math.max(high, 0.7 * cold));
+  // Less yellow in winter highlights, while the shaded slopes still take the blue of the dome.
+  daylight.tint = lerpRGB(daylight.tint, [0.95, 0.99, 1.07], cold);
+  const day = clear > 0 ? lerpParams(DAY, daylight, clear) : DAY;
   const w = morning ? 0 : winterAmount;
-  const low = morning ? DAWN : w > 0 ? lerpParams(DUSK, WINTER_DUSK, w) : DUSK;
-  if (sunElevationDeg <= -8) return NIGHT;
+  if (sunElevationDeg >= DUSK_DAY_DEG) return day;
+  const evening = morning ? 0 : clear * smoothstep(-4, -1, sunElevationDeg);
+  const dusk = evening > 0 ? lerpParams(DUSK, CLEAR_DUSK, evening) : DUSK;
+  const low = morning ? DAWN : w > 0 ? lerpParams(dusk, WINTER_DUSK, w) : dusk;
+  const clearDusk = evening * (1 - w) * (1 - smoothstep(0, DUSK_DAY_DEG, sunElevationDeg));
   if (sunElevationDeg < 0) {
-    const k = (sunElevationDeg + 8) / 8;
-    const p = lerpParams(NIGHT, low, w > 0 ? lerp(k, k ** WINTER_DUSK_HOLD, w) : k);
-    return withLowSunSky(p, sunElevationDeg, clear);
+    const k = Math.max(0, (sunElevationDeg + 8) / 8);
+    const base = lerpParams(NIGHT, low, w > 0 ? lerp(k, k ** WINTER_DUSK_HOLD, w) : k);
+    // A bright horizon can persist after direct sunlight has left the ground.
+    // Separate its colour trajectory from the illumination of diffuse surfaces.
+    const twilight = morning ? { ...BLUE_HOUR, skyLow: DAWN.skyLow } : BLUE_HOUR;
+    const belt = lerpParams(NIGHT, twilight, smoothstep(-12, -6, sunElevationDeg));
+    const sunset = morning ? DAWN : lerpParams(CLEAR_DUSK, WINTER_DUSK, w);
+    const sky = lerpParams(belt, sunset, smoothstep(-6, 0, sunElevationDeg));
+    const p = lerpParams(base, sky, clear * smoothstep(0.8, 2.5, -sunElevationDeg));
+    const ground = sunElevationDeg < -6 ? belt.lightMul
+      : lerp(BLUE_HOUR.lightMul, low.lightMul, (sunElevationDeg + 6) / 6);
+    p.lightMul = lerp(base.lightMul, ground, clear * smoothstep(0.8, 3, -sunElevationDeg));
+    return withLowSunSky(p, sunElevationDeg, clear, clearDusk);
   }
   // the low-sun colours hold while the sun is low and give way to the day faster as it climbs
-  if (sunElevationDeg < DUSK_DAY_DEG) {
-    const k = sunElevationDeg / DUSK_DAY_DEG;
-    const p = lerpParams(low, day, k ** 1.5);
-    // the haze turns to the day's earlier than the sky above it, so the two never meet in one
-    // colour on the way (the dusk haze is darker than the sky band over it, the day's lighter)
-    p.horizon = lerpRGB(low.horizon, day.horizon, k ** HAZE_EXP);
-    const winterSun = clear * winterAmount
-      * smoothstep(0, 3, sunElevationDeg) * (1 - smoothstep(6, DUSK_DAY_DEG, sunElevationDeg));
-    const sky = winterSun > 0 ? { ...lerpParams(p, WINTER_LOW_SUN, winterSun), winterSun } : p;
-    return withLowSunSky(sky, sunElevationDeg, clear);
-  }
-  return day;
+  const k = sunElevationDeg / DUSK_DAY_DEG;
+  const p = lerpParams(low, day, k ** 1.5);
+  // Diffuse light on the ground builds faster than the zenith reaches its daytime colour.
+  p.lightMul = lerp(p.lightMul, lerp(low.lightMul, day.lightMul, Math.sqrt(k)), clear * (1 - w) * smoothstep(0, 2, sunElevationDeg));
+  // the haze turns to the day's earlier than the sky above it, so the two never meet in one
+  // colour on the way (the dusk haze is darker than the sky band over it, the day's lighter)
+  p.horizon = lerpRGB(low.horizon, day.horizon, k ** HAZE_EXP);
+  const winterSun = clear * winterAmount
+    * smoothstep(0, 3, sunElevationDeg) * (1 - smoothstep(6, DUSK_DAY_DEG, sunElevationDeg));
+  const sky = winterSun > 0 ? { ...lerpParams(p, WINTER_LOW_SUN, winterSun), winterSun } : p;
+  return withLowSunSky(sky, sunElevationDeg, clear, clearDusk);
 }
 
 /** saturation k about the colour's own luminance (k = 1: unchanged), clamped to 0..255 */
@@ -961,6 +1032,7 @@ export interface LightUniforms {
   aureole: number;
   /** strength of the clear winter low sun (PaletteParams.winterSun) */
   winterSun: number;
+  clearDusk: number;
   /**
    * the water surface (GLITTER_GLSL, WATER_GLSL): [0] the dusk look's strength 0..1 (the sky glow:
    * the glitter path and reflected sky), [1..3] rgb 0..1 of the glitter's core
@@ -1000,7 +1072,7 @@ const OVERCAST_RGB: RGB = [242, 244, 247];
 /**
  * The skylight's hue (luminance 1): what lights a face in shade, turned away from the sun or in a
  * cast shadow. It comes from the sky over it — the drawn zenith and the band half-way down (the
- * part of the dome a shaded face sees), blue by day, violet at dusk — and, as the cover closes,
+ * part of the dome a shaded face sees), blue by day and at clear sunset — and, as the cover closes,
  * from the clouds: under overcast the shade takes the cloud deck's plain grey.
  * `overcast` 0..1 (1 − sunniness); `cloud` the clouds' colour.
  */
@@ -1028,7 +1100,7 @@ export function lightUniforms(p: PaletteParams, sunny = 1, cloud: RGB = OVERCAST
   const y = luma(hue);
   const ambient = lerp(lerp(AMBIENT_OVERCAST, AMBIENT_CLEAR, clear), AMBIENT_WINTER_SUN, winterSun);
   return {
-    levels, haze: Float32Array.from(p.horizon, (v) => v / 255), saturation: p.saturation, sunGlow: p.glow, aureole: p.aureole, winterSun, glitter: glitterOf(p),
+    levels, haze: Float32Array.from(p.horizon, (v) => v / 255), saturation: p.saturation, sunGlow: p.glow, aureole: p.aureole, winterSun, clearDusk: p.clearDusk ?? 0, glitter: glitterOf(p),
     sky: Float32Array.from([hue[0] / y, hue[1] / y, hue[2] / y, ambient]),
     direct: Float32Array.from([clear, 0, LIGHT_TINT, lerp(SUN_GAIN, WINTER_SUN_GAIN, winterSun)]),
   };
@@ -1083,6 +1155,7 @@ export const FLASH_LIGHT: LightUniforms = {
   sunGlow: 0,
   aureole: 0,
   winterSun: 0,
+  clearDusk: 0,
   glitter: new Float32Array(8),
   sky: new Float32Array([1, 1, 1, 1]),
   direct: new Float32Array(4),
@@ -1180,6 +1253,9 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   }
   writeMaterial(MAT.SEA, MATERIALS[WATER_INDEX], p.waterSky);
   writeMaterial(MAT.POOL, { dark: [14, 72, 94], light: [62, 196, 214] });
+  // Weathered aggregate and pale cement retain diffuse skylight at grazing sun.
+  writeMaterial(MAT.AIRFIELD_ASPHALT, { dark: [76, 73, 70], light: [132, 129, 125] });
+  writeMaterial(MAT.AIRFIELD_CONCRETE, { dark: [144, 141, 133], light: [213, 210, 196] });
   writeMaterial(MAT.ICE, ICE);
   writeMaterial(MAT.SEA_ICE, SEA_STEEL);
   writeMaterial(MAT.GLACIER, GLACIER);
@@ -1187,7 +1263,7 @@ function buildPlainLUT(lut: Uint8Array, p: PaletteParams): void {
   writeMaterial(MAT.TRAIL, TRAIL_SNOW);
   GROUND_SURFACE_NAMES.forEach((name, i) => {
     const [r, g, b] = GROUND_SURFACE_RGB[name];
-    // Tagged and inferred asphalt meet on the same roads and runway junctions.
+    // Tagged and inferred asphalt meet on the same roads.
     writeMaterial(GROUND_SURFACE_START + i, name === 'asphalt' ? MATERIALS[MAT.ASPHALT]
       : { light: [r, g, b], dark: [r * 0.5, g * 0.5, b * 0.5] });
   });
@@ -1534,13 +1610,18 @@ export function sunColour(sunElevationDeg: number): RGB {
  * Scattering dilutes the solar tint across the horizon, then gives way to the
  * blue dome through a rose band. Preserve the blue hour once the sun has set.
  */
-function withLowSunSky(p: PaletteParams, elevation: number, clear: number): PaletteParams {
+function withLowSunSky(p: PaletteParams, elevation: number, clear: number, clearDusk: number): PaletteParams {
+  if (clearDusk > 0) {
+    // Scattered light holds on just after sunset, especially near the horizon.
+    const linger = clearDusk * smoothstep(0, 1, -elevation);
+    p = { ...p, clearDusk, skyLow: lerpRGB(p.skyLow, CLEAR_DUSK.skyLow, linger) };
+  }
   const amount = smoothstep(-4, -0.5, elevation) * (1 - smoothstep(2, 7, elevation));
   if (!amount) return p;
-  const halo = lerpRGB(sunColour(elevation), [255, 222, 197], 0.28);
-  const sunGlow = lerpRGB(p.sunGlow, halo, amount);
-  // The summer sunset already has a coral horizon. Warm the cool dawn and
-  // winter palettes, keeping the zenith and the light in shadow cool.
+  const halo = lerpRGB(sunColour(elevation), [255, 187, 128], 0.18);
+  const evening = lerpRGB([255, 186, 91], [255, 168, 64], smoothstep(0, 1.5, elevation));
+  const sunGlow = lerpRGB(p.sunGlow, lerpRGB(halo, evening, clearDusk), amount);
+  // Only the cool dawn and winter palettes need extra warmth near the horizon.
   const warm = amount * clear * smoothstep(-30, 15, p.skyLow[2] - p.skyLow[0]);
   const low = lerpRGB(halo, [255, 224, 208], 0.70);
   return {

@@ -381,6 +381,11 @@ shown in the app.
   or 80 m respectively, and fades out at tile edges. [Source licences](https://mapterhorn.com/attribution).
 - Distant map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://openmaptiles.org).
 - Weather: [Open-Meteo.com](https://open-meteo.com), CC BY 4.0.
+- Dry terrain colours use the [Köppen–Geiger maps by Beck et al. (2023)](https://doi.org/10.1038/s41597-023-02549-6),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). To regenerate the bundled dry-zone
+  spans from classes 4–10 (desert, steppe and dry summer) of the 1991–2020 half-degree grid, run
+  `python3 tools/build-aridity.py koppen_geiger_tif.zip` with Pillow and the
+  [GeoTIFF archive](https://doi.org/10.6084/m9.figshare.21789074).
 - Star catalog: generated from [d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD-3-Clause),
   Hipparcos data.
 - Font: [Unscii](http://viznut.fi/unscii/) 16 by viznut (public domain), with a patch adding Ukrainian glyphs.

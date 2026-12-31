@@ -855,7 +855,7 @@ describe('car parks', () => {
       const m = meshOfArea({ amenity: 'parking', surface });
       expect(band(m, surfaceMaterial(surface)!).n, surface).toBeGreaterThan(0);
     }
-    expect(band(meshOfArea({ aeroway: 'apron', surface: 'asphalt' }), surfaceMaterial('asphalt', false)!).n).toBeGreaterThan(0);
+    expect(band(meshOfArea({ aeroway: 'apron', surface: 'asphalt' }), RAMP.AIRFIELD_ASPHALT).n).toBeGreaterThan(0);
   });
 
   it('one under the ground, in a building or on a roof is not drawn', () => {

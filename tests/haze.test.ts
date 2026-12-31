@@ -21,6 +21,16 @@ describe('the air\'s haze from the weather', () => {
     expect(hazeDensity({ aod: 40 })).toBeCloseTo(HAZE.AOD_MAX / AIR_HAZE.SCALE_H, 12);
   });
 
+  it('keeps some scattering in clean air when the model reports long-range visibility', () => {
+    const k = (visibilityM: number) => hazeDensity({ aod: 0.03, visibilityM });
+    const base = hazeDensity({ aod: 0.03 });
+    expect(k(30000)).toBe(base);
+    expect(k(35000)).toBeCloseTo((base + 3.912 / 35000) / 2, 10);
+    expect(k(46173)).toBeCloseTo(3.912 / 46173, 10);
+    expect(k(200000)).toBe(base);
+    expect(hazeDensity({ aod: 0.03, visibilityM: 46173, precipKind: 'rain' })).toBe(base);
+  });
+
   it('a misty visibility thickens it (Koschmieder), the models\' capped clear visibility and rain do not', () => {
     expect(hazeDensity({ aod: 0.1, visibilityM: 24140 })).toBe(hazeDensity({ aod: 0.1 }));
     expect(hazeDensity({ aod: 0.1, visibilityM: 5000 })).toBeCloseTo(3.912 / 5000, 10);

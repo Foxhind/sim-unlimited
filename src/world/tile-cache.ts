@@ -72,7 +72,9 @@
 // 235: orient pool floor tiles along the longest outer wall.
 // 236: keep hard ground covers sharp while blending soft shoulders.
 // 237: share bridge profiles across layer tags and grade road and sidewalk landings at bank streets.
-export const SCHEMA_VERSION = 237;
+// 238: refresh terrain and vegetation colours in dry climate zones.
+// 239: distinct airfield pavements and exposed rock on steep dry-summer slopes.
+export const SCHEMA_VERSION = 239;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

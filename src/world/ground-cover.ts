@@ -161,7 +161,7 @@ export function coverRamp(shape: CoverShape, styles: AreaStyles, imagery: RGB | 
     case 'tulips': return shape.paint ?? RAMP.FIELD;
     case 'railZone': return RAIL_ZONE_RAMP;
     case 'runway':
-    case 'aeroArea': return aerowayRamp(tags.surface);
+    case 'aeroArea': return aerowayRamp(tags.surface, tags.aeroway);
     case 'carPark': return carParkRamp(tags.surface);
     case 'pitchPaint': return isLitPitch(shape.source) ? withGlow(RAMP.SNOW, PITCH_GLOW) : RAMP.SNOW;
     case 'water': return RAMP.WATER;

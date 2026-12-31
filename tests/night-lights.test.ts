@@ -61,7 +61,7 @@ describe('sun colour', () => {
   it('the sun uses its LUT colour, with a soft disc in clear winter light', () => {
     expect(SKY_FS).toContain('sunDiscColour(uSunDir.y, uWinterSun)');
     expect(SKY_FS).toContain(`mix(lutColor(${LIGHT.SUN}u), vec3(1.0, 0.998, 0.982), winterSun * winterWhite(sunY))`);
-    expect(SKY_FS).toContain('mix(disc, 1.0 - smoothstep(0.022, 0.038, ang), uWinterSun)');
+    expect(SKY_FS).toContain('smoothstep(0.00465 - edge, 0.00465 + edge, ang)');
     const lut = buildLUT(paletteAt(45));
     applySunColors(lut, 45);
     expect(entry(lut, LIGHT.SUN)).toEqual([255, 255, 255]);
