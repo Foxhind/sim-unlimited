@@ -358,6 +358,7 @@ vec4 sceneShade(vec3 n, float clearSky) {
   return vec4(mix(vec3(1.0), c, uDirect.z), brightness);
 }
 `;
+const SKY_GLOW_INDEX = MAT.SKY_GLOW * 16 + SKY_BANDS - 1;
 const SUN_DISC_GLSL = `
 // Whiten the disc and the scattered light together as the winter sun rises.
 float winterWhite(float sunY) {
@@ -374,6 +375,22 @@ vec3 sunDiscColour(float sunY, float winterSun) {
 const SKY_COLOUR_GLSL = `
 uniform float uSunGlow;
 uniform float uAureole;
+// Work in the display space of the palette. A saturated red can be dimmer
+// than the background. Lift it toward warm white, leaving the unlit sky alone.
+vec3 solarScatter(vec3 sky, vec3 tint, float amount) {
+  const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+  float target = mix(dot(sky, luma), 1.0, 0.18 * tint.r);
+  // Use the available red headroom before diluting a dim twilight tint.
+  float y = dot(tint, luma);
+  if (y < target) {
+    float peak = max(max(tint.r, tint.g), tint.b);
+    tint *= min(target / max(y, 0.001), 1.0 / max(peak, 0.001));
+    vec3 warmWhite = vec3(1.0, 1.0, max(0.84, target * target));
+    y = dot(tint, luma);
+    tint = mix(tint, warmWhite, max(0.0, target - y) / max(dot(warmWhite, luma) - y, 0.001));
+  }
+  return mix(sky, tint, amount);
+}
 // Clear winter sunlight spreads along the horizon and into a soft halo around the disc.
 float winterHorizonGlow(vec2 dir, vec3 sun) {
   float len = dot(dir, dir) * dot(sun.xz, sun.xz);
@@ -385,14 +402,14 @@ vec3 winterSkyAt(vec3 dir, vec3 sun) {
   vec3 mid = lutColor(${MAT.SKY * 16 + 4}u);
   vec3 base = mix(mid, lutColor(${MAT.SKY * 16}u), smoothstep(0.17, 0.8, up));
   base = mix(base, lutColor(${MAT.SKY * 16 + SKY_BANDS - 1}u), exp(-8.0 * up));
-  vec3 gold = lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u);
-  base = mix(base, gold, winterHorizonGlow(dir.xz, sun) * exp(-7.5 * up));
+  vec3 gold = lutColor(${SKY_GLOW_INDEX}u);
+  base = solarScatter(base, gold, winterHorizonGlow(dir.xz, sun) * exp(-7.5 * up));
   float separation = max(0.0, 1.0 - dot(dir, sun));
   float halo = 0.87 * exp(-16.0 * separation) * mix(0.30, 1.0, smoothstep(0.0, 0.16, up));
   float white = winterWhite(sun.y);
-  base = mix(base, mix(gold, vec3(1.0, 0.92, 0.78), white), halo);
+  base = solarScatter(base, mix(gold, vec3(1.0, 0.92, 0.78), white), halo);
   vec3 core = mix(gold, vec3(1.0, 0.98, 0.92), white);
-  return mix(base, core, 0.68 * exp(-290.0 * separation));
+  return solarScatter(base, core, 0.68 * exp(-290.0 * separation));
 }
 // Forward scattering strengthens low in the sky and fades as the sun sets.
 float aureoleAt(vec3 dir, vec3 sun) {
@@ -411,7 +428,7 @@ vec3 sunHalo(vec3 sky, float cosine) {
   float ang = acos(min(cosine, 1.0));
   float f = clamp((${GLOW_RADIUS.toFixed(2)} - ang) / ${(GLOW_RADIUS - 0.03).toFixed(2)}, 0.0, 1.0);
   vec3 glow = litRamp(${MAT.SKY_GLOW * 16}u, mix(4.0, ${SKY_BANDS - 1}.0, f));
-  return mix(sky, glow, min(1.0, f * f * uSunGlow * 1.16));
+  return solarScatter(sky, glow, min(1.0, f * f * uSunGlow * 1.16));
 }
 // The solar band is wide in azimuth and narrow in elevation. Use the
 // horizontal projection so its weight is independent of azimuth overhead.
@@ -422,22 +439,16 @@ vec3 skyAt(vec3 dir, vec3 sun) {
   if (uWinterSun >= 1.0) return winterSkyAt(dir, sun);
   float t = clamp(dir.y, 0.0, 1.0);
   vec3 col = sunHalo(skyGradient(t), dot(dir, sun));
-  // At sunrise the saturated horizon glow falls off quickly above the disc.
-  float lowSun = (1.0 - uClearDusk) * uSunGlow * smoothstep(-0.075, 0.0, sun.y);
-  float above = smoothstep(0.0, 0.12, t - sun.y);
-  col *= 1.0 - 0.38 * lowSun * above * exp(-24.0 * max(0.0, 1.0 - dot(dir, sun)));
   // The far side darkens most at the horizon around dusk.
   vec2 dh = dir.xz, sh = sun.xz;
   if (dot(dh, dh) > 1e-8 && dot(sh, sh) > 1e-8) {
     float away = smoothstep(0.1, 0.85, 0.5 - 0.5 * dot(normalize(dh), normalize(sh)));
     float most = mix(${ANTISUN_DAY.toFixed(2)}, ${ANTISUN_DUSK.toFixed(2)}, uSunGlow) * twilightContrast(sun);
-    // At clear sunset the anti-solar sky is still bright. Toward the sun,
-    // keep the gold low and let the upper dome darken gently.
+    // At clear sunset the anti-solar sky is still bright. Keep the gold low.
     float d = away * pow(1.0 - t, 0.8) * most * (1.0 - uClearDusk);
     if (uClearDusk > 0.0) {
       float toward = max(dot(dh, sh), 0.0);
-      col = mix(col, lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u), solarBand(toward, t));
-      col *= 1.0 - 0.38 * uClearDusk * toward * toward * smoothstep(0.0, 0.42, t);
+      col = solarScatter(col, lutColor(${SKY_GLOW_INDEX}u), solarBand(toward, t));
     }
     col = mix(col, col * ${ANTISUN_TINT}, d);
   }
@@ -517,8 +528,8 @@ vec3 hazeAt(vec3 dir) {
   if (dot(dh, dh) < 1e-10) return uHaze;
   vec3 winterHaze = uHaze;
   if (uWinterSun > 0.0) {
-    vec3 gold = lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u);
-    winterHaze = mix(uHaze, gold, 0.70 * winterHorizonGlow(dh, uSun));
+    vec3 gold = lutColor(${SKY_GLOW_INDEX}u);
+    winterHaze = solarScatter(uHaze, gold, 0.70 * winterHorizonGlow(dh, uSun));
     if (uWinterSun >= 1.0) return winterHaze;
   }
   dh = normalize(dh);
@@ -532,7 +543,7 @@ vec3 hazeAt(vec3 dir) {
     float band = 0.0;
     if (uClearDusk > 0.0) {
       band = solarBand(max(0.0, dot(dh, uSun.xz)), 0.0);
-      sky = mix(sky, lutColor(${MAT.SKY_GLOW * 16 + SKY_BANDS - 1}u), band);
+      sky = solarScatter(sky, lutColor(${SKY_GLOW_INDEX}u), band);
     }
     haze = mix(uHaze, sky, uSunGlow * (1.0 - 0.44 * (uClearDusk - band)));
   }
@@ -3146,6 +3157,7 @@ void main() {
 // Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
 const LAMP_LENS_ALPHA = 121;
 const CLOUD_ALPHA = 122;
+const SUN_ALPHA = 123;
 const SEA_ALPHA = 127;
 // Blended wisps use the low end of the dry outline range. The blend
 // constant scales opacity into tags 1..7 without touching the RGB weights.
@@ -5250,6 +5262,8 @@ void main() {
 
 /** the moon disc's lit side: step 13 of the sky ramp (208 + 13) */
 const MOON_LIT_INDEX = 208 + 13;
+/** Angular radius used both to draw the solar disc and to sample its visibility. */
+export const SUN_RADIUS_RAD = 0.00465;
 
 export const SKY_FS = `#version 300 es
 precision highp float;
@@ -5373,7 +5387,7 @@ void main() {
   if (idx > 0u) col = emitLight(lutColor(idx), uMoonEmit);
   // Separate the bright solar core from forward scattering, especially on long lenses.
   float edge = max(0.0005 + 0.0015 * uWinterSun, 0.5 * fwidth(ang));
-  float disc = 1.0 - smoothstep(0.00465 - edge, 0.00465 + edge, ang);
+  float disc = 1.0 - smoothstep(${SUN_RADIUS_RAD} - edge, ${SUN_RADIUS_RAD} + edge, ang);
   // A bright lens halo adds apparent width on wide-angle views. The physical
   // disc and occultation stay fixed, so a telephoto view keeps a sharp edge.
   float lens = max(length(uInvViewProj[0].xyz), length(uInvViewProj[1].xyz));
@@ -5381,17 +5395,19 @@ void main() {
   // As the short path through the atmosphere becomes clearer, the aureole narrows.
   glare *= mix(1.0, 0.36, smoothstep(0.024, 0.070, uSunDir.y));
   if (ang < 0.12 && glare > 0.0) {
-    float radius = 0.00465 + 0.0106 * glare;
+    float radius = ${SUN_RADIUS_RAD} + 0.0106 * glare;
     float core = 1.0 - smoothstep(radius * 0.74, radius * 1.34, ang);
     float fringe = exp(-ang * ang / (9.0 * radius * radius));
-    col += vec3(0.28, 0.25, 0.045) * fringe * glare;
+    // Let the lens fringe use the remaining headroom without clipping around the disc.
+    col += min(vec3(0.28, 0.25, 0.045), (1.0 - col) * vec3(0.96, 0.74, 0.22)) * fringe * glare;
     disc = max(disc, core);
   }
   if (disc > 0.0) {
     vec3 sun = sunDiscColour(uSunDir.y, uWinterSun);
     col = mix(col, emitLight(sun, uSunEmit), disc);
   }
-  oColor = vec4(col, 1.0);
+  // Mark the actual light source for the lens pass. Ground and cloud decks return above.
+  oColor = vec4(col, disc > 0.0 ? ${SUN_ALPHA}.0 / 255.0 : 1.0);
 }
 `;
 
@@ -5459,6 +5475,103 @@ const REFLECTION_FIRST_M = 0.6;
 const REFLECTION_GROWTH = 1.5;
 const REFLECTION_STEPS = 1 + Math.ceil(Math.log(WATER_TRACE_M / REFLECTION_FIRST_M) / Math.log(REFLECTION_GROWTH));
 
+/** Sample the visible disc on the three resolve vertices, never per pixel or via CPU readback. */
+export const RESOLVE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aPos;
+uniform highp sampler2D uWorldTex;
+uniform highp sampler2D uDepthTex;
+uniform sampler2D uLut;
+uniform float uSunGlow;
+// Centre in UV, projected radius in frame heights (zero without a sky), elevation in degrees.
+uniform vec4 uLens;
+flat out vec4 vLens;
+flat out vec3 vLensTint;
+flat out vec4 vArc;
+out vec2 vFrame;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+  vec2 size = vec2(textureSize(uWorldTex, 0));
+  vec2 scale = size / size.y;
+  vFrame = aPos * 0.5 * scale;
+  vLens = vec4((uLens.xy - 0.5) * scale, 0.0, smoothstep(10.0, 20.0, uLens.w));
+  vLensTint = vec3(1.0);
+  vArc = vec4(0.0);
+  if (uLens.z <= 0.0 || any(greaterThan(abs(vLens.xy), 0.5 * scale + uLens.z))) return;
+  // Follow the atmospheric colour before the disc washes out to white.
+  if (uSunGlow > 0.0) {
+    vec3 tint = texelFetch(uLut, ivec2(${SKY_GLOW_INDEX & 255}, ${SKY_GLOW_INDEX >> 8}), 0).rgb;
+    vLensTint = mix(vec3(1.0), tint, uSunGlow);
+  }
+  if (vLens.w > 0.0) {
+    // The offset and projected radius share the same focal length and perspective divide.
+    float offset = length(vLens.xy);
+    float sinAngle = offset * ${SUN_RADIUS_RAD} / uLens.z;
+    float open = smoothstep(sin(radians(2.0)), sin(radians(9.0)), sinAngle);
+    vArc = vec4(vLens.xy / max(offset, 0.00001), open, 0.215 + 0.06 * offset * open);
+  }
+#ifdef REVERSED_Z
+  const float skyDepth = 0.0;
+#else
+  const float skyDepth = 1.0;
+#endif
+  // Depth rejects geometry even when its uncompressed outline alpha matches the disc tag.
+  float visible = 0.0, samples = 0.0;
+  for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {
+    if (x*x + y*y > 10) continue;
+    samples += 1.0;
+    vec2 uv = uLens.xy + vec2(x, y) * (uLens.z / 3.5) / scale;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+    ivec2 p = ivec2(uv * size);
+    if (texelFetch(uDepthTex, p, 0).r == skyDepth &&
+        round(texelFetch(uWorldTex, p, 0).a * 255.0) == ${SUN_ALPHA}.0) visible += 1.0;
+  }
+  vLens.z = visible / samples;
+}
+`;
+
+const SOLAR_LENS_GLSL = `
+${EMIT_GLSL}
+flat in vec4 vLens;
+flat in vec3 vLensTint;
+flat in vec4 vArc;
+in vec2 vFrame;
+uniform float uLensEmit;
+float spot(vec2 p, float radius) {
+  return exp(-dot(p, p) / (radius * radius));
+}
+vec3 solarLens(vec3 base) {
+  if (vLens.z <= 0.0) return base;
+  vec2 axis = vLens.xy, p = vFrame - axis;
+  vec2 ghost = vFrame - 0.46 * axis;
+  vec2 opposite = vFrame + 0.73 * axis;
+  // Beyond three radii the remaining contribution is below a display step.
+  if (dot(p, p) > 0.64 && dot(ghost, ghost) > 0.09 && dot(opposite, opposite) > 0.0225) return base;
+  vec3 scatter = vec3(1.0, 0.985, 0.94) * (0.58 * spot(p, 0.027) + 0.20 * spot(p, 0.054))
+               + vec3(1.0, 0.83, 0.58) * (0.26 * spot(p, 0.105) + 0.095 * spot(p, 0.255))
+               + vec3(1.0, 0.67, 0.40) * (0.080 * spot(ghost, 0.038) + 0.035 * spot(ghost, 0.094));
+  scatter *= vLensTint;
+  scatter += vec3(0.25, 1.0, 0.76) * (0.037 * spot(opposite, 0.046));
+  if (vLens.w > 0.0) {
+    // Keep one spectral band. Close its dim side and centre it on the sun near the optical axis.
+    vec2 delta = p + (0.068 * vArc.z) * axis;
+    float r = length(delta);
+    float sector = 0.5 - 0.5 * dot(delta, vArc.xy) / max(0.00001, r);
+    float weight = mix(1.0, sector * sector, vArc.z);
+    vec3 band = (r - vArc.w - vec3(0.019, 0.0, -0.018)) / vec3(0.023, 0.019, 0.020);
+    scatter += vLens.w * weight * vec3(0.163, 0.118, 0.132) * exp(-band * band);
+  }
+  vec3 glow = 1.0 - exp(-1.30 * vLens.z * scatter);
+  vec3 c = base + max(1.0 - base, 0.0) * glow;
+  // Only the scattered light receives extra linear energy on an extended-range canvas.
+  if (uLensEmit > 1.0) {
+    vec3 energy = srgbToLinear(c) + (uLensEmit - 1.0) * srgbToLinear(glow);
+    c = max(c, linearToSrgb(min(energy, vec3(${HDR_PEAK.toFixed(1)}))));
+  }
+  return c;
+}
+`;
+
 const OVERLAY_GLSL = `
 uniform highp usampler2D uOverlayTex;
 uniform sampler2D uLut;
@@ -5483,8 +5596,8 @@ bool overlayAt(ivec2 p, out vec4 colour) {
 export const WORLD_POST_FS = `#version 300 es
 precision highp float;
 precision highp int;
-${OVERLAY_GLSL}
-uniform sampler2D uWorldTex;
+${OVERLAY_GLSL}${SOLAR_LENS_GLSL}
+uniform highp sampler2D uWorldTex;
 uniform highp sampler2D uDepthTex;
 uniform int uScale;
 uniform vec4 uOutline;
@@ -5781,7 +5894,7 @@ vec3 px(ivec2 q) {
     float mask = round(t.a * 255.0);
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
-    if (mask <= ${CLOUD_MASK_MAX}.0 || mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0) return t.rgb;
+    if (mask <= ${CLOUD_MASK_MAX}.0 || mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0 || mask == ${SUN_ALPHA}.0) return t.rgb;
     if (isWaterMask(mask)) return t.rgb + wetReflectionDelta(q, mask, t.rgb);
     if (mask >= 128.0) {
       t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, mask, t.rgb));
@@ -5800,19 +5913,19 @@ void main() {
   ivec2 p = ivec2(gl_FragCoord.xy) * uScale;
   vec3 c = px(p);
   if (uScale == 2) c = (c + px(p + ivec2(1, 0)) + px(p + ivec2(0, 1)) + px(p + ivec2(1, 1))) * 0.25;
-  oColor = vec4(c, 1.0);
+  oColor = vec4(solarLens(c), 1.0);
 }
 `;
 
 export const RESOLVE_FS = `#version 300 es
 precision highp float;
-uniform sampler2D uWorldTex;
-${OVERLAY_GLSL}
+uniform highp sampler2D uWorldTex;
+${OVERLAY_GLSL}${SOLAR_LENS_GLSL}
 out vec4 oColor;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   if (overlayAt(p, oColor)) return;
-  oColor = vec4(texelFetch(uWorldTex, p, 0).rgb, 1.0);
+  oColor = vec4(solarLens(texelFetch(uWorldTex, p, 0).rgb), 1.0);
 }
 `;
 

@@ -11,7 +11,7 @@ import { NO_RIM, type RimFrame } from './rim';
 import { XdrTrigger } from './xdr-trigger';
 import { hdrBlocker, hdrDisplayQuery, outputMode, type HdrBlocker, type HdrConditions, type OutputMode } from './output-mode';
 import { CAR_LIGHT_POINTS, CAR_MESH } from '../world/traffic';
-import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
+import { AIRCRAFT_VS, AIR_HAZE, BUILDING_SILHOUETTE_FS, BUILDING_SILHOUETTE_VS, CAR_VS, CITY_LIGHTS_EMIT, FULLSCREEN_VS, LIGHTHOUSE_BEAM_FS, LIGHTHOUSE_BEAM_VS, POINTS_FS, POINTS_VS, PRECIP_FS, PRECIP_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, RESOLVE_FS, RESOLVE_VS, SHADOW_AIRCRAFT_VS, SHADOW_FS, SHADOW_TREE_FS, SHADOW_TREE_VS, SHADOW_VS, SHADOW_WORLD_FS, SKY_FS, STARS_FS, STARS_VS, SUN_RADIUS_RAD, TREE_VS, VEIL_FS, WIRES_FS, WIRES_VS, WORLD_FS, WORLD_POST_FS, WORLD_VS } from './shaders';
 import { CloudTarget } from './cloud-target';
 import { CLOUD_NOISE_SIZE, cloudNoisePixels } from './cloud-noise';
 import { CLOUD_PROXY_INDEX, directSunAt, type CloudLayer } from '../world/clouds';
@@ -214,6 +214,7 @@ export class Renderer {
   private viewProj = mat4.create();
   /** this frame's sun direction and fog (drawSky), for the silhouette rim */
   private sunDir = vec3.create();
+  private solarFocal = 0;
   private fog = new Float32Array(2);
   /** lighting of RGB face colours this frame (beginFrame) */
   private light: LightUniforms | undefined;
@@ -521,11 +522,13 @@ export class Renderer {
       'uInvViewProj', 'uCamPos', 'uSunDir', 'uMoonDir', 'uLut', 'uLight', 'uHaze', 'uSat', 'uGlow', 'uOriginLat', 'uSeason',
       'uGroundH', 'uGroundRamp', 'uFogStart', 'uFogEnd', 'uHazeK', 'uSunEmit', 'uMoonEmit', 'uDeckUp', 'uDeckDown', 'uDeckColour', 'uDeckUnder', ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ]);
-    this.dsProg = createProgram(gl, FULLSCREEN_VS, depthed(WORLD_POST_FS));
+    const resolveVS = depthed(RESOLVE_VS);
+    const resolveUniforms = ['uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uLens', 'uLensEmit', 'uSunGlow'];
+    this.dsProg = createProgram(gl, resolveVS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
       'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', ...STREET_UNIFORMS,
-      'uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uClearDusk', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
+      ...resolveUniforms, 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uClearDusk', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     // The same mip chain stays bound for ground cover, weathering and waves.
     this.initSurfaceNoise();
@@ -569,8 +572,8 @@ export class Renderer {
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 7 * 4, at * 4);
     }
     gl.bindVertexArray(null);
-    this.resolveProg = createProgram(gl, FULLSCREEN_VS, RESOLVE_FS);
-    this.resolveU = uniformMap(gl, this.resolveProg, ['uWorldTex', 'uOverlayTex', 'uLut']);
+    this.resolveProg = createProgram(gl, resolveVS, RESOLVE_FS);
+    this.resolveU = uniformMap(gl, this.resolveProg, resolveUniforms);
     // the LUT lives on its own texture unit for the whole frame
     for (const [prog, u] of [
       ...Object.values(this.world).map((w): [WebGLProgram, Uniforms] => [w.prog, w.u]), [this.treeProg, this.treeU], [this.carProg, this.carU], [this.aircraftProg, this.aircraftU], [this.pointsProg, this.pointsU],
@@ -1135,6 +1138,7 @@ export class Renderer {
   beginFrame(lut: Uint8Array, light: LightUniforms): void {
     const gl = this.gl;
     this.light = light;
+    this.solarFocal = 0;
     this.cloudGlowUploaded = false;
     this.waterLevel = undefined;
     this.grassInView = false;
@@ -1178,6 +1182,7 @@ export class Renderer {
     mat4.multiply(this.viewProj, proj, view);
     mat4.invert(this.invViewProj, this.viewProj);
     vec3.copy(this.sunDir, sunDir);
+    this.solarFocal = this.wire || this.orthoFar !== 0 ? 0 : proj[5] * 0.5;
     if (!this.wire) vec3.set(this.wetReflection, proj[0], proj[5], this.wetness);
     this.fog[0] = ground.fogStart;
     this.fog[1] = ground.fogEnd;
@@ -2175,12 +2180,20 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0 + OVERLAY_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, this.overlayTex);
     gl.uniform1i(u.uOverlayTex, OVERLAY_UNIT);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
+    gl.uniform1i(u.uDepthTex, 1);
+    gl.uniform1f(u.uLensEmit, this.emission('solarLens'));
+    gl.uniform1f(u.uSunGlow, this.light?.sunGlow ?? 0);
+    if (this.solarFocal > 0 && sunW > 1e-4) {
+      const x = m[0] * sun[0] + m[4] * sun[1] + m[8] * sun[2];
+      const y = m[1] * sun[0] + m[5] * sun[1] + m[9] * sun[2];
+      gl.uniform4f(u.uLens, 0.5 + 0.5 * x / sunW, 0.5 + 0.5 * y / sunW,
+        SUN_RADIUS_RAD * this.solarFocal / sunW, Math.asin(Math.min(1, Math.max(-1, sun[1]))) * 180 / Math.PI);
+    } else gl.uniform4f(u.uLens, 0, 0, 0, 0);
     gl.bindVertexArray(this.triVao);
     if (post) {
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
       gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(this.dsU.uDepthTex, 1);
       if (this.mirrorDrawn && this.cloudMirror) {
         const m = this.mirrorView;
         gl.activeTexture(gl.TEXTURE4);
@@ -2239,12 +2252,12 @@ export class Renderer {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, null);
       }
-      // the depth texture is the world's attachment again next frame: no sampler may keep it bound
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, null);
     } else {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+    // The depth texture becomes the world's attachment again next frame.
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0 + OVERLAY_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindVertexArray(null);
@@ -2340,6 +2353,8 @@ export const HDR_EMISSION = {
   flame: 32,
   /** the sun disc */
   sun: 128,
+  /** Soft lens scatter and the spectral arc, below the solar core. */
+  solarLens: 4,
   /** window, street, beacon and runway lights (drawLights points and lines in the fixed LIGHT colours; lit windows on the walls) */
   cityLights: CITY_LIGHTS_EMIT,
   /** Lit lenses of road and railway signals. */
