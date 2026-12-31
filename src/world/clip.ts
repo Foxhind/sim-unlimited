@@ -92,7 +92,7 @@ export function clipTileData(data: OsmTileData, tile: Tile): OsmTileData {
     const outer = clipRing(a.rings[0] ?? [], b);
     if (!outer.length) continue;
     const holes = a.rings.slice(1).map((r) => clipRing(r, b)).filter((r) => r.length);
-    areas.push({ rings: [outer, ...holes], tags: a.tags });
+    areas.push({ ...a, rings: [outer, ...holes] });
   }
   return {
     areas,

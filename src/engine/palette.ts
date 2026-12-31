@@ -77,7 +77,7 @@ export function tulipBloomOf(date: Date): number {
  * the equator. Fitted by least squares to daily means at 55 points worldwide (tests/fixtures/
  * climate-normals.json, tools/fit-climate.py): RMSE 5.5 °C, 3.3 °C at the median point; what is left
  * is mostly continentality (Yakutsk, Lhasa) and the Antarctic plateau. The live weather does not enter.
- * Faces that snow can lie on are snow at SNOW_C and below, water is ice at ICE_C and below (daily
+ * Faces that snow can lie on are snow at SNOW_C and below, still water is ice at ICE_C and below (daily
  * means: water freezes later than snow settles). Shared by the terrain colours (climate-colour.ts,
  * annual mean) and the shaders (the sim date, renderer.season).
  */
@@ -90,7 +90,11 @@ export const CLIMATE = {
   /** the coldest day of the northern year, days after 1 Jan */
   COLDEST_DAY: 17,
   SNOW_C: -3,
+  /** Extra cooling needed for continuous cover under the canopy. */
+  FOREST_SNOW_DELAY_C: 20,
   ICE_C: -6,
+  /** Daily air temperature proxy for continuous river ice, including turbulent reaches. */
+  FLOW_ICE_C: -12,
   /** slope-aspect temperature amplitude, °C: warmer on equator-facing 45° slopes, colder on pole-facing ones */
   ASPECT_C: 2.5,
 } as const;

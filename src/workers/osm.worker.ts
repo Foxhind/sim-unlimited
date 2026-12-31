@@ -156,7 +156,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 241: terrain-following vine instances with road clearance.
 // 243: low shrubs on natural=scrub and the updated instance type indices.
 // 245: mapped hedges use rows of shrubs up to the pavement edge.
-export const OSM_MESH_SCHEMA = 245;
+// 246: store downstream headings on river faces and ribbons.
+export const OSM_MESH_SCHEMA = 246;
 
 export interface OsmRequest {
   drawLayout?: boolean;

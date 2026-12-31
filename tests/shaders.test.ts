@@ -90,10 +90,27 @@ describe('snow and ice by climate', () => {
     expect(TREE_VS).toContain('float tempC = climateTemp(toWorld(aInstPos), aSlopeAspect);');
     expect(WORLD_VS).toContain('float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;');
     expect(WORLD_VS).toContain('vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);');
-    expect(WORLD_VS).toContain('float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);');
+    expect(WORLD_VS).toContain('float climateC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);');
     // frozen water is not drawn as water (no waves, glints, glitter)
     expect(WORLD_VS).toContain('bool open = water && !frozenWater(ramp, tempC);');
-    expect(WORLD_VS).toContain('vWater = open ? 1.0 : 0.0;');
+    expect(WORLD_VS).toContain('vWater = open ? (flowing ? 2.0 : 1.0) : 0.0;');
+  });
+
+  it('delays continuous woodland snow on faces, edges, ground vegetation and crowns', () => {
+    expect(CLIMATE.FOREST_SNOW_DELAY_C).toBe(20);
+    expect(WORLD_VS).not.toContain(`ramp &= ~${SNOW_FLAG}u`);
+    expect(WORLD_FS).toContain('vGroundTemperature + vGroundSnow.y');
+    expect(WORLD_FS).toContain('vGroundTemperature + otherOffset');
+    expect(GRASS_SURFACE_VS).toContain('? 20.0 : 0.0');
+    expect(TREE_VS).toContain('const float forestSnowC = -23.0;');
+  });
+
+  it('delays river ice and projects the moving pattern onto the waterfall face', () => {
+    expect(CLIMATE.FLOW_ICE_C).toBeLessThan(CLIMATE.ICE_C);
+    expect(WORLD_VS).toContain('flowing ? 6.0 : snowOffset');
+    expect(WORLD_FS).toContain('cross(n, along)');
+    expect(WORLD_FS).toContain('dot(pos, along)');
+    expect(WORLD_FS).toContain('uv.y - t');
   });
 
   it('the shader climate is the same formula as the terrain colours', () => {
@@ -108,7 +125,7 @@ describe('snow and ice by climate', () => {
     expect(WORLD_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
     expect(WORLD_VS).toContain(`return ${CLIMATE.ASPECT_C.toFixed(1)} * sin(climateLat(p.z)) * aspect;`);
     expect(GRASS_SURFACE_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
-    expect(GRASS_SURFACE_VS).toContain('vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect);');
+    expect(GRASS_SURFACE_VS).toContain('vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect)');
     expect(GRASS_SURFACE_FS).toContain(`else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;`);
     for (const fs of [WORLD_FS, GRASS_SURFACE_FS]) {
       expect(fs).toContain('float feather = clamp(0.0015 + 0.009 * footprint, 0.002, 0.030);');

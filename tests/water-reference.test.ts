@@ -5,6 +5,9 @@ import { gridLatLon, tileBounds, type Tile } from '../src/world/geodesy';
 import type { LonLat, OsmArea } from '../src/world/osm-types';
 import { buildSurfaceTin } from '../src/world/surface-tin';
 import { waterAxes, waterBounds } from '../src/world/water-reference';
+import { RAMP, withoutPavingDirection } from '../src/engine/palette';
+import { buildTerrainMesh } from '../src/world/terrain-mesher';
+import { areaFlow, CHANNEL_RAMP, flowRamp } from '../src/world/water-flow';
 import { tinSampler } from '../src/world/terrain-tin';
 
 const west: Tile = { z: 14, x: 8191, y: 8192 };
@@ -69,6 +72,29 @@ describe('shared water surface across clipped tile polygons', () => {
       expect(mesh(...point(1.01, y))).toBeCloseTo(mesh(...point(1.99, y)), 3);
     }
     expect(mesh(...point(1.5, 0.25)) - mesh(...point(1.5, 0.75))).toBeGreaterThan(6);
+  });
+
+  it('keeps the same downstream heading in terrain-only tiles and the clipped water layer', async () => {
+    const channel = { ...western, tags: { natural: 'water', water: 'river' },
+      waterReference: { samples: [], mouths: [], axes: [axis.points] } };
+    const pads = await loadPads({ areas: [channel], lines: [] });
+    const grid = 24;
+    const heights = new Float32Array((grid + 1) ** 2).fill(300);
+    applyPads({ heights }, west, grid, pads);
+    const surface = buildSurfaceTin(west, grid, heights, { pads });
+    const mesh = buildTerrainMesh({ tile: west, grid, heights, surface });
+    const south = flowRamp(0, 1);
+    expect(mesh.ramps).toContain(south);
+    expect(withoutPavingDirection(south)).toBe(RAMP.WATER);
+    expect(areaFlow(channel, west, [], ([lon, lat]) => [lon, -lat])?.(0, 0)).toBe(south);
+    expect(areaFlow({ ...channel, tags: { water: 'lake' } }, west, [], p => p)).toBeUndefined();
+  });
+
+  it('uses a local axis through a river polygon and never follows its shoreline', () => {
+    const river = { ...western, tags: { waterway: 'riverbank' } };
+    expect(areaFlow(river, west, [axis], ([lon, lat]) => [lon, -lat])?.(0, 0)).toBe(flowRamp(0, 1));
+    expect(areaFlow(river, west, [], p => p)?.(0, 0)).toBe(CHANNEL_RAMP);
+    expect(flowRamp(0, -1)).not.toBe(flowRamp(0, 1));
   });
 
   it('turns the direction of slope with a bend in the channel', async () => {

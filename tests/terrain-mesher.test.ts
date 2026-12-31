@@ -457,6 +457,9 @@ describe('coverRamp: the colours the ribbons and areas have today', () => {
           expect(withGlow(ramp, 0)).toBe(snowy(colourOf(filterColour(imagery, halfFilter(f)))));
         } else if (shape.kind === 'railZone') {
           expect(m.railGround.length).toBeGreaterThan(0);
+        } else if (shape.flowAt) {
+          expect(ramp).toBe(RAMP.WATER);
+          expect(drawn).toContain(shape.flowAt(30, 30));
         } else expect(drawn, shape.kind).toContain(ramp);
       }
     });

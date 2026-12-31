@@ -71,6 +71,7 @@ export interface Pad {
   polygon?: { rings: LonLat[][]; local: LonLat[][] };
   water?: true;
   profile?: WaterProfile;
+  flowAxes?: LonLat[][];
   sections?: LonLat[][];
   buildingOutlines?: string[];
 }

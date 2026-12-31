@@ -13,6 +13,7 @@ import { isHardSurface, isLaidSurface, markHardSurface, pavingSegment, pavingSeg
 import earcut from 'earcut';
 import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
+import { areaFlow, flowRamp, flowingWater, type FlowAt } from './water-flow';
 import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
@@ -70,6 +71,7 @@ export interface CoverShape {
    * where none holds it)
    */
   attr?: { segs: VertexAttr[]; segAt(x: number, y: number): number };
+  flowAt?: FlowAt;
   /** The paving patch under a lattice point. Each patch has a single direction. */
   pavingAt?: (x: number, y: number) => PavingSegment;
   /** a junction's surface or its shoulders (junctions.ts), not a way's ribbon: the same token for both */
@@ -1103,8 +1105,13 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         for (const p of cut) keep.add(p);
       });
     }
-    const triSeg = segs || paving ? Int32Array.from(g.triSeg, (s) => s + first) : undefined;
+    const flowing = kind === 'water' && flowingWater(line.tags);
+    const triSeg = segs || paving || flowing ? Int32Array.from(g.triSeg, (s) => s + first) : undefined;
     const draft = add(kind, line, prio, flat(g.tris), g.outline, tie, segs, triSeg, keep, cuts);
+    if (draft && flowing) {
+      const ramps = c.slice(1).map(([x, y], i) => flowRamp(x - c[i][0], y - c[i][1]));
+      draft.shape.flowAt = (x, y) => ramps[segAt(draft, x, y) - first];
+    }
     if (draft && paving) draft.shape.pavingAt = (x, y) => paving[segAt(draft, x, y)];
     if (draft && kind === 'railZone') draft.shape.overlay = true;
     return g;
@@ -1738,6 +1745,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         const kind = style ? areaKind(area.tags, style) : 'tulips';
         // A mapped cliff face interrupts the surrounding woodland.
         const draft = add(kind, area, style?.kind === 'cliff' ? 1 : 0, tris, kept.map((r) => [...r, r[0]]));
+        if (draft && kind === 'water') draft.shape.flowAt = areaFlow(area, tile, data.lines, toLattice);
         if (draft && kind === 'pool') draft.shape.paint = poolRamp(area.rings[0].map(([lon, lat]) => enu(lon, lat)));
         if (draft && tulipRamp !== undefined) draft.shape.paint = tulipRamp;
         if (draft && style?.kind === 'farmland') draft.shape.cropRows = cropRows(area.tags.landuse, kept[0], tile, grid);

@@ -2172,7 +2172,7 @@ flat out vec2 vCrop;
 out vec2 vGroundXZ;
 flat out highp uint vGroundRamp;
 out float vGroundTemperature;
-flat out float vGroundSnow;
+flat out vec2 vGroundSnow; // face coverage, woodland threshold offset
 flat out float vGrassAutumn;
 flat out mediump vec4 vGroundLight;
 flat out mediump vec4 vGroundShade;
@@ -2205,7 +2205,7 @@ flat out vec3 vCitySurface;
 #endif
 flat out mediump vec3 vColor;
 out float vLogW;
-// water (WATER, SEA and POOL material ramps, not snowed over) and the ray from the eye: the glitter path
+// Open surfaces: 1 for still water, sea and pools, 2 for a channel. Frozen faces use 0.
 flat out float vWater;
 out float vIceThaw;
 // the haze along the ray (hazeAt), for open water's per-pixel haze (WORLD_FS)
@@ -2253,9 +2253,6 @@ void main() {
   // Strip the parking marker before any palette lookup. RGB ramps use all 24 bits.
   bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
   if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
-  // In mapped woodland the canopy hides the continuous white ground layer.
-  // Individual tree crowns still receive snow in the tree pass.
-  if (uSpeckle == 1 && aVegetation == ${VEGETATION.woodland}.0) ramp &= ~${SNOW_FLAG}u;
 #ifdef GROUND_TRANSITIONS
   vGroundXZ = aPos.xz;
   vGroundRamp = ramp;
@@ -2298,15 +2295,19 @@ void main() {
   // height over the building's ground in aWinUV.y, so its roof takes snow as that ground does
   float footY = aWinEdge == vec3(0.0) ? wp.y - aWinUV.y : wp.y;
   vec3 climatePos = vec3(wp.x, footY + (d * d) / (2.0 * 6371000.0), wp.z);
-  float tempC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);
+  // Keep the actual climate for neighbouring covers. Shift only the material's snow/ice test.
+  float climateC = water ? climateTemp(climatePos) : climateTemp(climatePos, aSlopeAspect);
+  float snowOffset = uSpeckle == 1 && aVegetation == ${VEGETATION.woodland}.0 ? ${CLIMATE.FOREST_SNOW_DELAY_C}.0 : 0.0;
+  bool flowing = water && id == ${MAT.WATER}u && pavingDirection != 0u;
+  float tempC = climateC + (flowing ? ${(CLIMATE.ICE_C - CLIMATE.FLOW_ICE_C).toFixed(1)} : snowOffset);
   float grassAutumn = uSpeckle == 1 && aVegetation == ${VEGETATION.grass}.0 && vElevated < 0.5
     ? grassAutumnWeight(ramp, n.y, tempC, climatePos.z) : 0.0;
   vIceThaw = ramp == ${ICE_ROAD_RAMP}u ? iceThaw(tempC) : 0.0;
   bool snowCover = (ramp & ${SNOW_FLAG}u) != 0u && tempC <= ${CLIMATE.SNOW_C.toFixed(1)};
   bool surfaceSnow = false;
 #ifdef GROUND_TRANSITIONS
-  vGroundTemperature = tempC;
-  vGroundSnow = snowCover ? 1.0 : 0.0;
+  vGroundTemperature = climateC;
+  vGroundSnow = vec2(float(snowCover), snowOffset);
   vGrassAutumn = grassAutumn;
   surfaceSnow = uSnowEdge && vElevated <= 0.5 && groundCanSnow(ramp);
 #endif
@@ -2329,7 +2330,7 @@ void main() {
   }
   vGroundMaterial = (!snowCover || surfaceSnow) && (ramp & ${MATERIAL_FLAG}u) != 0u && id >= ${GROUND_SURFACE_START}u
     && id < ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.length}u ? id | pavingDirection : 0u;
-  // Pool floors share the heading bits but skip the dry surface pattern.
+  // Pools and flowing water reuse the heading bits without the dry surface pattern.
   if (water && id == ${MAT.POOL}u) vGroundMaterial = pavingDirection;
   bool airfield = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.AIRFIELD_CONCRETE}u || id == ${MAT.AIRFIELD_ASPHALT}u);
   if (airfield) vGroundMaterial = id | pavingDirection;
@@ -2348,6 +2349,7 @@ void main() {
     else if (uSpeckle == 1 ? parking || airfield : paved || paint) vWet = uWetness.x * smoothstep(0.25, 0.80, n.y);
   }
   bool open = water && !frozenWater(ramp, tempC);
+  if (open && flowing) vGroundMaterial = pavingDirection;
   // open water takes its haze per pixel (WORLD_FS): its faces are far too large for one haze each
   float faceFog = open ? 0.0 : fog;
   if (!open && water && id == ${MAT.SEA}u && uOrthoFar <= 0.0) {
@@ -2408,7 +2410,7 @@ void main() {
   vRef = uWindows > 0 && aWinEdge.y > 0.0
     ? shadeColour((ramp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u) | 0xf0f0f0u, light.a * 11.0, fog, light.rgb, vHaze, 99.0)
     : vec3(0.0);
-  vWater = open ? 1.0 : 0.0;
+  vWater = open ? (flowing ? 2.0 : 1.0) : 0.0;
   vRay = wp - uCamPos;
 ${WORLD_PROJECT_GLSL}
 }
@@ -2822,7 +2824,8 @@ void main() {
   if ((int(aMorph.y) & uCoarse) != 0) rel.y += aMorph.x;
   vHeight = rel.y;
   vGroundWorld = rel.xz + uCamPos.xz;
-  vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect);
+  vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect)
+    + (aVegetation == ${VEGETATION.woodland}.0 ? ${CLIMATE.FOREST_SNOW_DELAY_C}.0 : 0.0);
   vRamp = (aRamp & ${MATERIAL_FLAG}u) != 0u ? aRamp & ~${PAVING_DIRECTION_MASK}u : aRamp;
   vVegetation = aVegetation;
   vCropUV = aCropRows.xy;
@@ -3191,6 +3194,67 @@ float wetFresnel(float facing, float wet) {
 }
 `;
 
+// Project the current onto the face, so a vertical drop retains its full height.
+// Noise layers travel at different speeds to let foam break up along the way.
+const RIVER_GLSL = `
+#ifndef NO_WATER
+vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility) {
+  if (uGlitter.y <= 0.0) return c;
+  vec3 n = normalize(vStreetNormal);
+  if (n.y < 0.0) n = -n;
+  uint heading = vGroundMaterial >> ${PAVING_DIRECTION_SHIFT}u;
+  float angle = (float(heading) - 2.0) * ${2 * Math.PI / (PAVING_DIRECTION_STEPS - 2)} + uOffset.w;
+  vec3 axis = vec3(cos(angle), 0.0, sin(angle));
+  vec3 down = n * n.y - vec3(0.0, 1.0, 0.0);
+  float slope = length(n.xz);
+  // Trust the mapped centreline on shallow reaches. DEM noise can tilt them across the banks.
+  vec3 along = axis - n * dot(axis, n);
+  if (heading == 1u || slope > 0.35) {
+    if (slope < 0.0001) return waterSurface(d, pos.xz, vec4(fp, 0.0, 0.0, fp), c, vHaze, false, false, 1.0, visibility);
+    along = down;
+  } else if (slope > 0.06) {
+    float pull = smoothstep(0.06, 0.35, slope);
+    along = dot(along, down) < 0.0 ? down : mix(along, down / slope, pull);
+  }
+  along = normalize(along);
+  vec3 across = cross(n, along);
+  vec2 uv = vec2(dot(pos, across), dot(pos, along));
+  // On a cascade the tangent of steepest descent is the projected vertical.
+  // Use height as its shared phase so adjacent steep facets meet at the same crest.
+  float cascade = smoothstep(0.35, 0.65, slope);
+  uv.y = mix(uv.y, -pos.y, cascade);
+  float whitewater = smoothstep(0.06, 0.62, slope);
+  float speed = mix(1.15 + 5.8 * slope, 6.95, cascade);
+  float t = uTime * speed;
+  float detail = 1.0 - smoothstep(0.3, 2.5, fp);
+  vec2 ripple = vec2(0.0);
+  float foam = 0.0;
+  if (detail > 0.0) {
+    float stretch = mix(0.62, 0.18, whitewater);
+    vec2 swirls = surfaceNoise(vec2(uv.x, (uv.y - 0.83 * t) * stretch) / 74.0, 74.0, fp);
+    vec2 q = vec2(uv.x + 0.23 * swirls.x, (uv.y - t) * stretch + 0.17 * swirls.y);
+    vec2 ridges = surfaceNoise(q / 16.0, 16.0, fp);
+    float flecks = surfaceNoise((q + vec2(0.0, 0.024 * t)) / 5.0, 5.0, fp).r;
+    float spray = surfaceNoise(vec2(q.x, uv.y - 1.08 * t) / 3.5, 3.5, fp).r;
+    ripple = vec2(ridges.x + spray, flecks - spray) + 0.62 * swirls;
+    float crest = 0.36 * swirls.y + 0.57 * ridges.y + 0.62 * flecks + 0.51 * spray;
+    foam = smoothstep(0.21 - 0.58 * whitewater, 0.49 - 0.25 * whitewater, crest);
+  }
+  vec3 normal = normalize(n + (across * ripple.x + along * ripple.y) * (0.38 + 0.36 * whitewater) * detail);
+  float facing = clamp(abs(dot(normal, d)), 0.0, 1.0);
+  vec3 reflection = reflect(d, normal);
+  vec3 sky = mix(vHaze, skyGradient(abs(reflection.y)), smoothstep(0.0, 0.55, abs(reflection.y)));
+  c *= vec3(0.69, 0.98, 0.86) * (1.0 + 0.52 * ripple.x * detail);
+  c = mix(c, sky, 0.05 + 0.54 * pow(1.0 - facing, 4.0));
+  float sun = visibility * uDirect.x * smoothstep(-0.02, 0.10, uGlitterSun.y);
+  float glint = pow(max(0.0, dot(reflection, uGlitterSun)), 180.0);
+  c = mix(c, uGlitterCore, min(1.0, glint * sun * 1.7));
+  vec3 froth = vHaze * vec3(0.96, 0.86, 0.79) + vec3(0.41, 0.39, 0.35) * sun;
+  return mix(c, froth, mix(0.56 * whitewater, 0.16 * whitewater + foam * (0.42 + 0.40 * whitewater), detail));
+}
+#endif
+`;
+
 /**
  * The world's faces. One source, compiled in variants (renderer WorldVariant) that leave out what a
  * kind of face never has (NO_WATER, NO_ROADS, NO_WINDOWS): a lighter shader runs
@@ -3236,7 +3300,7 @@ flat in float vCloudSun;
 in vec2 vGroundXZ;
 flat in highp uint vGroundRamp;
 in float vGroundTemperature;
-flat in float vGroundSnow;
+flat in vec2 vGroundSnow;
 flat in float vGrassAutumn;
 flat in mediump vec4 vGroundLight;
 flat in mediump vec4 vGroundShade;
@@ -3314,7 +3378,7 @@ uniform vec3 uStreet;
 uniform vec3 uStreetGain;
 uniform vec3 uStreetWhiteGain;
 uniform bool uLampLens;
-${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}
+${LOG_DEPTH_FS}${EYE_GLSL}${GLITTER_GLSL}${WATER_GLSL}${RIVER_GLSL}${SUN_DISC_GLSL}${GLASS_SUN_GLSL}${WINDOW_GLSL}${TRACK_GLSL}${ROAD_MARK_GLSL}${SHADOW_RECEIVE_FS}${BOARDS_GLSL}${SURFACE_TEXTURE_GLSL}${FENCE_GRID_GLSL}
 ${CLOUD_SUN_GLSL}
 #ifdef CROWN_FOLIAGE
 vec2 crownLeaves(vec3 p, vec3 dx, vec3 dy, vec3 weights) {
@@ -3632,11 +3696,11 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   const float bareTemp = ${CLIMATE.SNOW_C.toFixed(1)} + 0.1;
   float snow = -1.0;
   if (uSnowEdge && groundCanSnow(vGroundRamp)) {
-    snow = groundSnowMask(wxz, vGroundTemperature, footprint);
+    snow = groundSnowMask(wxz, vGroundTemperature + vGroundSnow.y, footprint);
     snowFree = 1.0 - snow;
     // Reuse the lit face colour unless the sample disagrees with its provoking vertex.
-    float snowBlend = abs(snow - vGroundSnow);
-    if (snowBlend > 0.0) colour = mix(colour, groundShade(vGroundRamp, vGroundSnow > 0.0 ? bareTemp : snowTemp, visibility, vGrassAutumn), snowBlend);
+    float snowBlend = abs(snow - vGroundSnow.x);
+    if (snowBlend > 0.0) colour = mix(colour, groundShade(vGroundRamp, vGroundSnow.x > 0.0 ? bareTemp : snowTemp, visibility, vGrassAutumn), snowBlend);
   }
 
   uint other, otherPlants;
@@ -3648,15 +3712,16 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   original -= blend;
   float grassAutumn = uSpeckle == 1 && otherPlants == ${VEGETATION.grass}u
     ? grassAutumnWeight(other, vStreetNormal.y, vGroundTemperature, wxz.y) : 0.0;
+  float otherOffset = otherPlants == ${VEGETATION.woodland}u ? ${CLIMATE.FOREST_SNOW_DELAY_C}.0 : 0.0;
   if (uSnowEdge && groundCanSnow(other)) {
-    if (snow < 0.0) snow = groundSnowMask(wxz, vGroundTemperature, footprint);
+    if (snow < 0.0 || otherOffset != vGroundSnow.y) snow = groundSnowMask(wxz, vGroundTemperature + otherOffset, footprint);
     if (snow > 0.0 && snow < 1.0) {
       vec3 dry = groundShade(other, bareTemp, visibility, grassAutumn);
       return mix(colour, mix(dry, groundShade(other, snowTemp, visibility, grassAutumn), snow), blend);
     }
     return mix(colour, groundShade(other, snow == 1.0 ? snowTemp : bareTemp, visibility, grassAutumn), blend);
   }
-  return mix(colour, groundShade(other, vGroundTemperature, visibility, grassAutumn), blend);
+  return mix(colour, groundShade(other, vGroundTemperature + otherOffset, visibility, grassAutumn), blend);
 }
 #endif
 vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection, out float whiteLight) {
@@ -3768,6 +3833,9 @@ void main() {
 #endif
   // Derivatives must be taken outside non-uniform control flow.
   vec4 jac = vec4(dFdx(wxz), dFdy(wxz));
+#ifndef NO_WATER
+  vec2 heightJac = vec2(dFdx(vRay.y), dFdy(vRay.y));
+#endif
   vec2 fw = abs(jac.xy) + abs(jac.zw);
   float groundOriginal = 1.0;
   float snowFree = 1.0;
@@ -3784,7 +3852,7 @@ void main() {
   if (natural) landscape = landscapePattern(vEdgeNoiseUV, max(fw.x, fw.y));
   bool paved = groundIsPaved(vGroundRamp);
   if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
-    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
+    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow.x;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
     if (vGroundMaterial == ${MAT.AIRFIELD_CONCRETE}u) clear *= 0.35;
     // Break up the smooth bands of the elevation mesh on exposed slopes.
@@ -3961,7 +4029,7 @@ void main() {
 #endif
 #ifdef GROUND_TRANSITIONS
   if (natural) {
-    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow;
+    float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow.x;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
     c = landscapeColour(c, landscape, clear);
   }
@@ -3993,9 +4061,15 @@ void main() {
 #ifdef GROUND_TRANSITIONS
     sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
     pool = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.POOL}u;
-    if (!pool && uSpeckle == 1) shore = shoreDistance(vGroundXZ);
+    if (!pool && uSpeckle == 1 && vWater < 1.5) shore = shoreDistance(vGroundXZ);
 #endif
-    c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, pool, shore, direct);
+    if (vWater > 1.5) {
+      sea = false;
+      float fp = sqrt(dot(jac, jac) + dot(heightJac, heightJac));
+      c = riverSurface(c, uCamPos + vRay, gWinD, max(fp, 0.001), direct);
+    } else {
+      c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, pool, shore, direct);
+    }
     // Apply haze once, after reflections, just as for the base sea.
     float fog = fogAt(vRay, uCamPos.y);
     if (sea && uOrthoFar <= 0.0) fog = max(fog, surfaceHorizonFog(gWinD.y, uCamPos.y));
@@ -4106,7 +4180,8 @@ void main() {
     float dry = alpha > 0.0 ? max(${CLOUD_MASK_MAX + 1}.0, 120.0 * alpha) : 0.0;
     alpha = (wet > 0.0 ? flag + 60.0 * alpha : dry) / 255.0;
 #ifndef NO_WATER
-    if (vWater > 0.5 && gWinD.y < 0.0) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
+    // A horizontal screen-space mirror cannot represent a falling sheet.
+    if (vWater > 0.5 && gWinD.y < 0.0 && (vWater < 1.5 || vStreetNormal.y > 0.99)) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
 #endif
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
@@ -4291,10 +4366,13 @@ void main() {
     lit *= shift;
     dim *= shift;
   }
-  if (snowyCrown) {
+  // A dusting on upward-facing branches deepens to continuous snow at the woodland threshold.
+  const float forestSnowC = ${(CLIMATE.SNOW_C - CLIMATE.FOREST_SNOW_DELAY_C).toFixed(1)};
+  if (snowyCrown && tempC > forestSnowC) {
     vec3 foliage, shadow;
     shadeColours(packed & ~${SNOW_FLAG}u, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, fog, haze, tempC, foliage, shadow);
-    float cover = mix(0.14, 0.76, smoothstep(0.18, 0.9, n.y));
+    float dusting = mix(0.14, 0.76, smoothstep(0.18, 0.9, n.y));
+    float cover = mix(1.0, dusting, smoothstep(forestSnowC, ${CLIMATE.SNOW_C.toFixed(1)}, tempC));
     lit = mix(foliage, lit, cover);
     dim = mix(shadow, dim, cover);
   }

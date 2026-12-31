@@ -74,7 +74,8 @@
 // 237: share bridge profiles across layer tags and grade road and sidewalk landings at bank streets.
 // 238: refresh terrain and vegetation colours in dry climate zones.
 // 239: distinct airfield pavements and exposed rock on steep dry-summer slopes.
-export const SCHEMA_VERSION = 239;
+// 240: store downstream headings on river faces.
+export const SCHEMA_VERSION = 240;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

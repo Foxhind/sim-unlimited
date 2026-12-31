@@ -2,6 +2,7 @@ import { parseLength } from './building-mesher';
 import { latLonToEnu } from './geodesy';
 import { projectOutline } from './level-outline';
 import { DEM_MAX_Z, demHeights } from './terrain-source';
+import { channelArea } from './water-flow';
 import { interiorWaterSamples } from './water-reference';
 import type { Pad } from './aerodrome';
 import type { LonLat, OsmArea } from './osm-types';
@@ -103,7 +104,7 @@ export async function buildWaterPad({ key, area }: { key: string; area: OsmArea 
     if (!profile.length) return null;
     const sections: LonLat[][] = [];
     for (const run of profile) for (const s of run) sections.push(...waterSections(s, polygon, profile));
-    return { ...base, h0: profile[0][0].h, profile, sections };
+    return { ...base, h0: profile[0][0].h, profile, sections, flowAxes: channelArea(area) ? ref.axes : undefined };
   }
   if (['river', 'riverbank', 'canal', 'stream'].includes(tags.waterway ?? tags.water)) return null;
   if (ref?.mouths.length) return { ...base, h0: 0 };

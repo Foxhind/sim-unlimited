@@ -11,7 +11,7 @@ import type { Pad } from '../src/world/aerodrome';
 import { enuToLatLon, gridLatLon, tileCenter, tileLattice, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import type { OsmArea, OsmLine, OsmPoint } from '../src/world/osm-types';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
-import { TRACK_EDGE } from '../src/engine/palette';
+import { TRACK_EDGE, withoutPavingDirection } from '../src/engine/palette';
 import { buildOsmMesh, type OsmMeshData } from '../src/world/osm-mesher';
 import { buildRoadNet } from '../src/world/road-net';
 import { buildSurfaceTin, roadSurfaceOf, type SurfaceTin } from '../src/world/surface-tin';
@@ -155,7 +155,9 @@ describe('what the vertex budget drops on a real dense tile (Innsbruck 14/8710/5
       // the piece over the others here, or the face itself
       let top: Piece | undefined;
       for (const qi of cells[cell(y) * g + cell(x)]) if (holds(pieces[qi].p, x, y) && (!top || pieces[qi].level > top.level)) top = pieces[qi];
-      if (top ? top.mesh === (kind === 'water' ? 'water' : 'main') && top.ramp === coverRamp(cover.shapes[si], DEFAULT_AREA_STYLES, undefined) : tin.cover![f] === si) t.drawn++;
+      // A river's heading varies within a single cover. Compare the underlying material.
+      const ramp = top && kind === 'water' ? withoutPavingDirection(top.ramp) : top?.ramp;
+      if (top ? top.mesh === (kind === 'water' ? 'water' : 'main') && ramp === coverRamp(cover.shapes[si], DEFAULT_AREA_STYLES, undefined) : tin.cover![f] === si) t.drawn++;
     }
     const share = Object.fromEntries([...tally].map(([k, t]) => [k, t.drawn / t.all]));
     expect(tally.get('water')!.all).toBeGreaterThan(5000);

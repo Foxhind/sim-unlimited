@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { flowRamp } from '../src/world/water-flow';
 import { VEGETATION } from '../src/engine/grass';
 import { APRON_ROAD_PAINT, colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
@@ -79,7 +80,7 @@ describe('buildOsmMesh', () => {
     }
   });
 
-  it('river and canal ribbons go to the water mesh, roads over them to the road mesh', () => {
+  it('keeps river direction in the water mesh, with roads over it in the road mesh', () => {
     const c = tileCenter(TILE);
     const b = tileBounds(TILE);
     const across = (tags: Record<string, string>) => ({
@@ -89,7 +90,9 @@ describe('buildOsmMesh', () => {
     const m = mesh(data, flat, 40);
     expect(m.vertexCount).toBe(0);
     expect(m.water.vertexCount).toBeGreaterThan(0);
-    for (let i = 0; i < m.water.vertexCount; i++) expect(m.water.ramps[i]).toBe(RAMP.WATER);
+    expect(new Set(m.water.ramps)).toEqual(new Set([flowRamp(1, 0)]));
+    data.lines[0].points.reverse();
+    expect(new Set(mesh(data, flat, 40).water.ramps)).toEqual(new Set([flowRamp(-1, 0)]));
     expect(m.roads.vertexCount).toBeGreaterThan(0);
     for (let i = 0; i < m.roads.vertexCount; i++) expect(m.roads.ramps[i]).not.toBe(RAMP.WATER);
   });
@@ -832,7 +835,8 @@ describe('roads and water as the terrain’s own faces', () => {
     expect(m.water.vertexCount).toBe(3 * facesOf(tin, cover, ['water']));
     expect(m.water.vertexCount).toBeGreaterThan(0);
     expect(maxLiftOverTin(m.water, tin)).toBeLessThan(1e-4);
-    for (let i = 0; i < m.water.vertexCount; i++) expect(m.water.ramps[i]).toBe(RAMP.WATER);
+    // The pond is still and the river turns from northeast to northwest.
+    expect(new Set(m.water.ramps)).toEqual(new Set([RAMP.WATER, flowRamp(7.8, -16.2), flowRamp(-11.9, -10.2)]));
   });
 
   it('draws no area, helipad or pitch line over the cover: the terrain does', () => {
@@ -1040,6 +1044,6 @@ describe('roads and water as the terrain’s own faces', () => {
 });
 
 const GOLDEN_OSM_NO_COVER = [
-  2856, 4016387443, 4222037106, 20802, 1732495959, 31327710, 19701403, 2685, 849177254, 243433191, 888, 4168100036, 2833730053,
+  2856, 4016387443, 4222037106, 20802, 1732495959, 31327710, 19701403, 2685, 849177254, 3097809945, 888, 4168100036, 2833730053,
   2412065291, 3040969921, 502236304, 1126348780,
 ];

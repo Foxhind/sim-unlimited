@@ -7,6 +7,7 @@ import {
   type Pt,
   type Tri,
 } from './contours';
+import { channelFlow } from './water-flow';
 import { clipPolyline } from './clip';
 import { coastSeaTest, joinLines, toLatticeLine } from './coast';
 import { gridLatLon, latLonToEnu, mercatorYToLat, tileLattice, tileRowMeters, type Tile } from './geodesy';
@@ -75,6 +76,8 @@ export interface TerrainTin {
   coarse?: { dh: number[]; edges: number[] };
   /** Faces inside an inland water pad, including at the terrain-only zoom. */
   standingWater?: Uint8Array;
+  /** Packed river materials on profiled water pads at terrain-only zoom. */
+  riverRamps?: Uint32Array;
 }
 
 /**
@@ -1627,9 +1630,16 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   // sea or land by the faces and the lattice, not by the heights: the same before the reshape as after
   const sea = seaFaces(res.vx, res.vy, res.tris, res.coastEdges, heights, grid, seaAt);
   const { vx, vy, vh, tris, constraints, missing, borderVerts } = res;
-  const standingWater = pads.some((pad) => pad.water) ? Uint8Array.from(tris, ({ a, b, c }) => Number(!!padAt({
-    x: (vx[a] + vx[b] + vx[c]) / 3, y: (vy[a] + vy[b] + vy[c]) / 3,
-  }, 0)?.pad.water)) : undefined;
+  const flows = new Map(pads.flatMap(p => p.flowAxes ? [[p, channelFlow(p.flowAxes, toLattice)] as const] : []));
+  let riverRamps: Uint32Array | undefined;
+  const standingWater = pads.some((pad) => pad.water) ? Uint8Array.from(tris, ({ a, b, c }, i) => {
+    const x = (vx[a] + vx[b] + vx[c]) / 3, y = (vy[a] + vy[b] + vy[c]) / 3;
+    const pad = padAt({ x, y }, 0)?.pad;
+    if (!pad?.water) return 0;
+    const flow = flows.get(pad);
+    if (flow) (riverRamps ??= new Uint32Array(tris.length))[i] = flow(x, y);
+    return 1;
+  }) : undefined;
   if (standingWater) for (let i = 0; i < sea.length; i++) if (standingWater[i]) sea[i] = 0;
   if (reshape) reshapeHeights(res, reshape, sea);
 
@@ -1656,7 +1666,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       ...(uphill ? { inscribedMoved: inscribedStats.moved, inscribedReverted: inscribedStats.reverted } : {}),
     });
   }
-  const result = { grid, vx, vy, vh, tris, sea, ...(standingWater && { standingWater }) };
+  const result = { grid, vx, vy, vh, tris, sea, ...(standingWater && { standingWater, riverRamps }) };
   if (!coarseLines.some((l) => l)) return result;
   const dh = vx.map(() => 0), edges = vx.map(() => 0);
   for (let k = 0; k < vx.length; k++) {

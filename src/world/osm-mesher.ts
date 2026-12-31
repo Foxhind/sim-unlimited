@@ -7,6 +7,7 @@ import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-st
 import type { FaceColor } from './landsat';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import { buildBuildingMesh, hangarTargets, WINDOW_ATTR_FLOATS } from './building-mesher';
+import { areaFlow, CHANNEL_RAMP, flowRamp, flowingWater, type FlowAt } from './water-flow';
 import { clipTileData } from './clip';
 import { INSTANCE, LAMP_SHAPE, lampArmTip, lampHead, pushInstance } from './props-mesher';
 import { LENS, LENS_OUT, LENS_RGB, lensCorners, lensY, WALK_SCALE } from './traffic-signals';
@@ -346,7 +347,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
   const biasScale = opts.detail === 'large' ? 0.4 : 1;
   // attrs: per vertex WINDOW_ATTR_FLOATS (WORLD_VS aWinUV, aWinEdge) where the mesh carries them;
   // faceOf: per vertex the TIN face it lies on (onFaces), where the mesh keeps them (what lies on the ground's faces: flushLoose)
-  interface Out extends MeshScratch { faceOf?: number[]; crop?: { frame: CropRows; coords: number[] } }
+  interface Out extends MeshScratch { flowAt?: FlowAt; faceOf?: number[]; crop?: { frame: CropRows; coords: number[] } }
   /** whether a piece on a face of cover `cover` (−1: none), TIN face `face`, its vertices lifted `lifts`, is left out (onFaces) */
   type LeftOut = (cover: number, lifts: number[] | undefined, face: number) => boolean;
   /** the least lift of a lifted ribbon's piece over its face, and where what is lower goes, on the face (onFaces) */
@@ -385,6 +386,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (len < 1e-9) return;
     nx /= len; ny /= len; nz /= len;
     if (normal) [nx, ny, nz] = normal;
+    if (out.flowAt) ramp = out.flowAt((a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3);
     if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
     for (const p of [a, b, c]) {
       out.verts.push(p.x, p.y, p.z, nx, ny, nz);
@@ -619,12 +621,14 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     if (lls.length < 3) return;
     const tris = earcut(flat, holes.length ? holes : undefined, 2);
 
+    const flowAt = style.ramp === RAMP.WATER ? areaFlow(area, tile, data.lines, ([lon, lat]) => enu(lon, lat)) : undefined;
+    const wet = flowAt ? { ...water, flowAt } : water;
     if (style.water && tin) {
       // on the terrain faces like any area. A flat plane at the shore's highest point hung metres
       // over every water area that runs downhill — a canal mapped as an area beside its own line
       // floated above the ribbon of that line, a second copy of it (14/9517/6398)
       const lp = lls.map(toLattice);
-      for (let i = 0; i < tris.length; i += 3) onFaces([lp[tris[i]], lp[tris[i + 1]], lp[tris[i + 2]]], style.ramp, style.bias, water);
+      for (let i = 0; i < tris.length; i += 3) onFaces([lp[tris[i]], lp[tris[i + 1]], lp[tris[i + 2]]], style.ramp, style.bias, wet);
       return;
     }
     if (style.water) {
@@ -638,7 +642,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       level = Math.max(level, 0) + style.bias * biasScale;
       const pts = lls.map(([lon, lat]) => makePt(lon, lat, level));
-      for (let i = 0; i < tris.length; i += 3) emitTri(pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]], style.ramp, water);
+      for (let i = 0; i < tris.length; i += 3) emitTri(pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]], style.ramp, wet);
       return;
     }
 
@@ -1124,7 +1128,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     const lit = road && !iceRoad && isLitRoad(line.tags);
     const bridge = !iceRoad && isBridge(line.tags);
     const timber = bridge && !style.rail && timberDeck(line);
-    const ramp = timber && line.tags.surface !== 'wood' ? highwaySurfaceRamp(line.tags, surfaceMaterial('wood')!) : style.ramp;
+    const ramp = style.ramp === RAMP.WATER && flowingWater(line.tags) ? CHANNEL_RAMP
+      : timber && line.tags.surface !== 'wood' ? highwaySurfaceRamp(line.tags, surfaceMaterial('wood')!) : style.ramp;
     return {
       half: style.width / 2,
       road,
@@ -1601,8 +1606,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         const p0: P2 = [t[k], t[k + 1]], p1: P2 = [t[k + 2], t[k + 3]], p2: P2 = [t[k + 4], t[k + 5]];
         const triRamp = checkGlacier && cover.locate((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3, (i) => cover.shapes[i].kind !== 'glacier') >= 0
           ? glacierRamp : ramp;
-        const paving = shape.pavingAt?.((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3);
-        onFaces([p0, p1, p2], pavingRamp(triRamp, paving), 0, part, colour, undefined, undefined, over);
+        const x = (p0[0] + p1[0] + p2[0]) / 3, y = (p0[1] + p1[1] + p2[1]) / 3;
+        const material = shape.flowAt?.(x, y) ?? pavingRamp(triRamp, shape.pavingAt?.(x, y));
+        onFaces([p0, p1, p2], material, 0, part, colour, undefined, undefined, over);
       }
       if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si), plants: vegetationCover(shape) });
     }
@@ -1776,7 +1782,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
    */
   const ribbon = (c: P2[], half: number | number[], ramp: number, bias: number, out: Out, segs?: VertexAttr[], ends: RibbonEnds = ROUND_ENDS, lift?: Lift, over?: LeftOut, floor?: Floor): void => {
     const { tris, triSeg } = ribbonGeom(c, half, ends, latticePerMetre);
-    const colours = pavingRamps(ramp, c);
+    const colours = ramp === CHANNEL_RAMP
+      ? c.slice(1).map(([x, y], i) => flowRamp(x - c[i][0], y - c[i][1]))
+      : pavingRamps(ramp, c);
     for (let k = 0; k < triSeg.length; k++) {
       const i = triSeg[k];
       onFaces([tris[3 * k], tris[3 * k + 1], tris[3 * k + 2]], colours?.[i] ?? ramp, bias, out, undefined, segs?.[i], lift, over, floor);
@@ -1813,7 +1821,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
 
     // densify long segments so the ribbon follows terrain
     const path: LonLat[] = [];
-    const colours: number[] | undefined = isLaidSurface(ramp) ? [] : undefined;
+    const flowing = ramp === CHANNEL_RAMP;
+    const colours: number[] | undefined = flowing || isLaidSurface(ramp) ? [] : undefined;
     for (let i = 0; i < line.points.length - 1; i++) {
       const a = line.points[i];
       const b = line.points[i + 1];
@@ -1828,7 +1837,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       }
       // All samples of the same mapped segment share its heading.
       if (colours) {
-        const col = pavingRamp(ramp, pavingSegment([ax, az], [bx, bz]));
+        const col = flowing ? flowRamp(bx - ax, bz - az) : pavingRamp(ramp, pavingSegment([ax, az], [bx, bz]));
         while (colours.length < path.length) colours.push(col);
       }
     }
@@ -2593,17 +2602,17 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const shape = cover.shapes[si];
       const base = tin.groundCover?.[f] ?? si;
       const onRailGround = isRailGround(shape);
+      const x = (tin.vx[t.a] + tin.vx[t.b] + tin.vx[t.c]) / 3, y = (tin.vy[t.a] + tin.vy[t.b] + tin.vy[t.c]) / 3;
       if (base !== si && base >= 0 && isWaterCover(cover.shapes[base].kind)) {
-        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), coverRamp(cover.shapes[base], styles, undefined), water);
+        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), cover.shapes[base].flowAt?.(x, y) ?? coverRamp(cover.shapes[base], styles, undefined), water);
       }
       const out = isWaterCover(shape.kind) ? water : !onRailGround && FACE_KINDS.has(shape.kind) ? roads : undefined;
       if (!out) return;
       let ramp = rampOf.get(si);
       // these kinds take no imagery colour
       if (ramp === undefined) rampOf.set(si, ramp = coverRamp(shape, styles, undefined));
-      const x = (tin.vx[t.a] + tin.vx[t.b] + tin.vx[t.c]) / 3, y = (tin.vy[t.a] + tin.vy[t.b] + tin.vy[t.c]) / 3;
       const attr = shape.attr && shape.attr.segs[shape.attr.segAt(x, y)];
-      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), pavingRamp(ramp, shape.pavingAt?.(x, y)), out, attr);
+      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), shape.flowAt?.(x, y) ?? pavingRamp(ramp, shape.pavingAt?.(x, y)), out, attr);
     });
   };
 

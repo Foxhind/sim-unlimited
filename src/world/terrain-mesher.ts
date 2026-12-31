@@ -419,7 +419,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   for (let ti = 0; ti < tris.length; ti++) {
     const t = tris[ti];
     const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
-    const groundRamp = surface.standingWater?.[ti] ? RAMP.WATER : terrainFaceRamp(tin, ti, ay, opts.faceColor);
+    const groundRamp = surface.standingWater?.[ti] ? (surface.riverRamps?.[ti] || RAMP.WATER) : terrainFaceRamp(tin, ti, ay, opts.faceColor);
     let ramp = groundRamp;
     let group = GROUND;
     let crop: CropRows | undefined;
@@ -435,7 +435,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       const onGlacier = hasGlacier && (kind === 'piste' || ((kind === 'path' || kind === 'carriageway') && !!s.source.tags['piste:type']))
         && opts.cover.locate((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3, (i) => opts.cover!.shapes[i].kind !== 'glacier') >= 0;
       if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
-        ramp = coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
+        ramp = s.flowAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3)
+          ?? coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
         if (!surface.standingWater?.[ti]) crop = s.cropRows;
       }
     }
