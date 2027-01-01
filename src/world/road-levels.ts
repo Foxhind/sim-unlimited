@@ -760,6 +760,9 @@ export function buildRoadLevels(
   }
   const boundAt = (c: Bound, d: number): number => (c.d1 > c.d0 ? c.v0 + ((c.v1 - c.v0) * (d - c.d0)) / (c.d1 - c.d0) : c.v0);
   const liftOf = (w: Way, d: number): number => {
+    // Network metres and tile-plane metres can differ slightly at the last
+    // vertex. Apply fork bounds and landing limits at the same point as rawLift.
+    d = Math.max(0, Math.min(w.cum[w.cum.length - 1], d));
     let lift = rawLift(sol, w, d);
     for (const c of floors.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.max(lift, boundAt(c, d));
     for (const c of caps.get(w) ?? []) if (d >= c.d0 - 1e-9 && d <= c.d1 + 1e-9) lift = Math.min(lift, boundAt(c, d));

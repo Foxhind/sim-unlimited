@@ -14,6 +14,17 @@ const LOWER_HALF = 5.5;
 const lowerRoad = (x: number, tags: Record<string, string> = { highway: 'secondary' }) => way(tags, [x, -100], [x, 100]);
 
 describe('road levels', () => {
+  it('keeps a fork cap at the endpoint when network metres slightly exceed projected metres', () => {
+    const trail = way({ highway: 'footway' }, [-10, 0], [0, 0], [60, 0]);
+    const link = way({ highway: 'footway' }, [0, 0], [3, 0.45]);
+    const span = way({ highway: 'footway', bridge: 'yes' }, [3, 0.45], [55, 8.25]);
+    const l = levels([trail, link, span, lowerRoad(49)]);
+    const end = Math.hypot(3, 0.45);
+    expect(l.maxLift(span)).toBeGreaterThan(5);
+    expect(l.liftAt(link, end)).toBeCloseTo(l.liftAt(span, 0), 6);
+    expect(l.liftAt(link, end + 0.00008)).toBeCloseTo(l.liftAt(span, 0), 6);
+  });
+
   it.each(['0', '1', '3'])('keeps the walkway on layer %s level up to its stairs and the covered sidewalk below', (layer) => {
     const street = lowerRoad(0);
     const span = way({ highway: 'footway', bridge: 'yes', layer: '1' }, [-8, 0], [7, 0], [9, 0]);

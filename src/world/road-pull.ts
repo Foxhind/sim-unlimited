@@ -14,6 +14,7 @@
  * latitude: two tiles that see the same roads give the same F on their shared border.
  */
 import { LIFT_GRADE } from './road-levels';
+import { isTimberBridge } from './bridge-mesher';
 import type { GorgeSurface } from './gorges';
 import type { Pt } from './contours';
 import type { LonLat, OsmLine } from './osm-types';
@@ -1399,9 +1400,12 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (prevRun && r[0] - prevRun[1] < DECK_LOW_MIN_M) prevRun[1] = r[1];
         else merged.push([...r]);
       }
-      // Keep a mapped kerb even when a sidewalk ends just inside the junction.
-      if (merged.length && !startBank && merged[0][0] < DECK_LOW_MIN_M) merged[0][0] = 0;
-      if (merged.length && !endBank && len - merged[merged.length - 1][1] < DECK_LOW_MIN_M) merged[merged.length - 1][1] = len;
+      // Carry a rising boardwalk to its mapped landing. Otherwise the first
+      // few metres become a round-ended ground path without the deck rails.
+      const boardwalk = !w.approach && isUrbanPath(w.line.tags) && isTimberBridge(w.line.tags);
+      const endReach = (i: number) => boardwalk && Math.abs(z[i] - dem[i]) < DECK_CLEAR_M ? NET_STEP_M : DECK_LOW_MIN_M;
+      if (merged.length && !startBank && merged[0][0] < endReach(first)) merged[0][0] = 0;
+      if (merged.length && !endBank && len - merged[merged.length - 1][1] < endReach(last)) merged[merged.length - 1][1] = len;
       decks.set(wi, merged);
       // what they leave low
       let at = 0;

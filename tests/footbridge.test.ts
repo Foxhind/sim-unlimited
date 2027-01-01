@@ -35,6 +35,33 @@ function fixture() {
 }
 
 describe('a footbridge and its approaches', () => {
+  it.each([false, true])('brings a rising timber deck down to the path fork without a step (reversed: %s)', reversed => {
+    // A short link branches off a promenade beside the bridge, as at the
+    // circular boardwalk in Fethiye. Keep the rise distributed over the span.
+    const at = (x: number, y: number): [number, number] => [32 + x * M, 50 + y * M];
+    const trail = road({ highway: 'footway' }, [at(-10, 0), at(0, 0), at(65, 0)]);
+    const link = road({ highway: 'footway', material: 'wood' }, [at(0, 0), at(3, 0.45)]);
+    const span = road({ highway: 'footway', bridge: 'yes', material: 'wood' }, [at(3, 0.45), at(6, 0.9), at(55, 8.25)]);
+    if (reversed) span.points.reverse();
+    const street = road({ highway: 'residential' }, [at(49, -10), at(49, 20)]);
+    const d = data([trail, link, span, street]), net = buildRoadNet(d.lines);
+    const roads = roadSurfaceOf(TILE, d, net, demOf(net, flat));
+    const approach = net.ways[1], first = net.ways[2].first, last = first + net.ways[2].count - 1;
+    const landing = reversed ? last : first;
+    expect(roads.z[landing]).toBeCloseTo(roads.z[approach.first + approach.count - 1], 5);
+    expect(roads.z[landing]).toBeLessThan(100.3);
+    expect(roads.z[reversed ? first : last]).toBeGreaterThan(105);
+    for (let i = first; i < last; i++) {
+      expect(Math.abs(roads.z[i + 1] - roads.z[i])).toBeLessThan(0.2 * (net.samples[i + 1].d - net.samples[i].d));
+    }
+    const decks = bridgeDecks(TILE, GRID, roads, enu);
+    expect(decks.get(link)).toEqual([]);
+    const runs = decks.get(span)!;
+    expect(runs).toHaveLength(1);
+    expect(runs[0][0]).toBe(0);
+    expect(runs[0][1]).toBeCloseTo(net.samples[last].d, 1);
+  });
+
   it('passes along-deck plank coordinates and railing cutouts to the tile meshes', () => {
     const { d, bridge } = fixture();
     bridge.tags.surface = 'wood';

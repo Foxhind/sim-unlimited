@@ -20,7 +20,7 @@ import { fetchRoadDem, gradeRaisedCrossings, roadWindow, solveRoadHeights } from
 import { signedOutlineDistance } from './level-outline';
 import { SHARED_DECK, SHARED_WALKWAY_GAP_M } from './bridge-mesher';
 import { bridgeOutlineAtEnds } from './bridge-outlines';
-import { buildRoadLevels, crossingFractions, LIFT_GRADE, PATH_GRADE } from './road-levels';
+import { buildRoadLevels, crossingFractions, FORK_GRADE_MAX, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, hasCoveredBed, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { lowerTunnelApproaches } from './road-tunnels';
 import { BANK_M, BED_MARGIN_M, BED_PLAN_TOL_M, DECK_CLEAR_M, bridgeCrossings, roadPullOf, snapBorder, type ChannelGrade, type RoadPull, type RoadSurface } from './road-pull';
@@ -892,6 +892,7 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     else groups.set(root(n), [c]);
   });
   const sharedWalks = new Set<OsmLine>();
+  const rampDecks = new Set<number>();
   for (const group of groups.values()) {
     // Use the carriageway as the reference for a shared sidewalk or street tram.
     const longest = group.reduce((a, b) => b.cum.at(-1)! > a.cum.at(-1)! ? b : a);
@@ -996,6 +997,12 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
     // A parallel sidewalk can extend a few metres past the carriageway or
     // follow a diverging slip road. Do not fit a near-vertical last hull edge.
     const profile = sd.map(target);
+    // A standalone footbridge can climb from the ground along the deck itself.
+    // Forcing a road grade back from its crest would put the entire excess
+    // rise into the last segment at the landing.
+    if (main.path && group.length === 1 && (lift[order[0]] < DECK_CLEAR_M || lift[order.at(-1)!] < DECK_CLEAR_M)) {
+      for (const k of main.ways) rampDecks.add(k);
+    }
     if (road) {
       for (let i = 1; i < sd.length; i++) profile[i] = Math.max(profile[i], profile[i - 1] - LIFT_GRADE * (sd[i] - sd[i - 1]));
       for (let i = sd.length - 2; i >= 0; i--) profile[i] = Math.max(profile[i], profile[i + 1] - LIFT_GRADE * (sd[i + 1] - sd[i]));
@@ -1034,7 +1041,8 @@ export function straightBridges(net: RoadNet, z: Float64Array, lift: Float64Arra
         i > w.first && i < w.first + w.count - 1 && j > other.first && j < other.first + other.count - 1) continue;
       // Grounded footbridge ends and stairs retain their own steep ramps.
       const elevated = deck(other) && lift[j] >= DECK_CLEAR_M && lift[i] >= DECK_CLEAR_M;
-      const grade = path(other) && !sharedWalks.has(other.line) && !elevated ? PATH_GRADE : LIFT_GRADE;
+      const grade = path(other) && !sharedWalks.has(other.line) && !elevated ? PATH_GRADE
+        : rampDecks.has(net.samples[j].way) ? FORK_GRADE_MAX : LIFT_GRADE;
       const h = z[i] - grade * distance;
       if (!(h > z[j] + 1e-8)) continue;
       lift[j] += h - z[j];

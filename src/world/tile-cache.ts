@@ -89,7 +89,8 @@
 // 260: keep channel axis samples at tile cuts.
 // 262: keep canal banks dry and align textured footbridge landings with their approaches.
 // 263: use open metal railings on pedestrian bridges and their ramps.
-export const SCHEMA_VERSION = 263;
+// 264: carry boardwalk grades and rails down to their shared path landings.
+export const SCHEMA_VERSION = 264;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
