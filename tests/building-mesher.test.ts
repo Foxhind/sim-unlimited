@@ -219,9 +219,9 @@ it('keeps facade and roof textures aligned across packed building batches', () =
 });
 
 describe('roof eaves', () => {
-  function roofVertices(m: ReturnType<typeof build>, first: number, end: number) {
+  function roofVertices(m: ReturnType<typeof build>, first: number, end: number, texture: number = BUILDING_TEXTURE.ROOF_TILE) {
     return Array.from({ length: end - first }, (_, i) => first + i)
-      .filter((i) => m.textures[i] === BUILDING_TEXTURE.ROOF_TILE)
+      .filter((i) => m.textures[i] === texture)
       .map((i) => m.vertices.subarray(i * 6, (i + 1) * 6));
   }
 
@@ -296,7 +296,7 @@ describe('roof eaves', () => {
     expect(buildingHeights(b).wall).toBeCloseTo(7);
     const m = build([b]);
     expect(m.eaveShade).toHaveLength(0);
-    expect(Math.max(...ys(m))).toBeCloseTo(109);
+    expect(Math.max(...ys({ ...m, vertexCount: m.coreVertexCount }))).toBeCloseTo(109);
     expect(roofVertices(m, m.coreVertexCount, m.vertexCount)).toHaveLength(0);
   });
 
@@ -309,6 +309,52 @@ describe('roof eaves', () => {
     const courtyard = nearRoof.filter(([x, , z, , ny]) => ny > 0 && Math.abs(x) <= 5.001 && Math.abs(z) <= 4.001);
     expect(Math.min(...courtyard.map(([, , z]) => Math.abs(z)))).toBeCloseTo(3.2, 3);
     expect(Math.min(...courtyard.map(([x]) => Math.abs(x)))).toBeCloseTo(4.2, 3);
+    const caps = roofVertices(m, m.coreVertexCount, m.vertexCount, BUILDING_TEXTURE.ROOF_CAP);
+    expect(caps.some(([x, , z]) => Math.abs(x) < 4.7 && Math.abs(z) < 3.7)).toBe(true);
+  });
+
+  it('covers the full tiled ridge through the overhang and keeps it in the close mesh', () => {
+    const m = build([{
+      rings: [rectM(8, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': 'gabled', 'roof:height': '3', 'roof:material': 'roof_tiles' },
+    }]);
+    expect(roofVertices(m, 0, m.coreVertexCount, BUILDING_TEXTURE.ROOF_CAP)).toHaveLength(0);
+    const caps = roofVertices(m, m.coreVertexCount, m.vertexCount, BUILDING_TEXTURE.ROOF_CAP);
+    expect(Math.min(...caps.map(([x]) => x))).toBeCloseTo(-8.5, 3);
+    expect(Math.max(...caps.map(([x]) => x))).toBeCloseTo(8.5, 3);
+    expect(Math.max(...caps.map(([, , z]) => Math.abs(z)))).toBeCloseTo(0.18, 3);
+    expect(Math.max(...caps.map(([, y]) => y))).toBeGreaterThan(112);
+    const phases = Array.from(m.textures, (id, i) => id === BUILDING_TEXTURE.ROOF_CAP ? m.windows[i * WINDOW_ATTR_FLOATS] : 0);
+    expect(Math.max(...phases)).toBeCloseTo(47, 3);
+  });
+
+  it('lays tiled rows on a mansard’s slope breaks as well as its ridge', () => {
+    const m = build([{
+      rings: [rectM(12, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': 'mansard', 'roof:height': '4', 'roof:material': 'tiles' },
+    }]);
+    const caps = roofVertices(m, m.coreVertexCount, m.vertexCount, BUILDING_TEXTURE.ROOF_CAP);
+    for (const side of [-1, 1]) {
+      expect(caps.some(([, y, z]) => Math.abs(z - side * 3.75) < 0.01 && y > 110.4)).toBe(true);
+    }
+    expect(caps.some(([, y, z]) => Math.abs(z) < 0.01 && y > 112)).toBe(true);
+  });
+
+  it.each([['skillion', 'roof_tiles'], ['hipped', 'metal']])('omits cap rows for a %s roof in %s', (shape, material) => {
+    const m = build([{
+      rings: [rectM(8, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': shape, 'roof:height': '3', 'roof:material': material },
+    }]);
+    expect(m.textures).not.toContain(BUILDING_TEXTURE.ROOF_CAP);
+  });
+
+  it('keeps a nearly flat tiled roof free of cap rows, including at its eaves', () => {
+    const m = build([{
+      rings: [rectM(8, 5)],
+      tags: { building: 'house', height: '12', 'roof:shape': 'gabled', 'roof:angle': '4', 'roof:material': 'roof_tiles' },
+    }]);
+    expect(m.textures).toContain(BUILDING_TEXTURE.ROOF_TILE);
+    expect(m.textures).not.toContain(BUILDING_TEXTURE.ROOF_CAP);
   });
 });
 

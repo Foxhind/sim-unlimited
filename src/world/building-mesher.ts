@@ -9,6 +9,7 @@ import type { HeightSampler } from './terrain-source';
 import type { TerrainMeshData } from './terrain-mesher';
 import { AC_SIZE, INSTANCE, pushInstance } from './props-mesher';
 import { crossings, evalPlane, isPitchedRoof, meshCrossings, roundProfile, roofBreaks, roofCreases, roofField, roofFrame, roofModel, roofRun, roofShape, roofSkeleton, skeletonRoof, splitConvex, type PlanarRoof, type Plane, type RoofFrame, type RoofModel, type XZ } from './roof-shapes';
+import { roofTileCaps } from './roof-tile-caps';
 import { KindRuns, structureKind } from './structure-kinds';
 import { ARCH_INFERRED_TAG, archProfile, BELT, FRAME, inferArchitecture, paneHalfHeight, type ArchProfile } from './arch-styles';
 import { FINIAL, FINIAL_TAG, finialTris, FOOTING_TAG, qiblaAxis, type FinialKind } from './temples';
@@ -37,6 +38,7 @@ export const WINDOW_ATTR_FLOATS = 5;
  * lit, which slots carry balconies) plus the FACADE style and flags (palette.ts FACADE_SEED_BITS).
  * A face of a building with no windows (roof, plain wall) has all of them 0 but v: its height over
  * the ground the building stands on, where WORLD_VS takes the climate that snows on the roof.
+ * Roof cap tiles also use u for the repeating joints along the row.
  */
 export interface BuildingMeshData extends TerrainMeshData {
   windows: Float32Array;
@@ -1568,6 +1570,8 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     if (h.min > 0.01 && !canopy) capRing(outer, holes, wallBase, wRamp, false);
 
     const roofStart = verts.length;
+    const capTiles = !glassy && roofTexture === BUILDING_TEXTURE.ROOF_TILE && isPitchedRoof(shape) && shape !== 'skillion';
+    const roofPanels: number[] | undefined = capTiles && roof.kind !== 'fan' ? [] : undefined;
     if (roof.kind === 'flat') {
       // a flat roof holds snow in winter
       // a parapet along the edges, the roof sunk behind it (not on a canopy or a too small building)
@@ -1601,9 +1605,17 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     } else if (roof.kind === 'radial') {
       radialRoof(outer, centroid, wallTop, h.roof, roof.profile, rRamp);
     } else if (roof.kind === 'mesh') {
-      for (const t of roof.tris) emitTri([t[0][0], wallTop + t[0][1], t[0][2]], [t[1][0], wallTop + t[1][1], t[1][2]], [t[2][0], wallTop + t[2][1], t[2][2]], rRamp, true);
+      let face = 0;
+      for (let i = 0; i < roof.tris.length; i++) {
+        if (roofPanels && roof.faceStarts[face] === i) {
+          roofPanels.push(verts.length);
+          face++;
+        }
+        const [a, b, c] = roof.tris[i];
+        emitTri([a[0], wallTop + a[1], a[2]], [b[0], wallTop + b[1], b[2]], [c[0], wallTop + c[1], c[2]], rRamp, true);
+      }
     } else {
-      planarRoof(outer, holes, wallTop, roof.field, creases, rRamp);
+      planarRoof(outer, holes, wallTop, roof.field, creases, rRamp, roofPanels);
     }
     if (opts.includeSilhouettes) {
       let top = wallTop;
@@ -1616,21 +1628,38 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     if (!glassy) markTexture(coreTextures, core.count + roofStart / 6, core.count + core.ramps.length, roofTexture);
 
     const roofPart = tags['building:part'] === 'roof';
+    const roofEnd = verts.length;
+    const eavesStart = small.verts.length;
+    const eavePanels: number[] | undefined = capTiles && eaves ? [] : undefined;
     if (eaves) {
       const surface = roof.kind === 'planar' ? planarEaveSurface(roof, shape, h.roof) : eaves.pyramid;
       const first = small.count + small.ramps.length;
       detail(() => {
         for (const { wall, outline } of eaves.rings) {
-          if (surface) planarEaves(wall, outline, wallTop, surface, rRamp);
-          else if (roof.kind === 'mesh') skeletonEaves(wall, outline, wallTop, roof, eaves.drop, rRamp);
+          if (surface) planarEaves(wall, outline, wallTop, surface, rRamp, eavePanels);
+          else if (roof.kind === 'mesh') skeletonEaves(wall, outline, wallTop, roof, eaves.drop, rRamp, eavePanels);
         }
       });
       markTexture(smallTextures, first, small.count + small.ramps.length, roofTexture);
     }
+    if (capTiles) {
+      const surfaces = [
+        { vertices: core.verts, start: roofStart, end: roofEnd, panelStarts: roofPanels },
+        { vertices: small.verts, start: eavesStart, end: small.verts.length, panelStarts: eavePanels },
+      ];
+      const corners = rings.flatMap((ring) => eaves?.rings.find(({ wall }) => wall === ring)?.outline ?? ring);
+      const first = small.count + small.ramps.length;
+      detail(() => roofTileCaps(surfaces, corners, (a, b, phaseA, phaseB) => {
+        for (let i = 1; i < a.length; i++) {
+          capTileTri(a[i - 1], a[i], b[i], phaseA, phaseA, phaseB, base, rRamp);
+          capTileTri(a[i - 1], b[i], b[i - 1], phaseA, phaseB, phaseB, base, rRamp);
+        }
+      }));
+      markTexture(smallTextures, first, small.count + small.ramps.length, BUILDING_TEXTURE.ROOF_CAP);
+    }
     // A roof part's lower face is at min_height. A standalone canopy has only a roof surface.
     if (!glassy && (roofPart ? h.min > 0.01 : tags.building === 'roof')) {
       const field = roofField(roof);
-      const roofEnd = verts.length;
       const underside = roofPart ? () => wallBase : roof.kind === 'fan' || roof.kind === 'radial'
         ? (p: XZ) => meshHeightAt(p, roofStart, roofEnd) ?? wallTop
         : (p: XZ) => wallTop + field(p);
@@ -1882,7 +1911,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     }
   }
 
-  function planarRoof(outer: XZ[], holes: XZ[][], wallTop: number, field: (p: XZ) => number, creases: Plane[], ramp: number): void {
+  function planarRoof(outer: XZ[], holes: XZ[][], wallTop: number, field: (p: XZ) => number, creases: Plane[], ramp: number, panels?: number[]): void {
     const flat: number[] = [];
     const holeIdx: number[] = [];
     const pts: XZ[] = [];
@@ -1897,18 +1926,32 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       let cells: XZ[][] = [[pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]]]];
       for (const line of creases) cells = cells.flatMap((c) => splitConvex(c, line));
       for (const cell of cells) {
+        panels?.push(verts.length);
         const lifted = cell.map((p): V3 => [p[0], wallTop + field(p), p[1]]);
         for (let k = 1; k + 1 < lifted.length; k++) emitTri(lifted[0], lifted[k], lifted[k + 1], ramp, true);
       }
     }
   }
 
-  function eavePanel(points: V3[], ramp: number): void {
+  function eavePanel(points: V3[], ramp: number, panels?: number[]): void {
+    panels?.push(verts.length);
     const underside = points.map(lowerEave);
     for (let k = 1; k + 1 < points.length; k++) {
       emitTri(points[0], points[k], points[k + 1], ramp, true);
       emitTri(underside[0], underside[k], underside[k + 1], ramp, false);
     }
+  }
+
+  function capTileTri(a: V3, b: V3, c: V3, u: number, v: number, w: number, base: number, ramp: number): void {
+    const start = win.length;
+    emitTri(a, b, c, ramp, true);
+    if (win.length === start) return;
+    win[start] = u;
+    win[start + 1] = a[1] - base;
+    win[start + 5] = v;
+    win[start + 6] = b[1] - base;
+    win[start + 10] = w;
+    win[start + 11] = c[1] - base;
   }
 
   function lowerEave([x, y, z]: V3): V3 {
@@ -1923,7 +1966,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
   }
 
-  function planarEaves(ring: XZ[], outline: XZ[], y: number, surface: Pick<PlanarRoof, 'planes' | 'field'>, ramp: number): void {
+  function planarEaves(ring: XZ[], outline: XZ[], y: number, surface: Pick<PlanarRoof, 'planes' | 'field'>, ramp: number, panels?: number[]): void {
     const creases = roofCreases(surface, bbox([...ring, ...outline]));
     const lift = ([x, z]: XZ): V3 => [x, y + surface.field([x, z]), z];
     for (let i = 0; i < ring.length; i++) {
@@ -1932,13 +1975,13 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
       const [nx, nz] = outwardNormal(a, b);
       let cells = [[ring[i], ring[j], b, a]];
       for (const line of creases) cells = cells.flatMap((cell) => splitConvex(cell, line));
-      for (const cell of cells) eavePanel(cell.map(lift), ramp);
+      for (const cell of cells) eavePanel(cell.map(lift), ramp, panels);
       const outer = [0, ...crossings(a, b, creases), 1].map((t) => lift(along(a, b, t)));
       for (let k = 1; k < outer.length; k++) eaveFascia(outer[k - 1], outer[k], nx, nz, ramp);
     }
   }
 
-  function skeletonEaves(ring: XZ[], outline: XZ[], y: number, roof: Extract<RoofModel, { kind: 'mesh' }>, drop: number, ramp: number): void {
+  function skeletonEaves(ring: XZ[], outline: XZ[], y: number, roof: Extract<RoofModel, { kind: 'mesh' }>, drop: number, ramp: number, panels?: number[]): void {
     for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length;
       const a = outline[i], b = outline[j];
@@ -1954,7 +1997,7 @@ export function buildBuildingMesh(opts: BuildingMeshOptions): BuildingMeshData {
         outer.push([q[0], t === 0 || t === 1 ? y - drop : top, q[1]]);
       }
       for (let k = 1; k < ts.length; k++) {
-        eavePanel([inner[k - 1], inner[k], outer[k], outer[k - 1]], ramp);
+        eavePanel([inner[k - 1], inner[k], outer[k], outer[k - 1]], ramp, panels);
         eaveFascia(outer[k - 1], outer[k], nx, nz, ramp);
       }
     }

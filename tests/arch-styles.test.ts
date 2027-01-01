@@ -24,10 +24,10 @@ function wallHeights(m: ReturnType<typeof build>): number[] {
 }
 
 /** vertex heights above the base (100) of the small parts, rounded to cm */
-function smallYs(m: ReturnType<typeof build>, excludedTexture?: number): Set<number> {
+function smallYs(m: ReturnType<typeof build>, ...excludedTextures: number[]): Set<number> {
   const out = new Set<number>();
   for (let i = m.coreVertexCount; i < m.vertexCount; i++) {
-    if (excludedTexture !== undefined && m.textures[i] === excludedTexture) continue;
+    if (excludedTextures.includes(m.textures[i])) continue;
     out.add(Math.round((m.vertices[i * 6 + 1] - 100) * 100) / 100);
   }
   return out;
@@ -147,7 +147,9 @@ describe('a crowning cornice clear of the top floor\'s windows', () => {
   };
   const top = (m: ReturnType<typeof build>) => {
     let y = -Infinity;
-    for (let i = 0; i < m.vertexCount; i++) y = Math.max(y, m.vertices[i * 6 + 1]);
+    for (let i = 0; i < m.vertexCount; i++) {
+      if (m.textures[i] !== BUILDING_TEXTURE.ROOF_CAP) y = Math.max(y, m.vertices[i * 6 + 1]);
+    }
     return y;
   };
 
@@ -174,7 +176,7 @@ describe('a crowning cornice clear of the top floor\'s windows', () => {
     const m = build(tags);
     for (const { winH } of facade(m)) expect(winH).toBeCloseTo(6, 3);
     expect(top(m)).toBeCloseTo(109, 3);
-    const trim = smallYs(m, BUILDING_TEXTURE.ROOF_TILE);
+    const trim = smallYs(m, BUILDING_TEXTURE.ROOF_TILE, BUILDING_TEXTURE.ROOF_CAP);
     expect(trim.size).toBeGreaterThan(0);
     // Only the belt courses appear on the facade, below the upper half of the top floor.
     for (const y of trim) expect(y).toBeLessThan(1 + 3 + 1.5);

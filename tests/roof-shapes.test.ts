@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { tileBounds, type Tile } from '../src/world/geodesy';
 import { buildBuildingMesh, computeHeights } from '../src/world/building-mesher';
 import { roofDirection, roofFrame, roofModel, roofShape, roofSkeleton, skeletonRoof, type XZ } from '../src/world/roof-shapes';
+import { roofTileCaps } from '../src/world/roof-tile-caps';
 import type { OsmBuilding } from '../src/world/osm-types';
 
 const TILE: Tile = { z: 14, x: 8800, y: 5500 };
@@ -54,6 +55,21 @@ const PLANAR = ['gabled', 'hipped', 'half-hipped', 'side_hipped', 'side_half-hip
   'saltbox', 'bellcast_gable', 'crosspitched', 'butterfly', 'sawtooth', 'skillion'];
 
 describe('roof shapes (S3DB)', () => {
+  it('covers the edge between two roof faces but skips the diagonal in a warped panel', () => {
+    const s = Math.SQRT1_2;
+    const vertices = [
+      -3, 0, 0, 0, s, -s, 3, 0, 0, 0, s, -s, 0, 2, 2, 0, s, -s,
+      -3, 0, 0, 0, s, s, 3, 0, 0, 0, s, s, 0, 2, -2, 0, s, s,
+    ];
+    let rows = 0;
+    const emit = () => { rows++; };
+    const surface = { vertices, start: 0, end: vertices.length };
+    roofTileCaps([{ ...surface, panelStarts: [0] }], [], emit);
+    expect(rows).toBe(0);
+    roofTileCaps([{ ...surface, panelStarts: [0, 18] }], [], emit);
+    expect(rows).toBe(1);
+  });
+
   it.each([...PLANAR, 'flat', 'pyramidal', 'cone', 'dome', 'onion'])('%s closes the building shell and tops out at height', (shape) => {
     for (const fp of [RECT, ELL]) {
       const m = mesh([{ rings: [fp], tags: { building: 'yes', height: '14', 'roof:shape': shape, 'roof:height': '4' } }]);

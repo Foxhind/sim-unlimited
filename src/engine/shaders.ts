@@ -8,6 +8,7 @@ import { BANK_MATERIAL, BANK_SAND, BANK_WIDTH_SHIFT, LAND_DISTANCE_EXTRA, WATER_
  */
 import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
 import { BUILDING_LOD } from '../world/building-silhouettes';
+import { SUPER_DETAIL_RADIUS_M } from '../world/detail';
 import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
 import { AIRFIELD_LIGHT_CENTER, AIRFIELD_LIGHT_DETAIL_M, AIRFIELD_LIGHT_INSET_SCALE, AIRFIELD_LIGHT_TAXI_INSET, AIRFIELD_LIGHT_THRESHOLD } from '../world/aeroway-lights';
 import { STREET_LIGHT } from '../world/street-light';
@@ -2065,6 +2066,13 @@ vec3 surfaceTextureAt(vec3 c, vec2 uv, vec2 fw, int textureKind, float fog) {
     float tileTone = (glitterHash(floor(p)) - 0.5) * 0.18 * textureVisibility(w);
     return c * (1.0 + clear * (ribs - 0.23 * lap + tileTone));
   }
+  if (textureKind == ${BUILDING_TEXTURE.ROOF_CAP}) {
+    float along = fract(uv.x);
+    float lip = 1.0 - smoothstep(0.01, 0.08 + fw.x, along);
+    float overlap = 1.0 - smoothstep(0.04, 0.16 + fw.x, 1.0 - along);
+    float tone = (glitterHash(vec2(floor(uv.x), 0.0)) - 0.5) * 0.18;
+    return c * (0.94 + clear * textureVisibility(vec2(fw.x, 0.0)) * (tone - 0.28 * lip + 0.16 * overlap));
+  }
   if (textureKind == ${BARRIER_TEXTURE.METAL} || textureKind == ${BUILDING_TEXTURE.ROOF_METAL} || textureKind == ${BUILDING_TEXTURE.SHUTTER}) {
     bool shutter = textureKind == ${BUILDING_TEXTURE.SHUTTER};
     float pitch = textureKind == ${BARRIER_TEXTURE.METAL} ? 0.25 : shutter ? 0.16 : 0.61;
@@ -3838,6 +3846,9 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection, ou
 }
 out vec4 oColor;
 void main() {
+#ifndef NO_WINDOWS
+  if (vSurfaceTexture == ${BUILDING_TEXTURE.ROOF_CAP} && dot(vRay, vRay) > ${(SUPER_DETAIL_RADIUS_M ** 2).toFixed(1)}) discard;
+#endif
 #if !defined(NO_ROADS) && !defined(OPAQUE)
   // Only the separate road ribbons can contain thawing ice crossings.
   if (vIceThaw > 0.0) discard;

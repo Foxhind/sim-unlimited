@@ -260,7 +260,7 @@ export const BARRIER_TEXTURE = { BRICK: 1, STONE: 2, CONCRETE: 3, METAL: 4 } as 
 /** Building surface types. ROOF_TILE through SHUTTER use projected surface coordinates. */
 export const BUILDING_TEXTURE = {
   BRICK: BARRIER_TEXTURE.BRICK, PLASTER: 5, CEMENT_BLOCK: 6, ROOF_TILE: 7, ROOF_METAL: 8, ROOF_FELT: 9, SHUTTER: 10,
-  GLASS: 11,
+  GLASS: 11, ROOF_CAP: 12,
 } as const;
 
 /** Glazing bays in metres, with a thin vertical mullion and a wider horizontal rail. */

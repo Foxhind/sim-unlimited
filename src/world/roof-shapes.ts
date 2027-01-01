@@ -51,6 +51,8 @@ export interface MeshRoof {
   kind: 'mesh';
   /** [x, height, z] per corner */
   tris: [number, number, number][][];
+  /** First triangle of each face of the straight skeleton. */
+  faceStarts: number[];
   /** points on the footprint's outline where the roof's edge bends (the tops of gables) */
   breaks: XZ[];
   field: (p: XZ) => number;
@@ -486,10 +488,13 @@ export function skeletonRoof(sk: Skeleton, shape: string, H: number): MeshRoof |
     });
   }
   const tris: [number, number, number][][] = [];
+  const faceStarts: number[] = [];
   for (const f of sk.faces) {
     const poly = f.map((i) => at[i]);
     if (ringArea(poly) < 1e-4) continue;
     const idx = earcut(poly.flat(), undefined, 2);
+    if (!idx.length) continue;
+    faceStarts.push(tris.length);
     for (let k = 0; k < idx.length; k += 3) {
       tris.push([idx[k], idx[k + 1], idx[k + 2]].map((j) => [poly[j][0], slope * sk.nodes[f[j]].t, poly[j][1]] as [number, number, number]));
     }
@@ -509,7 +514,7 @@ export function skeletonRoof(sk: Skeleton, shape: string, H: number): MeshRoof |
     }
     return best;
   };
-  return { kind: 'mesh', tris, breaks, field };
+  return { kind: 'mesh', tris, faceStarts, breaks, field };
 }
 
 /** where a wall p→q is broken under the roof, as sorted parameters strictly inside (0, 1) */

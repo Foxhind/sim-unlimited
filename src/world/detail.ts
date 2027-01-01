@@ -2,6 +2,8 @@ import { tileForLatLon, tileSizeMeters, type LatLon } from './geodesy';
 
 export const DETAIL_Z = 14;
 export const MIN_DETAIL_RADIUS_M = 1000;
+/** Slant range for fine geometry such as roof cap tiles. */
+export const SUPER_DETAIL_RADIUS_M = 100;
 
 /**
  * How far the world is built and drawn in detail. Auto selects a profile for the device

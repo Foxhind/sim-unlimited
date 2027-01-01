@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SLOPE_ASPECT_ATTR, SNOW_FLAG } from '../src/engine/palette';
+import { BUILDING_TEXTURE, CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SLOPE_ASPECT_ATTR, SNOW_FLAG } from '../src/engine/palette';
 import { seaLevelTemperature } from '../src/world/climate-colour';
+import { SUPER_DETAIL_RADIUS_M } from '../src/world/detail';
 import { AIRCRAFT_VS, DEPTH_FAR, DEPTH_PULL, depthPull, GRASS_SURFACE_FS, GRASS_SURFACE_VS, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
+
+it('clips cap tiles at the super-detail radius', () => {
+  expect(WORLD_FS).toContain(`if (vSurfaceTexture == ${BUILDING_TEXTURE.ROOF_CAP} && dot(vRay, vRay) > ${(SUPER_DETAIL_RADIUS_M ** 2).toFixed(1)}) discard;`);
+});
 
 it('blends grain projections on slopes while keeping landscape and shoreline masks horizontal', async () => {
   const { CITY_SURFACE_FS } = await import('../src/engine/shaders');
