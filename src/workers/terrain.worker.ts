@@ -2,7 +2,6 @@ import { plantCover, type PlantSoundMaps } from '../world/sound-map';
 import { RetryableError } from '../engine/queue';
 import { getCachedMesh, getOsmRaw, putCachedMesh } from '../world/tile-cache';
 import { partitionIndex, type DrawCells } from '../world/draw-cells';
-import { groundEdgeTexture } from '../world/ground-transitions';
 import { tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildTerrainMesh, terrainMeshBuffers, type TerrainTileBuffers } from '../world/terrain-mesher';
 import { coarsePadInputs, osmRawKey, terrainMeshKey, type OsmTerrainSource } from '../world/osm-source';
@@ -68,8 +67,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
     const cached = useCache ? await getCachedMesh(key) : undefined;
     let res: MeshResponse;
     if (cached) {
-      const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
-      res = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
+      const { vertices, ramps, index, morph, cropRows, cropEdges, transitions, dunes, waterDistances, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount } = cached;
+      res = { type: 'mesh', id, vertices, ramps, index, morph, cropRows, cropEdges, transitions, dunes, waterDistances, vegetation, slopeAspect, grassCount, nearCount, farCount, lodFirst, lodCount, shadowCount };
     } else {
       const inputs = await loadTerrainInputs(tile, grid, osmRaw, coarsePads);
       const mesh = buildTerrainMesh({ ...inputs, areaStyles, liveAreaColours });
@@ -79,7 +78,6 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
       res = { type: 'mesh', id, ...buffers };
     }
     if (e.data.drawLayout) {
-      if (res.groundEdges) res.groundEdges = groundEdgeTexture(res.groundEdges);
       if (res.index) {
         const shadow = res.index.byteLength / 4 - (res.shadowCount ?? 0);
         if (res.grassCount) {
@@ -90,8 +88,8 @@ ctx.onmessage = async (e: MessageEvent<TileRequest>) => {
         res.cells = partitionIndex(res.vertices, res.index, tileSizeMeters(tile), cuts, res.morph);
       }
     }
-    const { vertices, ramps, index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells } = res;
-    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, groundEdges, vegetation, slopeAspect, cells?.buffer, res.plants?.grass?.buffer, res.plants?.woodland?.buffer].filter((b) => b !== undefined)]);
+    const { vertices, ramps, index, morph, cropRows, cropEdges, transitions, vegetation, slopeAspect, cells } = res;
+    ctx.postMessage(res, [vertices, ramps, ...[index, morph, cropRows, cropEdges, transitions, vegetation, slopeAspect, res.waterDistances, cells?.buffer, res.plants?.grass?.buffer, res.plants?.woodland?.buffer].filter((b) => b !== undefined)]);
   } catch (err) {
     const res: ErrorResponse = {
       type: 'error',

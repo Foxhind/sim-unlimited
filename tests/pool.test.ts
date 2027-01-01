@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, MAT, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, RAMP, withGlow, withoutPavingDirection } from '../src/engine/palette';
 import { GeometryBounds, waterBounds } from '../src/world/geometry-bounds';
-import { GROUND_EDGE_INDEX_MASK, GROUND_EDGE_WIDTH_SHIFT, groundEdgeTexture, POOL_EDGE_REF_CM } from '../src/world/ground-transitions';
+import { GROUND_EDGE_INDEX_MASK, GROUND_EDGE_WIDTH_SHIFT, POOL_EDGE_REF_CM } from '../src/world/ground-transitions';
+import { groundVertexTransitions, POOL_WALL } from '../src/world/ground-vertices';
 import { buildOsmMesh } from '../src/world/osm-mesher';
 import { buildTerrainMesh } from '../src/world/terrain-mesher';
 import { areaOf, data, GRID, lattice, M, osmMeshOf, square, TILE } from './roads-helpers';
@@ -14,7 +15,7 @@ function scene(x: number, budget?: number) {
   const { opts, cover, tin } = osmMeshOf(data([], [area]), flat, budget);
   const terrain = buildTerrainMesh({ tile: TILE, grid: GRID, heights: lattice(flat), surface: tin, cover });
   const osm = buildOsmMesh({ ...opts, cover });
-  const edges = new Uint32Array(groundEdgeTexture(terrain.groundEdges!.buffer));
+  const edges = terrain.groundEdges!;
   const refs = edges.subarray(edges[1] * 4).filter(ref => (ref >>> GROUND_EDGE_WIDTH_SHIFT) === POOL_EDGE_REF_CM);
   const walls = Array.from(new Set(refs.map(ref => ref & GROUND_EDGE_INDEX_MASK)),
     index => new Float32Array(edges.buffer, index * 16, 4));
@@ -30,6 +31,8 @@ describe('swimming pool water', () => {
     expect(osm.water.vertexCount).toBeGreaterThan(0);
     expect(osm.water.ramps.every(ramp => withoutPavingDirection(ramp) === RAMP.POOL)).toBe(true);
     expect(walls).toHaveLength(8);
+    const bands = groundVertexTransitions(terrain.groundEdges, osm.water.vertices, osm.water.ramps, true, osm.water.vertexCount)!;
+    expect(new Uint16Array(bands.buffer).some((word, i) => i % 4 === 1 && !!(word & POOL_WALL))).toBe(true);
   });
 
   it.each([undefined, 0])('aligns every floor face to the longest edge, including the closing segment, at budget %s', budget => {

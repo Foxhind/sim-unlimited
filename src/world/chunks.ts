@@ -1,3 +1,4 @@
+import { bindWaterDistances } from './water-vertices';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { type UploadQueue, QueueEvictedError, RequestQueue, tileWorkerCount } from '../engine/queue';
 import type { GrassSurface, Mesh, Renderer } from '../engine/renderer';
@@ -8,7 +9,7 @@ import { must } from '../engine/gl';
 import { NEUTRAL_GRADE, type ColourGrade } from './landsat-process';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
 import { uploadCropEdges } from './crop-edges';
-import { uploadGroundEdges } from './ground-transitions';
+import { bindGroundTransitions } from './ground-vertices';
 import type { MeshResponse, TileRequest } from '../workers/terrain.worker';
 import type { OsmTerrainSource } from './osm-source';
 import type { PlantSoundMaps } from './sound-map';
@@ -544,6 +545,8 @@ export class ChunkManager {
       gl.vertexAttribPointer(SLOPE_ASPECT_ATTR, 1, gl.BYTE, true, 1, 0);
       chunk.buffers.push(buffer);
     }
+    if (data.transitions) chunk.buffers.push(bindGroundTransitions(gl, data.transitions));
+    if (data.waterDistances) chunk.buffers.push(bindWaterDistances(gl, data.waterDistances));
     const ib = bindIndex(gl, vao, data.index);
     if (ib) chunk.buffers.push(ib);
     gl.bindVertexArray(null);
@@ -560,11 +563,9 @@ export class ChunkManager {
     const grassFirst = shadowFirst - grassCount;
     chunk.plants = data.plants;
     // The compact city shader has no shore or dune mask. Keep it for inland tiles.
-    const edges = data.groundEdges && new Uint32Array(data.groundEdges);
-    const citySurface = !edges?.[3] && (!chunk.water || data.nearCount !== undefined);
+    const citySurface = !data.waterDistances && !data.dunes && (!chunk.water || data.nearCount !== undefined);
     chunk.mesh = { vao, citySurface, cells: data.cells, vertexCount: data.lodFirst ?? grassFirst };
     if (data.cropEdges) chunk.mesh.cropEdges = uploadCropEdges(gl, new Float32Array(data.cropEdges));
-    if (edges) chunk.mesh.groundEdges = uploadGroundEdges(gl, edges);
     chunk.shadowMesh = shadowCount > 0 ? { vao, cells: data.cells, first: shadowFirst, vertexCount: shadowCount } : undefined;
     if (this.grassEnabled && grassCount && data.index) {
       const v = new Float32Array(data.vertices);
@@ -576,7 +577,7 @@ export class ChunkManager {
         const dy = morph?.[j * 2] ?? 0;
         bounds.include(v[k], v[k + 1], v[k + 2], GRASS_BLADE_REACH_M, 0.05 + Math.max(0, -dy), GRASS_MAX_HEIGHT_M + Math.max(0, dy));
       }
-      chunk.grass = { mesh: { vao, cells: data.cells, first: grassFirst, vertexCount: grassCount, cropEdges: chunk.mesh.cropEdges, groundEdges: chunk.mesh.groundEdges }, bounds };
+      chunk.grass = { mesh: { vao, cells: data.cells, first: grassFirst, vertexCount: grassCount, cropEdges: chunk.mesh.cropEdges }, bounds };
     }
     chunk.nearCount = data.nearCount;
     chunk.farCount = data.farCount;
@@ -590,7 +591,6 @@ export class ChunkManager {
     for (const b of chunk.buffers) gl.deleteBuffer(b);
     if (chunk.vao) gl.deleteVertexArray(chunk.vao);
     if (chunk.mesh?.cropEdges) gl.deleteTexture(chunk.mesh.cropEdges);
-    if (chunk.mesh?.groundEdges) gl.deleteTexture(chunk.mesh.groundEdges);
     chunk.buffers = [];
     chunk.mesh = undefined;
     chunk.shadowMesh = undefined;

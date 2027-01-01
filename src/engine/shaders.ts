@@ -1,3 +1,4 @@
+import { BANK_MATERIAL, BANK_SAND, BANK_WIDTH_SHIFT, LAND_DISTANCE_EXTRA, WATER_DISTANCE_ATTR } from '../world/water-vertices';
 /**
  * Logarithmic depth for every world pass (terrain, OSM drape, aircraft, trees, lights).
  * A standard 24-bit depth buffer with near 0.5 m resolves only ~0.5 m at 2 km and ~3 m at 5 km,
@@ -16,12 +17,12 @@ import { CROP_BLADE_HEIGHT_SCALE, GRASS_BLADE_REACH_M, GRASS_CAPTURE, GRASS_DRAW
 import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
-import { SHORE_GRID } from '../world/shore-distance';
 import { EDGE_NOISE_CELLS, EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
 import { WATER_PATTERN } from './water-pattern';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
-import { BEACH_EDGE, COAST_EDGE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, SAND_LEFT, EDGE_TEXTURE_WIDTH, GROUND_BLEND_REACH, GROUND_EDGE_GRID, GROUND_EDGE_IGNORED_FLAGS, GROUND_EDGE_INDEX_MASK, GROUND_EDGE_SUBGRID, GROUND_EDGE_WIDTH_SHIFT, PAVING_EDGE_REF_CM, POOL_DEPTH_M, POOL_EDGE_REF_CM, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
-import { HARD_SURFACE_MATERIAL_IDS } from '../world/surface-materials';
+import { GROUND_ATTR, POOL_WALL, POSITIVE_SIDE, ONE_SIDED, PLANT_SHIFT, COLOUR_PENALTY } from '../world/ground-vertices';
+import { BANK_SCALE, COAST_WIDTH_M, DUNE_EDGE, DUNE_WIDTH_M, GROUND_BLEND_REACH, PAVING_EDGE_REF_CM, POOL_DEPTH_M, TAGGED_ASPHALT_ID } from '../world/ground-transitions';
+import { HARD_SURFACE_MATERIAL_IDS, NATURAL_SURFACE_MATERIAL_IDS } from '../world/surface-materials';
 import { CROP_PLOT_PATH_M, CROP_ROWS_ATTR, CROP_ROWS_KIND, CROP_ROW_STYLE } from '../world/crop-rows';
 import { CROP_EDGE_AA_M, CROP_EDGE_GRID, CROP_SETBACK_M, CROP_SHARED_EDGE } from '../world/crop-edges';
 import { ARCH_GLSL } from '../world/arch-styles';
@@ -790,7 +791,7 @@ float glintFacets(vec2 q, float fp) {
 #if defined(GROUND_TRANSITIONS) && !defined(NO_WATER)
 vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun);
 #endif
-vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, bool pool, float shore, float visibility) {
+vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool pool, float shore, float visibility) {
   if (uGlitter.y <= 0.0 || d.y >= 0.0) return c;
   float fp = max(length(abs(jac.xy) + abs(jac.zw)), 1e-3);
   float footprint = max(sqrt(abs(jac.x * jac.w - jac.y * jac.z)), 1e-3);
@@ -830,13 +831,12 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool sea, bool poo
       shelf = 1.0 - smoothstep(0.0, clamp(width, 0.12, 0.98), shore);
     }
     float silt = smoothstep(0.015, 0.21, current + 0.08 * shelf);
-    vec3 deep = sea ? mix(vec3(0.66, 0.88, 1.04), vec3(0.94, 0.96, 1.11), smoothstep(0.5, 0.95, -d.y))
-                    : vec3(0.69, 0.98, 0.86);
+    vec3 deep = mix(vec3(0.66, 0.88, 1.04), vec3(0.94, 0.96, 1.11), smoothstep(0.5, 0.95, -d.y));
     vec3 body = c * deep * (1.0 + 0.30 * current);
     body = mix(body, c.b * vec3(0.52, 0.98, 0.94), 0.84 * silt);
     // A sandy bed contributes most near the waterline and disappears
     // quickly at grazing angles as the underwater optical path grows.
-    vec3 shallows = c.b * (sea ? vec3(0.26, 1.40, 1.34) : vec3(0.42, 1.13, 0.94));
+    vec3 shallows = c.b * vec3(0.30, 1.29, 1.23);
     shallows += c.b * vec3(0.54, 0.23, 0.07) * (shelf * shelf);
     shallows = mix(shallows, c.b * vec3(0.62, 0.93, 0.90), wind * 0.85);
     body = mix(body, shallows, shelf * smoothstep(0.04, 0.74, -d.y));
@@ -2054,10 +2054,8 @@ bool groundIsNatural(uint ramp) {
   // Raw terrain and filtered ground covers carry the snow flag, unlike paint.
   if ((ramp & ${MATERIAL_FLAG}u) == 0u) return (ramp & ${SNOW_FLAG}u) != 0u;
   uint id = ramp & ${PAYLOAD_MASK}u;
-  return id == ${MAT.GRASS}u || id == ${MAT.FOREST}u || id == ${MAT.SAND}u || id == ${MAT.ROCK}u
-    || id == ${MAT.SNOW}u || id == ${MAT.FIELD}u || id == ${MAT.GLACIER}u || id == ${MAT.PISTE}u
-    || (id >= ${MAT.TULIP_RED}u && id <= ${MAT.TULIP_VIOLET}u)
-    || ${(['earth', 'gravel', 'fine_gravel', 'pebblestone', 'compacted', 'grass', 'sand'] as const).map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')};
+  return ${NATURAL_SURFACE_MATERIAL_IDS.map(id => `id == ${id}u`).join(' || ')}
+    || (id >= ${MAT.TULIP_RED}u && id <= ${MAT.TULIP_VIOLET}u);
 }
 bool groundIsPaved(uint ramp) {
   uint id = ramp & ${PAYLOAD_MASK}u;
@@ -2146,6 +2144,21 @@ vec2 grassFade(float dist) {
 }
 `;
 
+const GROUND_BANDS_VS = `
+layout(location=${GROUND_ATTR}) in vec4 aBand0;
+layout(location=${GROUND_ATTR + 1}) in vec4 aBand1;
+out highp vec4 vBandCoords;
+flat out highp uvec4 vBands;
+void groundBands() {
+  uvec4 a = uvec4(aBand0), b = uvec4(aBand1);
+  // The pool's second coordinate runs along the wall. Other bands use
+  // those bits for the neighbouring ramp or paving direction.
+  vBands = uvec4(a.y, a.z | (a.w << 16u), b.y, b.z | (b.w << 16u));
+  vBandCoords = vec4(unpackHalf2x16(a.x | (a.y >= ${POOL_WALL}u ? a.w << 16u : 0u)),
+                     unpackHalf2x16(b.x | (b.y >= ${POOL_WALL}u ? b.w << 16u : 0u)));
+}
+`;
+
 export const WORLD_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -2180,6 +2193,10 @@ out vec2 vCropXZ;
 flat out vec2 vCrop;
 #endif
 #ifdef GROUND_TRANSITIONS
+${GROUND_BANDS_VS}
+layout(location=${WATER_DISTANCE_ATTR}) in vec4 aWaterDistances;
+out mediump vec4 vWaterDistances;
+flat out highp uint vWaterBank;
 out vec2 vGroundXZ;
 flat out highp uint vGroundRamp;
 out float vGroundTemperature;
@@ -2265,6 +2282,10 @@ void main() {
   bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
   if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
 #ifdef GROUND_TRANSITIONS
+  groundBands();
+  uvec4 packedWater = uvec4(aWaterDistances);
+  vWaterBank = packedWater.z | (packedWater.w << 16u);
+  vWaterDistances = 1.0 - vec4(packedWater.x & 255u, packedWater.x >> 8u, packedWater.y & 255u, packedWater.y >> 8u) / 255.0;
   vGroundXZ = aPos.xz;
   vGroundRamp = ramp;
 #endif
@@ -2391,7 +2412,8 @@ void main() {
   }
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
 #ifdef GROUND_TRANSITIONS
-  vGroundLight = light;
+  // The wet bank is lit as ground on both sides of the waterline.
+  vGroundLight = water ? sunlitSurface(light, shade, 0.0) : light;
   vGroundShade = shaded ? shade : light;
 #endif
   vec3 lit, dim;
@@ -2544,51 +2566,21 @@ float groundSnowMask(vec2 wxz, float temperature, float footprint) {
 
 const GROUND_MASK_GLSL = `
 uniform bool uGroundBlend;
-uniform bool uGroundDrape;
-uniform highp usampler2D uGroundEdges;
-vec3 groundRGB(uint ramp) {
-  return vec3(uvec3(ramp >> 16u, ramp >> 8u, ramp) & 255u) / 255.0;
-}
-uvec4 groundEdgeTexel(uint i) {
-  const uint width = ${EDGE_TEXTURE_WIDTH}u;
-  return texelFetch(uGroundEdges, ivec2(i % width, i / width), 0);
-}
-uint groundReference(uint base, uint i) {
-  return groundEdgeTexel(base + (i >> 2u))[int(i & 3u)];
-}
-uint groundRampKey(uint ramp) {
-  if ((ramp & ${MATERIAL_FLAG}u) != 0u) ramp &= ~${PAVED_PARKING_FLAG}u;
-  return ramp & ~${GROUND_EDGE_IGNORED_FLAGS}u;
-}
-uvec3 groundEdgeCandidates(vec2 local, bool wideOnly) {
-  uvec4 info = groundEdgeTexel(0u);
-  if (wideOnly && info.w == 0u) return uvec3(0u);
-  float halfSide = uintBitsToFloat(info.x);
-  const int grid = ${GROUND_EDGE_GRID};
-  vec2 gridPos = clamp((local / halfSide + 1.0) * (0.5 * float(grid)), 0.0, float(grid) - 0.0001);
-  ivec2 cell = ivec2(gridPos);
-  uvec4 header = groundEdgeTexel(uint(1 + cell.y * grid + cell.x));
-  const uint subGrid = ${GROUND_EDGE_SUBGRID}u;
-  uvec2 sub = uvec2(fract(gridPos) * float(subGrid));
-  uint bit = sub.y * subGrid + sub.x;
-  if ((header[2u + (bit >> 5u)] & (1u << (bit & 31u))) == 0u) return uvec3(0u);
-
-  if (header.y == 0u) {
-    uint start = header.x + bit;
-    header.xy = uvec2(groundReference(info.y, start), groundReference(info.y, start + 1u));
-  }
-  return uvec3(header.xy, info.y);
-}
-// Track the nearest sea segment independently of the nearest dry cover edge.
+in highp vec4 vBandCoords;
+flat in highp uvec4 vBands;
+// Track the nearest bank independently of dry cover edges and changes in current.
 // A narrow beach can have both in the same pixel's search radius.
 struct Coast {
   float metres;
   uint land;
   bool sandy;
+  float seaMetres;
+  float channelWidth;
+  float rise;
+  float flowDistance;
 };
 const float coastReach = ${(COAST_WIDTH_M * GROUND_BLEND_REACH).toFixed(1)};
-const Coast noCoast = Coast(coastReach, 0u, false);
-const uint seaRamp = ${MATERIAL_FLAG | MAT.SEA}u;
+const Coast noCoast = Coast(coastReach, 0u, false, coastReach, 0.0, 0.0, coastReach);
 struct Coping {
   float metres;
   float t;
@@ -2597,72 +2589,45 @@ struct Coping {
 const float copingWidth = 0.36;
 const float copingMaxPixel = 0.50;
 const Coping noCoping = Coping(1.0, 0.0, 0.0);
-float groundMask(vec2 local, vec2 wxz, uint ramp, float footprint, float widePixel, bool showCoping,
-                 out uint other, out uint otherPlants, out Coast coast, out Coping coping) {
-  coast = noCoast;
+float groundMask(vec2 wxz, float footprint, float widePixel, bool showCoping,
+                 out uint other, out uint otherPlants, out Coping coping) {
   coping = noCoping;
   other = 0u;
   otherPlants = 0u;
-  // A paved terrace can carry the coping but must still reject soft cover edges.
-  bool hard = groundIsHardSurface(ramp);
-  if (!uGroundBlend || widePixel >= 14.0 || (hard && !showCoping)) return 0.0;
-  uvec3 candidates = groundEdgeCandidates(local, footprint >= 4.0);
+  if (!uGroundBlend || widePixel >= 14.0 || vBands.x == 0u) return 0.0;
   float best = ${GROUND_BLEND_REACH.toFixed(2)};
   float signedDistance = 0.0;
   float bandWidth = 0.0;
   bool positive = false;
   bool oneSided = false;
   bool dune = false;
-  bool sea = (ramp & ${MATERIAL_FLAG | PAYLOAD_MASK}u) == seaRamp;
-  uint current = groundRampKey(ramp);
-  for (uint i = candidates.x; i < candidates.y; ++i) {
-    uint ref = groundReference(candidates.z, i);
-    uint code = ref >> ${GROUND_EDGE_WIDTH_SHIFT}u;
-    bool poolEdge = code == ${POOL_EDGE_REF_CM}u;
-    if (poolEdge) {
-      if (!showCoping) continue;
-    } else if (hard || code == ${PAVING_EDGE_REF_CM}u || (code < ${COAST_EDGE}u && sea) || (code < ${DUNE_EDGE}u && footprint >= 4.0)) continue;
-    uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
-    vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
-    vec2 along = line.zw - line.xy;
-    vec2 from = local - line.xy;
-    float t = clamp(dot(from, along) / dot(along, along), 0.0, 1.0);
-    float distance = length(from - along * t);
-    if (poolEdge) {
-      if (distance < coping.metres) coping = Coping(distance, t, length(along));
-      continue;
-    }
-    if (code >= ${COAST_EDGE}u) {
-      if (distance < coast.metres && (sea || (!uGroundDrape && groundIsNatural(ramp)))) {
-        uvec2 pair = groundEdgeTexel(edge + 1u).xy;
-        uint land = (pair.x & ${MATERIAL_FLAG | PAYLOAD_MASK}u) == seaRamp ? pair.y : pair.x;
-        coast = Coast(distance, land, code == ${BEACH_EDGE}u);
+  for (int i = 0; i < 4; i += 2) {
+    uint meta = vBands[i], info = vBands[i + 1];
+    if (meta == 0u) break;
+    float distance = vBandCoords[i];
+    if (meta >= ${POOL_WALL}u) {
+      if (showCoping) {
+        float span = unpackHalf2x16(info).x;
+        float along = vBandCoords[i + 1];
+        float nearest = clamp(along, 0.0, span);
+        float d = length(vec2(distance, along - nearest));
+        if (d < coping.metres) coping = Coping(d, nearest / span, span);
       }
       continue;
     }
+    uint code = meta & 255u;
+    if (code == ${PAVING_EDGE_REF_CM}u || (code != ${DUNE_EDGE}u && footprint >= 4.0)) continue;
     float width = code == ${DUNE_EDGE}u ? ${DUNE_WIDTH_M}.0 : float(code) * 0.01;
-    float rank = distance / width;
+    float rank = distance / width + ((meta & ${COLOUR_PENALTY}u) != 0u ? 0.16 : 0.0);
     if (rank >= best) continue;
-    uvec3 sides = groundEdgeTexel(edge + 1u).xyz;
-    bool left = along.x * from.y > along.y * from.x;
-    uint drapeSide = sides.z & 3u;
-    if (drapeSide != 0u && (!uGroundDrape || drapeSide != (left ? 1u : 2u))) continue;
-    uint source = groundRampKey(left ? sides.x : sides.y);
-    // The imagery filter may vary across triangles on the same side of the edge.
-    if (source != current) {
-      if (((source | current) & ${MATERIAL_FLAG}u) != 0u || length(groundRGB(source) - groundRGB(current)) > 0.12) continue;
-      rank += 0.16;
-      if (rank >= best) continue;
-    }
     best = rank;
-    // Keep the sign relative to sand even when adjacent triangles reverse the edge.
     dune = code == ${DUNE_EDGE}u;
-    positive = dune ? left == ((sides.z & ${SAND_LEFT}u) != 0u) : left;
-    oneSided = drapeSide != 0u;
+    positive = (meta & ${POSITIVE_SIDE}u) != 0u;
+    oneSided = (meta & ${ONE_SIDED}u) != 0u;
     signedDistance = positive ? distance : -distance;
     bandWidth = width;
-    other = left ? sides.y : sides.x;
-    otherPlants = (sides.z >> (left ? 4u : 2u)) & 3u;
+    other = info;
+    otherPlants = (meta >> ${PLANT_SHIFT}u) & 3u;
   }
   if (bandWidth <= 0.0) return 0.0;
   if (dune) footprint = widePixel;
@@ -2809,6 +2774,10 @@ vec2 grassMapOrigin() {
 export const GRASS_SURFACE_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
+${GROUND_BANDS_VS}
+layout(location=${WATER_DISTANCE_ATTR}) in vec4 aWaterDistances;
+out mediump float vBankDistance;
+flat out mediump float vGrassEdge;
 layout(location=2) in uint aRamp;
 layout(location=5) in vec2 aMorph;
 layout(location=6) in float aDepthLevel;
@@ -2829,6 +2798,10 @@ out vec2 vCropXZ;
 flat out vec2 vCrop;
 ${PLACE_VS}${CLIMATE_GLSL}${EDGE_NOISE_UV_GLSL}${GRASS_MAP_VS}
 void main() {
+  groundBands();
+  vBankDistance = (1.0 - float(uint(aWaterDistances.x) & 255u) / 255.0) * ${(COAST_WIDTH_M * GROUND_BLEND_REACH).toFixed(1)}
+    + float(uint(aWaterDistances.y) >> 8u) * (${LAND_DISTANCE_EXTRA}.0 / 255.0);
+  vGrassEdge = (uint(aWaterDistances.w) & ${BANK_SAND >>> 16}u) != 0u ? 4.0 : 1.8;
   vec3 wp = toWorld(aPos);
   vec3 rel = wp - uCamPos;
   vEdgeNoiseUV = uEdgeNoiseTextured ? edgeNoiseUV(wp.xz) : vec2(0.0);
@@ -2856,6 +2829,8 @@ void main() {
 export const GRASS_SURFACE_FS = `#version 300 es
 precision highp float;
 precision highp int;
+in mediump float vBankDistance;
+flat in mediump float vGrassEdge;
 flat in uint vRamp;
 flat in float vVegetation;
 in vec2 vGroundWorld;
@@ -2880,10 +2855,10 @@ void main() {
   if (plants != 0u && coverage > 0.0) {
     uint other, otherPlants;
     const float footprint = 2.0 * ${GRASS_RANGE_M}.0 / ${GRASS_MAP_SIZE}.0;
-    Coast coast;
     Coping coping;
-    float border = groundMask(vCropXZ, vGroundWorld, vRamp, footprint, footprint, true, other, otherPlants, coast, coping);
+    float border = groundMask(vGroundWorld, footprint, footprint, true, other, otherPlants, coping);
     if (coping.metres <= copingWidth + 0.5 * footprint) coverage = 0.0;
+    if (uGroundPatterns) coverage *= smoothstep(0.35, vGrassEdge, vBankDistance);
     if (otherPlants == 0u) coverage *= 1.0 - border;
     if (uSnowEdge) coverage *= 1.0 - groundSnowMask(vGroundWorld, vGroundTemperature, footprint);
     else if (vGroundTemperature <= ${CLIMATE.SNOW_C.toFixed(1)}) coverage = 0.0;
@@ -3222,7 +3197,7 @@ vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility) {
   // Trust the mapped centreline on shallow reaches. DEM noise can tilt them across the banks.
   vec3 along = axis - n * dot(axis, n);
   if (heading == 1u || slope > 0.35) {
-    if (slope < 0.0001) return waterSurface(d, pos.xz, vec4(fp, 0.0, 0.0, fp), c, vHaze, false, false, 1.0, visibility);
+    if (slope < 0.0001) return c;
     along = down;
   } else if (slope > 0.06) {
     float pull = smoothstep(0.06, 0.35, slope);
@@ -3256,7 +3231,7 @@ vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility) {
   float facing = clamp(abs(dot(normal, d)), 0.0, 1.0);
   vec3 reflection = reflect(d, normal);
   vec3 sky = mix(vHaze, skyGradient(abs(reflection.y)), smoothstep(0.0, 0.55, abs(reflection.y)));
-  c *= vec3(0.69, 0.98, 0.86) * (1.0 + 0.52 * ripple.x * detail);
+  c *= 1.0 + 0.52 * ripple.x * detail;
   c = mix(c, sky, 0.05 + 0.54 * pow(1.0 - facing, 4.0));
   float sun = visibility * uDirect.x * smoothstep(-0.02, 0.10, uGlitterSun.y);
   float glint = pow(max(0.0, dot(reflection, uGlitterSun)), 180.0);
@@ -3309,6 +3284,8 @@ flat in mediump vec3 vStreetNormal;
 flat in vec3 vRef;
 flat in float vCloudSun;
 #ifdef GROUND_TRANSITIONS
+in mediump vec4 vWaterDistances;
+flat in highp uint vWaterBank;
 in vec2 vGroundXZ;
 flat in highp uint vGroundRamp;
 in float vGroundTemperature;
@@ -3522,22 +3499,6 @@ float pavingGrout(float distance, float pixelWidth) {
 }
 #ifdef GROUND_TRANSITIONS
 ${GROUND_MATERIAL_GLSL}${GROUND_SNOW_GLSL}${GROUND_MASK_GLSL}
-// Each RGBA32UI texel holds sixteen bank distances packed into four words.
-float bankDistance(uint base, uvec2 p) {
-  uint at = p.y * ${SHORE_GRID}u + p.x;
-  uint word = groundEdgeTexel(base + (at >> 4u))[(at >> 2u) & 3u];
-  return float((word >> ((at & 3u) * 8u)) & 255u) / 255.0;
-}
-float shoreDistance(vec2 local) {
-  if (!uGroundBlend) return 1.0;
-  uvec4 header = groundEdgeTexel(0u);
-  if (header.z == 0u) return 1.0;
-  vec2 uv = clamp(0.5 + 0.5 * local / uintBitsToFloat(header.x), 0.0, 1.0) * ${SHORE_GRID-1}.0;
-  uvec2 a = min(uvec2(uv), uvec2(${SHORE_GRID-2}u));
-  vec2 f = uv - vec2(a);
-  return mix(mix(bankDistance(header.z, a), bankDistance(header.z, a + uvec2(1, 0)), f.x),
-             mix(bankDistance(header.z, a + uvec2(0, 1)), bankDistance(header.z, a + uvec2(1)), f.x), f.y);
-}
 #ifndef NO_WATER
 // Trace only the short submerged part of the refracted ray, in tile metres.
 // The water surface still writes depth and receives the usual sky and sun reflections.
@@ -3552,19 +3513,19 @@ vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun) {
   vec2 tangent = vec2(0.0);
   float rim = 1.0;
   if (uGroundBlend) {
-    uvec3 candidates = groundEdgeCandidates(vGroundXZ, false);
-    for (uint i = candidates.x; i < candidates.y; ++i) {
-      uint ref = groundReference(candidates.z, i);
-      if ((ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) != ${POOL_EDGE_REF_CM}u) continue;
-      vec4 line = uintBitsToFloat(groundEdgeTexel(ref & ${GROUND_EDGE_INDEX_MASK}u));
-      vec2 edge = line.zw - line.xy, delta = line.xy - vGroundXZ;
-      float nearest = clamp(-dot(delta, edge) / dot(edge, edge), 0.0, 1.0);
-      rim = min(rim, length(delta + nearest * edge));
-      float det = travel.x * edge.y - travel.y * edge.x;
-      if (abs(det) < 1e-6) continue;
-      float t = (delta.x * edge.y - delta.y * edge.x) / det;
-      float u = (delta.x * travel.y - delta.y * travel.x) / det;
-      if (t > 0.0 && t < hit && u >= 0.0 && u <= 1.0) {
+    for (int i = 0; i < 4; i += 2) {
+      uint meta = vBands[i];
+      if (meta < ${POOL_WALL}u) continue;
+      float angle = float(meta - ${POOL_WALL}u) * ${2 * Math.PI / POOL_WALL};
+      vec2 edge = vec2(cos(angle), sin(angle));
+      float d = vBandCoords[i], along = vBandCoords[i + 1];
+      float span = unpackHalf2x16(vBands[i + 1]).x;
+      rim = min(rim, length(vec2(d, along - clamp(along, 0.0, span))));
+      float normalTravel = dot(travel, vec2(-edge.y, edge.x));
+      if (abs(normalTravel) < 1e-6) continue;
+      float t = -d / normalTravel;
+      float u = along + t * dot(travel, edge);
+      if (t > 0.0 && t < hit && u >= 0.0 && u <= span) {
         hit = t;
         tangent = edge;
       }
@@ -3601,28 +3562,17 @@ vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun) {
   return mix(c, bed, detail);
 }
 #endif
-float pavingEdgeGrout(vec2 local, vec4 jac) {
+float pavingEdgeGrout(vec4 jac) {
   if (!uGroundBlend) return 0.0;
-  uvec3 candidates = groundEdgeCandidates(local, false);
   float grout = 0.0;
-  for (uint i = candidates.x; i < candidates.y; ++i) {
-    uint ref = groundReference(candidates.z, i);
-    if ((ref >> ${GROUND_EDGE_WIDTH_SHIFT}u) != ${PAVING_EDGE_REF_CM}u) continue;
-    uint edge = ref & ${GROUND_EDGE_INDEX_MASK}u;
-    vec4 line = uintBitsToFloat(groundEdgeTexel(edge));
-    vec2 along = line.zw - line.xy, from = local - line.xy;
-    vec2 normal = normalize(vec2(-along.y, along.x));
-    uint side = dot(normal, from) > 0.0 ? 1u : 2u;
-    uvec4 sides = groundEdgeTexel(edge + 1u);
-    if ((sides.w & side) == 0u) continue;
-    uint drape = sides.z & 3u;
-    if (drape != 0u && (!uGroundDrape || (drape & side) == 0u)) continue;
-    float t = clamp(dot(from, along) / dot(along, along), 0.0, 1.0);
-    float distance = length(from - t * along);
+  for (int i = 0; i < 4; i += 2) {
+    uint meta = vBands[i];
+    if (meta >= ${POOL_WALL}u || (meta & 255u) != ${PAVING_EDGE_REF_CM}u) continue;
+    vec2 along = unpackHalf2x16(vBands[i + 1]);
+    vec2 normal = vec2(-along.y, along.x);
     float pixelWidth = abs(dot(jac.xy, normal)) + abs(dot(jac.zw, normal));
-    // Two paving patches each contribute half a joint. An outer edge has the full joint inside.
-    float scale = sides.w == 3u ? 1.0 : 0.5;
-    grout = max(grout, pavingGrout(distance * scale, pixelWidth * scale));
+    float scale = (meta & ${ONE_SIDED}u) != 0u ? 0.5 : 1.0;
+    grout = max(grout, pavingGrout(vBandCoords[i] * scale, pixelWidth * scale));
   }
   return grout;
 }
@@ -3635,13 +3585,12 @@ vec3 groundShade(uint ramp, float temperature, float visibility, float grassAutu
 }
 
 #ifndef NO_WATER
-vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility) {
+vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility, inout bool mirror) {
   // The signed distance follows the rendered mesh. Only the swash moves,
   // leaving the damp high-water mark and the underlying geography fixed.
-  float scale = coast.sandy ? 1.0 : 0.38;
-  // Horizontal distance alone would project the swash up vertical cliffs.
-  float rise = max(0.0, vRay.y + uCamPos.y);
-  float dist = vWater > 0.5 ? coast.metres / scale : -length(vec2(coast.metres / scale, 4.0 * rise));
+  float scale = coast.sandy ? 1.0 : ${BANK_SCALE};
+  if (coast.channelWidth > 0.0) scale = min(scale, 0.045 * coast.channelWidth);
+  float dist = vWater > 0.5 ? coast.metres / scale : -length(vec2(coast.metres / scale, coast.rise));
   if (abs(dist) >= coastReach) return colour;
   vec2 uv = vEdgeNoiseUV;
   float bank = edgeNoiseAt(uv * 0.125, fp * 0.125).r;
@@ -3649,18 +3598,29 @@ vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility) {
   float wind = waterChop();
   float cove = surfaceNoise(landscapeUV(uv), ${PUDDLE_PERIOD_M}.0, fp).g;
   float phase = uTime * (0.96 + 0.48 * wind) + cove * 7.0 + bank * 2.0;
-  float swell = sin(phase) * (0.65 + 0.95 * wind);
-  float d = dist + 8.0 * cove + 5.5 * bank + 1.4 * ripple;
+  // Incoming waves weaken gradually around the corners of an inlet.
+  float surf = mix(1.0, 0.22 + 0.24 * wind, smoothstep(0.0, 6.0, coast.seaMetres - coast.metres));
+  float swell = sin(phase) * (0.65 + 0.95 * wind) * surf;
+  // Vary the waterline on several scales in the same frame on both sides.
+  float pockets = edgeNoiseAt(uv * 0.5, fp * 0.5).g;
+  float grit = edgeNoiseAt(uv * 4.0, fp * 4.0).r;
+  float offset = 5.0 * cove + 6.0 * bank + 3.6 * pockets + 1.9 * ripple + 0.85 * grit;
+  float d = dist + offset;
   float wash = d + swell;
+  // Let the reflection mask follow the same swash as the colour.
+  if (fp < 4.0 && abs(dist) < 9.0 && iceThaw(vGroundTemperature) > 0.0) mirror = wash > 0.0;
   float aa = min(2.0, 0.35 * fp / scale);
   vec3 bed = groundShade(coast.land, vGroundTemperature, visibility, 0.0);
   vec3 foamLight = groundShade(${MATERIAL_FLAG | MAT.SNOW}u, 99.0, visibility, 0.0);
+  // Expose silt under the vegetation at the waterline.
+  if (!coast.sandy) bed = mix(bed, foamLight * vec3(0.56, 0.47, 0.35), 0.65 + 0.30 * bank);
   vec3 damp = groundDetail(bed, uv, fp, 0.64, false, 0.0) * vec3(0.72, 0.74, 0.79);
   float sheen = pow(max(0.0, 1.0 + gWinD.y), 3.0) * smoothstep(-5.0, 0.0, d);
   damp = mix(damp, vHaze, 0.32 * sheen);
   vec3 film = mix(damp, foamLight * vec3(0.42, 0.69, 0.72), 0.56 + ripple * 0.35);
   vec3 beach = mix(damp, film, smoothstep(-0.65 - aa, 0.85 + aa, wash));
-  float exposed = vWater > 0.5 ? smoothstep(0.0, 8.5, dist) : smoothstep(1.5, 10.0, -d) * smoothstep(0.0, 3.0, -dist);
+  float exposed = vWater > 0.5 ? smoothstep(0.0, 7.0, dist) * smoothstep(-0.5, 4.5, d)
+    : smoothstep(1.0, 8.0, -d + 2.5 * grit) * smoothstep(0.0, 3.0, -dist);
   beach = mix(beach, colour, exposed);
 
   // A thin advancing lip with broken patches of froth behind it.
@@ -3674,7 +3634,7 @@ vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility) {
   float crest = smoothstep(0.79, 1.0, wave) * smoothstep(2.5, 5.0, d) * (1.0 - smoothstep(7.0, 11.0, d));
   foam += (1.0 - foam) * crest * smoothstep(-0.24, 0.20, bubbles + ripple) * wind * 0.68;
   float fade = (1.0 - smoothstep(10.0, coastReach, abs(dist))) * (1.0 - smoothstep(4.0, 14.0, fp));
-  return mix(colour, mix(beach, foamLight, foam), fade * smoothstep(0.0, 1.0, iceThaw(vGroundTemperature)));
+  return mix(colour, mix(beach, foamLight, foam * surf), fade * smoothstep(0.0, 1.0, iceThaw(vGroundTemperature)));
 }
 #endif
 
@@ -3703,7 +3663,7 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   original = 1.0;
   snowFree = 1.0;
   if (vSelfLit > 0.5 || vElevated > 0.5 || (uSpeckle == 0 && groundIsAsphalt(vGroundRamp))) return colour;
-  if (vWater > 0.5 && (vGroundRamp & ${PAYLOAD_MASK}u) != ${MAT.SEA}u) return colour;
+  if (vWater > 0.5 && (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.POOL}u) return colour;
   const float snowTemp = ${CLIMATE.SNOW_C.toFixed(1)};
   const float bareTemp = ${CLIMATE.SNOW_C.toFixed(1)} + 0.1;
   float snow = -1.0;
@@ -3718,8 +3678,22 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   uint other, otherPlants;
   uint id = vGroundRamp & ${PAYLOAD_MASK}u;
   bool water = (vGroundRamp & ${MATERIAL_FLAG}u) != 0u && ${WATER_ID_GLSL};
-  bool showCoping = uSpeckle == 1 && footprint < copingMaxPixel && !water && vStreetNormal.y > 0.0;
-  float blend = groundMask(vGroundXZ, wxz, vGroundRamp, footprint, widePixel, showCoping, other, otherPlants, coast, coping);
+  if (uGroundPatterns && uWire == 0 && widePixel < 14.0) {
+    if (water) coast.flowDistance = vWaterDistances.z * coastReach;
+    if (vWaterDistances.x < 1.0) {
+      coast.metres = vWaterDistances.x * coastReach;
+      if (!water) coast.metres += (1.0 - vWaterDistances.w) * ${LAND_DISTANCE_EXTRA}.0;
+      coast.seaMetres = vWaterDistances.y * coastReach;
+      coast.rise = (1.0 - vWaterDistances.z) * coastReach;
+      coast.sandy = (vWaterBank & ${BANK_SAND}u) != 0u;
+      coast.channelWidth = float(vWaterBank >> ${BANK_WIDTH_SHIFT}u) * 0.5;
+      coast.land = (vWaterBank & ${PAYLOAD_MASK}u) | (vGroundRamp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u);
+      if ((vWaterBank & ${BANK_MATERIAL}u) != 0u) coast.land |= ${MATERIAL_FLAG}u;
+    }
+  }
+  if (water) return colour;
+  bool showCoping = uSpeckle == 1 && footprint < copingMaxPixel && vStreetNormal.y > 0.0;
+  float blend = groundMask(wxz, footprint, widePixel, showCoping, other, otherPlants, coping);
   if (blend <= 0.0) return colour;
   original -= blend;
   float grassAutumn = uSpeckle == 1 && otherPlants == ${VEGETATION.grass}u
@@ -3998,7 +3972,7 @@ void main() {
       vec2 distance = joint * size;
       float grout = max(pavingGrout(distance.x, pixelWidth.x), pavingGrout(distance.y, pixelWidth.y));
 #ifdef GROUND_TRANSITIONS
-      if (detail > 0.0 && vElevated < 0.5) grout = max(grout, pavingEdgeGrout(vGroundXZ, groundJac));
+      if (detail > 0.0 && vElevated < 0.5) grout = max(grout, pavingEdgeGrout(groundJac));
 #endif
       shade = mix(shade, -${PAVING_JOINT.shade}, grout);
     } else if (groundMaterial == ${MAT.AIRFIELD_CONCRETE}u) {
@@ -4066,6 +4040,7 @@ void main() {
 #endif
 #ifndef NO_WATER
   bool sea = false;
+  bool mirror = vWater > 0.5;
   if (vWater > 0.5) {
     float shore = 1.0;
     sea = true;
@@ -4073,14 +4048,21 @@ void main() {
 #ifdef GROUND_TRANSITIONS
     sea = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.SEA}u;
     pool = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.POOL}u;
-    if (!pool && uSpeckle == 1 && vWater < 1.5) shore = shoreDistance(vGroundXZ);
+    if (!pool && uGroundPatterns && uWire == 0) shore = vWaterDistances.w;
 #endif
+    // Share the bed, wind and reflections across every open surface. Steep
+    // channels keep their own normals and foam. Let the current die out at a join.
+    vec3 base = c;
+    float rapids = vWater > 1.5 ? smoothstep(0.04, 0.32, length(vStreetNormal.xz)) : 0.0;
+    if (rapids < 1.0) c = waterSurface(gWinD, wxz, jac, c, vHaze, pool, shore, direct);
     if (vWater > 1.5) {
       sea = false;
       float fp = sqrt(dot(jac, jac) + dot(heightJac, heightJac));
-      c = riverSurface(c, uCamPos + vRay, gWinD, max(fp, 0.001), direct);
-    } else {
-      c = waterSurface(gWinD, wxz, jac, c, vHaze, sea, pool, shore, direct);
+      float flow = mix(0.32 * (1.0 - smoothstep(0.3, 2.5, fp)), 1.0, rapids);
+#ifdef GROUND_TRANSITIONS
+      flow *= mix(smoothstep(0.0, coastReach, coast.flowDistance), 1.0, rapids);
+#endif
+      if (flow > 0.0) c = mix(c, riverSurface(mix(c, base, rapids), uCamPos + vRay, gWinD, max(fp, 0.001), direct), flow);
     }
     // Apply haze once, after reflections, just as for the base sea.
     float fog = fogAt(vRay, uCamPos.y);
@@ -4089,7 +4071,7 @@ void main() {
   }
 #ifdef GROUND_TRANSITIONS
   if (coast.metres < coastReach && uGlitter.y > 0.0 && gWinD.y < 0.0)
-    c = coastTransition(c, coast, widePixel, visibility);
+    c = coastTransition(c, coast, widePixel, visibility, mirror);
 #endif
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
@@ -4193,7 +4175,7 @@ void main() {
     alpha = (wet > 0.0 ? flag + 60.0 * alpha : dry) / 255.0;
 #ifndef NO_WATER
     // A horizontal screen-space mirror cannot represent a falling sheet.
-    if (vWater > 0.5 && gWinD.y < 0.0 && (vWater < 1.5 || vStreetNormal.y > 0.99)) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
+    if (mirror && gWinD.y < 0.0 && (vWater < 1.5 || vStreetNormal.y > 0.99)) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
 #endif
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
@@ -5354,7 +5336,7 @@ void main() {
       bool ocean = uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC);
       oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC), 1.0);
       if (ocean) {
-        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, true, false, 1.0, 1.0);
+        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, false, 1.0, 1.0);
         oColor.rgb = hazeMix(water, haze, fog);
       }
       return;
@@ -5758,36 +5740,37 @@ vec3 waterLamp(vec3 p, vec3 ray, mat2x3 xz, vec3 up, vec3 origin, vec2 world, in
 uniform sampler2D uMirrorColour;
 uniform highp sampler2D uMirrorDepth;
 uniform vec3 uMirrorView; // projection scale (inverted Y), eye height over water
-vec3 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, vec3 base, float reach) {
+vec4 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, float reach) {
   // Fold the reflected ray back into the main camera basis. A flat sea
   // maps to the original pixel, with waves shifting the lookup by slope.
   vec3 dir = reflect(ray, up);
-  if (dir.z >= -0.001) return vec3(0.0);
+  if (dir.z >= -0.001) return vec4(0.0);
   vec3 start = p + 2.0 * (height - uMirrorView.z) * up;
   vec2 uv = 0.5 - 0.5 * uMirrorView.xy * dir.xy / dir.z;
   float depth = eyeDepth(textureLod(uMirrorDepth, uv, 0.0).r);
   float travel = max(0.0, (depth + start.z) / -dir.z);
   vec3 hit = start + travel * dir;
-  if (hit.z >= -0.001) return vec3(0.0);
+  if (hit.z >= -0.001) return vec4(0.0);
   uv = 0.5 - 0.5 * uMirrorView.xy * hit.xy / hit.z;
   vec2 margin = min(uv, 1.0 - uv);
   float fade = smoothstep(0.0, 0.04, min(margin.x, margin.y));
   vec4 cloud = textureLod(uMirrorColour, uv, 0.0);
   fade *= 1.0 - smoothstep(0.65 * reach, reach, travel);
-  return (cloud.rgb - base * cloud.a) * fade;
+  return cloud * fade;
 }
-vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
-  bool water = isWaterMask(mask);
+// RGB is premultiplied reflected light. Alpha attenuates the full-resolution
+// surface under it, so filtering never softens the bed, foam or shoreline.
+vec4 reflection(ivec2 q, float mask, bool water) {
   bool rippling = !water && mask >= 192.0;
   float depth = dist(q);
   // Nearby water activates this pass, but the reflected terrain in the
   // main depth buffer can be kilometres beyond the point of reflection.
   const float localReach = ${WATER_REFLECTION_M}.0;
   float reach = water ? min(uFogEnd, ${WATER_TRACE_M}.0) : 450.0;
-  if (depth >= reach) return vec3(0.0);
+  if (depth >= reach) return vec4(0.0);
   vec3 p = viewPoint(q, depth);
   float range = water ? length(p) : depth;
-  if (range >= reach) return vec3(0.0);
+  if (range >= reach) return vec4(0.0);
   float waterHeight = 0.0;
   vec3 dx, dy, n;
   if (water) {
@@ -5797,7 +5780,7 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
     vec2 stepXY = (2.0 * depth) / (vec2(worldSize) * uWetReflection.xy);
     // Fade with altitude before the nearby-water pass switches off.
     waterHeight = -dot(p, n);
-    if (waterHeight >= localReach) return vec3(0.0);
+    if (waterHeight >= localReach) return vec4(0.0);
     vec3 along = p / min(-waterHeight, -1e-4);
     dx = (vec3(1, 0, 0) - n.x * along) * stepXY.x;
     dy = (vec3(0, 1, 0) - n.y * along) * stepXY.y;
@@ -5809,10 +5792,10 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
   }
   vec3 eyeRay = normalize(p);
   float facing = -dot(eyeRay, n);
-  if (facing <= 0.0) return vec3(0.0);
+  if (facing <= 0.0) return vec4(0.0);
   vec3 origin = viewColumn(uViewProj[3]);
   float seaFog = mask == ${SEA_ALPHA}.0 ? surfaceHorizonFog(-facing, -dot(origin, n)) : 0.0;
-  if (seaFog >= 1.0) return vec3(0.0);
+  if (seaFog >= 1.0) return vec4(0.0);
   vec3 filmNormal = n;
   mat2x3 xz = mat2x3(viewColumn(uViewProj[0]), viewColumn(uViewProj[2]));
   vec2 world = (p - origin) * xz;
@@ -5823,7 +5806,7 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
     filmNormal = normalize(n - xz * slope);
   }
   vec3 ray = reflect(eyeRay, filmNormal);
-  if (dot(ray, n) <= 0.0) return vec3(0.0);
+  if (dot(ray, n) <= 0.0) return vec4(0.0);
   float lo = 0.0, hi = max(${REFLECTION_FIRST_M}, range * 0.015);
   float limit = water ? reach : 260.0;
   float traceLimit = limit;
@@ -5839,7 +5822,8 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
   float edge;
   bool skyline;
   for (int i = 0; i < ${REFLECTION_STEPS}; ++i) {
-    float delta = rayDepth(p + ray * hi, water, minDepth, hit, edge, skyline);
+    vec3 samplePos = p + ray * hi;
+    float delta = rayDepth(samplePos, water, minDepth, hit, edge, skyline);
     // When looking down, a ray can cross a gap between the two frusta
     // before it climbs into the part of the sky visible to the second camera.
     if (edge <= 0.0 && !skyline) break;
@@ -5847,10 +5831,18 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
       // Refine the crossing, rejecting foreground occluders and depth discontinuities.
       for (int j = 0; j < 5; ++j) {
         float t = 0.5 * (lo + hi);
-        if (rayDepth(p + ray * t, water, minDepth, hit, edge, skyline) > 0.0) hi = t;
-        else lo = t;
+        ivec2 candidate;
+        float margin;
+        bool offscreen;
+        float d = rayDepth(p + ray * t, water, minDepth, candidate, margin, offscreen);
+        if (d > 0.0) {
+          hi = t;
+          hit = candidate;
+          edge = margin;
+          skyline = offscreen;
+          delta = d;
+        } else lo = t;
       }
-      delta = rayDepth(p + ray * hi, water, minDepth, hit, edge, skyline);
       vec4 sampleHit = skyline ? texelFetch(uSkylineColor, hit, 0) : texelFetch(uWorldTex, hit, 0);
       float tag = round(sampleHit.a * 255.0);
       bool cloud = tag == ${CLOUD_ALPHA}.0 || (tag >= 1.0 && tag <= ${CLOUD_MASK_MAX}.0);
@@ -5869,24 +5861,32 @@ vec3 wetReflectionDelta(ivec2 q, float mask, vec3 base) {
         // Unresolved ripples scatter the solar band across dark reflections.
         float toward = max(0.0, dot(ray * xz, uSunDir.xz));
         float scatter = uClearDusk * smoothstep(0.72, 1.0, toward);
-        return (source - base) * (fade * waterWeight * (1.0 - 0.78 * scatter));
+        return vec4(source, 1.0) * (fade * waterWeight * (1.0 - 0.78 * scatter));
       }
-      return (source - uHaze) * (fade * wetFresnel(facing, uWetReflection.z));
+      return vec4(source - uHaze, 0.0) * (fade * wetFresnel(facing, uWetReflection.z));
     }
     if (hi >= traceLimit) break;
+    // After a miss outside the main frustum the ray cannot re-enter it.
+    // Past the skyline fade there is then nothing left to sample. A foreground
+    // occluder can also select the skyline inside the frame, so check both.
+    if (skyline && max(hi, range) >= localReach &&
+        any(greaterThanEqual(abs(samplePos.xy * uWetReflection.xy), vec2(-samplePos.z)))) break;
     lo = hi;
     hi = min(traceLimit, hi * ${REFLECTION_GROWTH});
   }
   if (traceLimit < limit) {
     float fade = 1.0 - smoothstep(0.6 * localReach, localReach, range);
-    return (lampColour - base) * (fade * waterWeight);
+    return vec4(lampColour, 1.0) * (fade * waterWeight);
   }
   if (water && uMirrorView.x > 0.0) {
     float fade = 1.0 - smoothstep(0.6 * reach, reach, range);
-    return reflectedClouds(p, ray, n, waterHeight, base, reach) * (fade * waterWeight);
+    return reflectedClouds(p, ray, n, waterHeight, reach) * (fade * waterWeight);
   }
-  return vec3(0.0);
+  return vec4(0.0);
 }
+// 0: inline fallback (rain without nearby water), 1: trace, 2: composite.
+uniform int uWaterPass;
+uniform highp sampler2D uWaterReflection;
 vec3 px(ivec2 q) {
   vec4 t = texelFetch(uWorldTex, q, 0);
   // Undo WORLD_FS packing for both the 8-bit and half-float world targets.
@@ -5895,9 +5895,18 @@ vec3 px(ivec2 q) {
     // Only the direct view sees drops. Reflection rays read the intact RGB behind them.
     if (mask == ${PRECIP_ALPHA}.0) return uPrecipColor;
     if (mask <= ${CLOUD_MASK_MAX}.0 || mask == ${LAMP_LENS_ALPHA}.0 || mask == ${CLOUD_ALPHA}.0 || mask == ${SUN_ALPHA}.0) return t.rgb;
-    if (isWaterMask(mask)) return t.rgb + wetReflectionDelta(q, mask, t.rgb);
+    if (isWaterMask(mask)) {
+      vec4 r;
+      if (uWaterPass == 2) {
+        // Align with the sampled world texel in each block. The last
+        // block may be incomplete when the output dimensions are odd.
+        vec2 uv = vec2(q) / (vec2(textureSize(uWaterReflection, 0)) * float(2 * uScale));
+        r = textureLod(uWaterReflection, uv, 0.0);
+      } else r = reflection(q, mask, true);
+      return t.rgb * (1.0 - r.a) + r.rgb;
+    }
     if (mask >= 128.0) {
-      t.rgb = max(vec3(0.0), t.rgb + wetReflectionDelta(q, mask, t.rgb));
+      t.rgb = max(vec3(0.0), t.rgb + reflection(q, mask, false).rgb);
       mask = mod(mask, 64.0) * 2.0;
     }
     t.a = mask / 120.0;
@@ -5908,11 +5917,20 @@ vec3 px(ivec2 q) {
   return t.rgb;
 }
 void main() {
-  if (overlayAt(ivec2(gl_FragCoord.xy), oColor)) return;
   worldSize = textureSize(uWorldTex, 0);
+  if (uWaterPass == 1) {
+    // Trace one ray per 2x2 output pixels, still against full-resolution depth.
+    ivec2 q = min(ivec2(gl_FragCoord.xy * float(2 * uScale)), worldSize - 1);
+    float mask = round(texelFetch(uWorldTex, q, 0).a * 255.0);
+    oColor = isWaterMask(mask) ? reflection(q, mask, true) : vec4(0.0);
+    return;
+  }
+  if (overlayAt(ivec2(gl_FragCoord.xy), oColor)) return;
   ivec2 p = ivec2(gl_FragCoord.xy) * uScale;
-  vec3 c = px(p);
-  if (uScale == 2) c = (c + px(p + ivec2(1, 0)) + px(p + ivec2(0, 1)) + px(p + ivec2(1, 1))) * 0.25;
+  // Share a single copy of the reflection march across all samples.
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < uScale * uScale; i++) c += px(p + ivec2(i & 1, i >> 1));
+  if (uScale == 2) c *= 0.25;
   oColor = vec4(solarLens(c), 1.0);
 }
 `;

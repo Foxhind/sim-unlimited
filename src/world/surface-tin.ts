@@ -5,11 +5,13 @@
  * pulled ground (road-pull.ts); each face then takes the cover under its centre. One function for
  * every builder of a tile's surface: the terrain mesh, the OSM drape and the collision ground.
  */
+import { waterRows } from './water-rows';
 import { fitGorges } from './gorges';
+import { gradeWaterPad, riverHeight } from './standing-water';
 import type { Pad } from './aerodrome';
 import type { Pt } from './contours';
 import { RUSSKY, russkyDeckFloor } from './cable-stayed-sites';
-import { EARTH_R, tileBounds, tileCenter, tileSizeMeters, type Tile } from './geodesy';
+import { EARTH_R, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import { COVER_RANK, isRailGround, type CoverKind, type GroundCover } from './ground-cover';
 import type { LonLat, OsmArea, OsmLine } from './osm-types';
 import type { P2 } from './ribbon-shapes';
@@ -20,7 +22,7 @@ import { bridgeOutlineAtEnds } from './bridge-outlines';
 import { buildRoadLevels, crossingFractions, LIFT_GRADE, PATH_GRADE } from './road-levels';
 import { buildRoadNet, hasCoveredBed, isUrbanPath, type NetWay, type RoadNet } from './road-net';
 import { lowerTunnelApproaches } from './road-tunnels';
-import { BANK_M, BED_MARGIN_M, BED_PLAN_TOL_M, DECK_CLEAR_M, bridgeCrossings, roadPullOf, snapBorder, type RoadSurface } from './road-pull';
+import { BANK_M, BED_MARGIN_M, BED_PLAN_TOL_M, DECK_CLEAR_M, bridgeCrossings, roadPullOf, snapBorder, type ChannelGrade, type RoadPull, type RoadSurface } from './road-pull';
 import { buildTerrainTin, type SurfacePlan, type TerrainTin, type TinOptions } from './terrain-tin';
 import { classifyLine, roadLayer, roadPriority, tieBreak } from './way-styles';
 
@@ -145,6 +147,39 @@ export const Z14_RELIEF: Readonly<TinOptions> = {
   inscribed: false, maxVerts: Z14_RELIEF_VERTS,
 };
 
+/** Share each solved profile with its own ribbon, including off-centre reaches
+ * where the ribbon extends beyond the polygon on one bank. */
+function gradeChannels(tile: Tile, grid: number, pads: readonly Pad[], pull: RoadPull) {
+  const lattice = tileLattice(tile, grid);
+  const channels = new Map<NetWay, Pad[]>();
+  const gradedPads = pads.map(p => {
+    if (!p.profile) return p;
+    const ways = new Set<NetWay>();
+    const graded = gradeWaterPad(p, pt => {
+      const hit = pull.channelLevel(...lattice(pt));
+      if (hit) ways.add(hit.way);
+      return hit?.h;
+    });
+    for (const way of ways) {
+      const list = channels.get(way) ?? [];
+      list.push(graded);
+      channels.set(way, list);
+    }
+    return graded;
+  });
+  const channel: ChannelGrade = (way, x, y) => {
+    const pads = channels.get(way);
+    if (!pads) return;
+    const { lon, lat } = gridLatLon(tile, x, y, grid);
+    for (const pad of pads) {
+      const [e, n] = latLonToEnu(pad.origin, lat, lon, 0);
+      const h = riverHeight(pad.profile!, e, n, way.half + 0.5);
+      if (Number.isFinite(h)) return h;
+    }
+  };
+  return { pads: gradedPads, channel };
+}
+
 export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array, opts: SurfaceOptions = {}): SurfaceTin {
   const { roads, cover, maxSurfaceVerts = MAX_SURFACE_VERTS, stats, ...given } = opts;
   // the options given override the z14 relief's, but those left undefined (a mesher passing on its own)
@@ -153,7 +188,11 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   if (cover?.mappedLand) tinOpts.mappedLand = true;
   const gorge = roads?.gorge?.(grid, heights);
   const pull = roads && roads.net.ways.length ? roadPullOf(tile, grid, roads, !!cover) : undefined;
-  if (!pull && !cover) return buildTerrainTin(tile, grid, heights, tinOpts);
+  const finish = (surface: SurfaceTin) => tile.z === ROADS_Z && (cover || opts.coast?.length || opts.pads?.some(p => p.water))
+    ? waterRows(surface, cover, tileSizeMeters(tile) / grid, maxSurfaceVerts) : surface;
+  if (!pull && !cover) return finish(buildTerrainTin(tile, grid, heights, tinOpts));
+  const graded = pull && tinOpts.pads?.some(p => p.profile) ? gradeChannels(tile, grid, tinOpts.pads, pull) : undefined;
+  if (graded) tinOpts.pads = graded.pads;
   // where the covers' edges cross the tile border, whether kept or not: the neighbour has them too
   const coverBorder: Pt[] = [];
   const units = cover
@@ -220,7 +259,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
         extraPoints: points,
         reshape: (x, y, h) => {
           if (!pull) return h;
-          const base = gorge ? gorge.height(x, y, h, pull, roadAt) : pull.surface(x, y, h, roadAt);
+          const base = gorge ? gorge.height(x, y, h, pull, roadAt, graded?.channel) : pull.surface(x, y, h, roadAt, graded?.channel);
           const grade = cover?.junctionGradeAt(x, y);
           return grade ? base + grade.weight * (pull.junctionHeight(x, y, grade.lines, base) - base) : base;
         },
@@ -240,7 +279,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   const loose = new Set<OsmLine>();
   for (const u of units.slice(picked)) if (u.way) loose.add(u.way);
   const out: SurfaceTin = loose.size ? { ...tin, loose } : tin;
-  if (!cover) return out;
+  if (!cover) return finish(out);
   // each face the senior cover under its centre: all its edges are the faces' (but a dropped unit's),
   // so the centre tells. A dropped ribbon's shapes are passed over: its faces take the junior cover
   // under them (a park the road crosses), −1 only on the bare ground, and its ribbon lies over them.
@@ -287,9 +326,9 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
     const si = faces[f] = findCover(t, x, y, skip);
     if (groundCover) groundCover[f] = railGround[si] ? findCover(t, x, y, skipRailGround) : si;
   });
-  if (!looseShapes.length) return { ...out, cover: faces, groundCover };
+  if (!looseShapes.length) return finish({ ...out, cover: faces, groundCover });
   // a dropped water is drawn over the faces: not over a road's bank, whatever that face's cover (asked of the few faces it reaches)
-  return { ...out, cover: faces, groundCover, looseShapes, bank: (f) => onBank(tin.tris[f], ...centre(tin.tris[f])) };
+  return finish({ ...out, cover: faces, groundCover, looseShapes, bank: (f) => onBank(tin.tris[f], ...centre(tin.tris[f])) });
 }
 
 /**

@@ -48,7 +48,6 @@ export interface Mesh {
   lampLens?: true;
   cloud?: { count: number; x: number; z: number; thickness: number };
   cropEdges?: WebGLTexture;
-  groundEdges?: WebGLTexture;
   groundDrape?: true;
   /** Slant range for the small parts of buildings, evaluated per cell. */
   detailRange?: number;
@@ -127,7 +126,6 @@ export class Renderer {
   private lutTex: WebGLTexture;
   private readonly emptyCropEdges: WebGLTexture;
   private boundCropEdges?: WebGLTexture;
-  private boundGroundEdges?: WebGLTexture;
   private uploadedLut?: Uint8Array;
   private readonly batch: CellBatch;
   private readonly cellVP = mat4.create();
@@ -157,6 +155,7 @@ export class Renderer {
   private skyU: Uniforms;
   private dsProg: WebGLProgram;
   private dsU: Uniforms;
+  private waterReflection?: { fbo: WebGLFramebuffer; tex: WebGLTexture; width: number; height: number; hdr: boolean };
   private resolveProg: WebGLProgram;
   private resolveU: Uniforms;
   private veilProg: WebGLProgram;
@@ -419,7 +418,7 @@ export class Renderer {
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', ...STREET_UNIFORMS,
       'uLandscapeShift', 'uVegetationDryness', 'uSeasonCooling',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundBlend', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' || v === 'solid' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
@@ -442,7 +441,6 @@ export class Renderer {
     for (const { prog, u } of Object.values(this.world)) {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
-      gl.uniform1i(u.uGroundEdges, GROUND_EDGE_UNIT);
       gl.uniform1i(u.uEdgeNoise, EDGE_NOISE_UNIT);
       gl.uniform1i(u.uVegetationTexture, VEGETATION_UNIT);
     }
@@ -526,7 +524,7 @@ export class Renderer {
     const resolveUniforms = ['uWorldTex', 'uOverlayTex', 'uLut', 'uDepthTex', 'uLens', 'uLensEmit', 'uSunGlow'];
     this.dsProg = createProgram(gl, resolveVS, depthed(WORLD_POST_FS));
     this.dsU = uniformMap(gl, this.dsProg, [
-      'uMirrorColour', 'uMirrorDepth', 'uMirrorView',
+      'uMirrorColour', 'uMirrorDepth', 'uMirrorView', 'uWaterPass', 'uWaterReflection',
       'uSkylineColor', 'uSkylineDepth', 'uSkylineProj', 'uHasSkyline', ...STREET_UNIFORMS,
       ...resolveUniforms, 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uClearDusk', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
@@ -1370,7 +1368,10 @@ export class Renderer {
       gl.uniform1i(u.uGroundPatterns, this.groundTransitions ? 1 : 0);
     }
     if (u.uEdgeNoiseTextured) gl.uniform1i(u.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
-    if (u.uGroundBlend) this.bindGroundEdges(u, mesh, this.snowTransitions && !this.wire && (this.speckle || this.roads));
+    if (u.uGroundBlend) {
+      gl.uniform1i(u.uGroundBlend, this.groundTransitions && !this.wire ? 1 : 0);
+      gl.uniform1i(u.uSnowEdge, this.snowTransitions && !this.wire && (this.speckle || this.roads) ? 1 : 0);
+    }
     if (this.bare && !this.cloudGlowUploaded) {
       this.setCloudGlow(u);
       this.cloudGlowUploaded = true;
@@ -1584,20 +1585,6 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  private bindGroundEdges(u: Uniforms, mesh: Mesh, snow: boolean): void {
-    const gl = this.gl;
-    const edges = this.wire || !this.groundTransitions ? undefined : mesh.groundEdges;
-    gl.uniform1i(u.uGroundBlend, edges ? 1 : 0);
-    gl.uniform1i(u.uSnowEdge, snow ? 1 : 0);
-    if (!edges) return;
-    gl.uniform1i(u.uGroundDrape, mesh.groundDrape ? 1 : 0);
-    if (edges === this.boundGroundEdges) return;
-    gl.activeTexture(gl.TEXTURE0 + GROUND_EDGE_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, edges);
-    gl.activeTexture(gl.TEXTURE0);
-    this.boundGroundEdges = edges;
-  }
-
   private createGrass() {
     const gl = this.gl;
     const depth = (src: string) => this.reversedZ ? src.replace('#version 300 es\n', '#version 300 es\n#define REVERSED_Z 1\n') : src;
@@ -1611,10 +1598,9 @@ export class Renderer {
     gl.uniform1i(u.uSurface, GRASS_UNIT);
     gl.uniform1i(u.uLut, LUT_UNIT);
     gl.uniform1i(u.uShadowMap, SHADOW_UNIT);
-    const surfaceU = uniformMap(gl, surface, ['uOffset', 'uCoarse', 'uCamPos', 'uCapture', 'uCropEdges', 'uGroundEdges', 'uGroundBlend', 'uGroundDrape', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uOriginLat', 'uSeason', 'uPuddleFrame']);
+    const surfaceU = uniformMap(gl, surface, ['uOffset', 'uCoarse', 'uCamPos', 'uCapture', 'uCropEdges', 'uGroundBlend', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uOriginLat', 'uSeason', 'uPuddleFrame']);
     gl.useProgram(surface);
     gl.uniform1i(surfaceU.uCropEdges, CROP_EDGES_UNIT);
-    gl.uniform1i(surfaceU.uGroundEdges, GROUND_EDGE_UNIT);
     gl.uniform1i(surfaceU.uEdgeNoise, EDGE_NOISE_UNIT);
 
     const tex = must(gl.createTexture(), 'grass surface texture');
@@ -1692,6 +1678,8 @@ export class Renderer {
     gl.uniform3fv(surfaceU.uCamPos, camPos);
     gl.uniform1f(surfaceU.uOriginLat, this.originLat);
     gl.uniform1f(surfaceU.uSeason, this.season);
+    gl.uniform1i(surfaceU.uGroundBlend, this.groundTransitions && !this.wire ? 1 : 0);
+    gl.uniform1i(surfaceU.uSnowEdge, this.snowTransitions ? 1 : 0);
     gl.uniform1i(surfaceU.uGroundPatterns, this.groundTransitions ? 1 : 0);
     gl.uniform4fv(surfaceU.uPuddleFrame, this.puddles.transform);
     gl.uniform1i(surfaceU.uEdgeNoiseTextured, this.texturedEdgeNoise ? 1 : 0);
@@ -1701,7 +1689,6 @@ export class Renderer {
       setPlacement(gl, surfaceU.uOffset, offset);
       gl.uniform1i(surfaceU.uCoarse, coarse ?? 0);
       this.bindCropEdges(mesh.cropEdges);
-      this.bindGroundEdges(surfaceU, mesh, this.snowTransitions);
       this.drawMesh(mesh, false, offset, camPos, [], Math.sqrt(3) * GRASS_RANGE_M);
     }
     if (masks) {
@@ -2162,7 +2149,46 @@ export class Renderer {
     gl.clearBufferuiv(gl.COLOR, 0, CLEAR_OVERLAY);
   }
 
-  /** Resolve the HUD and the world together. Opaque HUD pixels never need reflections or a rim. */
+  /** Allocate only on the first frame with nearby water. Keep the target across frames. */
+  private traceWater(): void {
+    const gl = this.gl;
+    const width = Math.ceil(this.width / 2), height = Math.ceil(this.height / 2);
+    gl.activeTexture(gl.TEXTURE0 + WATER_REFLECTION_UNIT);
+    if (!this.waterReflection) {
+      const fbo = must(gl.createFramebuffer(), 'water reflection framebuffer');
+      const tex = must(gl.createTexture(), 'water reflection texture');
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.waterReflection = { fbo, tex, width: 0, height: 0, hdr: false };
+    }
+    const target = this.waterReflection;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    if (target.width !== width || target.height !== height || target.hdr !== this.hdr) {
+      gl.bindTexture(gl.TEXTURE_2D, target.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, this.hdr ? gl.RGBA16F : gl.RGBA8, width, height, 0, gl.RGBA,
+        this.hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Water reflection framebuffer incomplete');
+      target.width = width;
+      target.height = height;
+      target.hdr = this.hdr;
+    }
+    // Never sample the active attachment. Unit zero holds the world colour.
+    gl.uniform1i(this.dsU.uWaterReflection, 0);
+    gl.uniform1i(this.dsU.uWaterPass, 1);
+    gl.viewport(0, 0, width, height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    gl.uniform1i(this.dsU.uWaterReflection, WATER_REFLECTION_UNIT);
+    gl.uniform1i(this.dsU.uWaterPass, 2);
+  }
+
+  /** Composite water, wet surfaces, the silhouette rim and the HUD at output resolution. */
   resolve(): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -2239,6 +2265,8 @@ export class Renderer {
       gl.uniform1f(this.dsU.uFogStart, this.fog[0]);
       gl.uniform1f(this.dsU.uFogEnd, this.fog[1]);
       gl.uniform1f(this.dsU.uHazeK, this.hazeK());
+      if (this.reflecting && this.waterInView) this.traceWater();
+      else gl.uniform1i(this.dsU.uWaterPass, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (this.mirrorDrawn) {
         gl.activeTexture(gl.TEXTURE15);
@@ -2400,6 +2428,7 @@ const CLOUD_GLOW_UNIFORMS = ['uCloudGlowCount', 'uCloudGlowGround', 'uCloudGlowS
 const CLEAR_OVERLAY = new Uint32Array(4);
 const NO_SHIFT = [0, 0, 0];
 
+const WATER_REFLECTION_UNIT = 16;
 const TREE_ATLAS_UNIT = 4; // Water uses only the 2D binding on this unit.
 /** texture unit the LUT stays bound to */
 const LUT_UNIT = 5;
@@ -2411,7 +2440,6 @@ const CROP_EDGES_UNIT = 8;
 const GRASS_UNIT = 9;
 const VEGETATION_UNIT = 10;
 const FOLIAGE_UNIT = 11;
-const GROUND_EDGE_UNIT = 12;
 const EDGE_NOISE_UNIT = 13;
 const CLOUD_NOISE_UNIT = 14;
 const OVERLAY_UNIT = 14; // The persistent cloud binding is 3D, independent of the 2D HUD.

@@ -1404,14 +1404,14 @@ function frame(now: number): void {
   if (land) chunks.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, detail.houseRadiusM);
   if (land && chunks.grassEnabled && renderer.vegetationBlend < 1) {
     profiler.stage('трава');
-    renderer.drawGrass(chunks.grassSurfaces(camPos, osm.grassDrapes(camPos, chunks)), osm.grassMasks(camPos), view, proj, camPos,
+    renderer.drawGrass(chunks.grassSurfaces(camPos, osm.grassDrapes(camPos)), osm.grassMasks(camPos), view, proj, camPos,
       fogStartM, fogEndM, wx?.windFromDeg, wx?.windMs);
   }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   profiler.stage('OSM: здания, дороги, вода, деревья, огни');
   if (land) {
-    osm.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, lightsOn, 3 * u, stormDay || duskWindows, duskWindows, chunks);
+    osm.draw(renderer, view, proj, camPos, lightDir, fogStartM, fogEndM, lightsOn, 3 * u, stormDay || duskWindows, duskWindows);
     farOsm.draw(renderer, view, proj, camPos, lightsOn, 3 * u, fogStartM, fogEndM, duskWindows);
     if (spawned && !audio.muted && audio.ambience?.due) {
       const agl = Math.max(0, camPos[1] - (groundAtLatLon(camLatLon) ?? skyGround.y));

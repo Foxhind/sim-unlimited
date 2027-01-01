@@ -763,13 +763,13 @@ function frame(now: number): void {
     : 0;
   chunks.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, osmOn ? detail.houseRadiusM : undefined);
   if (fly.on && chunks.grassEnabled && renderer.vegetationBlend < 1) {
-    renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos, chunks) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
+    renderer.drawGrass(chunks.grassSurfaces(cam.pos, osmOn ? osm.grassDrapes(cam.pos) : undefined), osmOn ? osm.grassMasks(cam.pos) : undefined,
       view, proj, cam.pos, fogStart, fogEnd, activeWeather?.windFromDeg, activeWeather?.windMs);
   }
   renderer.rimWeight = rim.objects;
   renderer.rimTreeWeight = rim.trees;
   if (osmOn) {
-    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows, chunks);
+    osm.draw(renderer, view, proj, cam.pos, lightDir, fogStart, fogEnd, night, POINT_SIZE * dpr, stormDay || duskWindows, duskWindows);
     farOsm.draw(renderer, view, proj, cam.pos, night, POINT_SIZE * dpr, fogStart, fogEnd, duskWindows);
   }
   if (!audio.muted && audio.ambience?.due) {

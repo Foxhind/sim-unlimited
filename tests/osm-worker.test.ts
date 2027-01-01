@@ -22,6 +22,7 @@ let cacheFull = false;
 vi.mock('../src/world/tile-cache', () => ({
   setOsmRawStamp: () => undefined,
   SCHEMA_VERSION: 69,
+  hasCachedMesh: async (key: string) => store.has(key),
   getCachedMesh: async (key: string) => store.get(key),
   putCachedMesh: async (r: { key: string }) => {
     if (cacheFull) throw new DOMException('quota', 'QuotaExceededError');
@@ -287,6 +288,36 @@ describe('the OSM worker with the covers', () => {
     for (const k of [...store.keys()]) if (k.startsWith('osmmesh')) store.delete(k);
     await osmReply();
     expect(cachedOf('dem/')).toBe(before);
+  });
+
+  it('bakes water on a shared TIN when only the terrain mesh remains cached', async () => {
+    const lake = JSON.parse(parkOverpassJson());
+    lake.elements.at(-1).tags = { natural: 'water', water: 'lake' };
+    osmJson = JSON.stringify(lake);
+    const cold = (await osmReply()).res;
+    const shared = cachedOf('dem/')!;
+    expect(shared).not.toHaveProperty('waterEdges');
+    expect(shared.waterDistances).toBeInstanceOf(ArrayBuffer);
+    expect(cold.waterDistances).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(cold.waterDistances).some(Boolean)).toBe(true);
+    expect((await osmReply()).tin).toBeUndefined();
+
+    store.delete(cachedOf('osmmesh')!.key);
+    const rebuilt = (await osmReply()).res;
+    expect(tins).toHaveLength(1);
+    expect(cachedOf('dem/')).toBe(shared);
+    expect(new Uint8Array(rebuilt.waterDistances)).toEqual(new Uint8Array(cold.waterDistances));
+    expect(rebuilt.landDistances).toEqual(cold.landDistances);
+
+    store.clear();
+    await terrainTin();
+    const own = cachedOf('dem/')!;
+    expect(own).not.toHaveProperty('waterEdges');
+    expect(own).not.toHaveProperty('groundEdges');
+    expect(shared).not.toHaveProperty('groundEdges');
+    expect(own.transitions).toEqual(shared.transitions);
+    expect(own.waterDistances).toEqual(shared.waterDistances);
+    expect((await osmReply()).res.waterDistances).toEqual(cold.waterDistances);
   });
 
   it('adds intermediate indices to an existing cached OSM mesh without rebuilding its terrain', async () => {

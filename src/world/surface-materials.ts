@@ -1,4 +1,4 @@
-import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, LAID_SURFACES, MAT, MATERIAL_FLAG, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, RAMP, material, snowy, withoutPavingDirection } from '../engine/palette';
+import { GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, LAID_SURFACES, MAT, MATERIAL_FLAG, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_STONES_ID, PAYLOAD_MASK, RAMP, SNOW_FLAG, material, snowy, withoutPavingDirection } from '../engine/palette';
 import { ringFrame } from './ring-frame';
 import type { P2 } from './ribbon-shapes';
 
@@ -16,6 +16,18 @@ export function surfaceMaterial(surface: string | undefined, collectsSnow = true
 
 function surfaceKey(ramp: number): number {
   return withoutPavingDirection(ramp) & (MATERIAL_FLAG | (PAYLOAD_MASK & ~PAVED_PARKING_FLAG));
+}
+
+/** Kept in sync with groundIsNatural in the fragment shader. */
+export const NATURAL_SURFACE_MATERIAL_IDS = [MAT.GRASS, MAT.FOREST, MAT.SAND, MAT.ROCK, MAT.SNOW, MAT.FIELD, MAT.GLACIER, MAT.PISTE,
+  ...(['earth', 'gravel', 'fine_gravel', 'pebblestone', 'compacted', 'grass', 'sand'] as const).map(name => GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)),
+];
+const naturalSurfaces = new Set(NATURAL_SURFACE_MATERIAL_IDS);
+
+export function isNaturalSurface(ramp: number): boolean {
+  if (!(ramp & MATERIAL_FLAG)) return !!(ramp & SNOW_FLAG);
+  const id = surfaceKey(ramp) & PAYLOAD_MASK;
+  return naturalSurfaces.has(id) || (id >= MAT.TULIP_RED && id <= MAT.TULIP_VIOLET);
 }
 
 export const HARD_SURFACE_MATERIAL_IDS = [MAT.ASPHALT, MAT.CONCRETE, MAT.AIRFIELD_ASPHALT, MAT.AIRFIELD_CONCRETE,

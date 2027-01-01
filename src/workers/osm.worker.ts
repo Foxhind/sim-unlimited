@@ -1,13 +1,15 @@
+import { groundVertexTransitions } from '../world/ground-vertices';
+import { waterDistanceBaker } from '../world/water-vertices';
 import { applyQuarryBenches } from '../world/quarry-benches';
 import { buildRocks } from '../world/rock-mesher';
 import { CROP_ROWS_SIZE } from '../world/crop-rows';
 import { buildFuelPumps } from '../world/fuel-mesher';
 import { RetryableError } from '../engine/queue';
-import { SCHEMA_VERSION, getCachedMesh, putCachedMesh } from '../world/tile-cache';
+import { SCHEMA_VERSION, getCachedMesh, hasCachedMesh, putCachedMesh } from '../world/tile-cache';
 import { partitionIndex, roadPasses, type OsmDrawLayout } from '../world/draw-cells';
 import { tileKey, tileLattice, tileSizeMeters, type Tile } from '../world/geodesy';
 import { buildOsmMesh } from '../world/osm-mesher';
-import { buildTerrainMesh, terrainMeshBuffers } from '../world/terrain-mesher';
+import { buildTerrainMesh, terrainMeshBuffers, terrainTransitionEdges } from '../world/terrain-mesher';
 import { weld } from '../world/weld';
 import { SURFACE_LOD_VERSION, surfaceLod } from '../world/surface-lod';
 import { applyBuildingFootings, buildBuildingMesh, buildingNightLights, hangarTargets, WINDOW_ATTR_FLOATS } from '../world/building-mesher';
@@ -238,6 +240,12 @@ export interface OsmMeshResponse {
   rRamps: ArrayBuffer;
   /** per road vertex WINDOW_ATTR_FLOATS: the railway track's u, v (osm-mesher roadAttrs) */
   rAttrs: ArrayBuffer;
+  transitions?: ArrayBuffer;
+  roadTransitions?: ArrayBuffer;
+  poolTransitions?: ArrayBuffer;
+  waterDistances?: ArrayBuffer;
+  landDistances?: ArrayBuffer;
+  roadDistances?: ArrayBuffer;
   /** water areas and river ribbons (pos+normal with Uint32 face colours), drawn with depth writes: nothing overlaps them */
   wVertices: ArrayBuffer;
   wRamps: ArrayBuffer;
@@ -332,7 +340,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const grade = e.data.grade ?? NEUTRAL_GRADE;
   const areaStyles = e.data.areaStyles;
   const treeDensity = e.data.treeDensity ?? 1;
-  const useCache = isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles)) && treeDensity === 1;
+  const cacheTerrain = isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles));
+  const useCache = cacheTerrain && treeDensity === 1;
   const colourSuffix = liveAreaColours ? LIVE_AREA_COLOUR_CACHE_SUFFIX : '';
   // draped on the terrain TIN: a cached mesh is only valid for the terrain version it was built on,
   // and near ('full': on the surface built under its roads and covers) for the raw OSM it was built
@@ -343,7 +352,11 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
   const send = (m: Omit<OsmMeshResponse, 'type' | 'id'>) => {
     const res: OsmMeshResponse = { type: 'mesh', id, ...m };
     const transfers: ArrayBuffer[] = [];
+    for (const stream of [res.transitions, res.roadTransitions, res.poolTransitions]) if (stream) transfers.push(stream);
     if (e.data.drawLayout) {
+      if (res.waterDistances) transfers.push(res.waterDistances);
+      if (res.landDistances) transfers.push(res.landDistances);
+      if (res.roadDistances) transfers.push(res.roadDistances);
       const width = tileSizeMeters(tile);
       // Derive local sound sources for fresh and cached tiles alike, before releasing the meshes.
       const sound: OsmSoundMaps = res.sound = res.vegetation
@@ -370,7 +383,8 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       layout.buildings = partitionIndex(res.bVertices, res.bIndex, width, cuts.sort((a, b) => a - b));
       layout.ground = partitionIndex(res.vertices, res.index, width);
       layout.medium = partitionIndex(res.vertices, res.midIndex, width);
-      for (const cells of [layout.buildings, layout.ground, layout.medium, roads.cells, layout.midRoads?.cells]) {
+      layout.water = partitionIndex(res.wVertices, res.wIndex, width);
+      for (const cells of [layout.buildings, layout.ground, layout.medium, layout.water, roads.cells, layout.midRoads?.cells]) {
         if (cells) transfers.push(cells.buffer);
       }
     }
@@ -419,7 +433,9 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
         bridgeBeacons: cached.bridgeBeacons ?? empty(),
         rVertices: cached.rVertices ?? empty(), rRamps: cached.rRamps ?? empty(), rAttrs: cached.rAttrs ?? empty(), roadLines: cached.roadLines ?? empty(), pitchLines: cached.pitchLines ?? empty(),
         railGround: cached.railGround ?? empty(),
-        wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
+        transitions: cached.transitions, roadTransitions: cached.roadTransitions, poolTransitions: cached.poolTransitions,
+        landDistances: cached.landDistances, roadDistances: cached.roadDistances,
+        waterDistances: cached.waterDistances, wVertices: cached.wVertices ?? empty(), wRamps: cached.wRamps ?? empty(),
         lamps: cached.lamps ?? empty(), wires: cached.wires ?? empty(), railWires: cached.railWires ?? empty(), flashes: cached.flashes ?? empty(), signals: cached.signals ?? empty(), signs: cached.signs ?? empty(),
         trafficWays: cached.trafficWays ?? empty(), trafficCars: cached.trafficCars ?? empty(),
         terrainSource,
@@ -556,19 +572,24 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     // the z14 terrain mesh on this same surface, into the terrain worker's cache (as it would build it
     // from the same raw OSM): the terrain tile rebuilt once this OSM is in finds it there, instead of
     // loading the pads, the road surface, the covers and the TIN again. Before the reply, which triggers that rebuild
-    if (raw && cover && isNeutralGrade(grade) && (!areaStyles || isDefaultAreaStyles(areaStyles))) {
-      try {
-        const key = terrainMeshKey(tile, raw) + colourSuffix;
-        if (!(await getCachedMesh(key))) {
-          const terrain = buildTerrainMesh({
-            tile, grid, heights: lattice, borders, aspect: dem.aspect, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
-            glow: () => levels, surface: tin,
-          });
-          await putCachedMesh({ key, ts: Date.now(), ...terrainMeshBuffers(terrain, true) });
-        }
-      } catch (err) {
-        // the terrain worker builds it itself then
-        console.warn(`[osm] terrain mesh of ${tile.z}/${tile.x}/${tile.y} not cached: ${err instanceof Error ? err.message : String(err)}`);
+    let groundEdges: Uint32Array | undefined;
+    let bake: ReturnType<typeof waterDistanceBaker> | undefined;
+    if (raw && cover) {
+      const key = terrainMeshKey(tile, raw) + colourSuffix;
+      const terrainOpts = {
+        tile, grid, heights: lattice, borders, aspect: dem.aspect, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
+        glow: () => levels, surface: tin,
+      };
+      if (cacheTerrain && !(await hasCachedMesh(key))) {
+        const terrain = buildTerrainMesh(terrainOpts);
+        groundEdges = terrain.groundEdges;
+        if (terrain.waterEdges) bake = waterDistanceBaker(terrain.waterEdges.buffer);
+        await putCachedMesh({ key, ts: Date.now(), ...terrainMeshBuffers(terrain, true, bake) })
+          .catch(err => console.warn(`[osm] terrain mesh of ${tile.z}/${tile.x}/${tile.y} not cached: ${err}`));
+      } else if (!liveAreaColours && (mesh.water.ramps.length || mesh.ramps.length || mesh.roads.ramps.length)) {
+        const edges = terrainTransitionEdges(terrainOpts);
+        groundEdges = edges.groundEdges;
+        if (edges.waterEdges) bake = waterDistanceBaker(edges.waterEdges.buffer);
       }
     }
     applyGlowByRuns(houses.ramps, houses.footprints, tile, locate, levels);
@@ -634,17 +655,23 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       const w = weld(ramps.length, [{ data: vertices, size: 6, normal: true }, { data: ramps, size: 1 }, ...more.map(([data, size]) => ({ data, size }))]);
       return { index: w.index.buffer as ArrayBuffer, streams: w.streams.map((a) => (a.buffer === vertices.buffer || more.some(([m]) => m === a) ? a.slice().buffer : a.buffer) as ArrayBuffer) };
     };
+    const surface = (vertices: Float32Array, ramps: Uint32Array, ...attributes: [Float32Array | Uint32Array, number][]) => {
+      const bands = groundVertexTransitions(groundEdges, vertices, ramps, true);
+      if (bands) attributes.push([bands, 4]);
+      const result = welded(vertices, ramps, ...attributes);
+      return { ...result, transitions: bands && result.streams.pop() };
+    };
     const attributes: [Float32Array | Uint32Array, number][] = [[mesh.depthLevels, 1]];
     if (mesh.cropRows) attributes.push([mesh.cropRows, CROP_ROWS_SIZE]);
     if (mesh.vegetation) attributes.push([mesh.vegetation, 1]);
-    const ground = welded(mesh.vertices, mesh.ramps, ...attributes);
+    const ground = surface(mesh.vertices, mesh.ramps, ...attributes);
     const vegetation = mesh.vegetation && Uint8Array.from(new Uint32Array(ground.streams[mesh.cropRows ? 4 : 3])).buffer;
-    const ribbons = welded(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
+    const ribbons = surface(mesh.roads.vertices, mesh.roads.ramps, [mesh.roadAttrs, WINDOW_ATTR_FLOATS], [mesh.roadDepthLevels, 1]);
     const aspectGrid = dem.aspect ?? latticeSlopeAspect(tile, grid, lattice);
     const slopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ground.streams[0]));
     const rSlopeAspect = verticesSlopeAspect(tile, grid, aspectGrid, new Float32Array(ribbons.streams[0]));
     const treeSlopeAspect = instancesSlopeAspect(tile, grid, aspectGrid, instances, TREE_STRIDE, TREE_TYPES);
-    const water = welded(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
+    const water = surface(mesh.water.vertices, mesh.water.ramps, [mesh.waterDepthLevels, 1]);
     const solids = welded(bmesh.vertices, bmesh.ramps, [bmesh.windows, WINDOW_ATTR_FLOATS], [bmesh.textures, 1], [bmesh.eaveShade, 1], [bmesh.windowLight, 1]);
     const glass = welded(houses.glass.vertices, houses.glass.ramps);
     const midIndex = detail === 'full' ? surfaceLod(tile, ground.streams[0], ground.index, ground.streams[1], ground.streams[2]) : empty();
@@ -672,6 +699,10 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
       poleLines: power.lines.slice().buffer,
       rVertices: ribbons.streams[0], rRamps: ribbons.streams[1], rAttrs: ribbons.streams[2], rIndex: ribbons.index,
       railGround: mesh.railGround.buffer as ArrayBuffer,
+      transitions: ground.transitions, roadTransitions: ribbons.transitions, poolTransitions: water.transitions,
+      landDistances: bake?.({ vertices: ground.streams[0], ramps: ground.streams[1], index: ground.index }),
+      roadDistances: bake?.({ vertices: ribbons.streams[0], ramps: ribbons.streams[1], index: ribbons.index }),
+      waterDistances: bake?.({ vertices: water.streams[0], ramps: water.streams[1], index: water.index }),
       wVertices: water.streams[0], wRamps: water.streams[1], wIndex: water.index,
       roadLines: mesh.roadLines.slice().buffer,
       pitchLines: mesh.pitchLines.slice().buffer,

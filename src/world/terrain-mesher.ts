@@ -1,3 +1,4 @@
+import { groundVertexTransitions } from './ground-vertices';
 import { GLOW_LEVEL_MASK, GLOW_SHIFT, isMaterial, MATERIAL_FLAG, PAYLOAD_MASK, RAMP, rampGlowLevel, rgbOf, snowy, withGlow, type RGB } from '../engine/palette';
 import { SHADOW_TERRAIN_TOL_M, thinFaces } from './far-lod';
 import { weld } from './weld';
@@ -13,10 +14,11 @@ import type { Tri } from './contours';
 import { gridLatLon, latLonToEnu, tileCenter, tileSizeMeters, type Tile } from './geodesy';
 import { DETAIL_Z } from './chunks';
 import { GRASS_GROUND, VEGETATION, type Vegetation } from '../engine/grass';
-import { drapeEdges, groundEdges, sandy, type GroundEdgeSurface } from './ground-transitions';
+import { drapeEdges, surfaceEdges, sandy, type GroundEdgeSurface } from './ground-transitions';
 import { pavingRamp } from './surface-materials';
-import { isBridge, landZone, TOWN_ZONES } from './way-styles';
-import { shoreDistance } from './shore-distance';
+import { isBridge, landZone, TOWN_ZONES, waterwayWidth } from './way-styles';
+import { waterDistanceBaker } from './water-vertices';
+import { ShoreSegments } from './shore-distance';
 
 /** Keep newly formed edges short so interpolating the shader's curvature drop remains accurate. */
 const SHADOW_TERRAIN_MAX_EDGE_M = 160;
@@ -31,6 +33,8 @@ export interface TerrainMeshData {
   cropRows?: Float32Array;
   cropEdges?: Float32Array<ArrayBuffer>;
   groundEdges?: Uint32Array<ArrayBuffer>;
+  /** Temporary bank and current segments. Only the baked attributes go into TerrainTileBuffers. */
+  waterEdges?: Uint32Array<ArrayBuffer>;
   vegetation?: Uint32Array;
   /** Signed normalized smooth DEM slope aspect per vertex (`[-127, 127]`). */
   slopeAspect?: Int8Array;
@@ -64,7 +68,9 @@ export interface TerrainTileBuffers {
   morph?: ArrayBuffer;
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
-  groundEdges?: ArrayBuffer;
+  transitions?: ArrayBuffer;
+  dunes?: boolean;
+  waterDistances?: ArrayBuffer;
   vegetation?: ArrayBuffer;
   slopeAspect?: ArrayBuffer;
   /** Index run after the visible terrain and before the optional shadow faces. */
@@ -286,15 +292,20 @@ export function terrainFaceRamp(tin: TerrainTin, ti: number, ny: number, faceCol
  * A terrain mesh as it is cached and sent: its buffers, and the near and far vertex counts with a
  * cover (without one the whole mesh is drawn at any distance, as ever)
  */
-export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): TerrainTileBuffers & { index: ArrayBuffer } {
+export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean,
+  bake = mesh.waterEdges && waterDistanceBaker(mesh.waterEdges.buffer),
+): TerrainTileBuffers & { index: ArrayBuffer } {
   // welded (weld.ts): the near and far counts, ranges of the triangle list, are the same of the index
   const vegetationStream = 2 + Number(!!mesh.morph) + Number(!!mesh.cropRows);
+  const bands = groundVertexTransitions(mesh.groundEdges, mesh.vertices, mesh.ramps, false, mesh.vertexCount,
+    covered ? mesh.nearCount : undefined, covered ? mesh.lodFirst : undefined);
   const w = weld(mesh.vertexCount, [
     { data: mesh.vertices, size: 6, normal: true },
     { data: mesh.ramps, size: 1 },
     ...(mesh.morph ? [{ data: mesh.morph, size: 2 }] : []),
     ...(mesh.cropRows ? [{ data: mesh.cropRows, size: CROP_ROWS_SIZE }] : []),
     ...(mesh.vegetation ? [{ data: mesh.vegetation, size: 1 }] : []),
+    ...(bands ? [{ data: bands, size: 4 }] : []),
   ]);
   const grassCount = (mesh.grassCorners?.length ?? 0) * 3;
   const shadowCount = mesh.shadowCorners?.length ?? 0;
@@ -316,14 +327,15 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     for (let v = 0; v < mesh.vertexCount; v++) packed[w.index[v]] = mesh.slopeAspect[v];
     slopeAspect = packed.buffer;
   }
-  return {
+  const buffers: TerrainTileBuffers & { index: ArrayBuffer } = {
     vertices: w.streams[0].buffer as ArrayBuffer,
     ramps: w.streams[1].buffer as ArrayBuffer,
     index: index.buffer as ArrayBuffer,
     morph: mesh.morph ? (w.streams[2].buffer as ArrayBuffer) : undefined,
     cropRows: mesh.cropRows ? (w.streams[mesh.morph ? 3 : 2].buffer as ArrayBuffer) : undefined,
     cropEdges: mesh.cropEdges?.buffer,
-    groundEdges: mesh.groundEdges?.buffer,
+    transitions: bands && w.streams[w.streams.length - 1].buffer as ArrayBuffer,
+    dunes: !!mesh.groundEdges?.[3],
     vegetation: mesh.vegetation ? Uint8Array.from(w.streams[vegetationStream]).buffer : undefined,
     slopeAspect,
     grassCount: grassCount || undefined,
@@ -333,6 +345,125 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean): Ter
     lodCount: covered ? mesh.lodCount : undefined,
     shadowCount: shadowCount || undefined,
   };
+  if (bake) buffers.waterDistances = bake(buffers);
+  return buffers;
+}
+
+// Draw order: terrain including aircraft pavement, roads and rails, water.
+const GROUND = 0, ROAD = 1, WATER = 2;
+
+function terrainSurface(opts: TerrainMeshOptions, surface: SurfaceTin) {
+  const { tile, grid } = opts;
+  const { vx, vy, vh, tris, sea } = surface;
+  const { wx, wz, world } = tinToWorld(tile, grid, vx, vy);
+  const vyH = vh.map((h) => Math.max(h, 0));
+
+  const tin = { vx, vy, vh, tris, grid, sea };
+  const levels = opts.glow?.(surface);
+  const styles = opts.areaStyles ?? DEFAULT_AREA_STYLES;
+  /** the imagery colour of a face (none: a material ramp, or no imagery), as osm-mesher's imageryOf */
+  const imageryOf = (t: Tri): RGB | undefined => {
+    if (!opts.faceColor) return undefined;
+    const packed = opts.faceColor(vx[t.a], vy[t.a], vx[t.b], vy[t.b], vx[t.c], vy[t.c]);
+    return isMaterial(packed) ? undefined : rgbOf(packed);
+  };
+  const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
+  const plantCovers = opts.cover?.shapes.map(vegetationCover);
+  const channelWidths = opts.cover?.shapes.map(s => s.kind === 'water' && 'points' in s.source ? waterwayWidth(s.source.tags) : undefined);
+  const faces: (GroundEdgeSurface & { n: [number, number, number]; group: number; crop?: CropRows; plants: Vegetation })[] = [];
+  for (let ti = 0; ti < tris.length; ti++) {
+    const t = tris[ti];
+    const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
+    const groundRamp = surface.standingWater?.[ti] ? (surface.riverRamps?.[ti] || RAMP.WATER) : terrainFaceRamp(tin, ti, ay, opts.faceColor);
+    let ramp = groundRamp;
+    let group = GROUND;
+    let crop: CropRows | undefined;
+    const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
+    if (opts.cover && shape >= 0) {
+      const s = opts.cover.shapes[shape];
+      const { kind } = s;
+      const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
+      group = isWaterCover(kind) ? WATER : causeway && kind !== 'runway' && shape === surface.cover?.[ti] ? ROAD : GROUND;
+      // the sea stays the sea, but for a road across it
+      // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
+      const imagery = imageryOf(t);
+      const onGlacier = hasGlacier && (kind === 'piste' || ((kind === 'path' || kind === 'carriageway') && !!s.source.tags['piste:type']))
+        && opts.cover.locate((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3, (i) => opts.cover!.shapes[i].kind !== 'glacier') >= 0;
+      if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
+        ramp = s.flowAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3)
+          ?? coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
+        if (!surface.standingWater?.[ti]) crop = s.cropRows;
+      }
+    }
+    let plants: Vegetation = VEGETATION.none;
+    if (group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
+      const coverPlants = plantCovers?.[surface.cover?.[ti] ?? -1];
+      plants = faceVegetation(coverPlants, ay, groundRamp);
+    }
+    if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
+    const coverShape = opts.cover?.shapes[shape];
+    const info = {
+      n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
+      bridge: coverShape && isBridge(coverShape.source.tags),
+      channelWidth: channelWidths?.[shape],
+      kind: coverShape?.kind, sand: coverShape && sandCover(coverShape),
+      paving: coverShape?.pavingAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3),
+      water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
+    };
+    faces.push(info);
+  }
+  if (opts.cover && !opts.liveAreaColours && sea?.includes(1)) fillBeachGaps(tris, faces, wx, vyH, wz);
+  if (opts.faceRamps) for (let i = 0; i < faces.length; i++) opts.faceRamps[i] = faces[i].ramp;
+  const geometry = { wx, wz, vyH, faces };
+  if (opts.liveAreaColours) return { ...geometry, groundEdges: undefined, waterEdges: undefined };
+  const halfSide = tileSizeMeters(tile) * 0.503 + 2;
+  const shore = faces.some(f => f.water) || opts.cover?.shapes.some(s => s.kind === 'water')
+    ? new ShoreSegments(halfSide) : undefined;
+  shore?.addBuffer(tile, opts.coast, opts.pads);
+  if (!opts.cover) return {
+    ...geometry, ...surfaceEdges(tris, faces, wx, wz, halfSide, undefined, shore, undefined, vyH),
+  };
+  const cover = opts.cover;
+  function* poolRings() {
+    for (const shape of cover.shapes) {
+      if (shape.kind !== 'pool') continue;
+      for (const ring of shape.outline) yield ring.map(([x, y]) => world(x, y));
+    }
+  }
+  let drapes: ReturnType<typeof drapeEdges> | undefined;
+  if (surface.loose?.size || surface.looseShapes?.length) {
+    const loose = new Set(surface.looseShapes);
+    const indices = cover.shapes.flatMap(({ source }, i) => loose.has(i) || ('points' in source && surface.loose?.has(source)) ? [i] : []);
+    const locate = latticeLocator(surface, grid);
+    const surfaceAt = (x: number, y: number, shape: number): GroundEdgeSurface | undefined => {
+      const at = locate(x, y)?.tri;
+      if (at === undefined) return;
+      const face = faces[at];
+      if (face.water || shape < 0) return face;
+      const coverShape = cover.shapes[shape];
+      const paving = coverShape.pavingAt?.(x, y);
+      if (face.shape === shape) return paving ? { ...face, paving } : face;
+      const ramp = coverShape.flowAt?.(x, y) ?? coverRamp(coverShape, styles, imageryOf(tris[at]));
+      return { shape, kind: coverShape.kind, sand: sandCover(coverShape), ramp, water: isWaterCover(coverShape.kind),
+        channelWidth: channelWidths?.[shape], plants: vegetationCover(coverShape) ?? face.plants, paving };
+    };
+    const heightAt = (x: number, y: number): number => {
+      const hit = locate(x, y);
+      if (!hit) return 0;
+      const { a, b, c } = tris[hit.tri];
+      return vyH[a] * hit.w[0] + vyH[b] * hit.w[1] + vyH[c] * hit.w[2];
+    };
+    drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt, heightAt);
+  }
+  return {
+    ...geometry, ...surfaceEdges(tris, faces, wx, wz, halfSide, drapes, shore, poolRings(), vyH),
+  };
+}
+
+/** Reuse the OSM worker's TIN when only the terrain draw buffers are cached. */
+export function terrainTransitionEdges(opts: TerrainMeshOptions & { surface: SurfaceTin }) {
+  const { groundEdges, waterEdges } = terrainSurface(opts, opts.surface);
+  return { groundEdges, waterEdges };
 }
 
 export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
@@ -341,14 +472,13 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const side = grid + 1;
   if (heights.length !== side * side) throw new Error('heights grid size mismatch');
   const surface = opts.surface ?? buildSurfaceTin(tile, grid, heights, { step: opts.step, eps: opts.epsCells, borders: opts.borders, colourLines: opts.colourLines, coast: opts.coast, pads: opts.pads, roads: opts.roads, cover: opts.cover });
-  const { vx, vy, vh, tris, coarse, sea } = surface;
+  const { vx, vy, tris, coarse } = surface;
   const aspectGrid = opts.aspect ?? latticeSlopeAspect(tile, grid, heights);
   const vertexAspect = new Int8Array(vx.length);
   for (let k = 0; k < vx.length; k++) vertexAspect[k] = encodeSlopeAspect(sampleAspectLattice(aspectGrid, grid, vx[k], vy[k]));
 
-  const { wx, wz, world } = tinToWorld(tile, grid, vx, vy);
-  const vyH = vh.map((h) => Math.max(h, 0));
-
+  const { wx, wz, vyH, faces, groundEdges, waterEdges } = terrainSurface(opts, surface);
+  const grassDetail = tile.z === DETAIL_Z;
   const landTris = tris.length;
   // skirts: one quad per consecutive border-vertex pair
   const borders: number[][] = [[], [], [], []];
@@ -400,67 +530,13 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   };
 
   const ekey = (u: number, v: number) => (u < v ? u * vx.length + v : v * vx.length + u);
-  const tin = { vx, vy, vh, tris, grid, sea };
-  const levels = opts.glow?.(surface);
-  const styles = opts.areaStyles ?? DEFAULT_AREA_STYLES;
-  /** the imagery colour of a face (none: a material ramp, or no imagery), as osm-mesher's imageryOf */
-  const imageryOf = (t: Tri): RGB | undefined => {
-    if (!opts.faceColor) return undefined;
-    const packed = opts.faceColor(vx[t.a], vy[t.a], vx[t.b], vy[t.b], vx[t.c], vy[t.c]);
-    return isMaterial(packed) ? undefined : rgbOf(packed);
-  };
-  /** The face order: 0 ground including aircraft pavement, 1 roads and rails, 2 water. */
-  const GROUND = 0, ROAD = 1, WATER = 2;
-  const hasGlacier = !!opts.cover?.shapes.some((s) => s.kind === 'glacier');
-  const grassDetail = tile.z === DETAIL_Z;
-  const plantCovers = opts.cover?.shapes.map(vegetationCover);
-  const faces: (GroundEdgeSurface & { n: [number, number, number]; group: number; crop?: CropRows; plants: Vegetation })[] = [];
   const edgeInfo = new Map<number, (typeof faces)[number]>();
   for (let ti = 0; ti < tris.length; ti++) {
-    const t = tris[ti];
-    const [ax, ay, az] = faceNormal(wx, vyH, wz, t);
-    const groundRamp = surface.standingWater?.[ti] ? (surface.riverRamps?.[ti] || RAMP.WATER) : terrainFaceRamp(tin, ti, ay, opts.faceColor);
-    let ramp = groundRamp;
-    let group = GROUND;
-    let crop: CropRows | undefined;
-    const shape = (surface.groundCover ?? surface.cover)?.[ti] ?? -1;
-    if (opts.cover && shape >= 0) {
-      const s = opts.cover.shapes[shape];
-      const { kind } = s;
-      const causeway = kind === 'carriageway' || kind === 'ballast' || kind === 'runway';
-      group = isWaterCover(kind) ? WATER : causeway && kind !== 'runway' && shape === surface.cover?.[ti] ? ROAD : GROUND;
-      // the sea stays the sea, but for a road across it
-      // a belt keeps the ground's own colour on a face without imagery (nothing to go halfway from)
-      const imagery = imageryOf(t);
-      const onGlacier = hasGlacier && (kind === 'piste' || ((kind === 'path' || kind === 'carriageway') && !!s.source.tags['piste:type']))
-        && opts.cover.locate((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3, (i) => opts.cover!.shapes[i].kind !== 'glacier') >= 0;
-      if ((!isSeaFace(tin, ti) || causeway) && (kind !== 'belt' || imagery)) {
-        ramp = s.flowAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3)
-          ?? coverRamp(s, styles, imagery, opts.liveAreaColours, onGlacier);
-        if (!surface.standingWater?.[ti]) crop = s.cropRows;
-      }
-    }
-    let plants: Vegetation = VEGETATION.none;
-    if (group === GROUND && !surface.standingWater?.[ti] && !isSeaFace(tin, ti) && ramp !== RAMP.WATER) {
-      const coverPlants = plantCovers?.[surface.cover?.[ti] ?? -1];
-      plants = faceVegetation(coverPlants, ay, groundRamp);
-    }
-    if (levels && !isLiveAreaRamp(ramp)) ramp = withGlow(ramp, Math.max(rampGlowLevel(ramp), levels[ti]));
-    const coverShape = opts.cover?.shapes[shape];
-    const info = {
-      n: [ax, ay, az] as [number, number, number], ramp, group, crop, shape, plants,
-      bridge: coverShape && isBridge(coverShape.source.tags),
-      kind: coverShape?.kind, sand: coverShape && sandCover(coverShape),
-      paving: coverShape?.pavingAt?.((vx[t.a] + vx[t.b] + vx[t.c]) / 3, (vy[t.a] + vy[t.b] + vy[t.c]) / 3),
-      water: group === WATER || !!surface.standingWater?.[ti] || isSeaFace(tin, ti),
-    };
-    faces.push(info);
+    const t = tris[ti], info = faces[ti];
     if (borderMask[t.a] & borderMask[t.b]) edgeInfo.set(ekey(t.a, t.b), info);
     if (borderMask[t.b] & borderMask[t.c]) edgeInfo.set(ekey(t.b, t.c), info);
     if (borderMask[t.c] & borderMask[t.a]) edgeInfo.set(ekey(t.c, t.a), info);
   }
-  if (opts.cover && !opts.liveAreaColours && sea?.includes(1)) fillBeachGaps(tris, faces, wx, vyH, wz);
-  if (opts.faceRamps) for (let i = 0; i < faces.length; i++) opts.faceRamps[i] = faces[i].ramp;
   const shadowCorner = new Uint32Array(vx.length);
   const grassCorners: number[] = [];
   const pushFaces = (group: number) => {
@@ -527,14 +603,11 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     for (let i = skirtFirst; i < nearCount; i++) shadowCorners[shadow.length + i - skirtFirst] = i;
   }
 
-  const halfSide = tileSizeMeters(tile) * 0.503 + 2;
-  const shore = !opts.liveAreaColours && faces.some(f => f.water)
-    ? shoreDistance(tile, halfSide, opts.coast, opts.pads) : undefined;
   if (!opts.cover) return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri,
     morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
     slopeAspect: slopeAspect.subarray(0, ri),
-    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, undefined, shore) : undefined,
+    groundEdges, waterEdges,
   };
 
   // the far ring's faces: the ground's and the roads', thinned (far-lod.ts). A face's colour less its
@@ -571,35 +644,10 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     pushSkirts();
   }
 
-  const cover = opts.cover;
-  function* poolRings() {
-    for (const shape of cover.shapes) {
-      if (shape.kind !== 'pool') continue;
-      for (const ring of shape.outline) yield ring.map(([x, y]) => world(x, y));
-    }
-  }
-  let drapes: ReturnType<typeof drapeEdges> | undefined;
-  if (!opts.liveAreaColours && (surface.loose?.size || surface.looseShapes?.length)) {
-    const loose = new Set(surface.looseShapes);
-    const indices = cover.shapes.flatMap(({ source }, i) => loose.has(i) || ('points' in source && surface.loose?.has(source)) ? [i] : []);
-    const locate = latticeLocator(surface, grid);
-    const surfaceAt = (x: number, y: number, shape: number): GroundEdgeSurface | undefined => {
-      const at = locate(x, y)?.tri;
-      if (at === undefined) return;
-      const face = faces[at];
-      if (face.water || shape < 0) return face;
-      const coverShape = cover.shapes[shape];
-      const paving = coverShape.pavingAt?.(x, y);
-      if (face.shape === shape) return paving ? { ...face, paving } : face;
-      const ramp = coverRamp(coverShape, styles, imageryOf(tris[at]));
-      return { shape, kind: coverShape.kind, sand: sandCover(coverShape), ramp, water: isWaterCover(coverShape.kind), plants: vegetationCover(coverShape) ?? face.plants, paving };
-    };
-    drapes = drapeEdges(cover, indices, grid, tileSizeMeters(tile), world, surfaceAt);
-  }
   return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri, morph: morph?.subarray(0, ri * 2),
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
-    groundEdges: !opts.liveAreaColours ? groundEdges(tris, faces, wx, wz, halfSide, drapes, shore, poolRings()) : undefined,
+    groundEdges, waterEdges,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
     slopeAspect: slopeAspect.subarray(0, ri),
   };

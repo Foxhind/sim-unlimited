@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cacheBudget, CACHE_BYTES, cachedMeshTileKey, meshBytes, pickEvictions, putCachedMesh, putOsmRaw } from '../src/world/tile-cache';
+import { cacheBudget, CACHE_BYTES, cachedMeshTileKey, meshBytes, packTransitions, unpackTransitions, pickEvictions, putCachedMesh, putOsmRaw } from '../src/world/tile-cache';
 
 const entries = [
   { key: 'a', ts: 300, bytes: 400 },
@@ -92,4 +92,17 @@ it('rejects cache writes when quota aborts the transaction after successful put 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('round-trips both transition bands across empty vertices and changes of material', () => {
+  const words = new Uint16Array([
+    0, 210, 12, 65535, 0x4400, 253, 34, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0x4400, 210, 12, 65535, 0, 253, 34, 0,
+    0, 210, 34, 0, 0xbc00, 0x8000, 0x3c00, 0xc000,
+    0, 78, 34, 0, 0, 0, 0, 0,
+  ]);
+  const packed = packTransitions(words.buffer);
+  expect(packed.byteLength).toBeLessThan(words.byteLength);
+  expect(new Uint16Array(unpackTransitions(packed))).toEqual(words);
 });

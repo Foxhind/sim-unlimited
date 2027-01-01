@@ -3,6 +3,9 @@ import { archiveWaterReference, type WaterTile } from '../src/world/archive-wate
 import { applyPads, loadPads, type Pad } from '../src/world/aerodrome';
 import { gridLatLon, tileBounds, type Tile } from '../src/world/geodesy';
 import type { LonLat, OsmArea } from '../src/world/osm-types';
+import { buildGroundCover } from '../src/world/ground-cover';
+import { gradeWaterPad } from '../src/world/standing-water';
+import { buildRoadNet } from '../src/world/road-net';
 import { buildSurfaceTin } from '../src/world/surface-tin';
 import { waterAxes, waterBounds } from '../src/world/water-reference';
 import { RAMP, withoutPavingDirection } from '../src/engine/palette';
@@ -56,6 +59,41 @@ describe('shared water surface across clipped tile polygons', () => {
     }
     expect(b(...point(1.5, 0.2)) - b(...point(1.5, 0.8))).toBeGreaterThan(8);
     expect(b(...point(1.95, 0.5))).toBeGreaterThan(b(...point(1.8, 0.5)) + 50);
+  });
+
+  it('grades both banks and the protruding ribbon together on an off-centre stream', async () => {
+    // The stream extends past the west bank while the polygon extends past the east one.
+    const stream = { tags: { waterway: 'stream', width: '8' }, points: [point(0.5, 0.1), point(0.5, 0.9)] };
+    const river = { ...area(0.4994, 0.503), tags: { natural: 'water', water: 'river' },
+      waterReference: { samples: [], mouths: [], axes: [stream.points] } };
+    const data = { areas: [river], lines: [stream], points: [] };
+    const pads = await loadPads(data);
+    const original = structuredClone(pads[0].profile);
+    const grid = 64, heights = new Float32Array((grid + 1) ** 2).fill(65);
+    applyPads({ heights }, west, grid, pads);
+    const net = buildRoadNet(data.lines);
+    const roads = { net, z: Float64Array.from(net.samples, s => 62 + s.lat * 400) };
+    const cover = buildGroundCover(west, grid, data, roads);
+    const mesh = tinSampler(buildSurfaceTin(west, grid, heights, { pads, roads, cover }), west);
+    for (const y of [0.2, 0.4, 0.6, 0.8]) {
+      const expected = 62 + point(0.5, y)[1] * 400;
+      for (const x of [0.4985, 0.4994, 0.5, 0.5015, 0.5029])
+        expect(mesh(...point(x, y))).toBeCloseTo(expected, 3);
+    }
+    expect(pads[0].profile).toEqual(original);
+  });
+
+  it('keeps the same descent across a clipped network, preserving the sea and unsolved stations', async () => {
+    const line = [point(0.5, 0.1), point(0.5, 0.9)];
+    const river = { ...area(0.49, 0.51), waterReference: { samples: [], mouths: [line[1]], axes: [line] } };
+    const [pad] = await loadPads({ areas: [river], lines: [] });
+    const fit = (values: number[]) => gradeWaterPad(pad, () => values.shift()).profile![0].map(s => s.h);
+    const full = fit([5, 6, 5.5, 4, -1, ...pad.profile![0].map(() => 1)]);
+    const clipped = fit([5, 6, 5.5]);
+    expect(clipped.slice(0, 3)).toEqual(full.slice(0, 3));
+    expect(clipped[3]).toBe(pad.profile![0][3].h);
+    expect(full.slice(0, 5)).toEqual([5, 5, 5, 4, 0]);
+    expect(full.at(-1)).toBe(0);
   });
 
   it('keeps the longitudinal grade through a tile that contains neither bank', async () => {

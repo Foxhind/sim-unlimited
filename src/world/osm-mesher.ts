@@ -2603,8 +2603,12 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const base = tin.groundCover?.[f] ?? si;
       const onRailGround = isRailGround(shape);
       const x = (tin.vx[t.a] + tin.vx[t.b] + tin.vx[t.c]) / 3, y = (tin.vy[t.a] + tin.vy[t.b] + tin.vy[t.c]) / 3;
+      // Match the terrain's sea verdict where a channel cap extends past its mouth.
       if (base !== si && base >= 0 && isWaterCover(cover.shapes[base].kind)) {
-        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), cover.shapes[base].flowAt?.(x, y) ?? coverRamp(cover.shapes[base], styles, undefined), water);
+        const under = cover.shapes[base];
+        const ramp = under.kind === 'water' && isSeaFace(tin, f) ? RAMP.SEA
+          : under.flowAt?.(x, y) ?? coverRamp(under, styles, undefined);
+        emitTri(vertex(t.a), vertex(t.b), vertex(t.c), ramp, water);
       }
       const out = isWaterCover(shape.kind) ? water : !onRailGround && FACE_KINDS.has(shape.kind) ? roads : undefined;
       if (!out) return;
@@ -2612,7 +2616,9 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       // these kinds take no imagery colour
       if (ramp === undefined) rampOf.set(si, ramp = coverRamp(shape, styles, undefined));
       const attr = shape.attr && shape.attr.segs[shape.attr.segAt(x, y)];
-      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), shape.flowAt?.(x, y) ?? pavingRamp(ramp, shape.pavingAt?.(x, y)), out, attr);
+      const material = shape.kind === 'water' && isSeaFace(tin, f) ? RAMP.SEA
+        : shape.flowAt?.(x, y) ?? pavingRamp(ramp, shape.pavingAt?.(x, y));
+      emitTri(vertex(t.a), vertex(t.b), vertex(t.c), material, out, attr);
     });
   };
 

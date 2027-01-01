@@ -11,12 +11,12 @@ const WATER_BLEND_M = 35;
 const MAX_ELE_DELTA_M = 20;
 const PROFILE_STEP_M = 60;
 
-interface Station { x: number; y: number; h: number; nx: number; ny: number }
+interface Station { site: LonLat; x: number; y: number; h: number; nx: number; ny: number }
 export type WaterProfile = Station[][];
 
 /** Interpolate between successive cross sections measured along the mapped channel. */
-export function riverHeight(profile: WaterProfile, x: number, y: number): number {
-  let nearest = Infinity, height = 0;
+export function riverHeight(profile: WaterProfile, x: number, y: number, reach = Infinity): number {
+  let nearest = reach * reach, height = NaN;
   for (const run of profile) for (let i = 1; i < run.length; i++) {
     const a = run[i - 1], b = run[i], dx = b.x - a.x, dy = b.y - a.y, length2 = dx * dx + dy * dy;
     const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / length2));
@@ -31,6 +31,30 @@ export function riverHeight(profile: WaterProfile, x: number, y: number): number
     height = a.h + f * (b.h - a.h);
   }
   return height;
+}
+
+/** Carry the network's smoothed, incised grade across the full polygon. The cached
+ * DEM profile is shared with terrain-only tiles and must stay unchanged. */
+export function gradeWaterPad(pad: Pad, levelAt: (p: LonLat) => number | undefined): Pad {
+  if (!pad.profile) return pad;
+  const profile = pad.profile.map(run => {
+    const levels = run.map(s => {
+      const h = levelAt(s.site);
+      return h === undefined ? undefined : s.h === 0 ? 0 : Math.max(0, h);
+    });
+    // Use the shared run's endpoints, not the extent of this tile's network:
+    // neighbours see different lengths of the same reach across their seam.
+    const last = run.length - 1;
+    const outlet = levels[last] ?? run[last].h;
+    const descending = (levels[0] ?? run[0].h) >= outlet;
+    if (descending) for (let i = 1; i < last; i++) {
+      const h = levels[i], previous = levels[i - 1];
+      if (h !== undefined && previous !== undefined && run[i].h > 0)
+        levels[i] = Math.max(outlet, Math.min(previous, h));
+    }
+    return run.map((s, i) => levels[i] === undefined ? s : { ...s, h: levels[i] });
+  });
+  return { ...pad, profile, h0: profile[0][0].h };
 }
 
 /** Clip a station's cross section to the visible water, even when its axis is outside the tile. */
@@ -73,8 +97,9 @@ async function riverProfile(area: OsmArea, origin: Pad['origin']): Promise<Water
       const n = Math.ceil(length / PROFILE_STEP_M);
       for (let j = run.length ? 1 : 0; j <= n; j++) {
         const t = j / n;
-        sites.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-        run.push({ x: ax + t * (bx - ax), y: ay + t * (by - ay), h: 0, nx: 0, ny: 0 });
+        const site: LonLat = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        sites.push(site);
+        run.push({ site, x: ax + t * (bx - ax), y: ay + t * (by - ay), h: 0, nx: 0, ny: 0 });
       }
     }
     if (run.length) runs.push(run);

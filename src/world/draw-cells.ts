@@ -109,6 +109,7 @@ export function roadPasses(vertices: ArrayBuffer, attrs: Float32Array, buffer: A
 
 export interface OsmDrawLayout {
   ground?: DrawCells;
+  water?: DrawCells;
   medium?: DrawCells;
   buildings?: DrawCells;
   roads: Omit<RoadPasses, 'index'>;

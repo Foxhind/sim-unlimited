@@ -1,3 +1,5 @@
+import { bindGroundTransitions } from './ground-vertices';
+import { bindWaterDistances } from './water-vertices';
 import { VINE } from './landuse-mesher';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { CITY_CORE_RADIUS_M, detail, FULL_DETAIL, treeFadeRadius } from './detail';
@@ -13,7 +15,7 @@ import { bindIndex } from '../engine/indexed';
 import { must } from '../engine/gl';
 import { TreeBatch, type TreeRun } from '../engine/tree-batch';
 import { TREE_TILE, treeTileLevels } from '../engine/tree-detail';
-import { curvatureDrop, drawsOsmDetail, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld, type ChunkManager } from './chunks';
+import { curvatureDrop, drawsOsmDetail, frustumPlanes, heightRange, slantTo, tilePriority, type CameraWorld } from './chunks';
 import { GeometryBounds, POOL_DETAIL_M, type WaterBounds, waterBounds, WATER_REFLECTION_M } from './geometry-bounds';
 import { useMediumSurface } from './surface-lod';
 import { CROP_ROWS_ATTR, CROP_ROWS_SIZE } from './crop-rows';
@@ -244,6 +246,12 @@ interface MeshPayload {
   railGround: ArrayBuffer;
   rRamps: ArrayBuffer;
   rAttrs: ArrayBuffer;
+  transitions?: ArrayBuffer;
+  roadTransitions?: ArrayBuffer;
+  poolTransitions?: ArrayBuffer;
+  waterDistances?: ArrayBuffer;
+  landDistances?: ArrayBuffer;
+  roadDistances?: ArrayBuffer;
   wVertices: ArrayBuffer;
   wRamps: ArrayBuffer;
   roadLines: ArrayBuffer;
@@ -554,7 +562,9 @@ export class OsmManager {
       beacons: buf(msg.beacons), mastLines: buf(msg.mastLines), poleLines: buf(msg.poleLines), wires: buf(msg.wires), railWires: buf(msg.railWires), flashes: buf(msg.flashes), signals: buf(msg.signals), signs: buf(msg.signs),
       rVertices: buf(msg.rVertices), rRamps: buf(msg.rRamps), rAttrs: buf(msg.rAttrs), roadLines: buf(msg.roadLines), pitchLines: buf(msg.pitchLines),
       railGround: buf(msg.railGround),
-      wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
+      transitions: msg.transitions, roadTransitions: msg.roadTransitions, poolTransitions: msg.poolTransitions,
+      landDistances: msg.landDistances, roadDistances: msg.roadDistances,
+      waterDistances: msg.waterDistances, wVertices: buf(msg.wVertices), wRamps: buf(msg.wRamps),
       lamps: buf(msg.lamps), trafficWays: buf(msg.trafficWays), trafficCars: buf(msg.trafficCars),
       terrainSource: msg.terrainSource, runways: msg.runways ?? 0, coast: msg.coast ?? false, roads: msg.roads ?? false,
     };
@@ -565,7 +575,7 @@ export class OsmManager {
    * buildings also the facade and texture attributes (WORLD_VS aWinUV, aWinEdge, aSurfaceTexture), for the ribbons on the
    * ground's own faces their depth levels (WORLD_VS aDepthLevel; without them the shader reads 0)
    */
-  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer, vegetation?: ArrayBuffer, slopeAspect?: ArrayBuffer): SurfaceMesh | undefined {
+  private worldMesh(chunk: OsmChunk, vertices: ArrayBuffer, ramps?: ArrayBuffer, windows?: ArrayBuffer, levels?: ArrayBuffer, index?: ArrayBuffer, midIndex?: ArrayBuffer, textures?: ArrayBuffer, eaveShade?: ArrayBuffer, windowLight?: ArrayBuffer, cropRows?: ArrayBuffer, vegetation?: ArrayBuffer, slopeAspect?: ArrayBuffer, distances?: ArrayBuffer, transitions?: ArrayBuffer): SurfaceMesh | undefined {
     if (!vertices.byteLength || ramps?.byteLength === 0) return undefined;
     const vertexCount = vertices.byteLength / 24;
     chunk.bounds?.includeVertices(vertices, 6);
@@ -618,6 +628,8 @@ export class OsmManager {
     }
     // a welded mesh: drawn by its index (the counts of its ranges are the index's), its element buffer the VAO's
     const count = index?.byteLength ? index.byteLength / 4 : vertexCount;
+    if (transitions) chunk.buffers.push(bindGroundTransitions(gl, transitions));
+    if (distances) chunk.buffers.push(bindWaterDistances(gl, distances));
     let medium: Mesh | undefined;
     if (index?.byteLength && midIndex?.byteLength) {
       const combined = new Uint32Array(count + midIndex.byteLength / 4);
@@ -634,7 +646,7 @@ export class OsmManager {
   }
 
   private uploadRoadSurfaces(chunk: OsmChunk, data: MeshPayload): void {
-    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex, undefined, undefined, undefined, undefined, undefined, data.rSlopeAspect);
+    const mesh = this.worldMesh(chunk, data.rVertices, data.rRamps, data.rAttrs, data.rLevels, data.rIndex, data.rMidIndex, undefined, undefined, undefined, undefined, undefined, data.rSlopeAspect, data.roadDistances, data.roadTransitions);
     if (!mesh) return;
     if (!data.layout) { chunk.rmesh = mesh; return; }
     const { roads, midRoads } = data.layout;
@@ -820,7 +832,7 @@ export class OsmManager {
     const inst = new Float32Array(data.trees);
     chunk.sound = data.sound;
     let turbines: TurbineCollider[] | undefined;
-    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, data.vegetation, data.slopeAspect);
+    chunk.mesh = this.worldMesh(chunk, data.vertices, data.ramps, undefined, data.levels, data.index, data.midIndex, undefined, undefined, undefined, data.cropRows, data.vegetation, data.slopeAspect, data.landDistances, data.transitions);
     if (chunk.mesh && data.layout) {
       chunk.mesh.cells = data.layout.ground;
       if (chunk.mesh.medium) {
@@ -924,7 +936,16 @@ export class OsmManager {
     this.uploadRoadSurfaces(chunk, data);
     chunk.railGround = this.worldMesh(chunk, data.railGround);
     chunk.wmesh = this.worldMesh(chunk, data.wVertices, data.wRamps, undefined, data.wLevels, data.wIndex);
-    if (chunk.wmesh) chunk.wmesh.opaque = 'ground';
+    if (chunk.wmesh) {
+      chunk.wmesh.opaque = 'ground';
+      chunk.wmesh.cells = data.layout?.water;
+      if (data.waterDistances || data.poolTransitions) {
+        gl.bindVertexArray(chunk.wmesh.vao);
+        if (data.poolTransitions) chunk.buffers.push(bindGroundTransitions(gl, data.poolTransitions));
+        if (data.waterDistances) chunk.buffers.push(bindWaterDistances(gl, data.waterDistances));
+        gl.bindVertexArray(null);
+      }
+    }
     const pools = new GeometryBounds();
     chunk.waterBounds = waterBounds(data.wVertices, data.wRamps, pools);
     chunk.poolBounds = pools.minX <= pools.maxX ? pools : undefined;
@@ -1156,12 +1177,11 @@ export class OsmManager {
   }
 
   /** Clipped areas can plant grass or mask the terrain under a paved surface. */
-  *grassDrapes(eye: vec3, terrain?: ChunkManager): IterableIterator<GrassSurface> {
+  *grassDrapes(eye: vec3): IterableIterator<GrassSurface> {
     if (!this.layers.areas) return;
     for (const c of this.nearbyGrassChunks(eye)) {
       if (c.mesh?.hasGroundCovers) {
-        const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
-        yield { mesh: { ...c.mesh, groundEdges, groundDrape: true }, offset: c.offset };
+        yield { mesh: { ...c.mesh, groundDrape: true }, offset: c.offset };
       }
     }
   }
@@ -1188,7 +1208,6 @@ export class OsmManager {
     dayWindows = false,
     /** and of the far ones too: the dusk and the dawn (palette.ts windowsOn), as lit facades as by night */
     farDayWindows = false,
-    terrain?: ChunkManager,
   ): void {
     const L = this.layers;
     const lights = lightsOn && L.lights;
@@ -1217,8 +1236,7 @@ export class OsmManager {
       renderer.speckle = true;
       if (c.mesh) {
         const mesh = ((renderer.cityFlight || c.mediumSurfaces) && c.mesh.medium) || c.mesh;
-        const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
-        renderer.drawWorld({ ...mesh, groundEdges, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+        renderer.drawWorld({ ...mesh, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
       }
       // the road signs near the camera
       if (c.signs && L.props) {
@@ -1245,11 +1263,9 @@ export class OsmManager {
       if (!renderer.waterInView && c.waterBounds?.intersects(this.planes, c.offset, camPos, undefined, WATER_REFLECTION_M)) {
         renderer.waterLevel = c.offset[1] + c.waterBounds.level;
       }
-      // Borrow the matching terrain tile's edge index for submerged pool walls.
       if (c.poolBounds?.intersects(this.planes, c.offset, camPos, undefined, POOL_DETAIL_M)) {
         renderer.waterLevel ??= c.offset[1] + c.poolBounds.maxY;
-        c.wmesh.groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
-      } else c.wmesh.groundEdges = undefined;
+      }
       renderer.drawWorld(c.wmesh, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
     }
     // The main frustum may miss buildings and lamp lenses whose reflections are still in view.
@@ -1284,8 +1300,7 @@ export class OsmManager {
         if (ribbons && c.rmesh && L.roads) {
           renderer.roads = true; // the season on their ramps (renderer.roadShift)
           const mesh = ((renderer.cityFlight || c.mediumSurfaces) && c.rmesh.medium) || c.rmesh;
-          const groundEdges = terrain?.chunks.get(c.key)?.mesh?.groundEdges;
-          renderer.drawWorld({ ...mesh, groundEdges, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
+          renderer.drawWorld({ ...mesh, groundDrape: true }, c.offset, view, proj, camPos, sunDir, fogStart, fogEnd);
           renderer.roads = false;
         }
         // pitch markings: 1 px white paint, pulled a hair toward the eye off the pitch under them

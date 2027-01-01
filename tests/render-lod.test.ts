@@ -6,7 +6,8 @@ import { BUILDING_LOD, buildingLod, compactSilhouettes } from '../src/world/buil
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { CITY_DETAIL, CityDetail, cityRoadRadius, detailFor, FULL_DETAIL, REDUCED_DETAIL } from '../src/world/detail';
 import { VEGETATION } from '../src/engine/grass';
-import { GROUND_EDGE_GRID, groundEdges, groundEdgeTexture } from '../src/world/ground-transitions';
+import { surfaceEdges } from '../src/world/ground-transitions';
+import { groundVertexTransitions } from '../src/world/ground-vertices';
 import { partitionIndex, roadPasses } from '../src/world/draw-cells';
 
 describe('city LOD', () => {
@@ -93,28 +94,23 @@ describe('draw ranges', () => {
   });
 });
 
-describe('ground texture', () => {
-  it('splits long edge lists while preserving candidate order and subcell overlaps', () => {
-    // The cell at the origin is 32 metres wide. Each of its eight bands
-    // runs through the centre of a four-metre subcell row.
+describe('ground vertex transitions', () => {
+  it('keeps opposite edges independent when all three corners lie on the boundary', () => {
     const left = { shape: 0, ramp: RAMP.GRASS, plants: VEGETATION.grass, water: false };
     const right = { shape: 1, ramp: RAMP.FIELD, plants: VEGETATION.crop, water: false };
-    const lines = Array.from({ length: 8 }, (_, i) => ({
-      a: [0, 2 + i * 4] as [number, number], b: [32, 2 + i * 4] as [number, number],
-      left, right, inside: 1 as const,
-    }));
-    const source = groundEdges([], [], [], [], GROUND_EDGE_GRID * 16, lines)!;
-    const tex = new Uint32Array(groundEdgeTexture(source.buffer));
-    const h = 4 * (1 + (GROUND_EDGE_GRID / 2) * (GROUND_EDGE_GRID + 1));
-    const base = tex[1] * 4, table = base + tex[h];
-    expect(source[h + 1] - source[h]).toBe(8);
-    expect(tex[h + 1]).toBe(0);
-    const start = base + source[h];
-    for (let bit = 0; bit < 64; bit++) {
-      const row = bit >> 3;
-      const candidates = tex.slice(base + tex[table + bit], base + tex[table + bit + 1]);
-      expect(candidates).toEqual(source.slice(start + Math.max(0, row - 1), start + Math.min(8, row + 2)));
-    }
+    const source = surfaceEdges([], [], [], [], 768, [
+      { a: [0, 0], b: [32, 0], left, right, inside: 1 },
+      { a: [32, 4], b: [0, 4], left, right, inside: 1 },
+    ]).groundEdges!;
+    const xyz = new Float32Array([0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 1, 0, 0, 0, 4, 0, 1, 0]);
+    const ramps = new Uint32Array(3).fill(left.ramp);
+    expect(groundVertexTransitions(source, xyz, ramps, false)).toBeUndefined();
+    const attrs = groundVertexTransitions(source, xyz, ramps, true)!;
+    const data = new Uint16Array(attrs.buffer);
+    const four = 0x4400; // 4 m in binary16
+    expect([data[0], data[8], data[16]]).toEqual([0, 0, four]);
+    expect([data[4], data[12], data[20]]).toEqual([four, four, 0]);
+    for (let i = 1; i < attrs.length; i += 2) expect(attrs[i]).toBe(right.ramp);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { Pt } from './contours';
 import { gridLatLon, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmLine } from './osm-types';
-import type { RoadPull } from './road-pull';
+import type { ChannelGrade, RoadPull } from './road-pull';
 import type { RoadNet } from './road-net';
 import { isBridge } from './way-styles';
 import { latticeSampler } from './terrain-source';
@@ -27,7 +27,7 @@ interface Station extends Pt { bed: number; reach: number; weight: number }
 
 export interface GorgeSurface {
   points: Pt[];
-  height(x: number, y: number, relief: number, pull: RoadPull, roadAt?: (x: number, y: number) => boolean): number;
+  height(x: number, y: number, relief: number, pull: RoadPull, roadAt?: (x: number, y: number) => boolean, channel?: ChannelGrade): number;
 }
 
 // Metres east and south. The low side of a cliff runs to its right. Intersect
@@ -258,16 +258,16 @@ export function fitGorges(tile: Tile, lines: OsmLine[], net: RoadNet, source: Ar
         }
       }
     }
-    const height: GorgeSurface['height'] = (i, j, relief, pull, roadAt) => {
+    const height: GorgeSurface['height'] = (i, j, relief, pull, roadAt, channel) => {
       const x = i * step, y = j * step;
       const p = profile(x, y);
-      if (!p || p.d <= -50) return pull.surface(i, j, relief, roadAt);
+      if (!p || p.d <= -50) return pull.surface(i, j, relief, roadAt, channel);
       const { d, bed } = p;
       const w = p.weight * smooth(inset(x, y) / 45);
       // Lower the underlying relief first. A bank or a bridge landing can
       // suppress water at a vertex, but should never expose the old DEM there.
       const base = mix(relief, Math.min(relief, bed + 2), w * smooth(d / 14));
-      const pulled = pull.surface(i, j, base, roadAt);
+      const pulled = pull.surface(i, j, base, roadAt, channel);
       if (d >= 14) return pulled;
       const bank = smooth((1 - pull.weight(i, j)) / 0.045);
       if (!bank) return pulled;

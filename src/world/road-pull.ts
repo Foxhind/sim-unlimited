@@ -46,6 +46,9 @@ export interface RoadSurface {
   tunnels?: TunnelApproaches;
 }
 
+/** The polygon profile also governs the parts of its ribbon beyond the mapped banks. */
+export type ChannelGrade = (way: NetWay, x: number, y: number) => number | undefined;
+
 export interface RoadPull {
   /** Terrain samples across the ends of bridge decks that meet ground approaches. */
   landingPoints: Pt[];
@@ -64,12 +67,14 @@ export interface RoadPull {
   decks: Map<number, Array<[number, number]>>;
   /** covered: whether lattice point (x, y) is on a road's bank (BANK_M from its cover's edge into a river's water): its faces are ground */
   bank(x: number, y: number): boolean;
+  /** Solved water level at a mapped centreline station, independent of road and bridge priority. */
+  channelLevel(x: number, y: number): { way: NetWay; h: number } | undefined;
   /**
    * the ground the surface takes at a vertex: `height`, but where that is a river's water and
    * `roadAt` says a road's cover holds the point (its edge thinned and snapped, or shifted onto a
    * trunk past its bed's), the ground as if no river were there: no road cover takes the water's level
    */
-  surface(x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean): number;
+  surface(x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean, channel?: ChannelGrade): number;
   /** A continuous grade from the roads that meet at a repaired junction. */
   junctionHeight(x: number, y: number, lines: ReadonlySet<OsmLine>, base: number): number;
   /** the ground there, given the base relief's height (as if the ways in `skip` were not there) */
@@ -545,7 +550,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
 
   /** the weight, whether on a bed and whether that is a river's (no road's reaches there), the height (or the roads' in a band) */
-  interface Eval { w: number; bed: boolean; water?: boolean; coveredBed?: boolean; carriagewayBed?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
+  interface Eval { w: number; bed: boolean; water?: NetWay; coveredBed?: boolean; carriagewayBed?: boolean; groundRail?: boolean; groundRailCore?: boolean; r: number }
   const raisedRailAt = ({ i, j }: Seg, t: number): boolean => {
     const a = roads.lift?.[i] ?? 0, b = roads.lift?.[j] ?? 0;
     return a + (b - a) * Math.max(0, Math.min(1, t)) >= DECK_CLEAR_M;
@@ -558,6 +563,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     if (scale === 0) return { w: 0, bed: false, r: NaN };
     const list = skip?.size ? near(x, y).filter((si) => !skip.has(segs[si].way)) : near(x, y);
     let topRoad = -Infinity, topWater = -Infinity, topMargin = -Infinity, topCovered = -Infinity;
+    let water: NetWay | undefined;
     let groundRail = false, groundRailCore = false, raisedRailCore = false;
     let wR = 0, scR = 0, sczR = 0, wW = 0, scW = 0, sczW = 0;
     for (const si of list) {
@@ -571,8 +577,9 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       // a road's bed reaches to its outline (BED_MARGIN_M beyond its edge): a river's bed under it
       // does not take the outline down to the water
       if (d <= way.half + (way.water ? WATER_BED_REACH_M : ROAD_BED_REACH_M)) {
-        if (way.water) topWater = Math.max(topWater, way.prio);
-        else if (coveredBeds[s.way]) topCovered = Math.max(topCovered, way.prio);
+        if (way.water) {
+          if (way.prio > topWater) { topWater = way.prio; water = way; }
+        } else if (coveredBeds[s.way]) topCovered = Math.max(topCovered, way.prio);
         // covered: past its cover's edge (ROAD_EDGE_M) a road's bed gives way to a river's water
         else if (covered && d > way.half + ROAD_EDGE_M) topMargin = Math.max(topMargin, way.prio);
         else {
@@ -635,7 +642,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       kz += wk * zAlong(si, pRaw, m);
       k += wk;
     }
-    return { w: 1, bed: true, water: topRoad === -Infinity, coveredBed, carriagewayBed, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
+    return { w: 1, bed: true, water: topRoad === -Infinity ? water : undefined, coveredBed, carriagewayBed, groundRail: keepLower, groundRailCore, r: k > 0 ? kz / k : NaN };
   };
 
   const weight = (x: number, y: number) => evaluate(x, y).w;
@@ -646,12 +653,11 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   };
   /** the rivers (their ways' indices) */
   const rivers = new Set(ways.flatMap((w, k) => (w.water ? [k] : [])));
-  const surface = (x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean) => {
+  const surface = (x: number, y: number, base: number, roadAt?: (x: number, y: number) => boolean, channel?: ChannelGrade) => {
     const e = evaluate(x, y);
     // under a road's cover the river gives way, as everywhere: the ground as if it were not there
-    const h = e.bed
-      ? e.water && roadAt?.(x, y) ? height(x, y, base, rivers) : e.r
-      : e.w > 0 ? base + e.w * (e.r - base) : base;
+    let h = e.bed ? e.r : e.w > 0 ? base + e.w * (e.r - base) : base;
+    if (e.water) h = roadAt?.(x, y) ? height(x, y, base, rivers) : channel?.(e.water, x, y) ?? e.r;
     if (e.coveredBed) return h;
     const nearby = landings.get(ckey(Math.floor(x / CELL), Math.floor(y / CELL)));
     if (!nearby) return h;
@@ -956,7 +962,23 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     }
     return false;
   };
-  return { weight, height, surface, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, deckLandings, portalPoints, ways, decks, bank };
+  const channelLevel: RoadPull['channelLevel'] = (x, y) => {
+    const list = wet.get(ckey(Math.floor(x / WET_CELL), Math.floor(y / WET_CELL)));
+    if (!list) return;
+    // Match the axis itself, not a neighbouring channel whose bed overlaps it.
+    let nearest = 0.5 / mpc(y), best = -1, t = 0;
+    for (const q of list) {
+      project(q, x, y);
+      if (pDist >= nearest) continue;
+      nearest = pDist;
+      best = q;
+      t = Math.max(0, Math.min(1, pRaw));
+    }
+    if (best < 0) return;
+    const { i, j, way } = segs[best];
+    return { way: ways[way], h: z[i] + (z[j] - z[i]) * t };
+  };
+  return { weight, height, surface, channelLevel, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, deckLandings, portalPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {

@@ -75,7 +75,16 @@
 // 238: refresh terrain and vegetation colours in dry climate zones.
 // 239: distinct airfield pavements and exposed rock on steep dry-summer slopes.
 // 240: store downstream headings on river faces.
-export const SCHEMA_VERSION = 240;
+// 243: share shoals, channel widths, bank elevations and current transitions across water passes.
+// 244: use one solved channel grade for the water ribbon and its polygon.
+// 247: conforming water rows and interpolated bank and shelf distances.
+// 248: vertex-only water proximity and packed bank material.
+// 253: vertex distances on both banks, also for draped land and roads.
+// 254: compute shelf distances directly from bank segments at each vertex.
+// 255: persist dry ground transitions and baked water attributes only.
+// 256: bake cover boundaries, paving joints and pool walls into welded vertices.
+// 257: compress repeated vertex transition descriptors in the mesh cache.
+export const SCHEMA_VERSION = 257;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';
@@ -128,7 +137,13 @@ export interface CachedMesh {
   /** Terrain and OSM drape: field-local metres, crop type and area index. */
   cropRows?: ArrayBuffer;
   cropEdges?: ArrayBuffer;
-  groundEdges?: ArrayBuffer;
+  transitions?: ArrayBuffer;
+  roadTransitions?: ArrayBuffer;
+  poolTransitions?: ArrayBuffer;
+  dunes?: boolean;
+  waterDistances?: ArrayBuffer;
+  landDistances?: ArrayBuffer;
+  roadDistances?: ArrayBuffer;
   /** One vegetation class per welded terrain or OSM ground vertex. */
   vegetation?: ArrayBuffer;
   /** Signed normalized smooth DEM slope aspect per welded ground, road, or tree instance. */
@@ -202,11 +217,11 @@ export interface CachedMesh {
 }
 
 type MeshBuffers = 'vertices' | 'ramps' | 'index' | 'bIndex' | 'gIndex' | 'rIndex' | 'midIndex' | 'rMidIndex' | 'wIndex' | 'levels' | 'rLevels' | 'wLevels' | 'morph' | 'trees' | 'lights' | 'bVertices' | 'bRamps' | 'bWindows' | 'bTextures' | 'bEaveShade' | 'bWindowLight' | 'bKinds' | 'gVertices' | 'gRamps' | 'silhouettes' | 'roofLights' | 'nightDots' | 'mastLines' | 'poleLines' | 'beacons' | 'bridgeBeacons' | 'rVertices' | 'railGround' | 'rRamps' | 'rAttrs' | 'wVertices' | 'wRamps' | 'roadLines' | 'pitchLines' | 'lamps' | 'wires' | 'railWires' | 'flashes' | 'signals' | 'signs' | 'trafficWays' | 'trafficCars';
-export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers | 'cropRows' | 'cropEdges' | 'groundEdges' | 'vegetation' | 'slopeAspect' | 'rSlopeAspect' | 'treeSlopeAspect'>>): number {
+export function meshBytes(m: Pick<CachedMesh, 'vertices' | 'ramps'> & Partial<Pick<CachedMesh, MeshBuffers | 'cropRows' | 'cropEdges' | 'transitions' | 'roadTransitions' | 'poolTransitions' | 'waterDistances' | 'landDistances' | 'roadDistances' | 'vegetation' | 'slopeAspect' | 'rSlopeAspect' | 'treeSlopeAspect'>>): number {
   return m.vertices.byteLength + m.ramps.byteLength +
     (m.midIndex?.byteLength ?? 0) + (m.rMidIndex?.byteLength ?? 0) + (m.railGround?.byteLength ?? 0) +
     (m.index?.byteLength ?? 0) + (m.bIndex?.byteLength ?? 0) + (m.gIndex?.byteLength ?? 0) + (m.rIndex?.byteLength ?? 0) + (m.wIndex?.byteLength ?? 0) + (m.levels?.byteLength ?? 0) + (m.rLevels?.byteLength ?? 0) + (m.wLevels?.byteLength ?? 0) +
-    (m.morph?.byteLength ?? 0) + (m.cropRows?.byteLength ?? 0) + (m.cropEdges?.byteLength ?? 0) + (m.groundEdges?.byteLength ?? 0) + (m.vegetation?.byteLength ?? 0) + (m.slopeAspect?.byteLength ?? 0) + (m.rSlopeAspect?.byteLength ?? 0) + (m.treeSlopeAspect?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
+    (m.morph?.byteLength ?? 0) + (m.cropRows?.byteLength ?? 0) + (m.cropEdges?.byteLength ?? 0) + (m.transitions?.byteLength ?? 0) + (m.roadTransitions?.byteLength ?? 0) + (m.poolTransitions?.byteLength ?? 0) + (m.waterDistances?.byteLength ?? 0) + (m.landDistances?.byteLength ?? 0) + (m.roadDistances?.byteLength ?? 0) + (m.vegetation?.byteLength ?? 0) + (m.slopeAspect?.byteLength ?? 0) + (m.rSlopeAspect?.byteLength ?? 0) + (m.treeSlopeAspect?.byteLength ?? 0) + (m.trees?.byteLength ?? 0) + (m.lights?.byteLength ?? 0) +
     (m.bVertices?.byteLength ?? 0) + (m.bRamps?.byteLength ?? 0) + (m.bWindows?.byteLength ?? 0) + (m.bTextures?.byteLength ?? 0) + (m.bEaveShade?.byteLength ?? 0) + (m.bKinds?.byteLength ?? 0) + (m.silhouettes?.byteLength ?? 0) +
     (m.bWindowLight?.byteLength ?? 0) +
     (m.roofLights?.byteLength ?? 0) + (m.nightDots?.byteLength ?? 0) + (m.mastLines?.byteLength ?? 0) + (m.poleLines?.byteLength ?? 0) + (m.beacons?.byteLength ?? 0) + (m.bridgeBeacons?.byteLength ?? 0) +
@@ -282,10 +297,18 @@ async function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => ID
   return request.result;
 }
 
+const transitionStreams = ['transitions', 'roadTransitions', 'poolTransitions'] as const;
+
+/** Check for a paired terrain mesh without cloning its vertex buffers. */
+export async function hasCachedMesh(key: string): Promise<boolean> {
+  return tx('readonly', store => store.count(key)).then(count => count > 0, () => false);
+}
+
 export async function getCachedMesh(key: string): Promise<CachedMesh | undefined> {
   const hit = await tx<CachedMesh | undefined>('readonly', (s) => s.get(key)).catch(() => undefined);
   if (hit) {
     const meta: CacheEntryMeta = { key, ts: Date.now(), bytes: meshBytes(hit) };
+    for (const field of transitionStreams) if (hit[field]) hit[field] = unpackTransitions(hit[field]);
     // bookkeeping must never fail the tile read
     void tx('readwrite', (s) => s.put(meta), META).catch(() => {});
   }
@@ -293,6 +316,8 @@ export async function getCachedMesh(key: string): Promise<CachedMesh | undefined
 }
 
 export async function putCachedMesh(mesh: CachedMesh): Promise<void> {
+  mesh = { ...mesh };
+  for (const field of transitionStreams) if (mesh[field]) mesh[field] = packTransitions(mesh[field]);
   const meta: CacheEntryMeta = {
     key: mesh.key,
     ts: mesh.ts,
@@ -386,4 +411,62 @@ export async function getOsmRaw(key: string): Promise<CachedOsmRaw | undefined> 
 export async function putOsmRaw(entry: CachedOsmRaw): Promise<void> {
   const src = entry.src ?? (await stampOf(entry.key));
   await tx('readwrite', (s) => s.put(src === undefined ? entry : { ...entry, src }), OSM_STORE);
+}
+
+// Two four-word bands per vertex. One nibble per band marks presence,
+// nonzero distance and changes to the previous active descriptor in that lane.
+// Decode in the worker before transfer so uploads need no main-thread work.
+export function packTransitions(buffer: ArrayBuffer): ArrayBuffer {
+  const src = new Uint16Array(buffer);
+  const count = buffer.byteLength / 16;
+  const start = 2 + Math.ceil(count / 2);
+  const packed = new Uint16Array(start + src.length);
+  new Uint32Array(packed.buffer, 0, 1)[0] = count;
+  const masks = new Uint8Array(packed.buffer, 4, count);
+  const prev = new Uint16Array(8);
+  let out = start;
+  for (let i = 0; i < src.length; i += 4) {
+    if (!src[i + 1]) continue;
+    const lane = i & 4;
+    let mask = 1;
+    if (src[i]) {
+      mask |= 2;
+      packed[out++] = src[i];
+    }
+    if (src[i + 1] !== prev[lane + 1]) {
+      mask |= 4;
+      packed[out++] = prev[lane + 1] = src[i + 1];
+    }
+    if (src[i + 2] !== prev[lane + 2] || src[i + 3] !== prev[lane + 3]) {
+      mask |= 8;
+      packed[out++] = prev[lane + 2] = src[i + 2];
+      packed[out++] = prev[lane + 3] = src[i + 3];
+    }
+    masks[i >> 3] |= mask << lane;
+  }
+  return packed.buffer.slice(0, out * 2);
+}
+
+export function unpackTransitions(buffer: ArrayBuffer): ArrayBuffer {
+  const count = new Uint32Array(buffer, 0, 1)[0];
+  const masks = new Uint8Array(buffer, 4, count);
+  const packed = new Uint16Array(buffer);
+  let at = 2 + Math.ceil(count / 2);
+  const dst = new Uint16Array(count * 8);
+  const prev = new Uint16Array(8);
+  for (let i = 0; i < dst.length; i += 4) {
+    const lane = i & 4;
+    const mask = masks[i >> 3] >> lane;
+    if (!(mask & 1)) continue;
+    if (mask & 2) dst[i] = packed[at++];
+    if (mask & 4) prev[lane + 1] = packed[at++];
+    if (mask & 8) {
+      prev[lane + 2] = packed[at++];
+      prev[lane + 3] = packed[at++];
+    }
+    dst[i + 1] = prev[lane + 1];
+    dst[i + 2] = prev[lane + 2];
+    dst[i + 3] = prev[lane + 3];
+  }
+  return dst.buffer;
 }
