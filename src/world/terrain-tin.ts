@@ -172,7 +172,8 @@ export interface TinOptions {
 
 export interface SurfacePlan {
   extraPoints: ReadonlyArray<Pt>;
-  reshape: (x: number, y: number, h: number) => number;
+  /** On a profiled channel the plan may raise a bank above the polygon's water level. */
+  reshape: (x: number, y: number, h: number, channelVertex?: number) => number;
   /** the fixed lines for the first build (no argument), or for another after a build of `vertices`; undefined: that build stands */
   next(vertices?: number): ReadonlyArray<ReadonlyArray<Pt>> | undefined;
 }
@@ -1489,7 +1490,7 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
    * vertices on it at 0 m, 3 m under the road, 14/9517/6398), but on the border, where the
    * neighbour keeps it too
    */
-  const reshapeHeights = (r: { vx: number[]; vy: number[]; vh: number[]; tris: Tri[]; coastEdges: Set<number>; shared: Set<number> }, reshape: (x: number, y: number, h: number) => number, sea: Uint8Array) => {
+  const reshapeHeights = (r: { vx: number[]; vy: number[]; vh: number[]; tris: Tri[]; coastEdges: Set<number>; shared: Set<number> }, reshape: SurfacePlan['reshape'], sea: Uint8Array) => {
     const { vx, vy, vh } = r;
     const fixed = new Uint8Array(vx.length);
     const onBorder = (k: number) => vx[k] === 0 || vx[k] === grid || vy[k] === 0 || vy[k] === grid;
@@ -1500,7 +1501,13 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
       if (sea[ti]) fixed[t.a] = fixed[t.b] = fixed[t.c] = 1;
     }
     for (let k = 0; k < vx.length; k++) {
-      if (fixed[k] || (vh[k] <= 0 && onBorder(k)) || padAt({ x: vx[k], y: vy[k] }) !== undefined) {
+      if (fixed[k] || (vh[k] <= 0 && onBorder(k))) {
+        fixed[k] = 1;
+        continue;
+      }
+      const pad = padAt({ x: vx[k], y: vy[k] })?.pad;
+      if (pad) {
+        if (pad.profile && plan) vh[k] = reshape(vx[k], vy[k], vh[k], k);
         fixed[k] = 1;
         continue;
       }

@@ -3909,7 +3909,8 @@ void main() {
     && vStreetNormal.y >= 0.0 && groundIsNatural(vGroundRamp);
   LandscapePattern landscape = uniformLandscape;
   if (natural) landscape = landscapePattern(vEdgeNoiseUV, max(fw.x, fw.y));
-  bool paved = groundIsPaved(vGroundRamp);
+  // Default footways and their bridge decks carry a literal colour instead of a material ID.
+  bool paved = groundIsPaved(vGroundRamp) || groundHasHardSurfaceFlags(vGroundRamp);
   bool textured = uSpeckle == 1 ? vStreetNormal.y >= 0.0 : (paved || vGroundMaterial != 0u) && vStreetNormal.y > 0.0;
   if (textured && vWater < 0.5 && vSelfLit < 0.5) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow.x;

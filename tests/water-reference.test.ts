@@ -1,17 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { archiveWaterReference, type WaterTile } from '../src/world/archive-water';
 import { applyPads, loadPads, type Pad } from '../src/world/aerodrome';
-import { gridLatLon, tileBounds, type Tile } from '../src/world/geodesy';
+import { gridLatLon, tileBounds, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import type { LonLat, OsmArea } from '../src/world/osm-types';
 import { buildGroundCover } from '../src/world/ground-cover';
 import { gradeWaterPad } from '../src/world/standing-water';
 import { buildRoadNet } from '../src/world/road-net';
-import { buildSurfaceTin } from '../src/world/surface-tin';
+import { roadPullOf } from '../src/world/road-pull';
+import { buildSurfaceTin, roadSurfaceOf } from '../src/world/surface-tin';
 import { waterAxes, waterBounds } from '../src/world/water-reference';
 import { RAMP, withoutPavingDirection } from '../src/engine/palette';
 import { buildTerrainMesh } from '../src/world/terrain-mesher';
 import { areaFlow, CHANNEL_RAMP, flowRamp } from '../src/world/water-flow';
-import { tinSampler } from '../src/world/terrain-tin';
+import { tinLocator, tinSampler } from '../src/world/terrain-tin';
 
 const west: Tile = { z: 14, x: 8191, y: 8192 };
 const east = { ...west, x: west.x + 1 };
@@ -81,6 +82,51 @@ describe('shared water surface across clipped tile polygons', () => {
         expect(mesh(...point(x, y))).toBeCloseTo(expected, 3);
     }
     expect(pads[0].profile).toEqual(original);
+  });
+
+  it('keeps a canal open between paved banks and a short footbridge level on a crowded tile', async () => {
+    // As on İnönü Bulvarı, one sidewalk overlaps the channel ribbon, the
+    // other only the mapped polygon. Both must stay at the approach grade.
+    const m = 1 / tileSizeMeters(west);
+    const at = (x: number, y: number) => point(0.5 + x * m, 0.5 + y * m);
+    const canal = { tags: { waterway: 'canal', width: '8' }, points: [at(0, -120), at(0, 120)] };
+    const polygon = {
+      tags: { natural: 'water', water: 'canal' },
+      rings: [[at(-4, -120), at(5, -120), at(5, 120), at(-4, 120), at(-4, -120)]],
+      waterReference: { samples: [], mouths: [], axes: [canal.points] },
+    };
+    const walks = [-4.4, 5.5].map(x => ({ tags: { highway: 'footway' }, points: [at(x, -120), at(x, 0), at(x, 120)] }));
+    const bridge = { tags: { highway: 'footway', bridge: 'yes', layer: '1' }, points: walks.map(w => w.points[1]) };
+    const drives = Array.from({ length: 40 }, (_, i) => ({
+      tags: { highway: 'service' }, points: [at(50 + i * 12, -140), at(50 + i * 12, 140)],
+    }));
+    const data = { areas: [polygon], lines: [...drives, canal, bridge, ...walks], points: [] };
+    const pads = await loadPads(data), net = buildRoadNet(data.lines);
+    const roads = roadSurfaceOf(west, data, net, new Float64Array(net.samples.length).fill(60));
+    const grid = 64, heights = new Float32Array((grid + 1) ** 2).fill(60);
+    applyPads({ heights }, west, grid, pads);
+    const cover = buildGroundCover(west, grid, data, roads);
+    const tin = buildSurfaceTin(west, grid, heights, { pads, roads, cover, maxSurfaceVerts: 1100 });
+    const sample = tinSampler(tin, west), locate = tinLocator(tin, west);
+    expect(tin.vx.length).toBeLessThanOrEqual(1100);
+    const { landingPoints } = roadPullOf(west, grid, roads, true);
+    for (const x of [-4.4, 5.5]) {
+      expect(landingPoints.some(p => Math.abs(p.x / grid - (0.5 + x * m)) < 0.01 * m)).toBe(true);
+    }
+    expect(drives.some(d => tin.loose?.has(d))).toBe(true);
+    expect(walks.some(w => tin.loose?.has(w))).toBe(false);
+    for (let y = -100; y <= 100; y += 5) {
+      for (const x of [-4.4, 5.5]) expect(sample(...at(x, y))).toBeCloseTo(60, 1);
+      for (const x of [-2, 0, 2]) {
+        const face = locate(...at(x, y))!.tri;
+        expect(cover.shapes[tin.cover![face]]?.kind).toBe('water');
+        expect(sample(...at(x, y))).toBeCloseTo(57.5, 1);
+      }
+    }
+    tin.tris.forEach(({ a, b, c }, f) => {
+      if (!tin.standingWater?.[f] && cover.shapes[tin.cover![f]]?.kind !== 'water') return;
+      expect(Math.max(tin.vh[a], tin.vh[b], tin.vh[c])).toBeLessThan(58);
+    });
   });
 
   it('keeps the same descent across a clipped network, preserving the sea and unsolved stations', async () => {

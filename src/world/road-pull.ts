@@ -52,6 +52,8 @@ export type ChannelGrade = (way: NetWay, x: number, y: number) => number | undef
 export interface RoadPull {
   /** Terrain samples across the ends of bridge decks that meet ground approaches. */
   landingPoints: Pt[];
+  /** Paths close enough to a channel that draping them could pull them down its bank. */
+  bankPaths: ReadonlySet<OsmLine>;
   /** Pinned cross-sections at raised approaches, keyed by the way carrying the deck. */
   deckLandings: ReadonlyMap<OsmLine, readonly Landing[]>;
   /** Samples holding up the relief just past a tunnel entrance. */
@@ -769,7 +771,14 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const sharedRoad = shared && isCarriageway(shared.tags);
     const rail = !!w.line.tags.railway;
     const path = w.approach || isUrbanPath(w.line.tags);
-    if (!runs.length || (!shared && !rail && !isCarriageway(w.line.tags))) continue;
+    // A footbridge over a channel can be level with the DEM at both
+    // ends. Pin its landing before the terrain falls away to the water.
+    const footbridge = path && !w.approach && w.line.tags.highway !== 'steps' && roads.over?.[wi]?.some(([a, b]) => {
+      const { i, t } = along(w.first, w.first + w.count - 1, (a + b) / 2);
+      const x = sx[i] + t * (sx[i + 1] - sx[i]), y = sy[i] + t * (sy[i + 1] - sy[i]);
+      return wet.has(ckey(Math.floor(x / WET_CELL), Math.floor(y / WET_CELL)));
+    });
+    if (!runs.length || (!shared && !rail && !footbridge && !isCarriageway(w.line.tags))) continue;
     const first = w.first, last = first + w.count - 1;
     // On a low bridge the ground ribbon may end partway along the
     // mapped way. Pin both sides of that cut just like a mapped end.
@@ -942,6 +951,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
   /** the band rows' points inside the tile, the senior roads' first */
   const rowPoints: Pt[] = [];
   const banks: Array<{ way: number; lines: Pt[][] }> = [];
+  const bankPaths = new Set<OsmLine>();
   const beds = bedOutlines();
   /**
    * covered: on a river's bed within BANK_M (and a hair) of a road's cover's edge or square end (or
@@ -978,7 +988,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
     const { i, j, way } = segs[best];
     return { way: ways[way], h: z[i] + (z[j] - z[i]) * t };
   };
-  return { weight, height, surface, channelLevel, junctionHeight, beds, banks, borderPoints, bandPoints, landingPoints, deckLandings, portalPoints, ways, decks, bank };
+  return { weight, height, surface, channelLevel, junctionHeight, beds, banks, bankPaths, borderPoints, bandPoints, landingPoints, deckLandings, portalPoints, ways, decks, bank };
 
   /** where the polyline crosses the tile border: shared points (the neighbour has them too) */
   function crossBorder(pts: Pt[]): void {
@@ -1065,7 +1075,8 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
    * water row runs over a river's bed no road's reaches, rung to rung: each piece of them reaches to
    * the rungs past the water, so the rows cross what bounds it there (its edge, another road's rows).
    */
-  function bankLines(run: number[], half: number, normals: Array<Array<[number, number]>>, ends: BedEnd[]): Pt[][] {
+  function bankLines(run: number[], way: NetWay, normals: Array<Array<[number, number]>>, ends: BedEnd[]): Pt[][] {
+    const half = way.half;
     // covered, the road's row is its cover's edge (the bed's): the water row BANK_M beyond it
     const rIn = half + ROAD_BED_REACH_M - BANK_IN_M, rOut = half + (covered ? 0 : ROAD_BED_REACH_M) + BANK_M;
     // the samples a river's bed comes near (within the water row's reach and half the samples' spacing):
@@ -1084,6 +1095,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
       }
     }
     if (!close.size) return [];
+    if (way.approach || isUrbanPath(way.line.tags)) bankPaths.add(way.line);
     /** metres in lattice cells at sample k */
     const cells = (k: number, metres: number) => metres / (cellM * Math.cos((latAt[k] * Math.PI) / 180));
     /** the rungs: a point of each row across from each other, and the sample they are laid from */
@@ -1509,7 +1521,7 @@ export function buildRoadPull(tile: Tile, grid: number, roads: RoadSurface, cove
         if (run.length >= 2) {
           const normals = runNormals(run);
           if (!way.water) {
-            const lines = bankLines(run, way.half, normals, structureEnds[wi]);
+            const lines = bankLines(run, way, normals, structureEnds[wi]);
             if (lines.length) banks.push({ way: wi, lines });
           }
           for (const side of [-1, 1]) {

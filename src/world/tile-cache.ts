@@ -87,7 +87,8 @@
 // 258: sample offshore shoals and resolve dry ridges between banks.
 // 259: align the relief and surface profiles at sloping pad crossings.
 // 260: keep channel axis samples at tile cuts.
-export const SCHEMA_VERSION = 260;
+// 262: keep canal banks dry and align textured footbridge landings with their approaches.
+export const SCHEMA_VERSION = 262;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

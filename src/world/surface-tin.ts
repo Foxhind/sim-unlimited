@@ -207,7 +207,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
     }
   }
   const units = cover
-    ? coverUnits(cover, grid, coverBorder, pull?.beds ?? [], pull?.banks ?? [], pull?.ways ?? [], grid / tileSizeMeters(tile))
+    ? coverUnits(cover, grid, coverBorder, pull, grid / tileSizeMeters(tile))
     : bedUnits(pull!.beds, pull!.banks, pull!.ways, grid, coverBorder);
   /**
    * whether a road's cover (carriageway, shoulder, path) holds lattice point (x, y), or within
@@ -218,6 +218,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
     const si = cover.locate(x + dx, y + dy);
     return si >= 0 && ROAD_COVERS.has(cover.shapes[si].kind);
   }) : undefined;
+  const raisedBanks: number[] = [];
   let picked = 0;
   const tin = buildTerrainTin(tile, grid, heights, {
     ...tinOpts,
@@ -270,7 +271,12 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
         // A tile whose entire cover fits should keep all of it.
         if (wet && picked < units.length) {
           const reserve = BANK_RESERVE * Math.min(1, maxSurfaceVerts / MAX_SURFACE_VERTS);
-          while (picked > 0 && used > room - reserve && units[picked - 1].rank >= PATH_BUDGET_RANK) {
+          while (picked > 0 && used > room - reserve) {
+            const last = units[picked - 1];
+            // Even the junctions can fill a dense tile. Keep room for the
+            // channel centre row or the shore shader sees only bank vertices.
+            const minor = pull?.banks.length && last.rank === COVER_RANK.carriageway && last.prio <= JUNCTION_BUDGET_PRIO;
+            if (last.rank < PATH_BUDGET_RANK && !minor) break;
             used -= units[--picked].count;
           }
         }
@@ -279,11 +285,15 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
       };
       return {
         extraPoints: points,
-        reshape: (x, y, h) => {
-          if (!pull) return h;
+        reshape: (x, y, h, channelVertex) => {
+          // The mapped polygon can extend under the pavement, even beyond the
+          // centreline ribbon. Keep its profile everywhere except on the road.
+          if (!pull || (channelVertex !== undefined && !roadAt?.(x, y))) return h;
           const base = gorge ? gorge.height(x, y, h, pull, roadAt, graded?.channel) : pull.surface(x, y, h, roadAt, graded?.channel);
           const grade = cover?.junctionGradeAt(x, y);
-          return grade ? base + grade.weight * (pull.junctionHeight(x, y, grade.lines, base) - base) : base;
+          const level = grade ? base + grade.weight * (pull.junctionHeight(x, y, grade.lines, base) - base) : base;
+          if (channelVertex !== undefined && level > h + BANK_STEP_M) raisedBanks.push(channelVertex);
+          return level;
         },
         next: (vertices) => {
           if (vertices === undefined) return pick();
@@ -319,6 +329,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   const skipRailGround = (si: number): boolean => railGround[si] || skip(si);
   /** per vertex: 0 not asked, 1 under a road's cover over a river's water, its ground the land's (RoadPull.surface) BANK_STEP_M or more off the water's, 2 not */
   const roadV = new Uint8Array(tin.vx.length);
+  for (const v of raisedBanks) roadV[v] = 1;
   const underRoad = (v: number): boolean => {
     if (!roadV[v]) {
       const x = tin.vx[v], y = tin.vy[v];
@@ -346,6 +357,8 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   tin.tris.forEach((t, f) => {
     const [x, y] = centre(t);
     const si = faces[f] = findCover(t, x, y, skip);
+    // A dry bank must also lose the underlying polygon's water material.
+    if (tin.standingWater?.[f] && (si < 0 ? onBank(t, x, y) : ROAD_COVERS.has(cover.shapes[si].kind))) tin.standingWater[f] = 0;
     if (groundCover) groundCover[f] = railGround[si] ? findCover(t, x, y, skipRailGround) : si;
   });
   if (!looseShapes.length) return finish({ ...out, cover: faces, groundCover });
@@ -385,9 +398,9 @@ function bedUnits(beds: ReadonlyArray<{ way: number; edges: Pt[][] }>, banks: Re
  * whenever this one is.
  */
 function coverUnits(
-  cover: GroundCover, grid: number, border: Pt[], beds: ReadonlyArray<{ way: number; edges: Pt[][] }>, banks: ReadonlyArray<{ way: number; lines: Pt[][] }>,
-  ways: ReadonlyArray<NetWay>, latticePerMetre: number,
+  cover: GroundCover, grid: number, border: Pt[], pull: RoadPull | undefined, latticePerMetre: number,
 ): Unit[] {
+  const { beds = [], banks = [], ways = [], bankPaths } = pull ?? {};
   const units: Unit[] = [];
   /** each covered way's bed outline: its points go onto the way's own edges when it is picked */
   const profiles = new Map<Unit, Pt[][]>();
@@ -412,19 +425,26 @@ function coverUnits(
       const road = s.kind === 'carriageway' || s.kind === 'shoulder';
       // a road's unit is a carriageway's, though only its shoulder reaches the tile (its carriageway trimmed to a junction past the border)
       u = { lines: [], count: 0, shapes: [], rank: budgetRank(s.kind === 'shoulder' ? 'carriageway' : s.kind), prio: s.junction ? JUNCTION_BUDGET_PRIO : s.prio, tie: road ? tieBreak((s.source as OsmLine).points[0]) : 0, first: si };
+      // A dropped water outline lets the town drape cover the channel.
+      if (banks.length && s.kind === 'water') {
+        u.rank = COVER_RANK.carriageway;
+        u.prio = WATER_BUDGET_PRIO;
+      }
       bySource.set(key, u);
       units.push(u);
     }
     u.shapes.push(si);
     if (RIBBON_KINDS.has(s.kind) && !s.junction) u.way = s.source as OsmLine;
   });
-  // Reserve both sides of an underpass before ordinary roads. Otherwise a
-  // dropped sidewalk or service road follows the steep bank between levels.
-  for (const w of ways) if (w.line.underpassApproach || hasCoveredBed(w)) {
+  // Keep both sides of underpasses, and the paths supporting the bank and
+  // footbridge landings. A loose path would drape down the slope into the water.
+  for (const w of ways) {
+    const underpass = w.line.underpassApproach || hasCoveredBed(w);
+    if (!underpass && !bankPaths?.has(w.line)) continue;
     const unit = bySource.get(w.line);
-    if (unit) {
+    if (unit && (underpass || unit.rank === PATH_BUDGET_RANK)) {
       unit.rank = COVER_RANK.carriageway;
-      unit.prio = Number.MAX_SAFE_INTEGER;
+      unit.prio = underpass ? Number.MAX_SAFE_INTEGER : BANK_BUDGET_PRIO;
     }
   }
   units.sort(byPlace);
@@ -558,6 +578,9 @@ function distinctPoints(lines: ReadonlyArray<ReadonlyArray<Pt>>, grid: number): 
 const isOverlay = (s: GroundCover['shapes'][number]): boolean => !!s.overlay;
 /** a junction's surface's place in the budget among the carriageways: a priority above a service road's, below a living street's */
 const JUNCTION_BUDGET_PRIO = 1.95;
+// On tiles with road banks, keep water and its bank edges between living streets and junctions.
+const WATER_BUDGET_PRIO = 2;
+const BANK_BUDGET_PRIO = 1.99;
 // Preserve track geometry in dense tiles even though the road surface covers the ballast.
 const budgetRank = (k: CoverKind): number => (k === 'ballast' ? 2 : k === 'water' ? 4.5 : k === 'path' ? PATH_BUDGET_RANK : COVER_RANK[k]);
 /** a path in the budget after the shoulders and the water, though it lies over a shoulder (COVER_RANK): a dense town's paths go before its rivers */

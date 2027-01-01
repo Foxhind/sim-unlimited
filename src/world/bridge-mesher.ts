@@ -3,7 +3,7 @@
  * an approach its embankment. The road surface and the structural faces share cross-sections.
  * Only the surface triangles are sent to the road renderer for paint and material attributes.
  */
-import { colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, RAMP, TIMBER_RAILING } from '../engine/palette';
+import { BARRIER_TEXTURE, colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, RAMP, TIMBER_RAILING } from '../engine/palette';
 import { WINDOW_ATTR_FLOATS } from './building-mesher';
 import { pushPrism } from './mast-mesher';
 import type { PackedMesh } from './mesh-buffers';
@@ -726,8 +726,19 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
     if (s.wall) wallEnd(s);
   }
   const mesh: PackedMesh = { vertices: new Float32Array(verts), ramps: new Uint32Array(ramps) };
+  // Project vertical concrete panels in tile metres. The slab and parapet
+  // share a grid even where the deck is split at intermediate stations.
+  for (let i = 0; i < ramps.length; i++) {
+    const k = i * 6;
+    if ((ramps[i] & ~ELEVATED_SURFACE_FLAG) !== RAMP.CONCRETE || Math.abs(verts[k + 4]) > 1e-5) continue;
+    const attrs = mesh.attrs ??= new Float32Array(ramps.length * WINDOW_ATTR_FLOATS);
+    const at = i * WINDOW_ATTR_FLOATS;
+    attrs[at] = verts[k] * verts[k + 5] - verts[k + 2] * verts[k + 3];
+    attrs[at + 1] = verts[k + 1];
+    attrs[at + 4] = -BARRIER_TEXTURE.CONCRETE;
+  }
   if (railPanels.length) {
-    const attrs = new Float32Array(ramps.length * WINDOW_ATTR_FLOATS);
+    const attrs = mesh.attrs ??= new Float32Array(ramps.length * WINDOW_ATTR_FLOATS);
     for (const { first, from, to, flipped } of railPanels) {
       const bottomA = [from, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
       const bottomB = [to, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
@@ -737,7 +748,6 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
         ? [...bottomA, ...topB, ...bottomB, ...bottomA, ...topA, ...topB]
         : [...bottomA, ...bottomB, ...topB, ...bottomA, ...topB, ...topA], first * WINDOW_ATTR_FLOATS);
     }
-    mesh.attrs = attrs;
   }
   return mesh;
 }

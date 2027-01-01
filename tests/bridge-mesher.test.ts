@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, LIGHT, RAMP, TIMBER_RAILING } from '../src/engine/palette';
+import { BARRIER_TEXTURE, colourOf, ELEVATED_SURFACE_FLAG, GROUND_SURFACE_RGB, LIGHT, RAMP, TIMBER_RAILING } from '../src/engine/palette';
 import { buildDecks, deckJoint, insertAt, MITRE_LIMIT, PARAPET_M, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SHARED_DECK, SLAB_THICK_M, type DeckRun, type DeckStation } from '../src/world/bridge-mesher';
 import { DeckClearance } from '../src/world/deck-clearance';
 import { buildCableStayedBridge } from '../src/world/cable-stayed-bridge';
@@ -55,6 +55,19 @@ describe('bridge bodies and embankments', () => {
     const feet = new Set(p.filter((v) => v.y < GROUND).map((v) => Math.round(v.x / 10) * 10));
     expect([...feet].sort((a, b) => a - b)).toEqual([0, 30, 60, 90]);
     for (const v of m.vertices) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it('continues the concrete panel texture from the slab up the parapet', () => {
+    const mesh = buildDecks([run(106, true)]);
+    const levels = new Set<number>();
+    points(mesh).forEach(({ x, y, z }, i) => {
+      if (z !== 5 || mesh.vertices[6 * i + 5] !== 1) return;
+      expect(mesh.attrs![5 * i + 4]).toBe(-BARRIER_TEXTURE.CONCRETE);
+      expect(mesh.attrs![5 * i]).toBeCloseTo(x);
+      expect(mesh.attrs![5 * i + 1]).toBeCloseTo(y);
+      levels.add(Math.round(y * 10));
+    });
+    expect(levels).toEqual(new Set([1050, 1060, 1069]));
   });
 
   it('uses one cutout panel on each open timber edge', () => {
