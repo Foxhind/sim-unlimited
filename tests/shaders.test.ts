@@ -3,6 +3,19 @@ import { CLIMATE, FLAME_STEP, MAT, SELF_LIT_FLAG, selfLit, SLOPE_ASPECT_ATTR, SN
 import { seaLevelTemperature } from '../src/world/climate-colour';
 import { AIRCRAFT_VS, DEPTH_FAR, DEPTH_PULL, depthPull, GRASS_SURFACE_FS, GRASS_SURFACE_VS, POINTS_FS, POINTS_VS, RAIL_GROUND_FS, RAIL_GROUND_VS, REVERSED_NEAR, TREE_VS, WORLD_FS, WORLD_VS } from '../src/engine/shaders';
 
+it('blends grain projections on slopes while keeping landscape and shoreline masks horizontal', async () => {
+  const { CITY_SURFACE_FS } = await import('../src/engine/shaders');
+  expect(WORLD_VS).toContain('1.0 - smoothstep(0.42, 0.82, abs(n.y))');
+  expect(WORLD_VS).toContain('vSideWeight = side.x > side.y ? weight : -weight;');
+  for (const fs of [WORLD_FS, CITY_SURFACE_FS]) {
+    expect(fs).toContain('if (side == 0.0 || side == 1.0) return base;');
+    expect(fs).toContain('return mix(base, planarDetail(c, sideUV,');
+    expect(fs).toContain('landscapePattern(vEdgeNoiseUV,');
+  }
+  expect(WORLD_FS).toContain('groundDetail(bed, uv, fp, heightWidth,');
+  expect(WORLD_FS).toContain('vec2 uv = vEdgeNoiseUV;');
+});
+
 it('links the ground-material varying shared by the world, tree and aircraft programs', () => {
   expect(WORLD_FS).toContain('flat in highp uint vGroundMaterial;');
   for (const vertex of [WORLD_VS, TREE_VS, AIRCRAFT_VS]) expect(vertex).toContain('flat out highp uint vGroundMaterial;');

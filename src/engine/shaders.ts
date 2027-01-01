@@ -2167,10 +2167,11 @@ const EDGE_NOISE_UV_GLSL = `
 uniform bool uEdgeNoiseTextured;
 out vec2 vEdgeNoiseUV;
 ${PUDDLE_AXES_GLSL}
+const mat2 edgeNoiseAxes = mat2(4, 3, -3, 4);
 vec2 edgeNoiseUV(vec2 wxz) {
   // Use the generated vertex positions for both terrain and drapes. The frame's wrap
   // shifts both scales by whole repeats, so interpolation and origin rebases preserve the mask.
-  return mat2(4, 3, -3, 4) * (puddleAxes() * wxz + uPuddleFrame.xy) / ${EDGE_NOISE_UV_SPAN}.0;
+  return edgeNoiseAxes * (puddleAxes() * wxz + uPuddleFrame.xy) / ${EDGE_NOISE_UV_SPAN}.0;
 }
 `;
 
@@ -2270,6 +2271,8 @@ uniform bool uSnowEdge;
 ${GROUND_MATERIAL_GLSL}
 #if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
 ${EDGE_NOISE_UV_GLSL}
+out float vGroundHeight;
+flat out mediump float vSideWeight;
 #endif
 #ifdef BUILDING_SPILL
 // Baked diffuse bounce from ordinary windows and windows that stay on all night.
@@ -2363,9 +2366,6 @@ void main() {
   vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vElevated = (ramp & ${ELEVATED_SURFACE_FLAG}u) != 0u ? 1.0 : 0.0;
   vec3 wp = toWorld(aPos);
-#if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
-  vEdgeNoiseUV = edgeNoiseUV(wp.xz);
-#endif
   if ((int(aMorph.y) & uCoarse) != 0) wp.y += aMorph.x;
   vec3 rel = wp - uCamPos;
   float d = length(rel.xz);
@@ -2374,6 +2374,14 @@ void main() {
   wp.y -= (d * d) / (2.0 * 6371000.0);
   vec3 n = normalize(toWorldDir(aNormal));
   vStreetNormal = n;
+#if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
+  vEdgeNoiseUV = edgeNoiseUV(wp.xz);
+  vGroundHeight = height;
+  // The sign selects the less stretched side projection in the noise frame.
+  vec2 side = abs(edgeNoiseAxes * (puddleAxes() * n.xz));
+  float weight = 1.0 - smoothstep(0.42, 0.82, abs(n.y));
+  vSideWeight = side.x > side.y ? weight : -weight;
+#endif
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
@@ -2430,7 +2438,7 @@ void main() {
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
   bool paved = groundIsPaved(ramp);
 #ifdef CITY_SURFACE
-  bool natural = uSpeckle == 1 && groundIsNatural(ramp) && vSelfLit < 0.5 && vElevated < 0.5 && n.y > 0.0;
+  bool natural = uSpeckle == 1 && groundIsNatural(ramp) && vSelfLit < 0.5 && vElevated < 0.5 && n.y >= 0.0;
   vCitySurface = vec3(float(paved), snowCover ? 0.18 : 1.0, float(natural));
 #endif
   bool paint = id == ${ZEBRA_WHITE}u || id == ${ZEBRA_YELLOW}u;
@@ -2543,6 +2551,8 @@ vec2 edgeNoiseAt(vec2 uv, float footprint) {
 // smaller features independently at oblique angles and at altitude.
 const GROUND_DETAIL_GLSL = `
 uniform vec2 uLandscapeShift;
+in float vGroundHeight;
+flat in mediump float vSideWeight;
 vec2 landscapeUV(vec2 uv) {
   // Undo the small-scale 3-4-5 rotation and sample a single repeat per
   // world-frame period. With 64 cells, the broad spots are about 100 m wide.
@@ -2580,7 +2590,7 @@ vec3 landscapeColour(vec3 c, LandscapePattern pattern, float clear) {
   vec3 dry = green * pattern.dryness * vec3(0.36, 0.09, 0.02);
   return c * (1.0 + clear * (pattern.tone + dry));
 }
-vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved, float contrast) {
+vec3 planarDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved, float contrast) {
   const float span = ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
   vec4 broad = surfaceLayers(uv * 0.125, span * 8.0, footprint);
   vec4 patches = surfaceLayers(mat2(0.5, -0.5, 0.5, 0.5) * uv, span, footprint * 0.707);
@@ -2594,6 +2604,16 @@ vec3 groundDetail(vec3 c, vec2 uv, float footprint, float clear, bool paved, flo
   vec2 relief = contrast > 0.0 ? contrast * vec2(broad.a, patches.a) : vec2(broad.r, patches.r);
   vec3 dry = green * (relief.x + 0.6 * relief.y) * vec3(0.16, 0.02, -0.08);
   return c * (1.0 + clear * (dry + 0.20 * relief.x + 0.18 * relief.y + 0.23 * grit + 0.21 * grain));
+}
+// Only the material grain follows the slope. Geographic masks stay in XZ.
+vec3 groundDetail(vec3 c, vec2 uv, float footprint, float heightWidth, float clear, bool paved, float contrast) {
+  float side = abs(vSideWeight);
+  float h = vGroundHeight / ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
+  vec2 sideUV = vSideWeight > 0.0 ? vec2(uv.y, h) : vec2(h, uv.x);
+  // Gentle slopes and cliffs each need just one sample per octave.
+  vec3 base = planarDetail(c, side == 1.0 ? sideUV : uv, side == 1.0 ? max(footprint, heightWidth) : footprint, clear, paved, contrast);
+  if (side == 0.0 || side == 1.0) return base;
+  return mix(base, planarDetail(c, sideUV, max(footprint, heightWidth), clear, paved, contrast), side);
 }
 `;
 
@@ -3114,6 +3134,7 @@ void main() {
   float visibility = sunLit();
   vec3 colour = sunShaded(visibility);
   vec2 fw = fwidth(vEdgeNoiseUV) * ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
+  float heightWidth = fwidth(vGroundHeight);
   if (uOutlined > 0.0) {
     vec3 white = visibility < 1.0 ? vRef * colour / max(vColor, vec3(0.001)) : vRef;
     colour = facadePanes(colour, white, vWinUV, vWinEdge, vCityFog);
@@ -3123,7 +3144,7 @@ void main() {
     bool natural = vCitySurface.z > 0.5;
     LandscapePattern landscape = uniformLandscape;
     if (natural) landscape = landscapePattern(vEdgeNoiseUV, footprint);
-    colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5, landscape.contrast);
+    colour = groundDetail(colour, vEdgeNoiseUV, footprint, heightWidth, clear, vCitySurface.x > 0.5, landscape.contrast);
     if (natural) colour = landscapeColour(colour, landscape, clear);
   }
   oColor = vec4(colour, outlineAlpha(directVisibility(visibility) * vDirectSun * uOutlined));
@@ -3636,7 +3657,7 @@ vec3 groundShade(uint ramp, float temperature, float visibility, float grassAutu
 }
 
 #ifndef NO_WATER
-vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility, inout bool mirror) {
+vec3 coastTransition(vec3 colour, Coast coast, float fp, float heightWidth, float visibility, inout bool mirror) {
   // The signed distance follows the rendered mesh. Only the swash moves,
   // leaving the damp high-water mark and the underlying geography fixed.
   float scale = coast.sandy ? 1.0 : ${BANK_SCALE};
@@ -3665,7 +3686,7 @@ vec3 coastTransition(vec3 colour, Coast coast, float fp, float visibility, inout
   vec3 foamLight = groundShade(${MATERIAL_FLAG | MAT.SNOW}u, 99.0, visibility, 0.0);
   // Expose silt under the vegetation at the waterline.
   if (!coast.sandy) bed = mix(bed, foamLight * vec3(0.56, 0.47, 0.35), 0.65 + 0.30 * bank);
-  vec3 damp = groundDetail(bed, uv, fp, 0.64, false, 0.0) * vec3(0.72, 0.74, 0.79);
+  vec3 damp = groundDetail(bed, uv, fp, heightWidth, 0.64, false, 0.0) * vec3(0.72, 0.74, 0.79);
   float sheen = pow(max(0.0, 1.0 + gWinD.y), 3.0) * smoothstep(-5.0, 0.0, d);
   damp = mix(damp, vHaze, 0.32 * sheen);
   vec3 film = mix(damp, foamLight * vec3(0.42, 0.69, 0.72), 0.56 + ripple * 0.35);
@@ -3877,6 +3898,7 @@ void main() {
   float groundOriginal = 1.0;
   float snowFree = 1.0;
 #ifdef GROUND_TRANSITIONS
+  float heightWidth = fwidth(vGroundHeight);
   // At a grazing angle the long axis of a pixel often runs along the beach.
   // Use its area for wide bands so a distant coastline stays continuous.
   float widePixel = sqrt(abs(jac.x * jac.w - jac.y * jac.z));
@@ -3884,11 +3906,12 @@ void main() {
   Coping coping;
   c = coverTransition(c, wxz, max(fw.x, fw.y), widePixel, visibility, groundOriginal, snowFree, coast, coping);
   bool natural = uWire == 0 && uSpeckle == 1 && vWater < 0.5 && vSelfLit < 0.5 && vElevated < 0.5
-    && vStreetNormal.y > 0.0 && groundIsNatural(vGroundRamp);
+    && vStreetNormal.y >= 0.0 && groundIsNatural(vGroundRamp);
   LandscapePattern landscape = uniformLandscape;
   if (natural) landscape = landscapePattern(vEdgeNoiseUV, max(fw.x, fw.y));
   bool paved = groundIsPaved(vGroundRamp);
-  if ((uSpeckle == 1 || paved || vGroundMaterial != 0u) && vWater < 0.5 && vSelfLit < 0.5 && vStreetNormal.y > 0.0) {
+  bool textured = uSpeckle == 1 ? vStreetNormal.y >= 0.0 : (paved || vGroundMaterial != 0u) && vStreetNormal.y > 0.0;
+  if (textured && vWater < 0.5 && vSelfLit < 0.5) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow.x;
     float clear = (1.0 - fogAt(vRay, uCamPos.y)) * mix(0.18, 1.0, exposed);
     if (vGroundMaterial == ${MAT.AIRFIELD_CONCRETE}u) clear *= 0.35;
@@ -3897,7 +3920,7 @@ void main() {
       float slope = 1.0 - smoothstep(0.68, 0.95, vStreetNormal.y);
       clear *= 1.0 + 1.3 * slope * exposed;
     }
-    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), clear, paved, landscape.contrast);
+    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), heightWidth, clear, paved, landscape.contrast);
   }
 #endif
   float wet = 0.0;
@@ -4129,7 +4152,7 @@ void main() {
   }
 #ifdef GROUND_TRANSITIONS
   if (coast.metres < coastReach && uGlitter.y > 0.0 && gWinD.y < 0.0)
-    c = coastTransition(c, coast, widePixel, visibility, mirror);
+    c = coastTransition(c, coast, widePixel, heightWidth, visibility, mirror);
 #endif
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
