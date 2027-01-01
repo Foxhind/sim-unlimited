@@ -292,6 +292,8 @@ export const TIMBER_RAILING = {
 } as const;
 /** A wood surface with UVs in metres along and across the deck. */
 export const TIMBER_DECK_UV = 4;
+/** Unmarked hard-surface roads: edge.y is the width and UVs follow the centreline in metres. */
+export const ROAD_SURFACE_UV = 5;
 
 /** Positive surface attribute for a chain-link fence: diagonal wire mesh between posts and tension wires. */
 export const CHAIN_LINK_FENCE = {

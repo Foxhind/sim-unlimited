@@ -30,6 +30,7 @@ import type { DrawCells } from '../world/draw-cells';
 import { frustumPlanes, WATER_REFLECTION_M } from '../world/geometry-bounds';
 import { VEGETATION_TEXTURE_SIZE, vegetationTexturePixels } from './vegetation-texture';
 import { FOLIAGE_TEXTURE_LAYERS, FOLIAGE_TEXTURE_SIZE, foliageTexturePixels } from './foliage-texture';
+import { ASPHALT_SIZE, asphaltPixels } from './asphalt';
 import { EDGE_NOISE_SIZE, edgeNoisePixels } from './ground-edge-texture';
 import { waterPatternPhases } from './water-pattern';
 import { CHRISTMAS_TREE, INSTANCE, TREE } from '../world/props-mesher';
@@ -418,7 +419,7 @@ export class Renderer {
     const worldNames = [
       'uView', 'uProj', 'uOffset', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uCoarse', 'uOrthoFar', ...STREET_UNIFORMS,
       'uLandscapeShift', 'uVegetationDryness', 'uSeasonCooling',
-      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundBlend', 'uGroundPatterns', 'uSnowEdge', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
+      'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uSelfLit', 'uLampLens', 'uOutlined', 'uEmit', 'uClear', 'uGloss', 'uSunEmit', 'uWindows', 'uWinEmit', 'uLitShare', 'uLitFade', 'uSpeckle', 'uWetness', 'uPuddleFrame', 'uEaveShading', 'uCropEdges', 'uGroundBlend', 'uGroundPatterns', 'uSnowEdge', 'uAsphalt', 'uParkingShift', 'uEdgeNoise', 'uEdgeNoiseTextured', 'uVegetationTexture', 'uVegetationBlend', 'uVegetationEnabled', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS, ...CLOUD_GLOW_UNIFORMS,
     ];
     const worldVariant = (v: WorldVariant) => {
       const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' || v === 'solid' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
@@ -442,6 +443,7 @@ export class Renderer {
       gl.useProgram(prog);
       gl.uniform1i(u.uCropEdges, CROP_EDGES_UNIT);
       gl.uniform1i(u.uEdgeNoise, EDGE_NOISE_UNIT);
+      gl.uniform1i(u.uAsphalt, ASPHALT_UNIT);
       gl.uniform1i(u.uVegetationTexture, VEGETATION_UNIT);
     }
     gl.activeTexture(gl.TEXTURE0 + VEGETATION_UNIT);
@@ -529,7 +531,8 @@ export class Renderer {
       ...resolveUniforms, 'uScale', 'uWaterWind', 'uWetReflection', 'uPrecipColor', 'uPuddleFrame', 'uTime', 'uHaze', 'uClearDusk', 'uOutline', 'uRimSteps', 'uRimColor', 'uSunDir', 'uViewProj', 'uInvViewProj', 'uFogStart', 'uFogEnd', 'uHazeK',
     ]);
     // The same mip chain stays bound for ground cover, weathering and waves.
-    this.initSurfaceNoise();
+    this.initSurfaceNoise(EDGE_NOISE_UNIT, EDGE_NOISE_SIZE, edgeNoisePixels());
+    if (!liveAreaColours) this.initSurfaceNoise(ASPHALT_UNIT, ASPHALT_SIZE, asphaltPixels());
     for (const prog of [this.skyProg, this.dsProg]) {
       gl.useProgram(prog);
       gl.uniform1i(gl.getUniformLocation(prog, 'uEdgeNoise'), EDGE_NOISE_UNIT);
@@ -1417,6 +1420,7 @@ export class Renderer {
     gl.uniform1f(u.uLitShare, this.litShare);
     gl.uniform1f(u.uLitFade, this.litFade);
     gl.uniform1i(u.uSpeckle, this.speckle ? 1 : 0);
+    if (this.speckle && u.uParkingShift) gl.uniform3fv(u.uParkingShift, this.roadShift as number[]);
     const wet = this.roads || this.windows !== 'off' || this.speckle ? this.wetness : 0;
     gl.uniform2f(u.uWetness, wet, this.reflecting ? 1 : 0);
     if (u.uPuddleFrame) gl.uniform4fv(u.uPuddleFrame, this.puddles.transform);
@@ -1571,13 +1575,12 @@ export class Renderer {
     this.boundCropEdges = edges;
   }
 
-  private initSurfaceNoise(): void {
+  private initSurfaceNoise(unit: number, size: number, pixels: Uint8Array<ArrayBuffer>): void {
     const gl = this.gl;
-    const tex = must(gl.createTexture(), 'ground edge noise');
-    gl.activeTexture(gl.TEXTURE0 + EDGE_NOISE_UNIT);
+    const tex = must(gl.createTexture(), 'surface noise');
+    gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    const size = EDGE_NOISE_SIZE;
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, edgeNoisePixels());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -2442,6 +2445,7 @@ const CROP_EDGES_UNIT = 8;
 const GRASS_UNIT = 9;
 const VEGETATION_UNIT = 10;
 const FOLIAGE_UNIT = 11;
+const ASPHALT_UNIT = 12;
 const EDGE_NOISE_UNIT = 13;
 const CLOUD_NOISE_UNIT = 14;
 const OVERLAY_UNIT = 14; // The persistent cloud binding is 3D, independent of the 2D HUD.

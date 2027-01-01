@@ -849,7 +849,9 @@ describe('car parks', () => {
   it('marks only hard parking surfaces for puddles and keeps the underlying material', () => {
     for (const surface of ['asphalt', 'paved', 'concrete', 'concrete:plates', 'paving_stones', 'sett', 'cobblestone']) {
       const m = meshOfArea({ amenity: 'parking', surface });
-      expect(band(m, surfaceMaterial(surface)! | PAVED_PARKING_FLAG).n, surface).toBeGreaterThan(0);
+      const ramp = surface === 'asphalt' || surface === 'paved'
+        ? classifyLine({ highway: 'service', surface })!.ramp : surfaceMaterial(surface)!;
+      expect(band(m, ramp | PAVED_PARKING_FLAG).n, surface).toBeGreaterThan(0);
     }
     for (const surface of ['unpaved', 'gravel', 'grass', 'compacted', 'dirt', 'grass_paver']) {
       const m = meshOfArea({ amenity: 'parking', surface });

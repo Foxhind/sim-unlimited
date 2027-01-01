@@ -19,6 +19,7 @@ import { VEGETATION_TEXTURE_PERIOD_M } from './vegetation-texture';
 import { SPRAY, TREE_BRANCH_RANGE, TREE_DETAIL, TREE_LOD } from './tree-detail';
 import { FOLIAGE_TEXTURE_PERIOD_M } from './foliage-texture';
 import { EDGE_NOISE_CELLS, EDGE_NOISE_SIZE, EDGE_NOISE_UV_SPAN } from './ground-edge-texture';
+import { ASPHALT_SIZE, ASPHALT_SPAN_M } from './asphalt';
 import { WATER_PATTERN } from './water-pattern';
 import { CANOPY, FOLIAGE_AUTUMN } from './palette';
 import { GROUND_ATTR, POOL_WALL, POSITIVE_SIDE, ONE_SIDED, PLANT_SHIFT, COLOUR_PENALTY } from '../world/ground-vertices';
@@ -31,7 +32,7 @@ import { CLOUD_PROXY } from '../world/clouds';
 import { CLOUD_NOISE_SIZE } from './cloud-noise';
 import { CLOUD_GLOW_SOURCES } from '../world/cloud-glow';
 import { BARRIER_TEXTURE, CLIMATE, CLOUD_SUN, FLAME_STEP, SUN_TAU, GLOW_LEVEL_MASK, GLOW_LEVELS, GLOW_SHIFT, GLOW_STEP_BASE, LIGHT, LUT_SIZE, MAT, MATERIAL_FLAG, OVERLAY_LUT_BASE, PAYLOAD_MASK, POINT_STEP, SELF_LIT_FLAG, SKY_BANDS, SLOPE_ASPECT_ATTR, SNOW_FLAG, TRAIL_SUMMER_RGB, TREE_TRUNK_RAMP, WINDOWS, FACADE_ALL_NIGHT, FACADE_BLIND, FACADE_PANORAMIC, FACADE_PROFILE_M, FACADE_RESIDENTIAL, FACADE_SEED_BITS, FACADE_SHOPS, FACADE_UNIFORM, ROAD_EDGE, ROAD_FORK_MARK, ROAD_FORK_WIDTH, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE_OFF, ROAD_MARK, ROAD_U_BASE, RAIL_GROUND_MULTIPLIER, TRACK_EDGE, WINDOW_LIGHT, FAR_WINDOWS, STREET_LAMP, FAR_WINDOW_LIT_FACTOR, WOOD_FLAG, BOARDS, DECKS, ELEVATED_SURFACE_FLAG, FACADE, type RGB } from './palette';
-import { BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
+import { ROAD_SURFACE_UV, BUILDING_TEXTURE, CHAIN_LINK_FENCE, FACADE_GLASS, FACADE_ROOMS, FENCE_GRID, GATE_GRID, TIMBER_DECK_UV, TIMBER_RAILING, WOOD_FENCE } from './palette';
 import { LIVE_AREA_COLOUR_GLSL } from './area-colour-shader';
 import { VINE } from '../world/landuse-mesher';
 import { TURBINE_PART } from '../world/wind-turbine';
@@ -735,7 +736,7 @@ vec2 surfaceNoise(vec2 uv, float span, float footprint) {
 `;
 
 // Reflection masks share the world alpha byte with outlines. Dry outlines use
-// 0..120, wet outlines use 128..159 or 160..191 with rain ripples. Reserve
+// 0..120, wet surfaces use 128..159 or 160..191 with rain ripples. Reserve
 // the contiguous range below standing water for world-space flow headings.
 const LAMP_LENS_ALPHA = 121;
 const CLOUD_ALPHA = 122;
@@ -1490,6 +1491,9 @@ vec3 railsAt(vec3 c) {
 }
 `;
 
+// Leave room for end caps and skew cuts while interpolating millimetre-scale paint detail.
+const ROAD_U_INTERPOLATION_BIAS = 256;
+
 /**
  * Road paint (osm-mesher paintedRibbon, aWinEdge.x ROAD_EDGE and below; the packing is there): lines
  * 15 cm wide, at least a pixel (thinner ones blended by their coverage); dashes 3 m in 12, faded to
@@ -1514,38 +1518,58 @@ float apronPaintAt(vec2 uv, vec2 fw, float halfWidth, bool twoWay) {
   return max(edges, dash * paintCoverage(uv.y, fw.y, ${APRON_ROAD_PAINT.WIDTH_M}));
 }
 float paintLine(float d, float fw) {
-  float hw = max(0.075, 0.5 * fw);
-  return abs(d) < hw ? min(1.0, 0.075 / hw) : 0.0;
+  return paintCoverage(d, fw, 0.15);
 }
 float roadDash(float u, float fwu) {
   return mix(0.25, step(fract(u / 12.0), 0.25), clamp(2.0 - fwu / 1.5, 0.0, 1.0));
 }
-vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
+// Use the same cross section for wheel wear, paint and pooled rain.
+struct RoadSection {
+  float width;
+  float lane;
+  float across;
+  float distance;
+  float gap;
+};
+RoadSection markedSection(vec2 uv, vec3 edge, vec2 forkSize, uint code, uint wp) {
   bool atEnd = uv.x < 0.0;
-  float d = abs(uv.x) - ${ROAD_U_BASE.toFixed(1)};
-  bool metric = edge.x < ${ROAD_FORK_WIDTH}.0;
-  highp uint code = uint(round(abs(edge.z))), wp = metric ? uint(edge.y) : uint(round(edge.y)), tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
+  float d = abs(uv.x) - ${ROAD_U_INTERPOLATION_BIAS.toFixed(1)};
   float gap = float(atEnd ? (code >> 13u) & 63u : (code >> 7u) & 63u) * 0.5;
-  // A skew cut extends beyond the branch endpoint on one side. Its polygon clips the paint there.
-  if (metric && (wp & ${ROAD_SHARED_CUT}u) != 0u) d = max(d, 0.0);
-  if (d < gap) return c;
+  if (edge.x < ${ROAD_FORK_WIDTH}.0) {
+    // The shared mouth can extend past the endpoint on one side.
+    if ((wp & ${ROAD_SHARED_CUT}u) != 0u) d = max(d, 0.0);
+    float across = (wp & ${ROAD_FORK_FROM_RIGHT}u) != 0u ? forkSize.x - uv.y : uv.y;
+    return RoadSection(forkSize.x, forkSize.y, across, d, gap);
+  }
+  uint tp = uint(${ROAD_EDGE}.0 - edge.x + 0.5);
   float full = float(wp & 1023u) * 0.25;
   float narrow = float(atEnd ? (wp >> 15u) & 31u : (wp >> 10u) & 31u) * 0.5;
   float taper = float(atEnd ? tp & 63u : tp >> 6u) * 2.0;
-  float w = metric ? forkSize.x : taper > 0.0 ? full - narrow * (1.0 - min(1.0, d / taper)) : full;
+  float width = taper > 0.0 ? full - narrow * (1.0 - clamp(d / taper, 0.0, 1.0)) : full;
+  return RoadSection(width, full / max(float(code & ${ROAD_MARK.LANES}u), 1.0), uv.y, d, gap);
+}
+float tyreDistance(float across, float lane) {
+  return abs(abs(mod(across, lane) - 0.5 * lane) - 0.76);
+}
+vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize, vec3 wear) {
+  bool metric = edge.x < ${ROAD_FORK_WIDTH}.0;
+  uint code = uint(round(abs(edge.z))), wp = uint(edge.y);
+  RoadSection section = markedSection(uv, edge, forkSize, code, wp);
+  float d = section.distance, gap = section.gap;
+  if (d < gap) return c;
+  float w = section.width, lw = section.lane;
   float vl = uv.y, a = 0.0;
   float lanes = float(code & ${ROAD_MARK.LANES}u);
-  float lw = full / max(lanes, 1.0);
   // Wheel paths polish two strips per lane. Fade the wear at junctions and
   // before a pixel spans a tyre, leaving the marking coverage independent.
   if (lanes > 0.0 && lw > 2.1 && lw < 5.0 && fw.y < 0.85) {
-    float across = abs(mod(vl, lw) - 0.5 * lw);
-    float rubber = 1.0 - smoothstep(0.10, 0.38 + fw.y, abs(across - 0.76));
+    float rubber = 1.0 - smoothstep(0.10, 0.38 + fw.y, tyreDistance(section.across, lw));
     float verge = 1.0 - smoothstep(0.0, 0.48 + fw.y, min(vl, w - vl));
     float detail = smoothstep(gap, gap + 3.0, d) * (1.0 - smoothstep(0.22, 0.85, fw.y));
     c *= 1.0 + (0.10 * verge - 0.105 * rubber) * detail * (1.0 - fog);
   }
-  float dash = roadDash(d, fw.x);
+  vl += wear.y;
+  float dash = roadDash(d + wear.x, fw.x);
   if ((code & ${ROAD_MARK.EDGES}u) != 0u) {
     float inner = mix((code & ${ROAD_FORK_MARK.DOUBLE}u) != 0u ? 0.15 : 0.0, 0.35, clamp(d / 6.0, 0.0, 1.0));
     float left = (code & ${ROAD_FORK_MARK.LEFT}u) != 0u ? inner : 0.35;
@@ -1555,10 +1579,9 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
   }
   if ((code & ${ROAD_MARK.ONEWAY}u) != 0u) {
     float across = metric && (wp & ${ROAD_FORK_FROM_RIGHT}u) != 0u ? w - vl : vl;
-    float pitch = metric ? forkSize.y : lw;
     for (float k = 1.0; k < 15.0; k++) {
-      if ((!metric && k >= lanes) || k * pitch > w - 0.5) break;
-      a = max(a, paintLine(across - k * pitch, fw.y) * dash);
+      if ((!metric && k >= lanes) || k * lw > w - 0.5) break;
+      a = max(a, paintLine(across - k * lw, fw.y) * dash);
     }
   } else if (lanes >= 2.0) {
     float forward = float(wp >> 20u);
@@ -1576,8 +1599,155 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize) {
   }
   vec3 paint = min(c * 3.0, vec3(0.92));
   if (edge.z < 0.0) paint *= vec3(1.0, 0.83, 0.19);
-  return mix(c, paint, a * (1.0 - fog));
+  return mix(c, paint, a * wear.z * (1.0 - fog));
 }
+`;
+
+/** Road UVs carry metres along and across the ribbon. The fine material stays in
+ * the persistent weather frame, including over junctions and unmarked roads. */
+const ROAD_ASPHALT_GLSL = `
+struct Asphalt {
+  float tone;
+  vec3 normal;
+  float gloss;
+  vec3 sheen;
+  vec3 paint;
+  float water;
+};
+Asphalt plainAsphalt() {
+  return Asphalt(1.0, vStreetNormal, 0.0, vec3(0.0), vec3(0.0, 0.0, 1.0), 0.0);
+}
+#ifdef GROUND_TRANSITIONS
+#define ROAD_ASPHALT
+uniform highp sampler2D uAsphalt;
+const float asphaltRadius2 = ${(SUPER_DETAIL_RADIUS_M ** 2).toFixed(1)};
+
+// Only the narrow band around each fracture needs the two finer octaves.
+float roadFracture(vec2 p, vec2 fw, float pixel, float mottle) {
+  bool marked = vWinEdge.x < ${ROAD_EDGE + 0.5};
+  // Parking and its aisles have no lane axis. Use a common world-space station.
+  float along = vWinEdge.z == ${ROAD_SURFACE_UV}.0 ? vWinUV.x : mod(p.y, ${PUDDLE_PERIOD_M}.0);
+  if (marked) along = abs(vWinUV.x) - ${ROAD_U_INTERPOLATION_BIAS.toFixed(1)};
+  float cell = floor(along / 128.0);
+  float seed = marked ? sign(vWinUV.x) * mod(vWinEdge.y, 1024.0) : 0.0;
+  float offset = 12.0 + 104.0 * waterRand(vec2(cell, seed), 39.0);
+  float d = along - cell * 128.0 - offset + 0.85 * mottle;
+  if (abs(d) > 0.32) return 0.0;
+  vec2 split = surfaceNoise(p / 16.0, 16.0, pixel);
+  vec2 chips = surfaceNoise(p / 2.0, 2.0, pixel);
+  d += 0.23 * split.x + 0.054 * chips.x;
+  float width = max(0.004, 0.024 + 0.044 * split.y + 0.019 * chips.y);
+  float aa = fw.x + 0.25 * fw.y;
+  float core = paintCoverage(d, aa, width);
+  float branch = paintCoverage(d + 0.31 * split.y, aa, width * 0.45);
+  float extent = smoothstep(-0.27, -0.05, surfaceNoise(p / 1024.0, 1024.0, pixel).r);
+  return extent * max(core, 0.65 * branch * smoothstep(0.02, 0.23, split.y));
+}
+
+// XY perturb the dash ends and sides. Z is the surviving fraction of paint.
+vec3 asphaltWear(vec2 p, vec2 fw, float grain, float mottle, float fade) {
+  float pixel = max(fw.x, fw.y);
+  if (pixel >= 0.14) return vec3(0.0, 0.0, 1.0);
+  float detail = fade * (1.0 - smoothstep(0.025, 0.14, pixel));
+  vec4 wear = surfaceLayers(p / 4.0, 4.0, pixel);
+  float u = abs(vWinUV.x) - ${ROAD_U_INTERPOLATION_BIAS.toFixed(1)};
+  float gap = (fract(u * 2.7 + 0.94 * mottle + 0.24 * wear.x + 0.05 * grain) - 0.5) / 2.7;
+  float cut = paintCoverage(gap, fw.x + 0.55 * fw.y, max(0.0, 0.010 + 0.035 * wear.b));
+  float chip = 1.0 - smoothstep(-0.23, -0.11, grain + 0.26 * wear.y);
+  float loss = max(cut, max(0.86 * chip, 0.12 - 0.28 * grain - 0.12 * wear.a));
+  return vec3(detail * (0.023 * wear.xy + 0.039 * grain), 1.0 - detail * loss);
+}
+
+// A broad highlight from a known light direction. No scene colour or depth lookup.
+float asphaltLobe(vec3 normal, vec3 light) {
+  float s = max(0.0, dot(reflect(gWinD, normal), light));
+  s *= s;
+  s *= s;
+  s *= s;
+  return s * s;
+}
+
+// Fill a fixed bed as rain increases. Broad low spots interrupt the wheel ruts
+// independently. At the shoulder a deeper trough can spread into the outer lane.
+float roadWater(vec2 p, vec2 fw, float pixel, vec4 bed) {
+  float rain = vWet;
+  vec4 low = surfaceLayers(p / 256.0, 256.0, pixel);
+  float level = 0.68 * low.y + 0.30 * bed.r + 0.18 * bed.b;
+  float pooled = 0.0;
+  bool marked = vWinEdge.x < ${ROAD_EDGE + 0.5};
+  if (uSpeckle == 0 && hasRoadFrame(vWinEdge)) {
+    float width = vWinEdge.y;
+    RoadSection section;
+    if (marked) {
+      section = markedSection(vWinUV, vWinEdge, vForkSize, uint(round(abs(vWinEdge.z))), uint(vWinEdge.y));
+    } else {
+      // Estimate one or two tracks from the width when the way has no paint.
+      float lane = width / max(1.0, round(width / 3.5));
+      section = RoadSection(width, lane, vWinUV.y + 0.5 * width, 3.0, 0.0);
+    }
+    float verge = min(section.across, section.width - section.across);
+    float edge = 1.0 - smoothstep(0.04, 1.04 + 0.80 * low.b, verge);
+    float lane = section.lane;
+    float rut = lane > 2.1 && lane < 5.0
+      ? 1.0 - smoothstep(0.015, 0.44 + 0.32 * low.a, tyreDistance(section.across + 0.22 * bed.g, lane)) : 0.0;
+    float reach = smoothstep(section.gap, section.gap + 3.0, section.distance);
+    pooled = max((0.41 + 0.44 * low.b) * edge, (0.30 + 0.46 * low.a) * rut)
+      * reach * (1.0 - smoothstep(0.18, 0.85, fw.y));
+  } else {
+    // Shallower, irregular basins across the whole parking lot, including aisles.
+    level = 0.38 * low.y + 0.63 * bed.r + 0.40 * bed.b;
+    pooled = 0.12 + 0.10 * rain;
+  }
+  if (pixel < 0.20) level += 0.11 * (1.0 - smoothstep(0.07, 0.20, pixel)) * surfaceNoise(p / 8.0, 8.0, pixel).r;
+  float slope = smoothstep(0.0005, 0.011, dot(vStreetNormal.xz, vStreetNormal.xz));
+  float depth = level + pooled - 0.16 * slope - mix(0.63, 0.23, rain);
+  float fringe = 0.022 + min(0.17, 0.44 * fw.y + 0.07 * pixel);
+  return rain * smoothstep(-fringe, fringe, depth);
+}
+
+Asphalt roadSurface(vec2 p, vec2 fw, float pixel, float clear, float direct, bool asphalt) {
+  Asphalt road = plainAsphalt();
+  float range2 = dot(vRay, vRay);
+  float detail = 1.0 - smoothstep(0.36 * asphaltRadius2, asphaltRadius2, range2);
+  // The unresolved wet road retains a little of the average grazing sheen.
+  if (vWet > 0.0) {
+    float grazing = 1.0 - clamp(dot(vStreetNormal, -gWinD), 0.0, 1.0);
+    road.sheen = uHaze * (0.085 * clear * (1.0 - detail) * vWet * vWet * grazing * grazing);
+  }
+  // Distant asphalt keeps one low-frequency sample. Other surfaces have their own textures.
+  if (!asphalt && range2 >= asphaltRadius2) return road;
+  vec4 bed = surfaceLayers(vEdgeNoiseUV * 4.0, ${(EDGE_NOISE_UV_SPAN / 20).toFixed(2)}, pixel);
+  float mottle = bed.r;
+  if (asphalt) road.tone += clear * 0.18 * mottle;
+  if (range2 >= asphaltRadius2) return road;
+  if (vWet > 0.0) road.water = detail * roadWater(p, fw, pixel, bed);
+  if (!asphalt) return road;
+  float fade = clear * detail;
+
+  // Fade to the tile means before skipping the fetch at grazing angles.
+  vec4 stone = vec4(0.0);
+  if (pixel < 0.06) {
+    float mip = log2(max(1.0, pixel * ${(ASPHALT_SIZE / ASPHALT_SPAN_M).toFixed(1)}));
+    vec4 texel = textureLod(uAsphalt, p / ${ASPHALT_SPAN_M.toFixed(1)}, mip);
+    stone = (texel - vec4(0.45, 0.5, 0.5, 0.45)) * (1.0 - smoothstep(0.025, 0.06, pixel));
+  }
+  float fracture = pixel < 0.32 ? roadFracture(p, fw, pixel, mottle)
+    * (1.0 - smoothstep(0.10, 0.32, pixel)) : 0.0;
+  if (vWinEdge.x < ${ROAD_EDGE + 0.5}) road.paint = asphaltWear(p, fw, stone.r, mottle, fade);
+  road.paint.z *= 1.0 - fade * fracture;
+
+  vec2 slope = stone.gb * puddleAxes() * 0.32;
+  road.normal = normalize(vStreetNormal + vec3(slope.x, 0.0, slope.y));
+  float sun = direct * vDirectSun * smoothstep(0.0, 0.06, uSun.y);
+  float bump = dot(road.normal - vStreetNormal, uSun) * sun;
+  road.tone *= (1.0 + fade * (0.96 * stone.r + 0.65 * bump)) * (1.0 - 0.74 * fade * fracture);
+  road.gloss = fade * (1.0 + 1.6 * stone.a) * (1.0 - fracture);
+  float grazing = 1.0 - clamp(dot(road.normal, -gWinD), 0.0, 1.0);
+  vec3 sky = uHaze * (0.012 + 0.074 * grazing * grazing) * smoothstep(-0.10, 0.08, uSun.y);
+  road.sheen += road.gloss * (sky + 0.16 * sun * uGlitterCore * asphaltLobe(road.normal, uSun));
+  return road;
+}
+#endif
 `;
 
 /** sunLit's share of the sun below which a fragment is in shade, above which in full sun; between: the penumbra */
@@ -2119,6 +2289,9 @@ float depthPullM(vec3 wp, vec3 n) {
 }
 `;
 const GROUND_MATERIAL_GLSL = `
+bool hasRoadFrame(vec3 edge) {
+  return edge.x < ${ROAD_EDGE + 0.5} || (edge.x == 0.0 && edge.y > 0.0 && edge.z == ${ROAD_SURFACE_UV}.0);
+}
 bool groundIsNatural(uint ramp) {
   // Raw terrain and filtered ground covers carry the snow flag, unlike paint.
   if ((ramp & ${MATERIAL_FLAG}u) == 0u) return (ramp & ${SNOW_FLAG}u) != 0u;
@@ -2127,7 +2300,7 @@ bool groundIsNatural(uint ramp) {
     || (id >= ${MAT.TULIP_RED}u && id <= ${MAT.TULIP_VIOLET}u);
 }
 bool groundIsPaved(uint ramp) {
-  uint id = ramp & ${PAYLOAD_MASK}u;
+  uint id = ramp & ${PAYLOAD_MASK & ~PAVED_PARKING_FLAG}u;
   return (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.ASPHALT}u || id == ${MAT.CONCRETE}u
     || id == ${MAT.AIRFIELD_ASPHALT}u || id == ${MAT.AIRFIELD_CONCRETE}u
     || ${PAVED_GROUND_SURFACES.map((name) => `id == ${GROUND_SURFACE_START + GROUND_SURFACE_NAMES.indexOf(name)}u`).join(' || ')});
@@ -2145,6 +2318,8 @@ bool groundIsHardSurface(uint ramp) {
     ((ramp & ${MATERIAL_FLAG}u) != 0u && (${HARD_SURFACE_MATERIAL_IDS.map(id => `id == ${id}u`).join(' || ')}));
 }
 uint groundLightingRamp(uint ramp) {
+  // Keep the parking bit for surface selection, but never use it in a palette address.
+  if ((ramp & ${MATERIAL_FLAG}u) != 0u) ramp &= ~${PAVED_PARKING_FLAG}u;
   return groundHasHardSurfaceFlags(ramp) ? ramp & ~${HARD_SURFACE_FLAGS}u : ramp;
 }
 bool groundCanSnow(uint ramp) {
@@ -2269,6 +2444,7 @@ out mediump vec4 vWaterDistances;
 flat out highp uint vWaterBank;
 out vec2 vGroundXZ;
 flat out highp uint vGroundRamp;
+uniform vec3 uParkingShift;
 out float vGroundTemperature;
 flat out vec2 vGroundSnow; // face coverage, woodland threshold offset
 flat out float vGrassAutumn;
@@ -2350,9 +2526,8 @@ void main() {
 #ifdef LIVE_AREA_COLOURS
   ramp = liveAreaRamp(ramp);
 #endif
-  // Strip the parking marker before any palette lookup. RGB ramps use all 24 bits.
+  // RGB ramps use all 24 bits. Only materials carry the parking marker.
   bool parking = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAVED_PARKING_FLAG}u) != 0u;
-  if (parking) ramp &= ~${PAVED_PARKING_FLAG}u;
 #ifdef GROUND_TRANSITIONS
   groundBands();
   uvec4 packedWater = uvec4(aWaterDistances);
@@ -2362,9 +2537,15 @@ void main() {
   vGroundRamp = ramp;
 #endif
   ramp = groundLightingRamp(ramp);
+  bool asphaltParking = parking && groundIsAsphalt(ramp);
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
+  // A 50 km bias loses several millimetres during perspective interpolation.
+  // Keep the end sign but remove most of the bias before rasterization.
+  if (aWinEdge.x < ${ROAD_EDGE + 0.5} && aWinEdge.y >= 0.0) {
+    vWinUV.x -= sign(aWinUV.x) * ${(ROAD_U_BASE - ROAD_U_INTERPOLATION_BIAS).toFixed(1)};
+  }
   vEaveShade = aEaveShade;
   vForkSize = aWinEdge.x < ${ROAD_FORK_WIDTH}.0
     ? vec2(${ROAD_FORK_WIDTH}.0 - aWinEdge.x, mod(aWinEdge.y, ${ROAD_SHARED_CUT}.0))
@@ -2444,7 +2625,7 @@ void main() {
   bool airfield = (ramp & ${MATERIAL_FLAG}u) != 0u && (id == ${MAT.AIRFIELD_CONCRETE}u || id == ${MAT.AIRFIELD_ASPHALT}u);
   if (airfield) vGroundMaterial = id | pavingDirection;
   // A crossing is a separate paint mesh. The ground pass only wets marked parking.
-  bool paved = groundIsPaved(ramp);
+  bool paved = groundIsPaved(ramp) || (hasRoadFrame(aWinEdge) && groundIsHardSurface(aRamp));
 #ifdef CITY_SURFACE
   bool natural = uSpeckle == 1 && groundIsNatural(ramp) && vSelfLit < 0.5 && vElevated < 0.5 && n.y >= 0.0;
   vCitySurface = vec3(float(paved), snowCover ? 0.18 : 1.0, float(natural));
@@ -2484,7 +2665,7 @@ void main() {
 #endif
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
   vec4 shade = sceneShade(n, vDirectSun);
-  if (!snowCover && !water && (uWindows > 0 || uSpeckle == 1)) {
+  if (!snowCover && !water && (uWindows > 0 || (uSpeckle == 1 && !asphaltParking))) {
     light = sunlitSurface(light, shade, uWindows > 0 ? 1.0 : 0.0);
   }
   bool shaded = uShadowOn > 0.5 && light.a > shade.a;
@@ -2495,6 +2676,14 @@ void main() {
 #endif
   vec3 lit, dim;
   shadeColours(ramp, light.a * 11.0, light.rgb, shade.a * 11.0, shade.rgb, shaded, faceFog, vHaze, tempC, grassAutumn, lit, dim);
+#ifdef GROUND_TRANSITIONS
+  // The ground pass has no road tint. Match adjacent winter roads without darkening the fog.
+  if (asphaltParking && uSpeckle == 1) {
+    vec3 tint = 1.0 + uParkingShift * (1.0 - faceFog);
+    lit *= tint;
+    dim *= tint;
+  }
+#endif
 #ifdef BUILDING_SPILL
   vBuildingLight = vec3(0.0);
   if (uWindows == 2 && any(greaterThan(aBuildingLight, vec2(0.0)))) {
@@ -3224,7 +3413,7 @@ void main() {
 const WET_FILM_GLSL = `${PUDDLE_AXES_GLSL}
 // Each half-metre cell has its own clock. A wave dies before it travels half a
 // cell, so only the four cells around the nearest corner can contribute.
-vec2 rainSlope(vec2 p, float rain, float footprint, float distanceSq) {
+vec2 rainSlope(vec2 p, float rain, float footprint, float distanceSq, bool road) {
   // Skip the drop search beyond 30 m even at high pixel densities or narrow FOVs.
   float fade = 1.0 - smoothstep(20.0 * 20.0, 30.0 * 30.0, distanceSq);
   if (fade <= 0.0 || footprint >= 0.055) return vec2(0.0);
@@ -3251,7 +3440,8 @@ vec2 rainSlope(vec2 p, float rain, float footprint, float distanceSq) {
     envelope *= 1.0 - smoothstep(0.16, 1.0, age);
     slope += offset / max(radius, 0.012) * (envelope * mix(0.55, 1.1, strength) * sin(behind * 105.0));
   }
-  return (slope * puddleAxes()) * (0.0768 * fade * (1.0 - smoothstep(0.012, 0.055, footprint)));
+  float amplitude = road ? 0.106 : 0.0768;
+  return (slope * puddleAxes()) * (amplitude * fade * (1.0 - smoothstep(0.012, 0.055, footprint)));
 }
 float wetFresnel(float facing, float wet) {
   // Treat the first three degrees above the surface as grazing. Ordinary rain
@@ -3790,7 +3980,8 @@ vec3 coverTransition(vec3 colour, vec2 wxz, float footprint, float widePixel, fl
   return mix(colour, groundShade(other, vGroundTemperature + otherOffset, visibility, grassAutumn), blend);
 }
 #endif
-vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection, out float whiteLight) {
+${ROAD_ASPHALT_GLSL}
+vec3 streetLight(vec2 local, float wet, vec3 filmNormal, float asphaltGloss, out vec3 reflection, out float whiteLight) {
   reflection = vec3(0.0);
   whiteLight = 0.0;
   vec2 uv = local * uStreet.z;
@@ -3838,6 +4029,11 @@ vec3 streetLight(vec2 local, float wet, vec3 filmNormal, out vec3 reflection, ou
       vec3 lampRgb = white ? vec3(1.0) : kelvinRgb(mix(${WINDOW_LIGHT.KELVIN_MIN.toFixed(1)}, ${WINDOW_LIGHT.KELVIN_MAX.toFixed(1)}, temperature));
       reflection += lampRgb * (shine * h * smoothstep(0.0, 0.50, r));
     }
+#ifdef ROAD_ASPHALT
+    else if (asphaltGloss > 0.0 && !white && incidence > 0.0 && h > 0.0) {
+      reflection += tint * (0.16 * asphaltGloss * h * r * r * asphaltLobe(filmNormal, toLamp));
+    }
+#endif
 #endif
   }
   reflection *= fade;
@@ -3906,6 +4102,13 @@ void main() {
   vec2 heightJac = vec2(dFdx(vRay.y), dFdy(vRay.y));
 #endif
   vec2 fw = abs(jac.xy) + abs(jac.zw);
+  vec2 winFw = fwidth(vWinUV);
+#ifndef NO_WET
+  vec2 puddlePos = puddleAxes() * wxz + uPuddleFrame.xy;
+#endif
+  Asphalt asphalt = plainAsphalt();
+  bool roadAsphalt = false;
+  bool roadPuddles = false;
   float groundOriginal = 1.0;
   float snowFree = 1.0;
 #ifdef GROUND_TRANSITIONS
@@ -3932,22 +4135,32 @@ void main() {
       float slope = 1.0 - smoothstep(0.68, 0.95, vStreetNormal.y);
       clear *= 1.0 + 1.3 * slope * exposed;
     }
-    c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), heightWidth, clear, paved, landscape.contrast);
+#ifdef ROAD_ASPHALT
+    bool parking = (vGroundRamp & ${PAVED_PARKING_FLAG}u) != 0u;
+    bool roadFrame = uSpeckle == 0 && hasRoadFrame(vWinEdge);
+    roadAsphalt = uWire == 0 && (uSpeckle == 0 || parking) && groundIsAsphalt(vGroundRamp)
+      && (vGroundRamp & ${PAYLOAD_MASK}u) != ${MAT.AIRFIELD_ASPHALT}u;
+    roadPuddles = vWet > 0.0 && uWire == 0 && (roadAsphalt || roadFrame);
+    if (roadAsphalt || roadPuddles) {
+      asphalt = roadSurface(puddlePos, roadFrame ? winFw : fw, max(fw.x, fw.y), clear, direct, roadAsphalt);
+    }
+#endif
+    if (!roadAsphalt) c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), heightWidth, clear, paved, landscape.contrast);
   }
 #endif
   float wet = 0.0;
   vec3 filmNormal = vStreetNormal;
 #ifndef NO_WET
-  vec2 puddlePos = puddleAxes() * wxz + uPuddleFrame.xy;
   vec2 ripple = vec2(0.0);
   if (vWet * snowFree > 0.0 && dot(vStreetNormal, gWinD) < 0.0) {
     // Rain coats pitched roofs continuously. Only flat roofs and roads collect puddles.
     bool pitchedRoof = uWindows > 0 && vStreetNormal.y < 0.99999;
     float footprint = max(fw.x, fw.y);
     if (pitchedRoof) wet = uWetness.x;
-    else if (inPuddle(puddlePos, vWet * snowFree, footprint)) {
-      wet = uWetness.x * snowFree;
-      ripple = rainSlope(puddlePos, wet, footprint, dot(vRay, vRay));
+    else if (roadPuddles) wet = asphalt.water * snowFree;
+    else if (inPuddle(puddlePos, vWet * snowFree, footprint)) wet = uWetness.x * snowFree;
+    if (!pitchedRoof && wet > 0.0) {
+      ripple = rainSlope(puddlePos, uWetness.x, footprint, dot(vRay, vRay), roadPuddles);
       if (ripple != vec2(0.0)) filmNormal = normalize(vStreetNormal - vec3(ripple.x, 0.0, ripple.y));
     }
   }
@@ -3956,7 +4169,8 @@ void main() {
   vec3 illumination = vec3(0.0);
   if (uStreetGain.r > 0.0 && vSelfLit < 0.5 && vWater < 0.5) {
     float whiteLight;
-    illumination = streetLight(wxz - uStreet.xy, wet, filmNormal, reflection, whiteLight) * uStreetGain;
+    vec3 normal = wet > 0.0 ? filmNormal : asphalt.normal;
+    illumination = streetLight(wxz - uStreet.xy, wet, normal, asphalt.gloss, reflection, whiteLight) * uStreetGain;
     // The diffuse pool of light becomes visible as skylight fades.
     illumination *= 1.0 - 0.85 * uClearDusk;
     whiteLight *= 1.0 - 0.85 * uClearDusk;
@@ -4107,7 +4321,6 @@ void main() {
   }
   if (coping.metres < copingWidth + 0.5 * copingMaxPixel) c = poolCoping(c, coping, max(fw.x, fw.y), visibility, illumination);
 #endif
-  vec2 winFw = fwidth(vWinUV);
 #ifndef NO_WINDOWS
   vec2 surfaceFw = fwidth(vSurfaceUV);
 #endif
@@ -4169,6 +4382,7 @@ void main() {
 #endif
   float selfLit = max(uSelfLit, vSelfLit);
   float alpha = direct * vDirectSun * uOutlined * (1.0 - selfLit);
+  c *= asphalt.tone;
 #ifndef NO_ROADS
   float apronCoverage = -1.0;
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
@@ -4180,7 +4394,7 @@ void main() {
       if (apronCoverage <= 0.0) discard;
     } else
 #endif
-    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize);
+    if (vWinEdge.x < ${ROAD_EDGE + 0.5}) c = roadMarkAt(c, vWinUV, vWinEdge, winFw, fog, vForkSize, asphalt.paint);
     else if (vWinEdge.y < 0.5) c = trackAt(c, vWinUV, winFw, fog, vWinEdge.z > 0.5, alpha);
 #ifndef OPAQUE
     else {
@@ -4192,6 +4406,10 @@ void main() {
     }
 #endif
   }
+#endif
+#ifdef ROAD_ASPHALT
+  c += asphalt.sheen;
+  if (wet == 0.0) c += reflection * (1.0 - 0.85 * uClearDusk);
 #endif
 #ifndef NO_WINDOWS
   if (uWindows > 0 && vSurfaceTexture >= 0 && vSurfaceTexture != ${BUILDING_TEXTURE.GLASS}) {
@@ -4250,15 +4468,19 @@ void main() {
   if (wet > 0.0) {
     // Sample individual flecks of pavement without smoothing neighbouring cells.
     // Suppress subpixel contrast toward the horizon to limit shimmer in flight.
-    float grain = waterRand(mod(floor(puddlePos * 48.0), ${PUDDLE_PERIOD_M * 48}.0), 37.0);
-    float detail = 1.0 - smoothstep(0.025, 0.24, max(fw.x, fw.y));
-    float film = 0.85 + (grain - 0.5) * (0.20 + 0.85 * detail);
+    float film = 0.85;
+    if (!roadAsphalt) {
+      float grain = waterRand(mod(floor(puddlePos * 48.0), ${PUDDLE_PERIOD_M * 48}.0), 37.0);
+      float detail = 1.0 - smoothstep(0.025, 0.24, max(fw.x, fw.y));
+      film += (grain - 0.5) * (0.20 + 0.85 * detail);
+    }
     float clear = 1.0 - fogAt(vRay, uCamPos.y);
-    // Ripples steer the reflection without changing the weight of a uniform sky.
-    float fresnel = wetFresnel(dot(vStreetNormal, -gWinD), wet) * clear;
+    float fresnel = wetFresnel(dot(roadPuddles ? filmNormal : vStreetNormal, -gWinD), wet) * clear;
     c *= 1.0 - wet * clear * (0.18 + 0.10 * (film - 0.85));
     // Sky is the fallback. The post pass substitutes visible geometry at the same weight.
     c = mix(c, uHaze, fresnel);
+    // Ring crests scatter skylight even when the reflected sky is featureless.
+    if (roadPuddles) c += uHaze * (wet * clear * min(0.18, 1.75 * length(ripple)));
     c += reflection * (2.0 * film * fresnel);
   }
 #endif
@@ -4266,7 +4488,12 @@ void main() {
   if (uWetness.y > 0.0) {
 #ifndef NO_WET
     float flag = ripple != vec2(0.0) ? ${RAIN_ALPHA}.0 : 128.0;
-    alpha = wet > 0.0 ? (flag + 31.0 * alpha) / 255.0 : outlineAlpha(alpha);
+    // Roads have no outline. Codes 1..15 carry their film coverage through
+    // the wet fringe and LOD fade. Codes 16..31 carry other surfaces' outlines.
+    if (wet > 0.0) {
+      float payload = roadPuddles ? round(15.0 * wet / uWetness.x) : 16.0 + round(15.0 * alpha);
+      alpha = payload > 0.0 ? (flag + payload) / 255.0 : 0.0;
+    } else alpha = outlineAlpha(alpha);
 #else
     alpha = outlineAlpha(alpha);
 #endif
@@ -5868,6 +6095,8 @@ vec4 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, float reach) {
 // surface under it, so filtering never softens the bed, foam or shoreline.
 vec4 reflection(ivec2 q, float mask, bool water) {
   bool rippling = !water && mask >= ${RAIN_ALPHA}.0;
+  float payload = mod(mask, 32.0);
+  bool roadPuddle = !water && payload < 16.0;
   float depth = dist(q);
   // Nearby water activates this pass, but the reflected terrain in the
   // main depth buffer can be kilometres beyond the point of reflection.
@@ -5908,7 +6137,7 @@ vec4 reflection(ivec2 q, float mask, bool water) {
   if (water || rippling) {
     vec2 fw = abs(dx * xz) + abs(dy * xz);
     vec2 slope = water ? mirrorSlope(world, max(length(fw), 1e-3), mask)
-                       : rainSlope(puddleAxes() * world + uPuddleFrame.xy, uWetReflection.z, max(fw.x, fw.y), dot(p, p));
+                       : rainSlope(puddleAxes() * world + uPuddleFrame.xy, uWetReflection.z, max(fw.x, fw.y), dot(p, p), roadPuddle);
     filmNormal = normalize(n - xz * slope);
   }
   vec3 ray = reflect(eyeRay, filmNormal);
@@ -5969,7 +6198,9 @@ vec4 reflection(ivec2 q, float mask, bool water) {
         float scatter = uClearDusk * smoothstep(0.72, 1.0, toward);
         return vec4(source, 1.0) * (fade * waterWeight * (1.0 - 0.78 * scatter));
       }
-      return vec4(source - uHaze, 0.0) * (fade * wetFresnel(facing, uWetReflection.z));
+      float wet = uWetReflection.z * min(1.0, payload / 15.0);
+      float filmFacing = roadPuddle ? -dot(eyeRay, filmNormal) : facing;
+      return vec4(source - uHaze, 0.0) * (fade * wetFresnel(filmFacing, wet));
     }
     if (hi >= traceLimit) break;
     // After a miss outside the main frustum the ray cannot re-enter it.
@@ -6013,7 +6244,7 @@ vec3 px(ivec2 q) {
     }
     if (mask >= 128.0) {
       t.rgb = max(vec3(0.0), t.rgb + reflection(q, mask, false).rgb);
-      t.a = mod(mask, 32.0) / 31.0;
+      t.a = max(0.0, mod(mask, 32.0) - 16.0) / 15.0;
     } else t.a = mask / 120.0;
   }
   // Alpha 0 leaves unoutlined geometry and self-lit faces out of the silhouette pass.

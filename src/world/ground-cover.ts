@@ -18,7 +18,7 @@ import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type
 import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
 import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, splitJunctionPieces, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
-import { capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
+import { roadSurfaceSegs, capSides, lineNetwork, painted, ribbonGeom, ringBand, ROUND_ENDS, trackSegs, type P2, type RibbonEnds, type RibbonGeom, type VertexAttr } from './ribbon-shapes';
 import { buildRoadLevels, coverLifted, type Lifted } from './road-levels';
 import { isMinorRoad, signalPlan, type SignalTiming } from './traffic-signals';
 import { ARROW_GAP_M, ARROW_LANE_M, arrowTris, defaultTurns, directionalBands, exitTurn, forwardLaneCount, LANE_ARROW, laneBands, ROUNDABOUT_SIGN_GAP_M, SIGN_NODE_REACH_M, SIGN_SETBACK_M, taggedTurns, type SignKind } from './road-signs';
@@ -66,7 +66,7 @@ export interface CoverShape {
    */
   outline: P2[][];
   /**
-   * a painted carriageway's or a ballast's vertex attributes: per segment of its centre line, and
+   * a carriageway's or a ballast's vertex attributes: per segment of its centre line, and
    * the segment (index into `segs`) of the ribbon triangle at a lattice point (the nearest triangle's
    * where none holds it)
    */
@@ -1232,7 +1232,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     if (p) {
       // narrowing into a narrower continuation; its paint per segment of the whole way
       if (p.c.length >= 2) along('carriageway', p.c, p.half, ends, prio, p.segs, new Set(p.breaks));
-    } else along('carriageway', c, half, ends, prio);
+    } else along('carriageway', c, half, ends, prio, roadSurfaceSegs(pts, style.ramp, style.width, tie, line.tags.service));
     // its shoulders narrowing with it
     if (shoulder) {
       if (p && p.c.length >= 2) along('shoulder', p.c, p.half.map((h) => h + shoulder), ends, prio);

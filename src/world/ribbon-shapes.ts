@@ -4,7 +4,8 @@
  * ends, shifts onto a fork and stops its paint (lineNetwork); and the vertex attributes of a painted
  * road and a railway track (painted, trackSegs). Pure geometry: no terrain, no mesh.
  */
-import { APRON_ROAD_PAINT, FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TIMBER_DECK_UV, TRACK_EDGE } from '../engine/palette';
+import { isHardSurface } from './surface-materials';
+import { ROAD_SURFACE_UV, MAT, PAYLOAD_MASK, APRON_ROAD_PAINT, FORK_TAPER_M, ROAD_FORK_WIDTH, ROAD_FORK_MARK, ROAD_SHARED_CUT, ROAD_FORK_FROM_RIGHT, ROAD_EDGE, ROAD_MARK, ROAD_MARK_END_M, ROAD_TAPER_M, ROAD_U_BASE, TIMBER_DECK_UV, TRACK_EDGE } from '../engine/palette';
 import { forwardLaneCount, taggedTurns, TURN } from './road-signs';
 import type { LonLat, OsmLine } from './osm-types';
 import { classifyLine, isBridge, isOnewayRoad, isTunnel, LINK_RANK, roadLayer, roadPriority, roadRank } from './way-styles';
@@ -1130,9 +1131,16 @@ export function timberDeckSegs(pts: { e: P2 }[]): VertexAttr[] {
   return surfaceSegs(pts, 0, 0, TIMBER_DECK_UV);
 }
 
-function surfaceSegs(pts: { e: P2 }[], edgeX: number, edgeY: number, surface: number): VertexAttr[] {
+/** Keep the road frame for pooling and fractures. Parking aisles share the lot's undirected surface. */
+export function roadSurfaceSegs(pts: { e: P2 }[], ramp: number, width: number, seed: number, service?: string): VertexAttr[] | undefined {
+  if (service === 'parking_aisle' || !isHardSurface(ramp)) return undefined;
+  const id = ramp & PAYLOAD_MASK;
+  if (id === MAT.AIRFIELD_ASPHALT || id === MAT.AIRFIELD_CONCRETE) return undefined;
+  return surfaceSegs(pts, 0, width, ROAD_SURFACE_UV, seed * 1024);
+}
+
+function surfaceSegs(pts: { e: P2 }[], edgeX: number, edgeY: number, surface: number, u0 = 0): VertexAttr[] {
   const segs: VertexAttr[] = [];
-  let u0 = 0;
   for (let i = 0; i + 1 < pts.length; i++) {
     const [ax, az] = pts[i].e, [bx, bz] = pts[i + 1].e;
     const len = Math.hypot(bx - ax, bz - az) || 1;

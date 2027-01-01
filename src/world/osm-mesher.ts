@@ -39,7 +39,7 @@ import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLandin
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, poolRamp, surfaceMaterial } from './surface-materials';
 
-import { apronServiceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
+import { apronServiceSegs, roadSurfaceSegs, lineNetwork, painted, ribbonGeom, ROUND_ENDS, timberDeckSegs, trackSegs, type P2, type RibbonEnds, type VertexAttr } from './ribbon-shapes';
 import { clipToBox, depthLevels, type LevelItem } from './depth-levels';
 import {
   AEROWAY_LINE_BIAS, aerowayWidth, beltFilter, classifyArea, classifyLine, highwaySurfaceRamp, isBridge, isIceRoad, isLitRoad, isOnewayRoad, isTunnel, LIT_ROAD_GLOW, PISTE_BIAS, pisteRamp, pisteWidth,
@@ -1317,7 +1317,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           w.pavement = DECK_FLOOR_M + DECK_OVER_PATH_M;
         }
       }
-      const attrs = look.rail ? trackSegs(pts) : paint?.segs;
+      const attrs = look.rail ? trackSegs(pts) : paint?.segs ?? (look.path ? undefined : roadSurfaceSegs(pts, look.ramp, look.half * 2, look.tie, line.tags.service));
       const deckPaint = !look.timber && paint?.c.length ? paint : undefined;
       const distances = deckPaint?.d ?? w.pts.map(p => p.d);
       const colours = !drape && !look.timber ? pavingRamps(look.ramp, deckPaint?.c ?? c) : undefined;
@@ -1397,7 +1397,8 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
     }
     if (!look.rail) {
       if (!p) {
-        draw(kind, c, look.half, look.ramp, look.bias, look.out, look.timber ? timberDeckSegs(pts) : undefined, ends, lift);
+        const attrs = look.timber ? timberDeckSegs(pts) : look.road && !look.path ? roadSurfaceSegs(pts, look.ramp, look.half * 2, look.tie, line.tags.service) : undefined;
+        draw(kind, c, look.half, look.ramp, look.bias, look.out, attrs, ends, lift);
         return;
       }
       if (p.c.length) draw(kind, p.c, p.half, look.ramp, look.bias, look.out, p.segs, ends, lift);
@@ -1712,6 +1713,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       segs = p.segs;
     }
     else if (look.timber) segs = timberDeckSegs(pts);
+    else if (look.road && !look.path) segs = roadSurfaceSegs(pts, look.ramp, look.half * 2, look.tie, line.tags.service);
     const ends = coverJoints!(line, look.road ? net.roadEnds(line) : ROUND_ENDS), cum = cumulative(cl);
     const tramRails = look.tram && (!look.rail || railsOnly) ? trackSegs(pts, 'rails') : undefined;
     const tramTrack = tramRails ? pts.map((p) => p.c) : [];

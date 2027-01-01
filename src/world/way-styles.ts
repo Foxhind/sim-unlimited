@@ -77,7 +77,8 @@ export function isOpenCarPark(tags: Record<string, string>): boolean {
 
 /** Open parking defaults to asphalt. An explicit loose surface never gets the road film. */
 export function carParkRamp(surface: string | undefined): number {
-  const ramp = surfaceMaterial(surface) ?? RAMP.ASPHALT;
+  // Explicit asphalt is cleared in winter, like the default and adjoining aisles.
+  const ramp = surfaceMaterial(surface, surface !== 'asphalt' && surface !== 'paved') ?? RAMP.ASPHALT;
   const paved = surface === undefined || PAVED_SURFACES.has(surface);
   return withGlow(paved ? ramp | PAVED_PARKING_FLAG : ramp, UNLIT_ROAD_GLOW);
 }

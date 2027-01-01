@@ -16,7 +16,7 @@ import { bridgeDecks } from '../src/world/road-pull';
 import { roadSurfaceOf } from '../src/world/surface-tin';
 import { solveRoadHeights } from '../src/world/road-heights';
 import { classifyArea, classifyLine } from '../src/world/way-styles';
-import { ROAD_MARK, ROAD_TAPER_M, SNOW_FLAG } from '../src/engine/palette';
+import { ROAD_SURFACE_UV, ROAD_MARK, ROAD_TAPER_M, SNOW_FLAG } from '../src/engine/palette';
 import {
   data, demOf, edgeOffsetAtFork, forkFixture, GRID, M, metresOf, park, parkWithHole, pointOnLiftedApproach, pond, rail, railOverRoad, road,
   roadUnderRailBridge, square, TILE, trunkHalfWidth,
@@ -155,8 +155,24 @@ describe('ground cover', () => {
     // the body and a half 12-gon at each end: 2 r L + 3 r²
     const r = 2 * M;
     expect(shoelace(ls[0])).toBeCloseTo(2 * r * 40 + 3 * r * r, 6);
-    expect(s.attr).toBeUndefined();
+    // The service road carries its width and tangent without enabling road paint.
+    const uv = s.attr!.segs[0];
+    const a = uv({ x: 0, z: 0 }), b = uv({ x: 5, z: 1 });
+    expect(a.slice(2)).toEqual([0, 4, ROAD_SURFACE_UV]);
+    expect(b[0] - a[0]).toBeCloseTo(5);
+    expect(b[1] - a[1]).toBeCloseTo(1);
     expect(s.prio).toBeGreaterThan(0);
+  });
+  it('keeps unmarked paved wheel paths off parking aisles and loose surfaces', () => {
+    const attrs = (surface: string, service?: string) => {
+      const line = road({ highway: 'service', surface, ...(service ? { service } : {}) }, [[10, 32], [50, 32]]);
+      return buildGroundCover(TILE, GRID, data([line])).shapes.find(s => s.kind === 'carriageway')!.attr;
+    };
+    for (const surface of ['asphalt', 'concrete:plates', 'paving_stones', 'sett']) {
+      expect(attrs(surface)?.segs[0]({ x: 0, z: 0 }).slice(2)).toEqual([0, 4, ROAD_SURFACE_UV]);
+      expect(attrs(surface, 'parking_aisle')).toBeUndefined();
+    }
+    expect(attrs('gravel')).toBeUndefined();
   });
   it('rounds a path’s dead ends to 5 cm, a wide road’s with twelve sides', () => {
     const c = buildGroundCover(TILE, GRID, data([road({ highway: 'footway' }, [[10, 32], [20, 32]]), road({ highway: 'service' }, [[10, 40], [20, 40]])]));
