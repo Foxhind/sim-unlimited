@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { flowRamp } from '../src/world/water-flow';
 import { VEGETATION } from '../src/engine/grass';
-import { APRON_ROAD_PAINT, colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
+import { APRON_ROAD_PAINT, CROSSWALK, ROAD_PAINT, ROAD_U_BASE, colour, rampGlowLevel, RAMP, snowy, TRACK_EDGE, withGlow, ZEBRA_WHITE, ZEBRA_YELLOW } from '../src/engine/palette';
 import { enuToLatLon, gridLatLon, latLonToEnu, tileBounds, tileCenter, tileSizeMeters, type Tile } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine, isTunnel, osmWidthM, SHOULDER_RAMP } from '../src/world/osm-mesher';
 import { parseFilter } from '../src/world/osm-api';
@@ -12,6 +12,7 @@ import { buildGroundCover, coverRamp, type GroundCover } from '../src/world/grou
 import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
 import { buildTerrainMesh, tinToWorld } from '../src/world/terrain-mesher';
 import { AREA_KINDS, DEFAULT_AREA_STYLES, isLiveAreaRamp, LIVE_AREA_KIND_MASK, LIVE_AREA_KIND_SHIFT } from '../src/world/area-styles';
+import { LANE_ARROW, TURN } from '../src/world/road-signs';
 import { WINDOW_ATTR_FLOATS } from '../src/world/building-mesher';
 import { TREE_STRIDE } from '../src/world/props-mesher';
 import { classifyArea, LIT_ROAD_GLOW, UNLIT_ROAD_GLOW } from '../src/world/way-styles';
@@ -808,13 +809,60 @@ describe('roads and water as the terrain’s own faces', () => {
     expect(approaches).toEqual(new Set(['east', 'west', 'north', 'south']));
   });
 
+  it.each(['secondary', 'service'])('keeps road and stripe coordinates across clipped %s crossings', highway => {
+    const street = coverRoad({ highway, width: '11' }, [[32, 54], [32, 32], [32, 10]]);
+    const walk = coverRoad({ highway: 'footway', footway: 'crossing', crossing: 'marked' }, [[28, 32], [32, 32], [38, 32]]);
+    const { opts, cover } = osmMeshOf({ lines: [street, walk], areas: [], points: [] }, flat);
+    const { roads, roadAttrs } = buildOsmMesh({ ...opts, cover });
+    for (const paint of [ZEBRA_WHITE, ZEBRA_YELLOW]) {
+      const along: number[] = [], across: number[] = [];
+      roads.ramps.forEach((ramp, i) => {
+        if (ramp !== paint) return;
+        const k = i * WINDOW_ATTR_FLOATS;
+        const marked = highway === 'secondary';
+        expect(Math.abs(roadAttrs[k]) >= ROAD_U_BASE).toBe(marked);
+        expect(roadAttrs[k + 2]).toBe(ROAD_PAINT.EDGE + (marked ? 2 : 0) * ROAD_PAINT.LANE_STEP + 44);
+        along.push(roadAttrs[k + 3]);
+        across.push(roadAttrs[k + 4]);
+      });
+      expect(Math.min(...along)).toBeCloseTo(-CROSSWALK.LENGTH_M / 2);
+      expect(Math.max(...along)).toBeCloseTo(CROSSWALK.LENGTH_M / 2);
+      expect(Math.min(...across)).toBeCloseTo(-CROSSWALK.WIDTH_M / 2);
+      expect(Math.max(...across)).toBeCloseTo(CROSSWALK.WIDTH_M / 2);
+    }
+  });
+
+  it('preserves the turn mask and a continuous paint frame across arrow heads and shafts', () => {
+    const lines = [
+      coverRoad({ highway: 'secondary', width: '11', lanes: '3', oneway: 'yes', 'turn:lanes': 'left|through|through;right' }, [[32, 54], [32, 32]]),
+      coverRoad({ highway: 'secondary' }, [[8, 32], [32, 32], [56, 32]]),
+    ];
+    const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, rolling);
+    const { roads, roadAttrs } = buildOsmMesh({ ...opts, cover });
+    const turns = new Set<number>();
+    roads.ramps.forEach((ramp, i) => {
+      if (ramp !== ZEBRA_WHITE) return;
+      const k = i * WINDOW_ATTR_FLOATS;
+      expect(roadAttrs[k + 2]).toBe(ROAD_PAINT.EDGE + 3 * ROAD_PAINT.LANE_STEP + 44);
+      const turn = Math.round(roadAttrs[k + 4] / ROAD_PAINT.TURN_STEP);
+      turns.add(turn);
+      const x = roadAttrs[k + 4] - turn * ROAD_PAINT.TURN_STEP;
+      const centre = turn === TURN.LEFT ? -11 / 3 : turn === TURN.THROUGH ? 0 : 11 / 3;
+      expect(x + centre).toBeCloseTo(roads.vertices[i * 6]);
+      expect(roadAttrs[k + 3]).toBeGreaterThanOrEqual(-0.005);
+      expect(roadAttrs[k + 3]).toBeLessThanOrEqual(LANE_ARROW.LENGTH + 0.005);
+    });
+    expect(turns).toEqual(new Set([TURN.LEFT, TURN.THROUGH, TURN.THROUGH | TURN.RIGHT]));
+  });
+
   it('drapes runway and taxiway paint at a depth level above the pavement', () => {
     const lines = [
       coverRoad({ aeroway: 'runway', surface: 'asphalt', width: '45' }, [[5, 30], [60, 30]]),
       coverRoad({ aeroway: 'taxiway', surface: 'concrete', width: '23' }, [[15, 30], [15, 45], [25, 50]]),
     ];
     const { opts, cover } = osmMeshOf({ lines, areas: [], points: [] }, rolling);
-    const { roads, roadDepthLevels } = buildOsmMesh({ ...opts, cover });
+    const { roads, roadDepthLevels, roadAttrs } = buildOsmMesh({ ...opts, cover });
+    expect(roadAttrs.some((v, i) => i % WINDOW_ATTR_FLOATS === 2 && v >= ROAD_PAINT.EDGE)).toBe(false);
     for (const paint of [ZEBRA_WHITE, ZEBRA_YELLOW]) {
       const levels = roadDepthLevels.filter((_, i) => roads.ramps[i] === paint);
       expect(levels.length).toBeGreaterThan(0);

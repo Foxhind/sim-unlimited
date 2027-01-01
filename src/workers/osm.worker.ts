@@ -159,7 +159,8 @@ import { applyGlow, applyGlowByRuns, applyGlowToTrees, buildingCoverage, glowLev
 // 243: low shrubs on natural=scrub and the updated instance type indices.
 // 245: mapped hedges use rows of shrubs up to the pavement edge.
 // 246: store downstream headings on river faces and ribbons.
-export const OSM_MESH_SCHEMA = 246;
+// 247: retain road and paint coordinates on crossings and lane arrows.
+export const OSM_MESH_SCHEMA = 247;
 
 export interface OsmRequest {
   drawLayout?: boolean;

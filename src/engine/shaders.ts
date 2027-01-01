@@ -6,7 +6,8 @@ import { BANK_MATERIAL, BANK_SAND, BANK_WIDTH_SHIFT, LAND_DISTANCE_EXTRA, WATER_
  * log2(1 + w) / log2(1 + far) keeps the relative resolution ~1e-6 (centimetres at 10 km).
  * Must match the far plane of the projection (main.ts / camera.ts).
  */
-import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { DIFFUSE_KNEE, DIFFUSE_ROLLOFF, APRON_ROAD_PAINT, CROSSWALK, ROAD_PAINT, ZEBRA_WHITE, ZEBRA_YELLOW, GROUND_SURFACE_NAMES, GROUND_SURFACE_START, HARD_SURFACE_FLAGS, ICE_ROAD_LINE_INDEX, ICE_ROAD_RAMP, LAID_SURFACES, PAVED_GROUND_SURFACES, PAVED_PARKING_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, PAVING_JOINT, PAVING_STONES_ID } from './palette';
+import { LANE_ARROW, TURN } from '../world/road-signs';
 import { BUILDING_LOD } from '../world/building-silhouettes';
 import { SUPER_DETAIL_RADIUS_M } from '../world/detail';
 import { CHRISTMAS_TREE, LAMP_SHAPE, TREE_THIN } from '../world/props-mesher';
@@ -1551,6 +1552,11 @@ RoadSection markedSection(vec2 uv, vec3 edge, vec2 forkSize, uint code, uint wp)
 float tyreDistance(float across, float lane) {
   return abs(abs(mod(across, lane) - 0.5 * lane) - 0.76);
 }
+vec3 roadPaint(vec3 c, bool yellow, float coverage) {
+  vec3 paint = min(c * 3.0, vec3(0.92));
+  if (yellow) paint *= vec3(1.0, 0.83, 0.19);
+  return mix(c, paint, coverage);
+}
 vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize, vec3 wear) {
   bool metric = edge.x < ${ROAD_FORK_WIDTH}.0;
   uint code = uint(round(abs(edge.z))), wp = uint(edge.y);
@@ -1597,9 +1603,7 @@ vec3 roadMarkAt(vec3 c, vec2 uv, vec3 edge, vec2 fw, float fog, vec2 forkSize, v
       if (k < backward && mid - k * lw > 0.35) a = max(a, paintLine(vl - mid + k * lw, fw.y) * dash);
     }
   }
-  vec3 paint = min(c * 3.0, vec3(0.92));
-  if (edge.z < 0.0) paint *= vec3(1.0, 0.83, 0.19);
-  return mix(c, paint, a * wear.z * (1.0 - fog));
+  return roadPaint(c, edge.z < 0.0, a * wear.z * (1.0 - fog));
 }
 `;
 
@@ -1645,17 +1649,37 @@ float roadFracture(vec2 p, vec2 fw, float pixel, float mottle) {
 }
 
 // XY perturb the dash ends and sides. Z is the surviving fraction of paint.
-vec3 asphaltWear(vec2 p, vec2 fw, float grain, float mottle, float fade) {
+vec3 asphaltWear(vec2 p, float u, vec2 fw, float grain, float mottle, float fade) {
   float pixel = max(fw.x, fw.y);
   if (pixel >= 0.14) return vec3(0.0, 0.0, 1.0);
   float detail = fade * (1.0 - smoothstep(0.025, 0.14, pixel));
   vec4 wear = surfaceLayers(p / 4.0, 4.0, pixel);
-  float u = abs(vWinUV.x) - ${ROAD_U_INTERPOLATION_BIAS.toFixed(1)};
   float gap = (fract(u * 2.7 + 0.94 * mottle + 0.24 * wear.x + 0.05 * grain) - 0.5) / 2.7;
   float cut = paintCoverage(gap, fw.x + 0.55 * fw.y, max(0.0, 0.010 + 0.035 * wear.b));
   float chip = 1.0 - smoothstep(-0.23, -0.11, grain + 0.26 * wear.y);
   float loss = max(cut, max(0.86 * chip, 0.12 - 0.28 * grain - 0.12 * wear.a));
   return vec3(detail * (0.023 * wear.xy + 0.039 * grain), 1.0 - detail * loss);
+}
+
+// Union the shaft, branches and heads from arrowTris before eroding the outline.
+// A small overlap at the head bases keeps the paint continuous across the joins.
+float arrowMargin(float along, float across, uint turns) {
+  const float s = ${LANE_ARROW.SHAFT_HALF}, h = ${LANE_ARROW.HEAD_HALF};
+  const float branch = ${LANE_ARROW.BRANCH_Y}, reach = ${LANE_ARROW.BRANCH_OUT};
+  const float rise = ${LANE_ARROW.BRANCH_RISE}, head = ${LANE_ARROW.SIDE_HEAD};
+  const float top = ${LANE_ARROW.LENGTH - LANE_ARROW.HEAD_LEN};
+  bool through = (turns & ${TURN.THROUGH}u) != 0u;
+  float x = abs(across);
+  float margin = min(s - x, min(along, (through ? top + s : branch) - along));
+  if (through) margin = max(margin, min(along - top, h * (1.0 - (along - top) / ${LANE_ARROW.HEAD_LEN}) - x));
+  if ((turns & (across < 0.0 ? ${TURN.LEFT}u : ${TURN.RIGHT}u)) != 0u) {
+    float y = along - branch + (through ? ${LANE_ARROW.TURN_DROP} : 0.0);
+    float lower = (x - s) * (rise + 2.0 * s) / (reach - s) - 2.0 * s;
+    float upper = (x + s) * (rise + 2.0 * s) / (reach + s);
+    margin = max(margin, min(reach + s - x, min(y - lower, upper - y)));
+    margin = max(margin, min(x - reach, h * (1.0 - (x - reach) / head) - abs(y - rise - s)));
+  }
+  return margin;
 }
 
 // A broad highlight from a known light direction. No scene colour or depth lookup.
@@ -1705,7 +1729,7 @@ float roadWater(vec2 p, vec2 fw, float pixel, vec4 bed) {
   return rain * smoothstep(-fringe, fringe, depth);
 }
 
-Asphalt roadSurface(vec2 p, vec2 fw, float pixel, float clear, float direct, bool asphalt) {
+Asphalt roadSurface(vec2 p, vec2 fw, float pixel, float clear, float direct, bool asphalt, bool paintOverlay, vec2 paintFw) {
   Asphalt road = plainAsphalt();
   float range2 = dot(vRay, vRay);
   float detail = 1.0 - smoothstep(0.36 * asphaltRadius2, asphaltRadius2, range2);
@@ -1733,7 +1757,26 @@ Asphalt roadSurface(vec2 p, vec2 fw, float pixel, float clear, float direct, boo
   }
   float fracture = pixel < 0.32 ? roadFracture(p, fw, pixel, mottle)
     * (1.0 - smoothstep(0.10, 0.32, pixel)) : 0.0;
-  if (vWinEdge.x < ${ROAD_EDGE + 0.5}) road.paint = asphaltWear(p, fw, stone.r, mottle, fade);
+  if (paintOverlay || vWinEdge.x < ${ROAD_EDGE + 0.5}) {
+    float turns = paintOverlay ? round(vForkSize.y / ${ROAD_PAINT.TURN_STEP}.0) : 0.0;
+    bool crossing = paintOverlay && turns == 0.0;
+    // Rotate only the paint wear across the carriageway. The pavement keeps its road frame.
+    float u = vWinEdge.x == 0.0 ? vWinUV.x : abs(vWinUV.x) - ${ROAD_U_INTERPOLATION_BIAS.toFixed(1)};
+    road.paint = asphaltWear(p, crossing ? vWinUV.y : u, crossing ? fw.yx : fw, stone.r, mottle, fade);
+    if (paintOverlay && max(paintFw.x, paintFw.y) < 0.14) {
+      vec2 margin;
+      if (crossing) {
+        margin = vec2(${CROSSWALK.LENGTH_M / 2}.0, ${CROSSWALK.WIDTH_M / 2}) - abs(vForkSize);
+        road.paint.xy = road.paint.yx;
+      } else {
+        margin = vec2(arrowMargin(vForkSize.x, vForkSize.y - turns * ${ROAD_PAINT.TURN_STEP}.0, uint(turns)));
+      }
+      vec2 inset = abs(road.paint.xy) + 0.006 * fade;
+      vec2 edge = smoothstep(inset, inset + max(paintFw, vec2(0.001)), margin);
+      float resolved = 1.0 - smoothstep(0.025, 0.14, max(paintFw.x, paintFw.y));
+      road.paint.z *= mix(1.0, edge.x * edge.y, fade * resolved);
+    }
+  }
   road.paint.z *= 1.0 - fade * fracture;
 
   vec2 slope = stone.gb * puddleAxes() * 0.32;
@@ -2580,16 +2623,30 @@ void main() {
   int corner = gl_VertexID % 3;
   vBary = vec3(corner == 0, corner == 1, corner == 2);
   vWinUV = aWinUV;
-  // A 50 km bias loses several millimetres during perspective interpolation.
-  // Keep the end sign but remove most of the bias before rasterization.
-  if (aWinEdge.x < ${ROAD_EDGE + 0.5} && aWinEdge.y >= 0.0) {
-    vWinUV.x -= sign(aWinUV.x) * ${(ROAD_U_BASE - ROAD_U_INTERPOLATION_BIAS).toFixed(1)};
-  }
   vEaveShade = aEaveShade;
   vForkSize = aWinEdge.x < ${ROAD_FORK_WIDTH}.0
     ? vec2(${ROAD_FORK_WIDTH}.0 - aWinEdge.x, mod(aWinEdge.y, ${ROAD_SHARED_CUT}.0))
     : vec2(0.0);
   vWinEdge = aWinEdge;
+  if (aWinEdge.x >= ${ROAD_PAINT.EDGE}.0) {
+#ifdef GROUND_TRANSITIONS
+    // Keep the paint colour in vGroundRamp. Shade the pavement beneath it like the road.
+    ramp = ${MATERIAL_FLAG | MAT.ASPHALT}u | (ramp & ${GLOW_LEVEL_MASK << GLOW_SHIFT}u);
+    float frame = aWinEdge.x - ${ROAD_PAINT.EDGE}.0;
+    float lanes = floor(frame / ${ROAD_PAINT.LANE_STEP}.0);
+    float width = mod(frame, ${ROAD_PAINT.LANE_STEP}.0);
+    vWinEdge = lanes > 0.0 ? vec3(${ROAD_EDGE}.0, width, lanes) : vec3(0.0, width * 0.25, ${ROAD_SURFACE_UV}.0);
+    // Paint overlays have no fork taper. Reuse the interpolator for local metres.
+    vForkSize = aWinEdge.yz;
+#else
+    vWinEdge = vec3(0.0);
+#endif
+  }
+  // A 50 km bias loses several millimetres during perspective interpolation.
+  // Keep the end sign but remove most of the bias before rasterization.
+  if (vWinEdge.x < ${ROAD_EDGE + 0.5} && vWinEdge.y >= 0.0) {
+    vWinUV.x -= sign(aWinUV.x) * ${(ROAD_U_BASE - ROAD_U_INTERPOLATION_BIAS).toFixed(1)};
+  }
   vWood = (ramp & ${WOOD_FLAG}u) != 0u ? 1.0 : 0.0;
   vSelfLit = (ramp & ${SELF_LIT_FLAG}u) != 0u ? 1.0 : 0.0;
   vElevated = (ramp & ${ELEVATED_SURFACE_FLAG}u) != 0u ? 1.0 : 0.0;
@@ -4237,8 +4294,12 @@ void main() {
     && vStreetNormal.y >= 0.0 && groundIsNatural(vGroundRamp);
   LandscapePattern landscape = uniformLandscape;
   if (natural) landscape = landscapePattern(vEdgeNoiseUV, max(fw.x, fw.y));
+  // Runway paint shares the colours but has no road frame.
+  uint paintId = vGroundRamp & ${PAYLOAD_MASK}u;
+  bool paintOverlay = (paintId == ${ZEBRA_WHITE}u || paintId == ${ZEBRA_YELLOW}u) && hasRoadFrame(vWinEdge);
+  vec2 paintFw = fwidth(vForkSize);
   // Default footways and their bridge decks carry a literal colour instead of a material ID.
-  bool paved = groundIsPaved(vGroundRamp) || groundHasHardSurfaceFlags(vGroundRamp);
+  bool paved = paintOverlay || groundIsPaved(vGroundRamp) || groundHasHardSurfaceFlags(vGroundRamp);
   bool textured = uSpeckle == 1 ? vStreetNormal.y >= 0.0 : (paved || vGroundMaterial != 0u) && vStreetNormal.y > 0.0;
   if (textured && vWater < 0.5 && vSelfLit < 0.5) {
     float exposed = uSnowEdge ? snowFree : 1.0 - vGroundSnow.x;
@@ -4255,11 +4316,11 @@ void main() {
 #ifdef ROAD_ASPHALT
     bool parking = (vGroundRamp & ${PAVED_PARKING_FLAG}u) != 0u;
     bool roadFrame = uSpeckle == 0 && hasRoadFrame(vWinEdge);
-    roadAsphalt = uWire == 0 && (uSpeckle == 0 || parking) && groundIsAsphalt(vGroundRamp)
+    roadAsphalt = uWire == 0 && (uSpeckle == 0 || parking) && (paintOverlay || groundIsAsphalt(vGroundRamp))
       && (vGroundRamp & ${PAYLOAD_MASK}u) != ${MAT.AIRFIELD_ASPHALT}u;
     roadPuddles = vWet > 0.0 && uWire == 0 && (roadAsphalt || roadFrame);
     if (roadAsphalt || roadPuddles) {
-      asphalt = roadSurface(puddlePos, roadFrame ? winFw : fw, max(fw.x, fw.y), clear, direct, roadAsphalt);
+      asphalt = roadSurface(puddlePos, roadFrame ? winFw : fw, max(fw.x, fw.y), clear, direct, roadAsphalt, paintOverlay, paintFw);
     }
 #endif
     if (!roadAsphalt) c = groundDetail(c, vEdgeNoiseUV, max(fw.x, fw.y), heightWidth, clear, paved, landscape.contrast);
@@ -4502,6 +4563,12 @@ void main() {
   c *= asphalt.tone;
 #ifndef NO_ROADS
   float apronCoverage = -1.0;
+#ifdef ROAD_ASPHALT
+  if (paintOverlay) {
+    float fog = fogAt(vRay, uCamPos.y);
+    c = roadPaint(c, paintId == ${ZEBRA_YELLOW}u, asphalt.paint.z * (1.0 - fog));
+  } else
+#endif
   // TRACK_EDGE, ROAD_EDGE: negative; a facade's edge length is positive
   if (!fence && vWinEdge.x < ${TRACK_EDGE + 0.5}) {
     float fog = fogAt(vRay, uCamPos.y);

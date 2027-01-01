@@ -365,6 +365,10 @@ export const RAMP = {
   TRAIL: material(MAT.TRAIL),
 } as const;
 
+/** Road paint overlays keep road UVs. Edge.x packs lane count and quarter-metre width.
+ * Edge.yz are local metres, with the arrow's turn bits offsetting the lateral coordinate. */
+export const ROAD_PAINT = { EDGE: 65536, LANE_STEP: 1024, TURN_STEP: 4 } as const;
+export const CROSSWALK = { LENGTH_M: 4, WIDTH_M: 0.5 } as const;
 /** a pedestrian crossing's stripes, white and yellow in turn (Russian GOST 52289 marking 1.14.1) */
 export const ZEBRA_WHITE = colour(236, 236, 230);
 export const ZEBRA_YELLOW = colour(236, 196, 44);

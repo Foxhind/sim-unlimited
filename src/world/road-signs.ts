@@ -25,7 +25,7 @@ export const TURN = { LEFT: 1, THROUGH: 2, RIGHT: 4 } as const;
  * reaching BRANCH_OUT sideways to its head, SIDE_HEAD further out: REACH from the lane's middle at
  * most, well clear of the lines either side of a lane (an edge line stands 0.35 m in from the edge)
  */
-export const LANE_ARROW = { LENGTH: 4, SHAFT_HALF: 0.1, HEAD_HALF: 0.35, HEAD_LEN: 1.2, BRANCH_Y: 2.5, TURN_DROP: 1.2, BRANCH_OUT: 0.4, SIDE_HEAD: 0.6, REACH: 1 } as const;
+export const LANE_ARROW = { LENGTH: 4, SHAFT_HALF: 0.1, HEAD_HALF: 0.35, HEAD_LEN: 1.2, BRANCH_Y: 2.5, TURN_DROP: 1.2, BRANCH_OUT: 0.4, BRANCH_RISE: 0.2, SIDE_HEAD: 0.6, REACH: 1 } as const;
 /** a lane this wide has its arrows at their full size; a narrower one narrower in proportion, metres */
 export const ARROW_LANE_M = 3.5;
 /** the arrows' tips this far short of the stop line (the junction's trim), metres */
@@ -151,8 +151,8 @@ export function arrowTris(turns: number): P2[] {
     if (!(turns & (side < 0 ? TURN.LEFT : TURN.RIGHT))) continue;
     const x = (v: number) => side * v;
     // the branch out of the shaft, rising a little, and its head pointing sideways
-    quad([x(-s), y0], [x(s), y0 - 2 * s], [x(A.BRANCH_OUT), y0 + 0.2], [x(A.BRANCH_OUT), y0 + 0.2 + 2 * s]);
-    const yh = y0 + 0.2 + s;
+    quad([x(-s), y0], [x(s), y0 - 2 * s], [x(A.BRANCH_OUT), y0 + A.BRANCH_RISE], [x(A.BRANCH_OUT), y0 + A.BRANCH_RISE + 2 * s]);
+    const yh = y0 + A.BRANCH_RISE + s;
     out.push([x(A.BRANCH_OUT), yh - A.HEAD_HALF], [x(A.BRANCH_OUT), yh + A.HEAD_HALF], [x(A.BRANCH_OUT + A.SIDE_HEAD), yh]);
   }
   return out;

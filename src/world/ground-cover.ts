@@ -11,10 +11,10 @@
  */
 import { isHardSurface, isLaidSurface, markHardSurface, pavingSegment, pavingSegments, poolRamp, surfaceMaterial, type PavingSegment } from './surface-materials';
 import earcut from 'earcut';
-import { PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
+import { CROSSWALK, ROAD_PAINT, PAVED_GROUND_SURFACES, ZEBRA_WHITE, ZEBRA_YELLOW, RAMP, rampGlowLevel, ROAD_EDGE_OFF, ROAD_MARK, SNOW_FLAG, withGlow, type RGB } from '../engine/palette';
 import { areaSurfaceRamp, DEFAULT_AREA_STYLES, type AreaStyles } from './area-styles';
 import { areaFlow, flowRamp, flowingWater, type FlowAt } from './water-flow';
-import { enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
+import { gridLatLon, enuToLatLon, latLonToEnu, tileCenter, tileLattice, tileSizeMeters, type Tile } from './geodesy';
 import type { LonLat, OsmArea, OsmLine, OsmPoint, OsmTileData } from './osm-types';
 import { isLitPitch as isLitPitchRing, pitchFrame } from './pitch-markings';
 import { bandPieces, junctionPieces, shoulderAt, junctionShape, MAX_TRIM_M, splitJunctionPieces, trimCorners, unionOutline, type JunctionArm, type JunctionShape } from './junctions';
@@ -84,6 +84,8 @@ export interface CoverShape {
   overlay?: boolean;
   /** The material of a road marking, a tulip band or an oriented pool lining. */
   paint?: number;
+  /** One paint frame per original triangle, before clipping to the road. */
+  paintFrames?: VertexAttr[];
   cropRows?: CropRows;
 }
 
@@ -197,9 +199,9 @@ export { ZEBRA_WHITE, ZEBRA_YELLOW };
  * metres; parallel to the road (tactile guides along the way across), its direction the chord this
  * long either side of the crossing
  */
-const ZEBRA_STRIPE_M = 0.5;
+const ZEBRA_STRIPE_M = CROSSWALK.WIDTH_M;
 const ZEBRA_GAP_M = 0.4;
-const ZEBRA_LENGTH_M = 4;
+const ZEBRA_LENGTH_M = CROSSWALK.LENGTH_M;
 
 /** lift is probed along a way at least this often, metres */
 const LIFT_PROBE_M = 10;
@@ -715,6 +717,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
   const pendingSigns: { tries: P2[]; facing: P2; kind: SignKind }[] = [];
   /** the lanes' arrows (their triangles, lattice) and the senior road that has any */
   const arrowPaint: P2[] = [];
+  const arrowFrames: VertexAttr[] = [];
   let arrowLead: OsmLine | undefined, arrowPrio = -Infinity;
   /** a road's one way: 1 along its drawing direction, −1 against it, 0 both */
   const onewayOf = (tags: Record<string, string>): 1 | -1 | 0 => (tags.oneway === '-1' ? -1 : isOnewayRoad(tags) ? 1 : 0);
@@ -1365,6 +1368,20 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     });
   };
 
+  // Project clipped vertices in the same frame as the original stripe or arrow.
+  // Keep the road UVs for puddles and asphalt fractures, even when the paint turns.
+  const paintFrame = ([cx, cz]: P2, axis: P2, offset: number, width: number, lanes: number,
+    roadUV: VertexAttr | undefined, station: number, turns = 0, scale = 1): VertexAttr => {
+    const frame = ROAD_PAINT.EDGE + (roadUV ? lanes * ROAD_PAINT.LANE_STEP : 0)
+      + Math.min(ROAD_PAINT.LANE_STEP - 1, Math.round(width * 4));
+    return point => {
+      const x = point.x - cx, z = point.z - cz;
+      const along = x * axis[0] + z * axis[1], across = z * axis[0] - x * axis[1];
+      const uv = roadUV?.(point);
+      return [uv?.[0] ?? station + along, uv?.[1] ?? across, frame, along, (across - offset) / scale + turns * ROAD_PAINT.TURN_STEP];
+    };
+  };
+
   /**
    * The arrows of a junction's approaches (road-signs.ts): in each lane of the traffic coming in on
    * an arm, its tip ARROW_GAP_M short of the stop line (the trim), where the arm is long enough for
@@ -1412,20 +1429,27 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const f: P2 = [(e[0] - o[0]) / l, (e[1] - o[1]) / l], r: P2 = [-f[1], f[0]];
       const p = paintOf(a.line);
       const station = a.dNode + a.out * (tail / lpm);
-      let width = style.width;
+      let width = style.width, roadUV: VertexAttr | undefined;
       if (p && p.d.length > 1) {
         let i = 0;
         while (i + 2 < p.d.length && p.d[i + 1] < station) i++;
+        roadUV = p.segs[i];
         const t = Math.max(0, Math.min(1, (station - p.d[i]) / (p.d[i + 1] - p.d[i] || 1)));
         width = 2 * (p.half[i] + t * (p.half[i + 1] - p.half[i]));
       }
       const bands = count === undefined ? laneBands(width, ow !== 0, painted, tagged?.length)
         : directionalBands(width, style.width, painted, count);
+      const ll = gridLatLon(tile, o[0], o[1], grid), origin = enu(ll.lon, ll.lat);
       let any = false;
       bands.forEach(([b0, b1], n) => {
         // a narrow lane's arrow narrower with it
         const mid = (b0 + b1) / 2, sx = Math.max(0.5, Math.min(1, (b1 - b0) / ARROW_LANE_M));
-        for (const [x, y] of arrowTris(turns![n] ?? 0)) {
+        const bits = turns![n] ?? 0;
+        if (!bits) return;
+        const tris = arrowTris(bits);
+        const frame = paintFrame(origin, f, mid, width, painted, roadUV, station, bits, sx);
+        for (let k = 0; k < tris.length; k += 3) arrowFrames.push(frame);
+        for (const [x, y] of tris) {
           arrowPaint.push([o[0] + (r[0] * (mid + x * sx) + f[0] * y) * lpm, o[1] + (r[1] * (mid + x * sx) + f[1] * y) * lpm]);
           any = true;
         }
@@ -1440,7 +1464,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const outline: P2[][] = [];
     for (let k = 0; k < arrowPaint.length; k += 3) outline.push([arrowPaint[k], arrowPaint[k + 1], arrowPaint[k + 2], arrowPaint[k]]);
     const d = add('zebra', arrowLead, arrowPrio, flat(arrowPaint), outline);
-    if (d) Object.assign(d.shape, { overlay: true, paint: markingColor === 'yellow' ? ZEBRA_YELLOW : ZEBRA_WHITE });
+    if (d) Object.assign(d.shape, { overlay: true, paintFrames: arrowFrames, paint: markingColor === 'yellow' ? ZEBRA_YELLOW : ZEBRA_WHITE });
   };
 
   /** A narrower side road takes the fillets up to the straight edge between the wider road's ends. */
@@ -1625,6 +1649,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
     const at = crossingSources(data);
     if (!at.size) return;
     const white: P2[] = [], yellow: P2[] = [];
+    const whiteFrames: VertexAttr[] = [], yellowFrames: VertexAttr[] = [];
     const zebraColor = roadRules?.zebraColor ?? markingColor ?? 'white-yellow';
     let lead: OsmLine | undefined, leadPrio = -Infinity;
     for (const line of data.lines) {
@@ -1639,7 +1664,8 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         if (atNode.get(key)?.some(({ line: other }) => other !== line && roadLayer(other.tags) === 0 &&
           roadPriority(other.tags, classifyLine(other.tags)!.width) > priority)) return;
         at.delete(key);
-        const pts = paintOf(line)?.c ?? drawnPts(line)?.map((q) => q.c);
+        const paint = paintOf(line);
+        const pts = paint?.c ?? drawnPts(line)?.map((q) => q.c);
         if (!pts || pts.length < 2) return;
         const node = toLattice(p);
         let k = 0, best = Infinity;
@@ -1697,11 +1723,18 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
         const w = style.width * latticePerMetre, sw = ZEBRA_STRIPE_M * latticePerMetre, gap = ZEBRA_GAP_M * latticePerMetre, hl = (ZEBRA_LENGTH_M / 2) * latticePerMetre;
         const count = Math.max(1, Math.floor((w - gap) / (sw + gap)));
         const first = -(count * sw + (count - 1) * gap) / 2;
+        const lanes = (style.marks ?? 0) & ROAD_MARK.LANES;
+        const station = dNode / latticePerMetre + tieBreak(line.points[0]) * 1024;
+        const roadUV = paint?.segs[k], origin = enu(p[0], p[1]);
         for (let s2 = 0; s2 < count; s2++) {
           const a = first + s2 * (sw + gap), b = a + sw;
           const q = (o: number, t: number): P2 => [node[0] + n[0] * o + u[0] * t, node[1] + n[1] * o + u[1] * t];
           const stripes = zebraColor === 'yellow' || (zebraColor === 'white-yellow' && s2 % 2) ? yellow : white;
           stripes.push(q(a, -hl), q(b, -hl), q(b, hl), q(a, -hl), q(b, hl), q(a, hl));
+          const offset = (a + b) / (2 * latticePerMetre);
+          const frames = stripes === yellow ? yellowFrames : whiteFrames;
+          const frame = paintFrame(origin, u, offset, style.width, lanes, roadUV, station);
+          frames.push(frame, frame);
         }
         const ow = onewayOf(line.tags), off = SIGN_SETBACK_M * latticePerMetre;
         for (const way of [1, -1] as const) {
@@ -1719,7 +1752,7 @@ export function buildGroundCover(tile: Tile, grid: number, data: CoverData, road
       const outline: P2[][] = [];
       for (let k = 0; k < tris.length; k += 6) outline.push([tris[k], tris[k + 1], tris[k + 2], tris[k + 5], tris[k]]);
       const d = add('zebra', lead, leadPrio, flat(tris), outline);
-      if (d) Object.assign(d.shape, { overlay: true, paint });
+      if (d) Object.assign(d.shape, { overlay: true, paint, paintFrames: tris === white ? whiteFrames : yellowFrames });
     }
   }
 

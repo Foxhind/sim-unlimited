@@ -1577,7 +1577,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
         }
         continue;
       }
-      // a junction's surface, its shoulders and a crossing's stripes (overlays) go with the roads, unpainted
+      // Junction surfaces, shoulders and paint overlays share the road mesh.
       const out = wet ? water : shape.junction || shape.kind === 'zebra' ? roads : main, part = partOf(out);
       if (shape.cropRows) part.crop = { frame: shape.cropRows, coords: [] };
       // an area with a filter: the imagery of the face under each piece through it, as the terrain colours its faces (coverRamp)
@@ -1591,7 +1591,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
       const colour = filter && ((base: RGB) => areaSurfaceRamp(base, filter, ramp, opts.liveAreaColours ? style?.kind : undefined, belt));
       // an overlay (a junction's shoulders) on the ground and the areas, not on a road's cover, water or a bank
       const over: LeftOut = shape.kind === 'zebra'
-        // a crossing's stripes on the carriageways' faces alone
+        // stripes and arrows on the carriageways' faces alone
         ? (fc) => fc < 0 || cover.shapes[fc].kind !== 'carriageway'
         : shape.overlay
         ? (fc, _lifts, f) => (fc >= 0 && (fc < si || OVERLAY_OFF.has(cover.shapes[fc].kind))) || onBank(f) || isSeaFace(tin, f)
@@ -1607,7 +1607,7 @@ export function buildOsmMesh(opts: OsmMeshOptions): OsmMeshData {
           ? glacierRamp : ramp;
         const x = (p0[0] + p1[0] + p2[0]) / 3, y = (p0[1] + p1[1] + p2[1]) / 3;
         const material = shape.flowAt?.(x, y) ?? pavingRamp(triRamp, shape.pavingAt?.(x, y));
-        onFaces([p0, p1, p2], material, 0, part, colour, undefined, undefined, over);
+        onFaces([p0, p1, p2], material, 0, part, colour, shape.paintFrames?.[k / 6], undefined, over);
       }
       if (part.ramps.length) keepLoose(out, part, { rank: shapeRank(shape.kind, si), plants: vegetationCover(shape) });
     }
