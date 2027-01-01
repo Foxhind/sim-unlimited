@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { tileSizeMeters, type Tile } from '../src/world/geodesy';
-import { instancesSlopeAspect, padDem, parentEdges, sampleDem, sampleDemAspect } from '../src/world/terrain-source';
+import { instancesSlopeAspect, padDem, parentEdges, sampleDem, sampleDemAspect, terrainSlopes } from '../src/world/terrain-source';
 import { buildTerrainMesh, terrainMeshBuffers } from '../src/world/terrain-mesher';
 import { buildTerrainTin, type TerrainTin } from '../src/world/terrain-tin';
 import { INSTANCE, TREE, TREE_STRIDE, TREE_TYPES } from '../src/world/props-mesher';
@@ -135,10 +135,19 @@ describe('tile seams', () => {
     }
   });
 
-  it('computes identical smooth DEM slope aspect across shared tile edges and welded vertices', () => {
+  it('encodes a rising eastward slope with a west-facing normal even without a padded DEM', () => {
+    const cell = tileSizeMeters(A) / GRID;
+    const heights = Float32Array.from({ length: (GRID + 1) ** 2 }, (_, k) => 100 + cell * (k % (GRID + 1)));
+    const mesh = buildTerrainMesh({ tile: A, grid: GRID, heights });
+    expect([...mesh.slopeAspect!.slice(0, 4)]).toEqual([0, -90, 90, 0]);
+  });
+
+  it('keeps DEM slopes and snow aspect continuous across tile edges and welded vertices', () => {
     const aspectAt = (t: Tile, tileSizeM: number) => {
       const around = Array.from({ length: 9 }, (_, k) => pixels({ z: t.z, x: t.x + (k % 3) - 1, y: t.y + Math.floor(k / 3) - 1 }));
-      return sampleDemAspect(padDem(SIZE, around), GRID, tileSizeM);
+      const slopes = terrainSlopes(GRID);
+      const aspect = sampleDemAspect(padDem(SIZE, around), GRID, tileSizeM, slopes);
+      return { aspect, ...slopes };
     };
     const sizeM = tileSizeMeters(A);
     const aAspect = aspectAt(A, sizeM);
@@ -146,8 +155,10 @@ describe('tile seams', () => {
     const southAspect = aspectAt({ ...A, y: A.y + 1 }, sizeM);
     const side = GRID + 1;
     for (let k = 0; k < side; k++) {
-      expect(aAspect[k * side + GRID]).toBe(eastAspect[k * side]);
-      expect(aAspect[GRID * side + k]).toBe(southAspect[k]);
+      for (const channel of ['aspect', 'x', 'z'] as const) {
+        expect(aAspect[channel][k * side + GRID]).toBe(eastAspect[channel][k * side]);
+        expect(aAspect[channel][GRID * side + k]).toBe(southAspect[channel][k]);
+      }
     }
 
     // Synthetic slopes: south-facing (+), north-facing (-), flat/east-west (0)
@@ -172,12 +183,16 @@ describe('tile seams', () => {
     expect(plane(0, 0)[mid]).toBeCloseTo(0, 6);    // flat
 
     // Welded terrain mesh keeps identical slopeAspect for all triangles meeting at a vertex
-    const mesh = buildTerrainMesh({ tile: A, grid: GRID, heights: a.heights, borders: a.borders, aspect: aAspect });
+    const mesh = buildTerrainMesh({ tile: A, grid: GRID, heights: a.heights, borders: a.borders, aspect: aAspect.aspect, slopes: aAspect });
     const packed = terrainMeshBuffers(mesh, false);
     const welded = new Int8Array(packed.slopeAspect!);
     const idx = new Uint32Array(packed.index!);
+    expect(welded.length).toBe(4 * packed.vertices.byteLength / 24);
     for (let v = 0; v < mesh.vertexCount; v++) {
-      expect(welded[idx[v]]).toBe(mesh.slopeAspect![v]);
+      const at = idx[v] * 4;
+      for (let j = 0; j < 4; j++) expect(welded[at + j]).toBe(mesh.slopeAspect![4 * v + j]);
+      expect(welded[at + 2]).toBeGreaterThan(0);
+      expect(Math.abs(Math.hypot(welded[at + 1], welded[at + 2], welded[at + 3]) - 127)).toBeLessThan(1);
     }
 
     // Tree instances receive signed DEM slope aspect while non-tree props stay at 0

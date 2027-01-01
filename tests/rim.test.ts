@@ -62,7 +62,7 @@ describe('rim light', () => {
       // looks from, as uCamPos there is the simulator camera and faces above it would be lit from below
       expect(vs).toContain('return uOrthoFar > 0.0 ? vec3(uView[0][2], uView[1][2] / length(uView[1].xyz), uView[2][2]) : uCamPos - wp;');
       expect(vs).toContain('vec3 v = normalize(toEye(wp));');
-      expect(vs.indexOf('n = -n;')).toBeLessThan(vs.indexOf('vec4 light = sceneLight(n'));
+      expect(vs.indexOf('n = -n;')).toBeLessThan(vs.indexOf('vec4 light = sceneLight('));
     }
     expect(WORLD_POST_FS).toContain(`const float LOG_FAR = ${Math.log2(DEPTH_FAR + 1).toFixed(8)};`);
     expect(WORLD_POST_FS).toContain('exp2(d * LOG_FAR) - 1.0');

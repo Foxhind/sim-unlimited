@@ -425,6 +425,7 @@ export class Renderer {
       const defs = v === 'citySurface' ? ['CITY_SURFACE'] : v === 'bare' ? ['CLOUD_GLOW'] : v === 'houses' || v === 'solid' ? ['BUILDING_SPILL'] : ['CROP_ROWS'];
       if (!liveAreaColours && (v === 'full' || v === 'ground' || v === 'roads')) defs.push('GROUND_TRANSITIONS');
       if (v === 'ground') defs.push('VEGETATION_TEXTURE');
+      if (!liveAreaColours && (v === 'ground' || v === 'citySurface')) defs.push('TERRAIN_LIGHT');
       const vertexDefs = liveAreaColours ? [...defs, 'LIVE_AREA_COLOURS'] : defs;
       const prog = createProgram(gl, depthed(WORLD_VS, vertexDefs), depthed(v === 'citySurface' ? CITY_SURFACE_FS : WORLD_FS, [...WORLD_VARIANTS[v], ...defs]));
       return { prog, u: uniformMap(gl, prog, worldNames) };

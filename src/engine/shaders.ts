@@ -1807,10 +1807,29 @@ uniform float uShadowFadeScale;
 uniform vec4 uPenumbra;
 uniform float uPenumbraSat;
 flat in mediump vec3 vShade;
+#ifdef TERRAIN_LIGHT
+in mediump vec4 vReliefLit;
+in mediump vec4 vReliefShade;
+in mediump float vReliefCrease;
+#ifdef GROUND_TRANSITIONS
+in mediump float vReliefSnow;
+#endif
+bool useReliefLight() {
+#ifdef GROUND_TRANSITIONS
+  // Keep the original material on mixed triangles until coverTransition resolves the snow line.
+  if (abs(vReliefSnow - vGroundSnow.x) > 0.001) return false;
+#endif
+  return vReliefLit.w >= 0.0;
+}
+#endif
 in vec3 vShadow;
 float shadowStrength = 1.0;
 float sunLit() {
-  if (uShadowOn < 0.5 || (vShade == vColor && uOutlined == 0.0)) return 1.0;
+  bool unlit = vShade == vColor;
+#ifdef TERRAIN_LIGHT
+  if (useReliefLight()) unlit = vReliefLit.rgb == vReliefShade.rgb;
+#endif
+  if (uShadowOn < 0.5 || (unlit && uOutlined == 0.0)) return 1.0;
   vec3 e = abs(vShadow * 2.0 - 1.0);
   // Round the corners of the projection and fade after palette quantisation.
   vec2 e2 = e.xy * e.xy;
@@ -1843,7 +1862,12 @@ vec3 shadowColour(vec3 lit, vec3 dim, float f) {
   vec3 sat = max(mix(vec3(dot(p, vec3(0.2126, 0.7152, 0.0722))), p, uPenumbraSat), 0.0);
   return min(mix(p, sat * uPenumbra.rgb, k * shadowStrength), 1.0);
 }
-vec3 sunShaded(float f) { return shadowColour(vColor, vShade, f); }
+vec3 sunShaded(float f) {
+#ifdef TERRAIN_LIGHT
+  if (useReliefLight()) return shadowColour(vReliefLit.rgb, vReliefShade.rgb, f);
+#endif
+  return shadowColour(vColor, vShade, f);
+}
 `;
 /** a caster in the shadow map: the world's faces (terrain with its stitched edges, objects, clouds) */
 /** Coordinates in metres along the original fence segment and above its base. */
@@ -2423,7 +2447,16 @@ layout(location=6) in float aDepthLevel;
 layout(location=7) in float aSurfaceTexture;
 // Position in the fade below a roof eave (zero for other surfaces).
 layout(location=8) in float aEaveShade;
-layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;
+layout(location=${SLOPE_ASPECT_ATTR}) in vec4 aTerrainSlope;
+#ifdef TERRAIN_LIGHT
+// Separate interpolants keep roads, water and objects flat in the same draw.
+out mediump vec4 vReliefLit;
+out mediump vec4 vReliefShade;
+out mediump float vReliefCrease;
+#ifdef GROUND_TRANSITIONS
+out mediump float vReliefSnow;
+#endif
+#endif
 layout(location=${VEGETATION_ATTR}) in float aVegetation;
 #ifdef VEGETATION_TEXTURE
 flat out float vVegetation;
@@ -2456,7 +2489,13 @@ ${GROUND_MATERIAL_GLSL}
 #if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
 ${EDGE_NOISE_UV_GLSL}
 out float vGroundHeight;
-flat out mediump float vSideWeight;
+out mediump float vSideWeight;
+float sideProjection(vec3 n) {
+  // The sign selects the less stretched side projection in the noise frame.
+  vec2 side = abs(edgeNoiseAxes * (puddleAxes() * n.xz));
+  float weight = 1.0 - smoothstep(0.42, 0.82, abs(n.y));
+  return side.x > side.y ? weight : -weight;
+}
 #endif
 #ifdef BUILDING_SPILL
 // Baked diffuse bounce from ordinary windows and windows that stay on all night.
@@ -2566,15 +2605,38 @@ void main() {
 #if defined(GROUND_TRANSITIONS) || defined(CITY_SURFACE)
   vEdgeNoiseUV = edgeNoiseUV(wp.xz);
   vGroundHeight = height;
-  // The sign selects the less stretched side projection in the noise frame.
-  vec2 side = abs(edgeNoiseAxes * (puddleAxes() * n.xz));
-  float weight = 1.0 - smoothstep(0.42, 0.82, abs(n.y));
-  vSideWeight = side.x > side.y ? weight : -weight;
+  vSideWeight = sideProjection(n);
 #endif
   // two-sided lighting: a face seen from its back (thin plates such as fins, open meshes) is lit
   // by the normal of the side the eye sees, not the other side's
   if (uTwoSided == 1 && dot(n, toEye(wp)) < 0.0) n = -n;
-  vec4 light = sceneLight(n, height);
+  float aSlopeAspect = aTerrainSlope.x;
+  vec3 lightNormal = n;
+#ifdef TERRAIN_LIGHT
+  // Only terrain supplies the normal. Scalar OSM attributes read back as (aspect, 0, 0, 1).
+  float roughness = -1.0;
+  float clearance = 0.0;
+  vReliefCrease = 0.0;
+  if (uSpeckle == 1 && aTerrainSlope.z > 0.0 && vSelfLit < 0.5 && vElevated < 0.5
+      && !parking && !groundHasHardSurfaceFlags(aRamp) && groundIsNatural(ramp)) {
+    vec3 broad = normalize(toWorldDir(aTerrainSlope.yzw));
+    // Keep the grain continuous across the thin triangles cut by switchbacks.
+    vSideWeight = sideProjection(broad);
+    // Climate colours can encode rock as RGB. Use the shared DEM slope for those faces.
+    bool rock = (ramp & ${MATERIAL_FLAG}u) != 0u && (ramp & ${PAYLOAD_MASK}u) == ${MAT.ROCK}u;
+    float slope = rock ? 1.0 : 1.0 - smoothstep(0.64, 0.97, broad.y);
+    float contrast = max(dot(broad, uSun), 0.0) - max(dot(n, uSun), 0.0);
+    float delta = abs(contrast);
+    float crease = smoothstep(0.08, 0.30, delta * vDirectSun);
+    // Let a fold expose or hide local outcrops instead of lighting the entire triangle uniformly.
+    vReliefCrease = sign(contrast) * crease;
+    lightNormal = normalize(mix(broad, n, crease * mix(0.08, 0.17, slope)));
+    roughness = mix(0.09, 0.94, slope);
+    // Ray clearance measured along the slope normal per horizontal metre toward the sun.
+    clearance = max(0.0, dot(lightNormal, uSun)) / max(0.08, length(uSun.xz));
+  }
+#endif
+  vec4 light = sceneLight(lightNormal, height);
   float fog = fogAt(rel, uCamPos.y);
 #ifdef CITY_SURFACE
   vCityFog = fog;
@@ -2664,7 +2726,7 @@ void main() {
   }
 #endif
   // in the sun and, where a cast shadow would darken it, in the shade: both at once (shadeColours)
-  vec4 shade = sceneShade(n, vDirectSun);
+  vec4 shade = sceneShade(lightNormal, vDirectSun);
   if (!snowCover && !water && (uWindows > 0 || (uSpeckle == 1 && !asphaltParking))) {
     light = sunlitSurface(light, shade, uWindows > 0 ? 1.0 : 0.0);
   }
@@ -2699,6 +2761,13 @@ void main() {
 #endif
   vColor = vSelfLit > 0.5 ? lit : min(lit + rimLight(n, wp, fog), 1.0);
   vShade = shaded ? dim : vColor;
+#ifdef TERRAIN_LIGHT
+  vReliefLit = vec4(vColor, roughness);
+  vReliefShade = vec4(vShade, clearance);
+#ifdef GROUND_TRANSITIONS
+  vReliefSnow = vGroundSnow.x;
+#endif
+#endif
   // a cloud deck's underside (uCloudSun: the clouds overhead only): the sun shows through it, per
   // pixel (WORLD_FS); less through the haze
   vCloudSun = uCloudSun > 0.0 && aNormal.y < -0.5 ? 1.0 - 0.5 * fog : 0.0;
@@ -2747,9 +2816,44 @@ vec2 edgeNoiseAt(vec2 uv, float footprint) {
 // 1/8 repeat exactly when the 8192 m weather frame wraps. Mips average out
 // smaller features independently at oblique angles and at altitude.
 const GROUND_DETAIL_GLSL = `
-uniform vec2 uLandscapeShift;
 in float vGroundHeight;
-flat in mediump float vSideWeight;
+#ifdef TERRAIN_LIGHT
+mat2 puddleAxes();
+float reliefHeight(vec2 uv, float footprint) {
+  // Reuse the repeating ground field at half frequency. One noise cell spans 6.4 m.
+  vec4 h = surfaceLayers(uv, ${(2 * EDGE_NOISE_UV_SPAN / 5).toFixed(2)}, footprint);
+  return dot(h.rba, vec3(0.55, 0.30, 0.15));
+}
+vec3 reliefColour(vec3 colour, vec2 uv, float footprint) {
+  if (!useReliefLight()) return colour;
+  float roughness = max(vReliefLit.w, 0.46 * abs(vReliefCrease));
+  vec3 dim = vReliefShade.rgb;
+  // Test three local horizons toward the sun. The existing shadow already removes the beam
+  // under trees and ridges, so the micro-shadow can only remove what is still visible.
+  float fade = 1.0 - smoothstep(1.5, 6.0, footprint);
+  fade *= smoothstep(0.10, 0.18, roughness);
+  if (fade > 0.0 && uSun.y > 0.0 && colour != dim) {
+    vec2 sun = uSun.xz / max(length(uSun.xz), 0.001);
+    vec2 stepUV = mat2(4, 3, -3, 4) * (puddleAxes() * sun) / ${(2 * EDGE_NOISE_UV_SPAN).toFixed(1)};
+    vec2 p = uv * 0.5;
+    float here = reliefHeight(p, footprint);
+    float horizon = (reliefHeight(p + 2.0 * stepUV, footprint) - here) / 2.0;
+    horizon = max(horizon, (reliefHeight(p + 5.0 * stepUV, footprint) - here) / 5.0);
+    horizon = max(horizon, (reliefHeight(p + 11.0 * stepUV, footprint) - here) / 11.0);
+    // Sample obliquely through the rock so steep cuts do not stretch every shadow into a stripe.
+    const float span = ${(EDGE_NOISE_UV_SPAN / 5).toFixed(2)};
+    vec2 chipsUV = uv + vec2(0.6, -0.8) * (vGroundHeight / span);
+    float chips = surfaceLayers(chipsUV, span, footprint).a;
+    float feather = 0.22 + 0.12 * footprint;
+    float clearance = vReliefShade.w * (1.0 - 0.46 * vReliefCrease);
+    float blocked = smoothstep(-feather, feather, roughness * (16.0 * horizon - 0.95 * chips) - clearance);
+    colour = mix(colour, dim, 0.88 * roughness * fade * blocked);
+  }
+  return colour;
+}
+#endif
+uniform vec2 uLandscapeShift;
+in mediump float vSideWeight;
 vec2 landscapeUV(vec2 uv) {
   // Undo the small-scale 3-4-5 rotation and sample a single repeat per
   // world-frame period. With 64 cells, the broad spots are about 100 m wide.
@@ -3318,6 +3422,10 @@ flat in vec3 vWinEdge;
 flat in vec3 vRef;
 flat in float vCityFog;
 flat in vec3 vCitySurface;
+#ifdef TERRAIN_LIGHT
+uniform vec3 uSun;
+${PUDDLE_AXES_GLSL}
+#endif
 out vec4 oColor;
 uniform float uOutlined;
 ${DRY_OUTLINE_GLSL}
@@ -3339,6 +3447,9 @@ void main() {
     float footprint = max(fw.x, fw.y);
     float clear = (1.0 - vCityFog) * vCitySurface.y;
     bool natural = vCitySurface.z > 0.5;
+#ifdef TERRAIN_LIGHT
+    colour = reliefColour(colour, vEdgeNoiseUV, max(footprint, heightWidth));
+#endif
     LandscapePattern landscape = uniformLandscape;
     if (natural) landscape = landscapePattern(vEdgeNoiseUV, footprint);
     colour = groundDetail(colour, vEdgeNoiseUV, footprint, heightWidth, clear, vCitySurface.x > 0.5, landscape.contrast);
@@ -4113,6 +4224,9 @@ void main() {
   float snowFree = 1.0;
 #ifdef GROUND_TRANSITIONS
   float heightWidth = fwidth(vGroundHeight);
+#ifdef TERRAIN_LIGHT
+  if (uWire == 0) c = reliefColour(c, vEdgeNoiseUV, max(max(fw.x, fw.y), heightWidth));
+#endif
   // At a grazing angle the long axis of a pixel often runs along the beach.
   // Use its area for wide bands so a distant coastline stays continuous.
   float widePixel = sqrt(abs(jac.x * jac.w - jac.y * jac.z));
@@ -4133,6 +4247,9 @@ void main() {
     // Break up the smooth bands of the elevation mesh on exposed slopes.
     if (natural && !paved) {
       float slope = 1.0 - smoothstep(0.68, 0.95, vStreetNormal.y);
+#ifdef TERRAIN_LIGHT
+      if (useReliefLight()) slope = smoothstep(0.14, 0.88, vReliefLit.w);
+#endif
       clear *= 1.0 + 1.3 * slope * exposed;
     }
 #ifdef ROAD_ASPHALT

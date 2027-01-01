@@ -577,7 +577,7 @@ ctx.onmessage = async (e: MessageEvent<OsmRequest>) => {
     if (raw && cover) {
       const key = terrainMeshKey(tile, raw) + colourSuffix;
       const terrainOpts = {
-        tile, grid, heights: lattice, borders, aspect: dem.aspect, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
+        tile, grid, heights: lattice, borders, aspect: dem.aspect, slopes: dem.slopes, faceColor: ls.faceColor, coast: coastlineWays(data.lines), pads, roads, cover, areaStyles, liveAreaColours,
         glow: () => levels, surface: tin,
       };
       if (cacheTerrain && !(await hasCachedMesh(key))) {

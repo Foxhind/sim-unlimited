@@ -48,5 +48,5 @@ export async function loadTerrainInputs(tile: Tile, grid: number, osmRaw?: { jso
     }
   }
   const cover = await loadGroundCover(tile, grid, tile.z === DETAIL_Z ? data : undefined, roads, coarsePads?.areas);
-  return { tile, grid, heights, borders, aspect, coast, pads, roads, cover, glow, faceColor: climateFaceColor(tile, grid, heights) };
+  return { tile, grid, heights, borders, aspect, slopes: dem.slopes, coast, pads, roads, cover, glow, faceColor: climateFaceColor(tile, grid, heights) };
 }

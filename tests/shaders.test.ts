@@ -11,7 +11,9 @@ it('clips cap tiles at the super-detail radius', () => {
 it('blends grain projections on slopes while keeping landscape and shoreline masks horizontal', async () => {
   const { CITY_SURFACE_FS } = await import('../src/engine/shaders');
   expect(WORLD_VS).toContain('1.0 - smoothstep(0.42, 0.82, abs(n.y))');
-  expect(WORLD_VS).toContain('vSideWeight = side.x > side.y ? weight : -weight;');
+  expect(WORLD_VS).toContain('return side.x > side.y ? weight : -weight;');
+  expect(WORLD_VS).toContain('vSideWeight = sideProjection(broad);');
+  expect(WORLD_VS).not.toContain('flat out mediump float vSideWeight;');
   for (const fs of [WORLD_FS, CITY_SURFACE_FS]) {
     expect(fs).toContain('if (side == 0.0 || side == 1.0) return base;');
     expect(fs).toContain('return mix(base, planarDetail(c, sideUV,');
@@ -19,6 +21,26 @@ it('blends grain projections on slopes while keeping landscape and shoreline mas
   }
   expect(WORLD_FS).toContain('groundDetail(bed, uv, fp, heightWidth,');
   expect(WORLD_FS).toContain('vec2 uv = vEdgeNoiseUV;');
+});
+
+it('keeps adaptive lighting on natural terrain and local occlusion on the remaining direct beam', async () => {
+  const { CITY_SURFACE_FS } = await import('../src/engine/shaders');
+  expect(WORLD_VS).toContain('aTerrainSlope.z > 0.0');
+  expect(WORLD_VS).toContain('!parking && !groundHasHardSurfaceFlags(aRamp) && groundIsNatural(ramp)');
+  expect(WORLD_VS).toContain('smoothstep(0.08, 0.30, delta * vDirectSun)');
+  expect(WORLD_VS).toContain('vReliefCrease = sign(contrast) * crease;');
+  expect(WORLD_VS).toContain('float slope = rock ? 1.0 :');
+  expect(WORLD_VS).toContain('shadowCoord(wp, n);');
+  for (const fs of [WORLD_FS, CITY_SURFACE_FS]) {
+    expect(fs).toContain('shadowColour(vReliefLit.rgb, vReliefShade.rgb, f)');
+    const relief = fs.slice(fs.indexOf('vec3 reliefColour('), fs.indexOf('uniform vec2 uLandscapeShift;'));
+    expect(relief).toContain('puddleAxes() * sun');
+    expect(relief).toMatch(/clearance = vReliefShade.w .* vReliefCrease/);
+    expect(relief).toContain('vGroundHeight / span');
+    expect(relief).not.toContain('uEdgeNoiseTextured');
+    expect(relief).toContain('colour = mix(colour, dim,');
+  }
+  expect(WORLD_FS).toContain('abs(vReliefSnow - vGroundSnow.x)');
 });
 
 it('links the ground-material varying shared by the world, tree and aircraft programs', () => {
@@ -140,7 +162,8 @@ describe('snow and ice by climate', () => {
   });
 
   it('applies the latitude-signed slope-aspect temperature offset in world and grass surface shaders', () => {
-    expect(WORLD_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
+    expect(WORLD_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in vec4 aTerrainSlope;`);
+    expect(WORLD_VS).toContain('float aSlopeAspect = aTerrainSlope.x;');
     expect(WORLD_VS).toContain(`return ${CLIMATE.ASPECT_C.toFixed(1)} * sin(climateLat(p.z)) * aspect;`);
     expect(GRASS_SURFACE_VS).toContain(`layout(location=${SLOPE_ASPECT_ATTR}) in float aSlopeAspect;`);
     expect(GRASS_SURFACE_VS).toContain('vGroundTemperature = climateTemp(uCamPos + rel, aSlopeAspect)');

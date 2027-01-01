@@ -221,12 +221,20 @@ export function sampleDem(dem: PaddedDem, grid: number): { heights: Float32Array
   return { heights, borders };
 }
 
+/** Height derivatives in the tile's east and south directions, in metres per metre. */
+export interface TerrainSlopes { x: Float32Array; z: Float32Array }
+
+export function terrainSlopes(grid: number): TerrainSlopes {
+  const count = (grid + 1) ** 2;
+  return { x: new Float32Array(count), z: new Float32Array(count) };
+}
+
 /**
  * Smooth slope-aspect factor (`2 * n_y * n_z`, in `[-1, 1]`) on a `(grid+1)²` lattice from a
  * padded DEM. Uses symmetric half-boxes `[c - r, c]` vs `[c, c + r]` so values on shared tile
  * borders are summed in identical raster order from identical pixels on both sides.
  */
-export function sampleDemAspect(dem: PaddedDem, grid: number, tileSizeM: number): Float32Array {
+export function sampleDemAspect(dem: PaddedDem, grid: number, tileSizeM: number, slopes?: TerrainSlopes): Float32Array {
   const { size, pad, elev } = dem;
   const side = grid + 1;
   const aspect = new Float32Array(side * side);
@@ -261,6 +269,10 @@ export function sampleDemAspect(dem: PaddedDem, grid: number, tileSizeM: number)
       }
       const gx = (east - west) / denom;
       const gz = (south - north) / denom;
+      if (slopes) {
+        slopes.x[j * side + i] = gx;
+        slopes.z[j * side + i] = gz;
+      }
       aspect[j * side + i] = (-2 * gz) / (1 + gx * gx + gz * gz);
     }
   }
@@ -268,7 +280,7 @@ export function sampleDemAspect(dem: PaddedDem, grid: number, tileSizeM: number)
 }
 
 /** Fallback slope-aspect lattice (`2 * n_y * n_z` in `[-1, 1]`) from central differences on `heights`. */
-export function latticeSlopeAspect(tile: Tile, grid: number, heights: Float32Array): Float32Array {
+export function latticeSlopeAspect(tile: Tile, grid: number, heights: Float32Array, slopes?: TerrainSlopes): Float32Array {
   const side = grid + 1;
   const aspect = new Float32Array(side * side);
   const cellM = tileSizeMeters(tile) / grid;
@@ -281,6 +293,10 @@ export function latticeSlopeAspect(tile: Tile, grid: number, heights: Float32Arr
       const dxM = (i1 - i0) * cellM;
       const gx = dxM > 0 ? (heights[j * side + i1] - heights[j * side + i0]) / dxM : 0;
       const gz = dyM > 0 ? (heights[j1 * side + i] - heights[j0 * side + i]) / dyM : 0;
+      if (slopes) {
+        slopes.x[j * side + i] = gx;
+        slopes.z[j * side + i] = gz;
+      }
       aspect[j * side + i] = (-2 * gz) / (1 + gx * gx + gz * gz);
     }
   }
@@ -378,9 +394,10 @@ export function demTileElev(t: Tile): Promise<Float32Array> {
  * not exist is replaced by the tile's own edge; one that is only temporarily unavailable fails the
  * tile as retryable (a seam built without it would not match the neighbour's).
  */
-export async function loadTileDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders; aspect?: Float32Array }> {
-  const own = await loadOwnDem(tile, grid);
-  if (tile.z === 0) return own;
+export async function loadTileDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders; aspect?: Float32Array; slopes: TerrainSlopes }> {
+  const slopes = terrainSlopes(grid);
+  const own = await loadOwnDem(tile, grid, slopes);
+  if (tile.z === 0) return { ...own, slopes };
   // the parent's view of the two edges on its boundary; without it the tile only loses the
   // stitching to a coarser neighbour (skirts still cover that seam)
   const parent = await loadOwnDem({ z: tile.z - 1, x: tile.x >> 1, y: tile.y >> 1 }, grid).catch((err) => {
@@ -388,7 +405,7 @@ export async function loadTileDem(tile: Tile, grid: number): Promise<{ heights: 
     return null;
   });
   if (parent) own.borders.coarse = parentEdges(tile, parent.borders);
-  return own;
+  return { ...own, slopes };
 }
 
 /** the parent's profiles of the two edges of `tile` that lie on the parent's boundary */
@@ -399,7 +416,7 @@ export function parentEdges(tile: Tile, parent: TileBorders): NonNullable<TileBo
   };
 }
 
-async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32Array; borders: TileBorders; aspect: Float32Array }> {
+async function loadOwnDem(tile: Tile, grid: number, slopes?: TerrainSlopes): Promise<{ heights: Float32Array; borders: TileBorders; aspect: Float32Array }> {
   const n = 2 ** tile.z;
   const around = await Promise.all(
     Array.from({ length: 9 }, (_, k) => {
@@ -415,7 +432,7 @@ async function loadOwnDem(tile: Tile, grid: number): Promise<{ heights: Float32A
   const centre = around[4]!;
   const padded = padDem(Math.round(Math.sqrt(centre.length)), around);
   const { heights, borders } = sampleDem(padded, grid);
-  return { heights, borders, aspect: sampleDemAspect(padded, grid, tileSizeMeters(tile)) };
+  return { heights, borders, aspect: sampleDemAspect(padded, grid, tileSizeMeters(tile), slopes) };
 }
 
 /**

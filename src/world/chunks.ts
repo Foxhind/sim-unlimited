@@ -542,7 +542,7 @@ export class ChunkManager {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data.slopeAspect, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(SLOPE_ASPECT_ATTR);
-      gl.vertexAttribPointer(SLOPE_ASPECT_ATTR, 1, gl.BYTE, true, 1, 0);
+      gl.vertexAttribPointer(SLOPE_ASPECT_ATTR, 4, gl.BYTE, true, 4, 0);
       chunk.buffers.push(buffer);
     }
     if (data.transitions) chunk.buffers.push(bindGroundTransitions(gl, data.transitions));

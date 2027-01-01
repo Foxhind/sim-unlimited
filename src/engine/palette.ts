@@ -210,7 +210,7 @@ export function slopeTemperatureOffset(latDeg: number, normalY: number, normalZ:
   return CLIMATE.ASPECT_C * Math.sin(phi) * 2 * Math.max(0, normalY) * normalZ;
 }
 
-/** Vertex attribute location for the signed normalized smooth DEM slope aspect (`-1` north .. `1` south). */
+/** Signed DEM snow aspect (`-1` north .. `1` south). Terrain appends its smooth normal in yzw. */
 export const SLOPE_ASPECT_ATTR = 12;
 
 /**

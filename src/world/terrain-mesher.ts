@@ -7,7 +7,7 @@ import { cropEdges } from './crop-edges';
 import { DEFAULT_AREA_STYLES, isLiveAreaRamp, type AreaStyles } from './area-styles';
 import { coverRamp, isWaterCover, type CoverShape, type GroundCover } from './ground-cover';
 import type { FaceColor } from './landsat';
-import { encodeSlopeAspect, latticeSlopeAspect, sampleAspectLattice, type TileBorders } from './terrain-source';
+import { encodeSlopeAspect, latticeSlopeAspect, sampleAspectLattice, terrainSlopes, type TerrainSlopes, type TileBorders } from './terrain-source';
 import { isSeaFace, latticeLocator, type TerrainTin, type TinOptions } from './terrain-tin';
 import { buildSurfaceTin, type RoadSurface, type SurfaceTin } from './surface-tin';
 import type { Tri } from './contours';
@@ -36,7 +36,7 @@ export interface TerrainMeshData {
   /** Temporary bank and current segments. Only the baked attributes go into TerrainTileBuffers. */
   waterEdges?: Uint32Array<ArrayBuffer>;
   vegetation?: Uint32Array;
-  /** Signed normalized smooth DEM slope aspect per vertex (`[-127, 127]`). */
+  /** Four signed normalized bytes per vertex: snow aspect and the smooth DEM normal in tile space. */
   slopeAspect?: Int8Array;
   /** First corner of each ground triangle that supports detailed vegetation. */
   grassCorners?: number[];
@@ -72,6 +72,7 @@ export interface TerrainTileBuffers {
   dunes?: boolean;
   waterDistances?: ArrayBuffer;
   vegetation?: ArrayBuffer;
+  /** Interleaved SNORM8 aspect and normal.xyz, as in TerrainMeshData. */
   slopeAspect?: ArrayBuffer;
   /** Index run after the visible terrain and before the optional shadow faces. */
   grassCount?: number;
@@ -91,6 +92,7 @@ export interface TerrainMeshOptions {
   heights: Float32Array;
   /** (grid+1)² smooth DEM slope aspect values (`2 * n_y * n_z` in `[-1, 1]`), row-major north→south */
   aspect?: Float32Array;
+  slopes?: TerrainSlopes;
   skirtDepth?: number;
   /** belt height in meters (default: beltStepForZoom) */
   step?: number;
@@ -323,8 +325,9 @@ export function terrainMeshBuffers(mesh: TerrainMeshData, covered: boolean,
   }
   let slopeAspect: ArrayBuffer | undefined;
   if (mesh.slopeAspect) {
-    const packed = new Int8Array(w.unique);
-    for (let v = 0; v < mesh.vertexCount; v++) packed[w.index[v]] = mesh.slopeAspect[v];
+    const packed = new Uint32Array(w.unique);
+    const source = new Uint32Array(mesh.slopeAspect.buffer, mesh.slopeAspect.byteOffset, mesh.vertexCount);
+    for (let v = 0; v < mesh.vertexCount; v++) packed[w.index[v]] = source[v];
     slopeAspect = packed.buffer;
   }
   const buffers: TerrainTileBuffers & { index: ArrayBuffer } = {
@@ -473,9 +476,24 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   if (heights.length !== side * side) throw new Error('heights grid size mismatch');
   const surface = opts.surface ?? buildSurfaceTin(tile, grid, heights, { step: opts.step, eps: opts.epsCells, borders: opts.borders, colourLines: opts.colourLines, coast: opts.coast, pads: opts.pads, roads: opts.roads, cover: opts.cover });
   const { vx, vy, tris, coarse } = surface;
-  const aspectGrid = opts.aspect ?? latticeSlopeAspect(tile, grid, heights);
-  const vertexAspect = new Int8Array(vx.length);
-  for (let k = 0; k < vx.length; k++) vertexAspect[k] = encodeSlopeAspect(sampleAspectLattice(aspectGrid, grid, vx[k], vy[k]));
+  const slopes = opts.slopes ?? terrainSlopes(grid);
+  let aspectGrid = opts.aspect;
+  if (!opts.slopes || !aspectGrid) {
+    const fallback = latticeSlopeAspect(tile, grid, heights, opts.slopes ? undefined : slopes);
+    aspectGrid ??= fallback;
+  }
+  // Compute once per TIN point. Road cuts, colour splits and far LOD faces share the same lighting field.
+  const vertexAspect = new Int8Array(vx.length * 4);
+  for (let k = 0; k < vx.length; k++) {
+    const gx = sampleAspectLattice(slopes.x, grid, vx[k], vy[k]);
+    const gz = sampleAspectLattice(slopes.z, grid, vx[k], vy[k]);
+    const ny = 1 / Math.sqrt(1 + gx * gx + gz * gz);
+    vertexAspect[4 * k] = encodeSlopeAspect(sampleAspectLattice(aspectGrid, grid, vx[k], vy[k]));
+    vertexAspect[4 * k + 1] = encodeSlopeAspect(-gx * ny);
+    vertexAspect[4 * k + 2] = encodeSlopeAspect(ny);
+    vertexAspect[4 * k + 3] = encodeSlopeAspect(-gz * ny);
+  }
+  const vertexWords = new Uint32Array(vertexAspect.buffer);
 
   const { wx, wz, vyH, faces, groundEdges, waterEdges } = terrainSurface(opts, surface);
   const grassDetail = tile.z === DETAIL_Z;
@@ -500,7 +518,8 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   const vertices = new Float32Array(vertexCount * 6);
   const ramps = new Uint32Array(vertexCount);
   const morph = coarse ? new Float32Array(vertexCount * 2) : undefined;
-  const slopeAspect = new Int8Array(vertexCount);
+  const slopeAspect = new Int8Array(4 * vertexCount);
+  const slopeWords = new Uint32Array(slopeAspect.buffer);
   let cropRows: Float32Array | undefined;
   let vegetation: Uint32Array | undefined;
   let fi = 0;
@@ -525,7 +544,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
       vegetation ??= new Uint32Array(vertexCount);
       vegetation[ri] = plants;
     }
-    slopeAspect[ri] = vertexAspect[k];
+    slopeWords[ri] = vertexWords[k];
     ramps[ri++] = ramp;
   };
 
@@ -606,7 +625,7 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
   if (!opts.cover) return {
     vertices: vertices.subarray(0, fi), ramps: ramps.subarray(0, ri), vertexCount: ri,
     morph: morph?.subarray(0, ri * 2), nearCount, farCount: ri, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
-    slopeAspect: slopeAspect.subarray(0, ri),
+    slopeAspect: slopeAspect.subarray(0, 4 * ri),
     groundEdges, waterEdges,
   };
 
@@ -649,6 +668,6 @@ export function buildTerrainMesh(opts: TerrainMeshOptions): TerrainMeshData {
     cropRows: cropRows?.subarray(0, ri * CROP_ROWS_SIZE), cropEdges: cropRows && cropEdges(tile, grid, opts.cover),
     groundEdges, waterEdges,
     nearCount, farCount, lodFirst, lodCount: ri - lodFirst, shadowCorners, grassCorners, vegetation: vegetation?.subarray(0, ri),
-    slopeAspect: slopeAspect.subarray(0, ri),
+    slopeAspect: slopeAspect.subarray(0, 4 * ri),
   };
 }

@@ -87,6 +87,7 @@
 // 258: sample offshore shoals and resolve dry ridges between banks.
 // 259: align the relief and surface profiles at sloping pad crossings.
 // 260: keep channel axis samples at tile cuts.
+// 261: interleave smooth terrain normals with the snow aspect byte.
 // 262: keep canal banks dry and align textured footbridge landings with their approaches.
 // 263: use open metal railings on pedestrian bridges and their ramps.
 // 264: carry boardwalk grades and rails down to their shared path landings.
