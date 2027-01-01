@@ -471,7 +471,7 @@ export class Renderer {
     gl.uniform1i(this.carU.uStreetMap, STREET_UNIT);
     this.aircraftProg = createProgram(gl, depthed(AIRCRAFT_VS), depthed(WORLD_FS, WORLD_VARIANTS.bare));
     this.aircraftU = uniformMap(gl, this.aircraftProg, [
-      'uView', 'uProj', 'uPos', 'uRot', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
+      'uView', 'uProj', 'uPos', 'uRot', 'uWetness', 'uCamPos', 'uSunDir', 'uFogStart', 'uFogEnd', 'uHazeK', 'uGlow', 'uOriginLat', 'uSeason', 'uOrthoFar',
       ...STREET_UNIFORMS,
       'uLut', 'uLight', 'uHaze', 'uSat', 'uRim', 'uRimSteps', 'uRimColor', 'uTwoSided', 'uOutlined', ...WIRE_UNIFORMS, ...GLITTER_UNIFORMS, ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
     ]);
@@ -491,7 +491,7 @@ export class Renderer {
     this.buildingSilhouette = {
       prog: silhouetteProg,
       u: uniformMap(gl, silhouetteProg, [
-        'uBuildingLod', 'uOriginLat', 'uSeason', 'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
+        'uBuildingLod', 'uWetness', 'uOriginLat', 'uSeason', 'uView', 'uProj', 'uOffset', 'uCamPos', 'uOrthoFar', 'uPull', 'uFogStart', 'uFogEnd', 'uHazeK',
         'uLut', 'uLight', 'uHaze', 'uSat', ...SUNLIGHT_UNIFORMS, ...SHADOW_UNIFORMS,
       ]),
     };
@@ -1525,6 +1525,7 @@ export class Renderer {
     this.setRim(u, this.rimWeight);
     gl.uniform1i(u.uTwoSided, 1);
     gl.uniform1f(u.uOutlined, this.outlined ? 1 : 0);
+    gl.uniform2f(u.uWetness, 0, this.reflecting ? 1 : 0);
     this.setShadow(u, true);
     this.setWire(u);
     gl.bindVertexArray(mesh.vao);
@@ -1903,6 +1904,7 @@ export class Renderer {
     this.setLight(u);
     this.setShadow(u, true);
     gl.uniform1i(u.uBuildingLod, lod);
+    gl.uniform2f(u.uWetness, 0, this.reflecting ? 1 : 0);
     gl.uniform1f(u.uOriginLat, this.originLat);
     gl.uniform1f(u.uSeason, this.season);
     gl.bindVertexArray(instances.vao);

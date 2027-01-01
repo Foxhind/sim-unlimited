@@ -733,6 +733,33 @@ vec2 surfaceNoise(vec2 uv, float span, float footprint) {
 }
 `;
 
+// Reflection masks share the world alpha byte with outlines. Dry outlines use
+// 0..120, wet outlines use 128..159 or 160..191 with rain ripples. Reserve
+// the contiguous range below standing water for world-space flow headings.
+const LAMP_LENS_ALPHA = 121;
+const CLOUD_ALPHA = 122;
+const SUN_ALPHA = 123;
+const SEA_ALPHA = 127;
+// Blended wisps use the low end of the dry outline range. The blend
+// constant scales opacity into tags 1..7 without touching the RGB weights.
+export const CLOUD_MASK_MAX = 7;
+const WATER_ALPHA = 253;
+
+const RAIN_ALPHA = 160;
+// At an outlet the current shares the reflection with wind waves.
+const FLOW_HEADINGS = 40;
+const OUTLET_HEADINGS = 20;
+const FLOW_ALPHA = WATER_ALPHA - FLOW_HEADINGS;
+const OUTLET_ALPHA = FLOW_ALPHA - OUTLET_HEADINGS;
+
+const DRY_OUTLINE_GLSL = `
+uniform vec2 uWetness;
+float outlineAlpha(float weight) {
+  if (uWetness.y <= 0.0 || weight <= 0.0) return weight;
+  return max(${CLOUD_MASK_MAX + 1}.0, 120.0 * weight) / 255.0;
+}
+`;
+
 /**
  * The water surface (WORLD_FS water faces and SKY_FS base sea). The wave normals
  * steer both skylight and direct reflections. Filter out unresolved wavelengths
@@ -770,8 +797,41 @@ vec2 waterSlope(vec2 p, float fp) {
   }
   return axes * g * (0.78 + 0.90 * waterChop());
 }
-vec2 mirrorSlope(vec2 p, float fp) {
-  return 0.11 * waterSlope(p, fp);
+// Two overlapping phases keep advection local. At a bend, a small heading
+// difference can only shift the pattern by a fraction of a metre, even hours in.
+vec2 channelWaves(vec2 p, float fp, vec2 flow, float clock) {
+  // Start each new phase on a different patch of the noise texture.
+  p += mod(floor(clock), 128.0) * vec2(7.37, -5.13);
+  vec2 travel = flow * (4.0 * 1.04 * (fract(clock) - 0.5));
+  vec2 slope = vec2(surfaceNoise((p - travel) / 96.0, 96.0, fp).r,
+                    surfaceNoise((p.yx - 0.90 * travel.yx) / 64.0, 64.0, fp).r) * 0.21;
+  if (fp < 0.8) {
+    vec2 fine = p - 1.09 * travel;
+    slope += vec2(surfaceNoise(fine / 18.0, 18.0, fp).r, surfaceNoise(fine.yx / 12.0, 12.0, fp).r)
+           * 0.24 * (1.0 - smoothstep(0.15, 0.8, fp));
+  }
+  return slope;
+}
+vec2 surfaceSlope(vec2 p, float fp, vec3 flow) {
+  if (flow.z <= 0.0) return waterSlope(p, fp);
+  // Drift just behind the 1.15 m/s river surface. Each phase resets at zero weight.
+  float phase = uTime * 0.25;
+  float w = smoothstep(0.0, 0.5, abs(fract(phase) - 0.5));
+  vec2 a = channelWaves(p, fp, flow.xy, phase);
+  vec2 b = channelWaves(p, fp, flow.xy, phase + 0.5);
+  vec2 slope = mix(a, b, w) * (0.86 + 0.65 * waterChop());
+  if (flow.z < 1.0) slope = mix(waterSlope(p, fp), slope, flow.z);
+  return slope;
+}
+vec2 mirrorSlope(vec2 p, float fp, float mask) {
+  vec3 flow = vec3(0.0);
+  if (mask >= ${OUTLET_ALPHA}.0 && mask < ${WATER_ALPHA}.0) {
+    bool outlet = mask < ${FLOW_ALPHA}.0;
+    float angle = outlet ? (mask - ${OUTLET_ALPHA}.0) * ${2 * Math.PI / OUTLET_HEADINGS}
+                         : (mask - ${FLOW_ALPHA}.0) * ${2 * Math.PI / FLOW_HEADINGS};
+    flow = vec3(cos(angle), sin(angle), outlet ? 0.5 : 1.0);
+  }
+  return 0.11 * surfaceSlope(p, fp, flow);
 }
 `;
 const WATER_GLSL = `
@@ -791,11 +851,11 @@ float glintFacets(vec2 q, float fp) {
 #if defined(GROUND_TRANSITIONS) && !defined(NO_WATER)
 vec3 poolInterior(vec3 c, vec3 d, vec3 n, float fp, float sun);
 #endif
-vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool pool, float shore, float visibility) {
+vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool pool, float shore, float visibility, vec3 flow) {
   if (uGlitter.y <= 0.0 || d.y >= 0.0) return c;
   float fp = max(length(abs(jac.xy) + abs(jac.zw)), 1e-3);
   float footprint = max(sqrt(abs(jac.x * jac.w - jac.y * jac.z)), 1e-3);
-  vec2 g = waterSlope(p, fp) * (pool ? 0.60 : 1.0);
+  vec2 g = surfaceSlope(p, fp, flow) * (pool ? 0.60 : 1.0);
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
   vec3 r = reflect(d, n);
   r.y = abs(r.y);
@@ -842,7 +902,8 @@ vec3 waterSurface(vec3 d, vec2 p, vec4 jac, vec3 c, vec3 sky, bool pool, float s
     body = mix(body, shallows, shelf * smoothstep(0.04, 0.74, -d.y));
     c = mix(c, body, day);
   }
-  float facet = glintFacets(q, footprint);
+  float facet = dot(g, vec2(1.3, -1.1));
+  if (flow.z < 1.0) facet = mix(glintFacets(q, footprint), facet, flow.z);
   c *= 1.0 + 0.36 * dot(g, vec2(0.6, 0.8)) + (0.11 + 0.13 * wind) * facet;
   // Short wind waves tilt the sky reflection most in the foreground.
   float resolved = wind * (1.0 - smoothstep(0.08, 0.85, fp));
@@ -3042,6 +3103,7 @@ flat in float vCityFog;
 flat in vec3 vCitySurface;
 out vec4 oColor;
 uniform float uOutlined;
+${DRY_OUTLINE_GLSL}
 in vec2 vEdgeNoiseUV;
 flat in float vWater;
 ${SURFACE_NOISE_GLSL}
@@ -3064,7 +3126,7 @@ void main() {
     colour = groundDetail(colour, vEdgeNoiseUV, footprint, clear, vCitySurface.x > 0.5, landscape.contrast);
     if (natural) colour = landscapeColour(colour, landscape, clear);
   }
-  oColor = vec4(colour, directVisibility(visibility) * vDirectSun * uOutlined);
+  oColor = vec4(colour, outlineAlpha(directVisibility(visibility) * vDirectSun * uOutlined));
 }
 `;
 
@@ -3129,16 +3191,6 @@ void main() {
 }
 `;
 
-// Dry silhouettes occupy 0–120. Wet surfaces start at 128 and stop at 252.
-const LAMP_LENS_ALPHA = 121;
-const CLOUD_ALPHA = 122;
-const SUN_ALPHA = 123;
-const SEA_ALPHA = 127;
-// Blended wisps use the low end of the dry outline range. The blend
-// constant scales opacity into tags 1..7 without touching the RGB weights.
-export const CLOUD_MASK_MAX = 7;
-const WATER_ALPHA = 253;
-
 /** Shared rain-film normals and reflection weights for the world and post passes. */
 const WET_FILM_GLSL = `${PUDDLE_AXES_GLSL}
 // Each half-metre cell has its own clock. A wave dies before it travels half a
@@ -3185,10 +3237,7 @@ float wetFresnel(float facing, float wet) {
 // Noise layers travel at different speeds to let foam break up along the way.
 const RIVER_GLSL = `
 #ifndef NO_WATER
-vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility) {
-  if (uGlitter.y <= 0.0) return c;
-  vec3 n = normalize(vStreetNormal);
-  if (n.y < 0.0) n = -n;
+vec3 riverDirection(vec3 n) {
   uint heading = vGroundMaterial >> ${PAVING_DIRECTION_SHIFT}u;
   float angle = (float(heading) - 2.0) * ${2 * Math.PI / (PAVING_DIRECTION_STEPS - 2)} + uOffset.w;
   vec3 axis = vec3(cos(angle), 0.0, sin(angle));
@@ -3197,13 +3246,17 @@ vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility) {
   // Trust the mapped centreline on shallow reaches. DEM noise can tilt them across the banks.
   vec3 along = axis - n * dot(axis, n);
   if (heading == 1u || slope > 0.35) {
-    if (slope < 0.0001) return c;
+    if (slope < 0.0001) return vec3(0.0);
     along = down;
   } else if (slope > 0.06) {
     float pull = smoothstep(0.06, 0.35, slope);
     along = dot(along, down) < 0.0 ? down : mix(along, down / slope, pull);
   }
-  along = normalize(along);
+  return normalize(along);
+}
+vec3 riverSurface(vec3 c, vec3 pos, vec3 d, float fp, float visibility, vec3 n, vec3 along) {
+  if (uGlitter.y <= 0.0 || along == vec3(0.0)) return c;
+  float slope = length(n.xz);
   vec3 across = cross(n, along);
   vec2 uv = vec2(dot(pos, across), dot(pos, along));
   // On a cascade the tangent of steepest descent is the projected vertical.
@@ -3262,9 +3315,7 @@ in vec2 vForkSize;
 flat in vec3 vWinEdge;
 flat in highp uint vGroundMaterial;
 uniform vec4 uOffset;
-#if !defined(NO_WET) || defined(CLOUD_GLOW)
-uniform vec2 uWetness;
-#endif
+${DRY_OUTLINE_GLSL}
 #ifndef NO_WET
 flat in float vWet;
 #endif
@@ -4041,6 +4092,7 @@ void main() {
 #ifndef NO_WATER
   bool sea = false;
   bool mirror = vWater > 0.5;
+  vec3 channel = vec3(0.0);
   if (vWater > 0.5) {
     float shore = 1.0;
     sea = true;
@@ -4050,19 +4102,25 @@ void main() {
     pool = (vGroundRamp & ${PAYLOAD_MASK}u) == ${MAT.POOL}u;
     if (!pool && uGroundPatterns && uWire == 0) shore = vWaterDistances.w;
 #endif
-    // Share the bed, wind and reflections across every open surface. Steep
-    // channels keep their own normals and foam. Let the current die out at a join.
     vec3 base = c;
-    float rapids = vWater > 1.5 ? smoothstep(0.04, 0.32, length(vStreetNormal.xz)) : 0.0;
-    if (rapids < 1.0) c = waterSurface(gWinD, wxz, jac, c, vHaze, pool, shore, direct);
+    float rapids = 0.0, current = 1.0;
+    vec3 n = vec3(0.0, 1.0, 0.0), along = vec3(0.0);
     if (vWater > 1.5) {
       sea = false;
-      float fp = sqrt(dot(jac, jac) + dot(heightJac, heightJac));
-      float flow = mix(0.32 * (1.0 - smoothstep(0.3, 2.5, fp)), 1.0, rapids);
+      n = normalize(vStreetNormal);
+      if (n.y < 0.0) n = -n;
+      along = riverDirection(n);
+      rapids = smoothstep(0.04, 0.32, length(n.xz));
 #ifdef GROUND_TRANSITIONS
-      flow *= mix(smoothstep(0.0, coastReach, coast.flowDistance), 1.0, rapids);
+      current = mix(smoothstep(0.0, coastReach, coast.flowDistance), 1.0, rapids);
 #endif
-      if (flow > 0.0) c = mix(c, riverSurface(mix(c, base, rapids), uCamPos + vRay, gWinD, max(fp, 0.001), direct), flow);
+      if (current > 0.0 && rapids < 1.0 && along.xz != vec2(0.0)) channel = vec3(normalize(along.xz), current);
+    }
+    if (rapids < 1.0) c = waterSurface(gWinD, wxz, jac, c, vHaze, pool, shore, direct, channel);
+    if (vWater > 1.5) {
+      float fp = sqrt(dot(jac, jac) + dot(heightJac, heightJac));
+      float flow = mix(0.32 * (1.0 - smoothstep(0.3, 2.5, fp)), 1.0, rapids) * current;
+      if (flow > 0.0) c = mix(c, riverSurface(mix(c, base, rapids), uCamPos + vRay, gWinD, max(fp, 0.001), direct, n, along), flow);
     }
     // Apply haze once, after reflections, just as for the base sea.
     float fog = fogAt(vRay, uCamPos.y);
@@ -4168,18 +4226,30 @@ void main() {
     c = mix(c, uHaze, fresnel);
     c += reflection * (2.0 * film * fresnel);
   }
-  // Wet pixels reserve bit 6 for a moving normal. Higher tags are water, drops and sky.
+#endif
+  // Keep every outline out of the water mask, including aircraft and dry variants.
   if (uWetness.y > 0.0) {
-    float flag = ripple != vec2(0.0) ? 192.0 : 128.0;
-    float dry = alpha > 0.0 ? max(${CLOUD_MASK_MAX + 1}.0, 120.0 * alpha) : 0.0;
-    alpha = (wet > 0.0 ? flag + 60.0 * alpha : dry) / 255.0;
+#ifndef NO_WET
+    float flag = ripple != vec2(0.0) ? ${RAIN_ALPHA}.0 : 128.0;
+    alpha = wet > 0.0 ? (flag + 31.0 * alpha) / 255.0 : outlineAlpha(alpha);
+#else
+    alpha = outlineAlpha(alpha);
+#endif
 #ifndef NO_WATER
     // A horizontal screen-space mirror cannot represent a falling sheet.
-    if (mirror && gWinD.y < 0.0 && (vWater < 1.5 || vStreetNormal.y > 0.99)) alpha = (sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0) / 255.0;
+    if (mirror && gWinD.y < 0.0 && (vWater < 1.5 || vStreetNormal.y > 0.99)) {
+      float tag = sea ? ${SEA_ALPHA}.0 : ${WATER_ALPHA}.0;
+      if (channel.z >= 0.25) {
+        bool outlet = channel.z < 0.75;
+        float bins = outlet ? ${OUTLET_HEADINGS}.0 : ${FLOW_HEADINGS}.0;
+        float heading = round(atan(channel.y, channel.x) * (bins / ${2 * Math.PI}));
+        tag = (outlet ? ${OUTLET_ALPHA}.0 : ${FLOW_ALPHA}.0) + mod(heading, bins);
+      }
+      alpha = tag / 255.0;
+    }
 #endif
     if (uLampLens) alpha = ${LAMP_LENS_ALPHA}.0 / 255.0;
   }
-#endif
 #ifdef CLOUD_GLOW
   // Clouds share the same range on both sides of the main frame.
   if (uWetness.y > 0.0) alpha = ${CLOUD_ALPHA}.0 / 255.0;
@@ -4978,6 +5048,7 @@ flat in vec4 vWhiteFog;
 flat in float vOutline;
 in vec2 vFacade;
 const float uOutlined = 1.0;
+${DRY_OUTLINE_GLSL}
 ${SHADOW_RECEIVE_FS}${FACADE_PANES}
 out vec4 oColor;
 ${LOG_DEPTH_FS}
@@ -4987,7 +5058,7 @@ void main() {
   vec3 wall = sunShaded(visibility);
   vec3 white = visibility < 1.0 ? vWhiteFog.rgb * wall / max(vColor, vec3(0.001)) : vWhiteFog.rgb;
   vec3 colour = facadePanes(wall, white, vFacade, vEdge, vWhiteFog.a);
-  oColor = vec4(colour, directVisibility(visibility) * vOutline);
+  oColor = vec4(colour, outlineAlpha(directVisibility(visibility) * vOutline));
 }
 `;
 
@@ -5336,7 +5407,7 @@ void main() {
       bool ocean = uGroundRamp == ${MATERIAL_FLAG | MAT.SEA}u && !frozenWater(uGroundRamp, tempC);
       oColor = vec4(shadeColour(uGroundRamp, lit.a * 11.0, ocean ? 0.0 : fog, lit.rgb, haze, tempC), 1.0);
       if (ocean) {
-        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, false, 1.0, 1.0);
+        vec3 water = waterSurface(dir, seaXZ, seaJac, oColor.rgb, haze, false, 1.0, 1.0, vec3(0.0));
         oColor.rgb = hazeMix(water, haze, fog);
       }
       return;
@@ -5666,7 +5737,7 @@ uniform highp usampler2DArray uStreetMap;
 uniform vec3 uStreet;
 uniform vec3 uStreetGain;
 bool isWaterMask(float tag) {
-  return tag == ${WATER_ALPHA}.0 || tag == ${SEA_ALPHA}.0;
+  return (tag >= ${OUTLET_ALPHA}.0 && tag <= ${WATER_ALPHA}.0) || tag == ${SEA_ALPHA}.0;
 }
 // Signed distance behind the sampled surface, measured along the selected camera's axis.
 // March and refine in the same ray parameter even when a step crosses the frame edge.
@@ -5761,7 +5832,7 @@ vec4 reflectedClouds(vec3 p, vec3 ray, vec3 up, float height, float reach) {
 // RGB is premultiplied reflected light. Alpha attenuates the full-resolution
 // surface under it, so filtering never softens the bed, foam or shoreline.
 vec4 reflection(ivec2 q, float mask, bool water) {
-  bool rippling = !water && mask >= 192.0;
+  bool rippling = !water && mask >= ${RAIN_ALPHA}.0;
   float depth = dist(q);
   // Nearby water activates this pass, but the reflected terrain in the
   // main depth buffer can be kilometres beyond the point of reflection.
@@ -5801,7 +5872,7 @@ vec4 reflection(ivec2 q, float mask, bool water) {
   vec2 world = (p - origin) * xz;
   if (water || rippling) {
     vec2 fw = abs(dx * xz) + abs(dy * xz);
-    vec2 slope = water ? mirrorSlope(world, max(length(fw), 1e-3))
+    vec2 slope = water ? mirrorSlope(world, max(length(fw), 1e-3), mask)
                        : rainSlope(puddleAxes() * world + uPuddleFrame.xy, uWetReflection.z, max(fw.x, fw.y), dot(p, p));
     filmNormal = normalize(n - xz * slope);
   }
@@ -5907,9 +5978,8 @@ vec3 px(ivec2 q) {
     }
     if (mask >= 128.0) {
       t.rgb = max(vec3(0.0), t.rgb + reflection(q, mask, false).rgb);
-      mask = mod(mask, 64.0) * 2.0;
-    }
-    t.a = mask / 120.0;
+      t.a = mod(mask, 32.0) / 31.0;
+    } else t.a = mask / 120.0;
   }
   // Alpha 0 leaves unoutlined geometry and self-lit faces out of the silhouette pass.
   // (the clamp to white keeps what an XDR light source already has above it)
