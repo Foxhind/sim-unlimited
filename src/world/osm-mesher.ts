@@ -34,7 +34,7 @@ import { buildRailSites } from './rail-sites';
 import { DeckClearance } from './deck-clearance';
 import { projectedStations } from './road-net';
 import { TUNNEL_OPENING_M, type TunnelMouth } from './road-tunnels';
-import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
+import { buildDecks, deckJoint, isTimberBridge, PARAPET_THICK_M, PATH_STRUCTURE, PIER_MIN_CLEAR_M, SLAB_THICK_M, type JointLeg, type DeckRun, type DeckStation } from './bridge-mesher';
 import { bridgeOutlineAtEnds, fitBridgeOutlines, trimPathCorners, trimPathLanding } from './bridge-outlines';
 import { buildCableStayedBridge } from './cable-stayed-bridge';
 import { isLaidSurface, pavingRamp, pavingRamps, pavingSegment, poolRamp, surfaceMaterial } from './surface-materials';
@@ -110,8 +110,6 @@ const SHAPE_RANK_SPAN = 1e7;
 const DECK_MIN_LIFT_M = 0.3;
 /** Allow for parapets and small offsets between a mapped fence and the drawn deck edge. */
 const BARRIER_DECK_MARGIN_M = 2;
-/** the paths whose lifted stretches are built, not heaped: a footbridge's ramp or steps a deck on walls like it (bridge-mesher solid) */
-const PATH_STRUCTURE = new Set(['footway', 'path', 'cycleway', 'bridleway', 'steps', 'pedestrian']);
 /**
  * how far a ribbon reaches from its centre line, × its half width and in metres more: a mitred
  * joint (a turn no sharper than a right angle, ribbon-shapes) reaches √2 half widths out

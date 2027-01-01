@@ -9,6 +9,10 @@ import { pushPrism } from './mast-mesher';
 import type { PackedMesh } from './mesh-buffers';
 import type { OsmArea, OsmLine } from './osm-types';
 
+/** Raised paths use bridge decks with railings, including their ramps and stairs. */
+export const PATH_STRUCTURE: ReadonlySet<string> = new Set(['footway', 'path', 'cycleway', 'bridleway', 'steps', 'pedestrian']);
+export const METAL_HANDRAIL_WIDTH_M = 0.07;
+
 /** the slab under the deck */
 export const SLAB_THICK_M = 1;
 /** the parapets on the deck's edges */
@@ -259,7 +263,7 @@ export function deckJoint(node: [number, number], legs: ReadonlyArray<JointLeg>,
 export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, owner?: OsmLine['tags']) => void): PackedMesh {
   const verts: number[] = [];
   const ramps: number[] = [];
-  const railPanels: { first: number; from: number; to: number; flipped: boolean }[] = [];
+  const railPanels: { first: number; from: number; to: number; timber: boolean; flipped: boolean }[] = [];
   /** a flat-shaded triangle; its normal turned towards `out` */
   const tri = (a: V3, b: V3, c: V3, out: V3, ramp: number): void => {
     let nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
@@ -429,10 +433,11 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
 
     if (run.bridge) {
       const timber = isTimberBridge(run.owner, run.outline?.tags);
+      const railing = timber || PATH_STRUCTURE.has(run.owner?.highway ?? '');
       const slabDepth = depth(run);
       // A suspended slab and its parapets receive lamps at deck height, like the road ribbon.
       const lighting = run.solid ? 0 : ELEVATED_SURFACE_FLAG;
-      const wood = (TIMBER_RAMP | lighting) >>> 0;
+      const railRamp = ((timber ? TIMBER_RAMP : colourOf(GROUND_SURFACE_RGB.metal)) | lighting) >>> 0;
       const pierRamp = supportMaterial(run).ramp;
       const c = (pierRamp | lighting) >>> 0;
       const soffit = (a: V3, b: V3, c0: V3, d?: V3) => {
@@ -515,8 +520,8 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
               soffit(bottom[0], bottom[1], bottom[2]);
             }
           }
-          const start = section(a, side, [-t[0], 0, -t[2]], !timber && !flags[0]);
-          const end = section(b, side, t, !timber && !flags.at(-1));
+          const start = section(a, side, [-t[0], 0, -t[2]], !railing && !flags[0]);
+          const end = section(b, side, t, !railing && !flags.at(-1));
           close(start);
           close(end);
           if (start.lane !== start.inner || end.lane !== end.inner) quad(start.lane, end.lane, end.inner, start.inner, up, c);
@@ -546,7 +551,7 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
             const o0 = mix(start.outer, end.outer, f0), o1 = mix(start.outer, end.outer, f1);
             const i0 = mix(start.inner, end.inner, f0), i1 = mix(start.inner, end.inner, f1);
             const d0 = a.d + (b.d - a.d) * f0, d1 = a.d + (b.d - a.d) * f1;
-            if (!shared && !timber) {
+            if (!shared && !railing) {
               quad(o0, o1, higher(o1), higher(o0), n, c);
               quad(higher(o0), higher(o1), higher(i1), higher(i0), up, c);
               quad(i0, i1, higher(i1), higher(i0), [-n[0], 0, -n[2]], c);
@@ -561,12 +566,17 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
             if (shared) continue;
             const rail = (o: V3, p: V3, inset: number) =>
               mix(o, p, Math.min(1, inset / (Math.hypot(o[0] - p[0], o[2] - p[2]) || 1)));
-            const width = TIMBER_RAILING.DEPTH_M;
+            const width = timber ? TIMBER_RAILING.DEPTH_M : METAL_HANDRAIL_WIDTH_M;
             const p0 = rail(o0, i0, width / 2), p1 = rail(o1, i1, width / 2);
             const first = ramps.length;
-            quad(p0, p1, higher(p1), higher(p0), n, wood);
-            if (ramps.length === first + 6) railPanels.push({ first, from: d0, to: d1, flipped: side === 1 });
-            quad(higher(o0), higher(o1), higher(rail(o1, i1, width)), higher(rail(o0, i0, width)), up, wood);
+            quad(p0, p1, higher(p1), higher(p0), n, railRamp);
+            if (ramps.length === first + 6) {
+              // Metal pickets fit between end posts, even on a clipped or mitred edge.
+              // Timber rails keep the phase of the original way across stations.
+              const span = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
+              railPanels.push({ first, from: timber ? d0 : 0, to: timber ? d1 : span, timber, flipped: side === 1 });
+            }
+            quad(higher(o0), higher(o1), higher(rail(o1, i1, width)), higher(rail(o0, i0, width)), up, railRamp);
           }
         }
       }
@@ -739,11 +749,11 @@ export function buildDecks(runs: DeckRun[], onSoffit?: (a: V3, b: V3, c: V3, own
   }
   if (railPanels.length) {
     const attrs = mesh.attrs ??= new Float32Array(ramps.length * WINDOW_ATTR_FLOATS);
-    for (const { first, from, to, flipped } of railPanels) {
-      const bottomA = [from, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
-      const bottomB = [to, 0, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
-      const topB = [to, PARAPET_M, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
-      const topA = [from, PARAPET_M, 1, -PARAPET_M, TIMBER_RAILING.SURFACE];
+    for (const { first, from, to, timber, flipped } of railPanels) {
+      // A positive span and pattern zero select the metal fence in both render passes.
+      const edge = [timber ? 1 : to, -PARAPET_M, timber ? TIMBER_RAILING.SURFACE : 0];
+      const bottomA = [from, 0, ...edge], bottomB = [to, 0, ...edge];
+      const topA = [from, PARAPET_M, ...edge], topB = [to, PARAPET_M, ...edge];
       attrs.set(flipped
         ? [...bottomA, ...topB, ...bottomB, ...bottomA, ...topA, ...topB]
         : [...bottomA, ...bottomB, ...topB, ...bottomA, ...topB, ...topA], first * WINDOW_ATTR_FLOATS);

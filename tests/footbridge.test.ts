@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { TIMBER_DECK_UV, TIMBER_RAILING } from '../src/engine/palette';
-import { deckJoint, PARAPET_M, PARAPET_THICK_M } from '../src/world/bridge-mesher';
+import { deckJoint, METAL_HANDRAIL_WIDTH_M, PARAPET_M, PARAPET_THICK_M } from '../src/world/bridge-mesher';
 import { latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import type { LonLat } from '../src/world/osm-types';
@@ -153,14 +153,14 @@ describe('a footbridge and its approaches', () => {
     expect(bridgeDecks(TILE, GRID, { net, z: roads.z, dem: roads.dem }, enu).get(f.ramp)).toEqual([]);
   });
 
-  it('the mesh: the ramp a deck on walls with parapets, met with the bridge in a mitre at their node', () => {
+  it('meets the ramp and bridge railings at a shared mitre above the retaining walls', () => {
     const f = fixture();
     const { opts, cover } = osmMeshOf(f.d, flat);
     const b = buildOsmMesh({ ...opts, cover }).bridges;
     const v: { x: number; y: number; z: number }[] = [];
     for (let i = 0; i < b.vertexCount; i++) v.push({ x: b.vertices[i * 6], y: b.vertices[i * 6 + 1], z: b.vertices[i * 6 + 2] });
     const node = enu(f.ramp.points[0]);
-    // the ramp down from the bridge (its stretch to the next vertex of its line): its walls at its edges (1 m each side), from under the ground to the parapet's top over the deck
+    // the ramp down from the bridge (its stretch to the next vertex of its line): its walls at its edges (1 m each side), from under the ground to the top of the railing
     const at30 = v.filter((p) => p.z - node[1] > 0.5 && p.z - node[1] < 12 && Math.abs(p.x - node[0]) < 3);
     expect(at30.length).toBeGreaterThan(0);
     expect(Math.max(...at30.map((p) => Math.abs(p.x - node[0])))).toBeCloseTo(1, 1);
@@ -170,14 +170,16 @@ describe('a footbridge and its approaches', () => {
     expect(top).toBeLessThan(100 + 6 + PARAPET_M + 0.01);
     // nothing built along the pavement past the deck's end
     expect(v.filter((p) => p.z - node[1] > 15 && Math.abs(p.x - node[0]) < 3)).toEqual([]);
-    // at the node, from the deck up: the node itself and the two decks' shared corners (their edges' and their parapets' inner edges'), no square end
+    // Both runs share the deck corners, the post centres and the inside of the handrail.
     const legs = [{ dir: [1, 0] as [number, number], half: 1 }, { dir: [0, 1] as [number, number], half: 1 }];
-    const corners = [node, ...deckJoint(node, legs).flatMap((e) => [e.l, e.r]), ...deckJoint(node, legs, PARAPET_THICK_M).flatMap((e) => [e.l, e.r])];
+    // On this right-angle turn the rail width is measured along the diagonal mitre.
+    const inset = METAL_HANDRAIL_WIDTH_M / Math.SQRT2;
+    const corners = [node, ...[0, inset / 2, inset, PARAPET_THICK_M].flatMap(d => deckJoint(node, legs, d).flatMap(e => [e.l, e.r]))];
     const deck = opts.roads!.z[opts.roads!.net.ways.find(w => w.line === f.bridge)!.first];
     const round = v.filter((p) => Math.hypot(p.x - node[0], p.z - node[1]) < 1.6 && p.y > deck - 0.01);
     expect(round.length).toBeGreaterThan(12);
     for (const p of round) expect(Math.min(...corners.map((q) => Math.hypot(p.x - q[0], p.z - q[1])))).toBeLessThan(0.02);
-    // each outer corner carries a parapet's top: the parapets run on round the corner
+    // The handrail runs through both outside corners.
     for (const q of deckJoint(node, legs)[0] ? [deckJoint(node, legs)[0].l, deckJoint(node, legs)[0].r] : []) {
       expect(round.some((p) => Math.hypot(p.x - q[0], p.z - q[1]) < 0.02 && Math.abs(p.y - (deck + PARAPET_M)) < 0.02)).toBe(true);
     }

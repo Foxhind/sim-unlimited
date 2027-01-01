@@ -70,6 +70,25 @@ describe('bridge bodies and embankments', () => {
     expect(levels).toEqual(new Set([1050, 1060, 1069]));
   });
 
+  it.each(['footway', 'pedestrian', 'steps'])('fits open metal railings to both edges of a %s deck', highway => {
+    const deck = run(106, true);
+    deck.owner = { highway, bridge: 'yes', surface: 'concrete' };
+    deck.stations = deck.stations.slice(1, 3);
+    const mesh = buildDecks([deck]), attrs = mesh.attrs!, p = points(mesh);
+    const steel = (colourOf(GROUND_SURFACE_RGB.metal) | ELEVATED_SURFACE_FLAG) >>> 0;
+    expect(p.filter(v => v.y > 106).every(v => v.ramp === steel)).toBe(true);
+    for (const side of [-1, 1]) {
+      const panel = p.flatMap((v, i) => v.z * side > 0 && attrs[i * 5 + 3] < 0 ? [i] : []);
+      expect(panel).toHaveLength(6);
+      for (const i of panel) {
+        const [u, v, span, height, pattern] = attrs.subarray(i * 5, i * 5 + 5);
+        expect([u, span, pattern]).toEqual([p[i].x - 10, 10, 0]);
+        expect(v).toBeCloseTo(p[i].y - 106);
+        expect(height).toBeCloseTo(-PARAPET_M);
+      }
+    }
+  });
+
   it('uses one cutout panel on each open timber edge', () => {
     const deck = { ...run(106, true), owner: { surface: 'wood' } };
     deck.stations = deck.stations.slice(0, 2);

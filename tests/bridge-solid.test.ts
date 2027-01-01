@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ELEVATED_SURFACE_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, TIMBER_DECK_UV, TIMBER_RAILING, withGlow } from '../src/engine/palette';
+import { ELEVATED_SURFACE_FLAG, PAVING_DIRECTION_MASK, PAVING_DIRECTION_SHIFT, PAVING_DIRECTION_STEPS, TIMBER_DECK_UV, withGlow } from '../src/engine/palette';
 import { enuToLatLon, latLonToEnu, tileCenter } from '../src/world/geodesy';
 import { buildOsmMesh, classifyLine } from '../src/world/osm-mesher';
 import { underbridges } from '../src/world/underbridge';
@@ -45,7 +45,7 @@ function faces(mesh: PackedMesh, include: (i: number) => boolean): Face[] {
 function checkShell(mesh: ReturnType<typeof buildOsmMesh>) {
   const deck = faces(mesh.roads, i => !!(mesh.roads.ramps[i] & ELEVATED_SURFACE_FLAG));
   expect(deck.length).toBeGreaterThan(0);
-  const all = deck.concat(faces(mesh.bridges, i => mesh.bridges.attrs?.[5 * i + 4] !== TIMBER_RAILING.SURFACE));
+  const all = deck.concat(faces(mesh.bridges, i => (mesh.bridges.attrs?.[5 * i + 3] ?? 0) >= 0));
   const uses = new Map<string, number[]>();
   const directed = (f: Face) => f.map((p, i) => [String(p), String(f[(i + 1) % 3])]);
   for (const [i, f] of all.entries()) for (const [a, b] of directed(f)) {
@@ -152,7 +152,8 @@ describe('bridge shell in the final tile buffers', () => {
     };
     for (const end of [0, 9.98]) {
       const seam = deck.filter(p => Math.abs(p[2] + n0 - end) < 0.01);
-      expect(Math.min(...seam.map(p => p[0] - x0))).toBeCloseTo(-2.2, 2);
+      // The paving now extends under the rail to the full width of the deck.
+      expect(Math.min(...seam.map(p => p[0] - x0))).toBeCloseTo(-2.5, 2);
       expect(Math.max(...seam.map(p => p[0] - x0))).toBeCloseTo(2.5, 2);
       seam.forEach(checkHeight);
     }
