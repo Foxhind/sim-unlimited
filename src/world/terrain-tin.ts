@@ -135,6 +135,8 @@ export interface TinOptions {
    * decides alone. Every builder of a tile's TIN must pass the same.
    */
   coast?: ReadonlyArray<ReadonlyArray<LonLat>>;
+  /** Retain sea lattice points within this distance of the coast for interpolated shoals. */
+  shelfReachM?: number;
   /** A registered crop provides land evidence when the tile has no mapped coastline. */
   mappedLand?: boolean;
   /**
@@ -165,7 +167,7 @@ export interface TinOptions {
    * fixed lines — again after each build, from its vertex count, until it returns none (that build
    * stands). Takes the place of fixedLines, extraPoints and reshape.
    */
-  surface?: (relief: { vx: ReadonlyArray<number>; vy: ReadonlyArray<number>; constraints: ReadonlyArray<readonly [number, number]> }) => SurfacePlan;
+  surface?: (relief: { shelf: readonly Pt[]; vx: ReadonlyArray<number>; vy: ReadonlyArray<number>; constraints: ReadonlyArray<readonly [number, number]> }) => SurfacePlan;
 }
 
 export interface SurfacePlan {
@@ -1031,6 +1033,10 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     ? (p: Pt): boolean => coastVerdict(p, latticeHeight(heights, grid, p)) ?? latticeHeight(heights, grid, p) < COAST_LEVEL
     : undefined;
   const coastPieces: Pt[][] = [];
+  const shelf: Pt[] = [];
+  const shelfReach = opts.shelfReachM ? opts.shelfReachM / cellM + Math.SQRT2 : 0;
+  // A sea tile may see the neighbouring island only in its OSM buffer.
+  const offshore = shelfReach && wholeSea && coastAll.length ? coastSeaTest(coastAll) : undefined;
   if (seaAt) {
     const box = { west: 0, south: 0, east: grid, north: grid };
     const snap = (v: number) => (Math.abs(v) < 1e-9 ? 0 : Math.abs(v - grid) < 1e-9 ? grid : v);
@@ -1045,7 +1051,14 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     for (let j = 0; j <= grid; j++) {
       for (let i = 0; i <= grid; i++) {
         const k = j * side + i;
-        const v = coastVerdict!({ x: i, y: j }, fixed[k]);
+        const p = { x: i, y: j };
+        const v = coastVerdict!(p, fixed[k]);
+        // Include a cell diagonal beyond the last visible shoal. Long triangles
+        // in open water then have the saturated distance at every corner.
+        if (v && shelfReach) {
+          offshore?.(p, coastDist);
+          if (coastDist.d <= shelfReach) shelf.push(p);
+        }
         if (v !== undefined) fixed[k] = v ? Math.min(fixed[k], 0) : Math.max(fixed[k], LAND_MIN_M);
       }
     }
@@ -1114,11 +1127,13 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
     if (pad.sections) polygonPieces.push(...clipPadOutlines(tile, pad.sections));
   }
   const allPadPieces = [...padPieces, ...polygonPieces];
-  const outlineCuts = (target: Tile) => pads.flatMap((pad) => !pad.polygon ? [] :
-    clipPadOutlines(target, [...pad.polygon.rings, ...(pad.sections ?? [])]).flatMap((piece) => [piece[0], piece[piece.length - 1]]
+  // Pin sports grounds and runways too. Otherwise the relief samples a raised
+  // pad crossing, but later cover vertices on that same edge sample the DEM.
+  const outlineCuts = (target: Tile) => pads.flatMap((pad) =>
+    clipPadOutlines(target, pad.polygon ? [...pad.polygon.rings, ...(pad.sections ?? [])] : [pad.ring]).flatMap((piece) => [piece[0], piece[piece.length - 1]]
       .map((p) => {
         const ll = gridLatLon(target, p.x, p.y, grid);
-        return { p, h: pad.profile ? padHeight(pad, ll.lon, ll.lat) : pad.h0 };
+        return { p, h: padHeight(pad, ll.lon, ll.lat) };
       })));
 
   let minH = Infinity, maxH = -Infinity;
@@ -1599,11 +1614,11 @@ export function buildTerrainTin(tile: Tile, grid: number, heights: Float32Array,
   // The fixed lines and extra points (road beds) the same way: on the relief built so far. With
   // a surface plan (TinOptions.surface) they come from it, chosen against the vertex count.
   let reshape = opts.reshape;
-  const plan = opts.surface?.({ vx: res.vx, vy: res.vy, constraints: res.constraints });
+  const plan = opts.surface?.({ shelf, vx: res.vx, vy: res.vy, constraints: res.constraints });
   if (plan) {
     extraPoints = plan.extraPoints;
     reshape = plan.reshape;
-  }
+  } else if (shelf.length) extraPoints = [...extraPoints, ...shelf];
   let planned = plan ? plan.next() : undefined;
   if (planned) fixedLines = planned.filter((l) => l.length >= 2);
   const surfacePass = fixedLines.length > 0 || extraPoints.length > 0;

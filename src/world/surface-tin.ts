@@ -5,6 +5,7 @@
  * pulled ground (road-pull.ts); each face then takes the cover under its centre. One function for
  * every builder of a tile's surface: the terrain mesh, the OSM drape and the collision ground.
  */
+import { SHORE_REACH_M } from './shore-distance';
 import { waterRows } from './water-rows';
 import { fitGorges } from './gorges';
 import { gradeWaterPad, riverHeight } from './standing-water';
@@ -47,6 +48,8 @@ const RETRY_ROOM = 0.97;
 const BAND_EDGE_STEP_M = 12;
 /** at most this many band points a tile (about the lattice nodes it had: 65²) */
 const MAX_BAND_POINTS = 4500;
+const WET_BAND_POINTS = 3000;
+const BANK_RESERVE = 1000;
 /** the zoom with the roads (chunks.ts DETAIL_Z) */
 const ROADS_Z = 14;
 /** the covers drawn along a way: dropped from the surface, the way's ribbon lies over it (SurfaceTin.loose) */
@@ -184,7 +187,7 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   const { roads, cover, maxSurfaceVerts = MAX_SURFACE_VERTS, stats, ...given } = opts;
   // the options given override the z14 relief's, but those left undefined (a mesher passing on its own)
   const set = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as TinOptions;
-  const tinOpts: TinOptions = tile.z === ROADS_Z ? { ...Z14_RELIEF, ...set } : given;
+  const tinOpts: TinOptions = tile.z === ROADS_Z ? { ...Z14_RELIEF, shelfReachM: SHORE_REACH_M, ...set } : given;
   if (cover?.mappedLand) tinOpts.mappedLand = true;
   const gorge = roads?.gorge?.(grid, heights);
   const pull = roads && roads.net.ways.length ? roadPullOf(tile, grid, roads, !!cover) : undefined;
@@ -195,6 +198,14 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
   if (graded) tinOpts.pads = graded.pads;
   // where the covers' edges cross the tile border, whether kept or not: the neighbour has them too
   const coverBorder: Pt[] = [];
+  if (tile.z === ROADS_Z && cover) {
+    // Both tiles need an interior sample where a channel crosses their
+    // shared edge. Otherwise the two bank vertices paint a line across it.
+    const project = tileLattice(tile, grid);
+    for (const s of cover.shapes) {
+      if (s.kind === 'water' && 'points' in s.source) clipToTile(s.source.points.map(project), grid, coverBorder);
+    }
+  }
   const units = cover
     ? coverUnits(cover, grid, coverBorder, pull?.beds ?? [], pull?.banks ?? [], pull?.ways ?? [], grid / tileSizeMeters(tile))
     : bedUnits(pull!.beds, pull!.banks, pull!.ways, grid, coverBorder);
@@ -212,12 +223,15 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
     ...tinOpts,
     // planned on the relief once it is built (one relief build, however many surface builds)
     surface: (relief): SurfacePlan => {
-      const points: Pt[] = [];
+      // Trade discretionary sampling along road slopes for the shelf and bank
+      // ridges before dropping any more road or water outlines.
+      const wet = tile.z === ROADS_Z && cover?.shapes.some(s => s.kind === 'water');
+      const points: Pt[] = [...relief.shelf];
       if (pull) {
         // the fall from a road to the relief: points on rows along the roads in their bands (not the
         // lattice: that made the bands square), and on the border the lattice nodes the roads pull
         // (the neighbour has the same) and where the outlines and rows cross it
-        points.push(...pull.bandPoints(MAX_BAND_POINTS), ...pull.landingPoints, ...pull.portalPoints);
+        points.push(...pull.bandPoints(wet ? WET_BAND_POINTS : MAX_BAND_POINTS), ...pull.landingPoints, ...pull.portalPoints);
         for (let k = 0; k <= grid; k++) {
           for (const [i, j] of [[k, 0], [k, grid], [0, k], [grid, k]]) if (pull.weight(i, j) > 0) points.push({ x: i, y: j });
         }
@@ -251,6 +265,14 @@ export function buildSurfaceTin(tile: Tile, grid: number, heights: Float32Array,
           u.settle?.();
           if (used + u.count > room) break;
           used += u.count;
+        }
+        // Only reserve extra bank rows when the outlines already overflow.
+        // A tile whose entire cover fits should keep all of it.
+        if (wet && picked < units.length) {
+          const reserve = BANK_RESERVE * Math.min(1, maxSurfaceVerts / MAX_SURFACE_VERTS);
+          while (picked > 0 && used > room - reserve && units[picked - 1].rank >= PATH_BUDGET_RANK) {
+            used -= units[--picked].count;
+          }
         }
         if (stats) Object.assign(stats, { builds: attempt + 1, relief: relief.vx.length, points: points.length, lines: used, units: units.length, picked });
         return units.slice(0, picked).flatMap((u) => u.lines);

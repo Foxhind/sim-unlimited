@@ -84,7 +84,10 @@
 // 255: persist dry ground transitions and baked water attributes only.
 // 256: bake cover boundaries, paving joints and pool walls into welded vertices.
 // 257: compress repeated vertex transition descriptors in the mesh cache.
-export const SCHEMA_VERSION = 257;
+// 258: sample offshore shoals and resolve dry ridges between banks.
+// 259: align the relief and surface profiles at sloping pad crossings.
+// 260: keep channel axis samples at tile cuts.
+export const SCHEMA_VERSION = 260;
 const DB_NAME = 'sim-unlimited';
 const DB_VERSION = 4;
 const STORE = 'meshes';

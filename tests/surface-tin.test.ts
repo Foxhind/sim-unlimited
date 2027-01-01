@@ -15,6 +15,24 @@ const surfaceOf = (roads: OsmLine[], h: Float32Array = slope, opts: SurfaceOptio
   const net = buildRoadNet(roads), z = solveRoadHeights(net, demOf(net, (x, y) => 500 + 0.2 * x + 0.05 * y));
   return { tin: buildSurfaceTin(TILE, GRID, h, { ...opts, roads: { net, z } }), net, z };
 };
+it('keeps a channel axis sample on both tile cuts between opposite banks', () => {
+  const drain = road({ waterway: 'drain' }, [[20, -2], [26, GRID + 2]]);
+  const cover = buildGroundCover(TILE, GRID, data([drain]), undefined);
+  const tin = buildSurfaceTin(TILE, GRID, lattice(() => 500), { cover });
+  for (const y of [0, GRID]) {
+    const centre = 20 + 6 * (y + 2) / (GRID + 4);
+    expect(tin.vx.some((x, i) => tin.vy[i] === y && Math.abs(x - centre) < 0.001)).toBe(true);
+  }
+});
+
+it('samples the same border profile on and just inside a tile cut near a sloping pitch', () => {
+  const pad = { ...padAround(15, 0, 6), h0: 500.8, ge: 0.01 };
+  const points = [{ x: 24, y: 0 }, { x: 24, y: 0.006 }];
+  const tin = buildSurfaceTin(TILE, GRID, lattice(() => 500), { pads: [pad], extraPoints: points });
+  const heights = points.map(p => at(tin, p.x / M, p.y / M));
+  expect(Math.abs(heights[1] - heights[0])).toBeLessThan(0.02);
+});
+
 it('is the base TIN without roads (to the z14 tolerances)', () => {
   const hills = lattice((x, y) => 520 + 15 * Math.sin(x / 140) * Math.cos(y / 170));
   expect(buildSurfaceTin(TILE, GRID, hills)).toEqual(buildTerrainTin(TILE, GRID, hills, Z14_RELIEF));

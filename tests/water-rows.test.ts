@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { MAT, RAMP } from '../src/engine/palette';
 import { surfaceEdges, type GroundEdgeSurface } from '../src/world/ground-transitions';
-import type { SurfaceTin } from '../src/world/surface-tin';
+import { gridLatLon, tileSizeMeters } from '../src/world/geodesy';
+import { buildSurfaceTin, type SurfaceTin } from '../src/world/surface-tin';
 import { waterRows } from '../src/world/water-rows';
 import { BANK_MATERIAL, BANK_SAND, BANK_WIDTH_SHIFT, waterDistanceBaker } from '../src/world/water-vertices';
-import { ShoreSegments } from '../src/world/shore-distance';
+import { SHORE_REACH_M, ShoreSegments } from '../src/world/shore-distance';
 import { flowRamp } from '../src/world/water-flow';
 
 // A channel crosses both tile cuts. Each strip consists of two triangles
@@ -51,6 +52,26 @@ function checkSurface(tin: SurfaceTin, width: number) {
 }
 
 describe('water rows', () => {
+  it.each([8, -1])('keeps deep water deep with a coast at lattice x=%i, including on tile cuts', x => {
+    const tile = { x: 9516, y: 6396, z: 14 }, grid = 64;
+    const coast = [65, -1].map(y => {
+      const { lon, lat } = gridLatLon(tile, x, y, grid);
+      return [lon, lat] as [number, number];
+    });
+    const tin = buildSurfaceTin(tile, grid, new Float32Array((grid + 1) ** 2), { coast: [coast] });
+    const distance = (i: number) => (tin.vx[i] - x) * tileSizeMeters(tile) / grid;
+    let deep = 0;
+    tin.tris.forEach(({ a, b, c }, f) => {
+      if (!tin.sea?.[f]) return;
+      const d = [a, b, c].map(distance);
+      if (Math.max(...d) < SHORE_REACH_M * 2) return;
+      deep++;
+      expect(Math.min(...d)).toBeGreaterThanOrEqual(SHORE_REACH_M);
+    });
+    expect(deep).toBeGreaterThan(0);
+    expect(tin.vx.length).toBeLessThan(grid * grid / 2);
+  });
+
   it.each([2.5, 12])('connects both bank rows and the axis on a %i metre sloping channel', width => {
     const tin = waterRows(channel(width), undefined, 1, 500);
     checkSurface(tin, width);
@@ -82,14 +103,15 @@ describe('water rows', () => {
     expect(result.vx.some((x, i) => Math.abs(x - 17) < 0.01 && Math.abs(result.vy[i] - 16) < 0.01)).toBe(true);
   });
 
-  it('keeps the middle of a narrow spit dry between two shorelines', () => {
+  it.each([9, 100])('keeps a spit dry between two shorelines with a vertex budget of %i', cap => {
     const tin: SurfaceTin = {
       grid: 40, vx: [0, 40, 0, 40, 0, 40, 0, 40], vy: [0, 0, 14, 14, 26, 26, 40, 40],
       vh: Array(8).fill(0),
       tris: [0, 2, 4].flatMap(a => [{ a, b: a + 1, c: a + 2 }, { a: a + 2, b: a + 1, c: a + 3 }]),
       sea: new Uint8Array([1, 1, 0, 0, 1, 1]),
     };
-    const out = waterRows(tin, undefined, 1, 100);
+    const out = waterRows(tin, undefined, 1, cap);
+    expect(out.vx.length).toBeLessThanOrEqual(cap);
     const centre = out.vx.findIndex((x, i) => x === 20 && out.vy[i] === 20);
     expect(centre).toBeGreaterThan(7);
     expect(out.tris.filter(({ a, b, c }, f) => !out.sea![f] && [a, b, c].includes(centre))).toHaveLength(4);

@@ -5,6 +5,7 @@ import { isSeaFace } from './terrain-tin';
 
 const MAX_SHORE_POINTS = 6000;
 const SEARCH_M = 24;
+const LARGE_RIDGE = -1;
 const BANK_ROW_M = 2;
 const LAND_ROW_M = 5;
 const OUTER_ROW_M = 15;
@@ -42,7 +43,8 @@ export function waterRows(tin: SurfaceTin, cover: GroundCover | undefined, metre
   for (let f = 0; f < tin.tris.length; f++) {
     const id = (tin.groundCover ?? tin.cover)?.[f] ?? -1;
     const kind = cover?.shapes[id]?.kind;
-    if (kind === 'water' || (!kind && (tin.standingWater?.[f] || isSeaFace(tin, f)))) wet.push(f);
+    if (kind === 'water' || (!kind && tin.standingWater?.[f]) ||
+      (isSeaFace(tin, f) && kind !== 'carriageway' && kind !== 'ballast' && kind !== 'runway' && kind !== 'pool')) wet.push(f);
     else if (!kind || kind === 'area' || kind === 'belt' || kind === 'zone') dry.push(f);
   }
   if (!wet.length) return tin;
@@ -123,14 +125,19 @@ export function waterRows(tin: SurfaceTin, cover: GroundCover | undefined, metre
     const dx = vx[b] - vx[a], dy = vy[b] - vy[a];
     const along = (t: number) => distance(vx[a] + t * dx, vy[a] + t * dy);
     let t = 0.5;
-    if (row === 0) {
+    if (row <= 0) {
       // Intersect the two rising distance profiles. Existing interior
       // vertices need not be centred, so the ridge can be off the midpoint.
       if (Math.max(da, db) >= OUTER_ROW_M) return -1;
+      if (row === LARGE_RIDGE && along(0.5) < (da + db) * 0.5 + 2) return -1;
       const left = (along(0.125) - da) * 8, right = (along(0.875) - db) * 8;
-      if (left <= 0 || right <= 0) return -1;
-      t = (db - da + right) / (left + right);
-      if (t < 0.05 || t > 0.95 || along(t) < Math.max(da, db) + 0.3) return -1;
+      if (left > 0 && right > 0) t = (db - da + right) / (left + right);
+      if (left <= 0 || right <= 0 || t < 0.05 || t > 0.95 || along(t) < Math.max(da, db) + 0.3) {
+        // At a bend or a stream end the nearest segment can change several
+        // times. Check the actual interpolation error between the endpoints.
+        t = 0.5;
+        if (along(t) < (da + db) * 0.5 + 0.6) return -1;
+      }
     } else {
       // Narrow streams still need a row on either side of the centre.
       if (row === BANK_ROW_M && (!da || !db)) row = Math.min(row, 0.4 * Math.max(da, db));
@@ -160,9 +167,9 @@ export function waterRows(tin: SurfaceTin, cover: GroundCover | undefined, metre
     cuts.set(k, id);
     return id;
   }
-  // Keep water refinement stable even when the tile is nearly full.
-  // On land, split across narrow spits before filling in long slopes.
-  for (const [faces, row] of [[wet, 0], [wet, BANK_ROW_M], [wet, OUTER_ROW_M], [dry, 0], [dry, LAND_ROW_M]] as const) {
+  // Resolve ridges on both sides before spending the remaining budget on
+  // parallel rows. Splitting a spit can itself create a new diagonal across it.
+  for (const [faces, row] of [[dry, LARGE_RIDGE], [wet, 0], [dry, 0], [wet, BANK_ROW_M], [wet, OUTER_ROW_M], [dry, LAND_ROW_M]] as const) {
     if (vx.length >= limit) break;
     cuts.clear();
     const count = faces.length;
